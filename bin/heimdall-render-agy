@@ -268,8 +268,14 @@ def _convert_agent_frontmatter_for_agy(text):
     return "".join(out)
 
 
+def _copy_tree_no_symlinks(src, dst):
+    """Copy `src` to `dst` dereferencing symlinks and skipping caches so `agy plugin install` sees zero external symlinks."""
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store", ".git", "node_modules")
+    shutil.copytree(src, dst, symlinks=False, ignore=ignore, dirs_exist_ok=True)
+
+
 def stage_plugin_bundle(repo_dir, stage_dir):
-    """Build a standalone, `agy plugin validate --strict`-clean native bundle."""
+    """Build a standalone, `agy plugin validate --strict`-clean native bundle (self-contained, no external symlinks)."""
     stage_dir = os.path.abspath(stage_dir)
     if os.path.exists(stage_dir):
         shutil.rmtree(stage_dir)
@@ -282,19 +288,22 @@ def stage_plugin_bundle(repo_dir, stage_dir):
         with open(dst, "w", encoding="utf-8") as fh:
             fh.write(content)
 
-    # Link runtime directories needed by hooks, sidecars, MCP, and commands.
-    for dname in ("bin", "sentinels", "commands", "packages", "adapters"):
+    # Copy runtime directories cleanly without external symlinks (required by `agy plugin install` and loader).
+    for dname in ("bin", "sentinels", "adapters"):
         src = os.path.join(repo_dir, dname)
         dst = os.path.join(stage_dir, dname)
-        if dname == "commands":
-            # Place Claude commands under references/commands so `agy plugin validate --strict`
-            # does not warn on top-level `commands/` (skills/hmd-commands already indexes them).
-            ref_dst = os.path.join(stage_dir, "skills", "hmd-commands", "commands")
-            if os.path.exists(src) and not os.path.exists(ref_dst):
-                os.symlink(src, ref_dst)
-            continue
-        if os.path.exists(src) and not os.path.exists(dst):
-            os.symlink(src, dst)
+        if os.path.isdir(src):
+            _copy_tree_no_symlinks(src, dst)
+
+    src_cmds = os.path.join(repo_dir, "commands")
+    if os.path.isdir(src_cmds):
+        ref_dst = os.path.join(stage_dir, "skills", "hmd-commands", "commands")
+        _copy_tree_no_symlinks(src_cmds, ref_dst)
+
+    for fname in ("VERSION",):
+        sf = os.path.join(repo_dir, fname)
+        if os.path.isfile(sf):
+            shutil.copy2(sf, os.path.join(stage_dir, fname))
 
     # Provide hooks/ helpers (heimdall-metric-reminder.sh, heimdall-429-detect.sh) without
     # hooks/hooks.json so `agy plugin validate --strict` does not warn on Claude's hooks/hooks.json.
@@ -307,10 +316,12 @@ def stage_plugin_bundle(repo_dir, stage_dir):
                 continue
             s = os.path.join(src_hooks, name)
             d = os.path.join(dst_hooks, name)
-            if not os.path.exists(d):
-                os.symlink(s, d)
+            if os.path.isdir(s):
+                _copy_tree_no_symlinks(s, d)
+            elif os.path.isfile(s):
+                shutil.copy2(s, d)
 
-    # Copy existing skills (without duplicating hmd-commands already written above).
+    # Copy existing skills (without overwriting generated skills/hmd-commands/SKILL.md).
     src_skills = os.path.join(repo_dir, "skills")
     if os.path.isdir(src_skills):
         for name in os.listdir(src_skills):
@@ -318,8 +329,8 @@ def stage_plugin_bundle(repo_dir, stage_dir):
                 continue
             s = os.path.join(src_skills, name)
             d = os.path.join(stage_dir, "skills", name)
-            if os.path.isdir(s) and not os.path.exists(d):
-                os.symlink(s, d)
+            if os.path.isdir(s):
+                _copy_tree_no_symlinks(s, d)
 
     # Stage all agents/*.md with Antigravity-compatible YAML frontmatter.
     src_agents = os.path.join(repo_dir, "agents")

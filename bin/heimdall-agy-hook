@@ -617,9 +617,19 @@ def map_tool_call(tool_call, repo_dir):
     if name in ("find_by_name", "list_dir"):
         return "Glob", {"path": args.get("SearchDirectory") or args.get("DirectoryPath") or ""}
     if name == "invoke_subagent":
+        raw_type = (args.get("TypeName") or "").strip()
+        # Normalize Antigravity subagent names to Heimdall's precheck/adjudication naming:
+        # `self` -> `general-purpose` so safety rules apply; known Heimdall role names
+        # map to `hmd:<role>` just like Claude Code's plugin namespace.
+        if raw_type == "self":
+            norm_type = "general-purpose"
+        elif raw_type and ":" not in raw_type and os.path.isfile(os.path.join(PLUGIN_ROOT, "agents", raw_type + ".md")):
+            norm_type = "hmd:" + raw_type
+        else:
+            norm_type = raw_type
         ti = {
             "prompt": args.get("Prompt") or "",
-            "subagent_type": args.get("TypeName") or "",
+            "subagent_type": norm_type,
             "description": args.get("Role") or "",
             "model": args.get("Model") or "",
         }

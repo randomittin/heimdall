@@ -57,7 +57,7 @@ import suite_closure as sc          # noqa: E402  the tree index, the path resol
 
 LIST_PATH = "release/runtime-files.txt"
 ROOT_DIR = "bin/"
-ROOT_FILES = ("hooks/hooks.json", "install.sh")
+ROOT_FILES = ("hooks/hooks.json", "hooks.json", "mcp_config.json", "install.sh")
 # trees that are never runtime payload, with the reason `explain` prints
 POLICY = (("test/", "verification, not runtime: the code that names test/... addresses the target repo's own suite"),
           (".planning/", "per-project state the hooks write into the repo they run in, not plugin payload"),

@@ -98,6 +98,39 @@ _hmd_agy_permission_flag() {
     *) printf '%s' "--dangerously-skip-permissions" ;;
   esac
 }
+_HMD_AGY_PLUGIN_STAGED=0
+_hmd_agy_ensure_plugin() {
+  [ "${HEIMDALL_NO_AGY_PLUGIN_REGISTER:-0}" = "1" ] && return 0
+  local render="$PLUGIN_DIR/bin/heimdall-render-agy"
+  [ -x "$render" ] || return 0
+  local stage_dir="${HEIMDALL_HOME_DIR:-$HOME/.heimdall}/.agy-plugin"
+  local stamp="$stage_dir/.rendered-version"
+  local cur_ver="" want_ver=""
+  [ -f "$PLUGIN_DIR/VERSION" ] && want_ver="$(cat "$PLUGIN_DIR/VERSION" 2>/dev/null || true)"
+  [ -f "$stamp" ] && cur_ver="$(cat "$stamp" 2>/dev/null || true)"
+  if [ ! -f "$stage_dir/hooks.json" ] || [ ! -d "$stage_dir/agents" ] || [ "$cur_ver" != "$want_ver" ]; then
+    "$render" --repo "$PLUGIN_DIR" --stage "$stage_dir" >/dev/null 2>&1 || return 0
+    printf '%s\n' "$want_ver" > "$stamp" 2>/dev/null || true
+  fi
+  local cfg_root="${HEIMDALL_AGY_CONFIG_ROOT:-$HOME/.gemini/config}"
+  local pdir="$cfg_root/plugins"
+  local link="$pdir/hmd"
+  if mkdir -p "$pdir" 2>/dev/null; then
+    if [ -L "$link" ]; then
+      local cur_t; cur_t="$(readlink "$link" 2>/dev/null || true)"
+      case "$cur_t" in
+        "$stage_dir") _HMD_AGY_PLUGIN_STAGED=1 ;;
+        *"/.heimdall/.agy-plugin"|*"/.agy-plugin")
+          ln -sfn "$stage_dir" "$link" 2>/dev/null && _HMD_AGY_PLUGIN_STAGED=1 ;;
+      esac
+    elif [ ! -e "$link" ]; then
+      ln -s "$stage_dir" "$link" 2>/dev/null && _HMD_AGY_PLUGIN_STAGED=1
+    elif [ -d "$link" ] && [ -f "$link/hooks.json" ]; then
+      _HMD_AGY_PLUGIN_STAGED=1
+    fi
+  fi
+  return 0
+}
 
 # Arrow-key selection menu helper (bin/lib/select.sh) — powers every interactive
 # prompt (the persona pick, the uninstall/reinstall confirms) with ↑/↓ + Enter
@@ -1233,6 +1266,13 @@ EOF
   if [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ]; then
     "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" unregister >/dev/null 2>&1 || true
   fi
+  local _agy_link="${HEIMDALL_AGY_CONFIG_ROOT:-$HOME/.gemini/config}/plugins/hmd"
+  if [ -L "$_agy_link" ]; then
+    local _agy_target; _agy_target="$(readlink "$_agy_link" 2>/dev/null || true)"
+    case "$_agy_target" in
+      *"/.heimdall/.agy-plugin"|*"/.agy-plugin") rm -f "$_agy_link" 2>/dev/null || true ;;
+    esac
+  fi
   return 0
 }
 
@@ -1405,6 +1445,14 @@ first_run_setup() {
   # when nobody was asked (no terminal: ONE line pointing to `hmd skills suggest`; consent auto; HMD_SKILLS_YES=1), and then the gate below runs exactly as before.
   if type hmd_first_launch_checklist >/dev/null 2>&1 && hmd_first_launch_checklist; then
     _fr_go="$HMD_FLC_FIRST_RUN_GO"
+  fi
+
+  if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
+    _write_setup_marker
+    _tele_install_step setup succeeded "$_setup_t0"
+    _tele_install_step launch-readiness succeeded 2>/dev/null || true
+    return 0
   fi
 
   # superpowers (brainstorming, debugging) — part of the `skills` step.
@@ -4012,6 +4060,7 @@ _heimdall_skills_activate() {
 # attach it exits with attach's status. It RETURNS 0 having attached nothing when none is running, nothing matches, or this
 # claude cannot list sessions (said in one line, with the manual command), so the caller goes on with `claude --continue`.
 _heimdall_resume_attach_bg() {
+  if _hmd_is_agy_backend; then return 0; fi
   local sel="${1:-}" tool="$PLUGIN_DIR/bin/heimdall-bg-sessions" rows="" rc=0
   [ -x "$tool" ] || return 0
   if [ -n "$sel" ]; then
@@ -4078,7 +4127,11 @@ while [ $# -gt 0 ]; do
 done
 export HMD_BACKEND
 case "$HMD_BACKEND" in
-  claude-code|agy) ;;
+  claude-code) ;;
+  agy)
+    : "${HMD_EXEC_BACKEND:=agy}"
+    export HMD_EXEC_BACKEND
+    ;;
   *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy)" >&2; exit 2 ;;
 esac
 
@@ -4093,13 +4146,11 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
 
   # A conversation running in the background cannot be resumed by `claude --continue` (it refuses): re-attach it instead.
   # `hmd --resume ID|NAME` picks the session; `hmd --resume --foreground` skips this and resumes in the foreground as before.
-  if ! _hmd_is_agy_backend; then
-    case "${2:-}" in
-      --foreground) ;;
-      -*) _heimdall_resume_attach_bg "" ;;
-      *) _heimdall_resume_attach_bg "${2:-}" ;;
-    esac
-  fi
+  case "${2:-}" in
+    --foreground) ;;
+    -*) _heimdall_resume_attach_bg "" ;;
+    *) _heimdall_resume_attach_bg "${2:-}" ;;
+  esac
 
   # Check for resumable state
   if [ -f "$WORK_DIR/.planning/STATE.md" ]; then
@@ -4164,6 +4215,7 @@ except: pass
   # command keeps the launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
   if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
     _agy_bin="$(_hmd_agy_bin)"
     _agy_perm="$(_hmd_agy_permission_flag)"
     RESUME_TARGET=(--continue)
@@ -4356,15 +4408,6 @@ fi
 
 # --auto: use auto-mode instead of dangerously-skip-permissions (safer)
 PERMISSION_FLAG="--dangerously-skip-permissions"
-HMD_BACKEND="${HMD_BACKEND:-claude-code}"
-_hmd_is_agy_backend() { [ "${HMD_BACKEND:-claude-code}" = "agy" ]; }
-_hmd_agy_bin() { printf '%s' "${HMD_AGY_BIN:-agy}"; }
-_hmd_agy_permission_flag() {
-  case "${PERMISSION_FLAG:-}" in
-    "--permission-mode auto") printf '%s' "--mode auto" ;;
-    *) printf '%s' "--dangerously-skip-permissions" ;;
-  esac
-}
 SKIP_CHECKPOINT=false
 if [[ "${1:-}" == "--auto" ]]; then
   PERMISSION_FLAG="--permission-mode auto"
@@ -4790,6 +4833,7 @@ $(head -50 "$ctx")
 # ── Pre-install plugins based on prompt + project files ──
 
 preinstall_plugins() {
+  if _hmd_is_agy_backend; then return 0; fi
   [ $# -eq 0 ] && return 0
   # Consent (3.x M1, T5.1): every install below asks hmd_skills_consent <id> prompt-preinstall first. An install that predates the
   # consent model (consent auto) goes straight on, so its `claude` calls are the legacy ones; any other answer installs nothing
@@ -5068,6 +5112,7 @@ capture_and_emit_usage() {
   local _ee=""; case "$-" in *e*) _ee=1 ;; esac
 
   if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
     local _agy_bin; _agy_bin="$(_hmd_agy_bin)"
     local -a _agy_argv=()
     local _prompt="" _prepend="" _expect="" _m=""
@@ -5095,7 +5140,9 @@ capture_and_emit_usage() {
             ;;
           prompt) _prompt="$_arg" ;;
           pfile)
-            if [ -r "$_arg" ]; then _prepend="${_prepend}$(cat "$_arg")"$'\n\n'; fi
+            if [ "${_HMD_AGY_PLUGIN_STAGED:-0}" -ne 1 ] && [ -r "$_arg" ]; then
+              _prepend="${_prepend}$(cat "$_arg")"$'\n\n'
+            fi
             ;;
           skip) ;;
         esac
@@ -6068,6 +6115,7 @@ else
   # launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
   if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
     _agy_bin="$(_hmd_agy_bin)"
     _agy_perm="$(_hmd_agy_permission_flag)"
     export HEIMDALL_AGY_PREAMBLE_FILE="$PREAMBLE_FILE"

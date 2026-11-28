@@ -1,3 +1,4 @@
+.antigravity-plugin/plugin.json
 .claude-plugin/plugin.json
 .github/workflows/public-repo-no-secrets.yml
 .github/workflows/receipts-worker-ci.yml
@@ -64,6 +65,8 @@ bin/heimdall-agent-watchdog
 bin/heimdall-agents
 bin/heimdall-agents-auto-prune
 bin/heimdall-agents-prune
+bin/heimdall-agy-hook
+bin/heimdall-agy-sidecar
 bin/heimdall-ai-select
 bin/heimdall-app
 bin/heimdall-ast
@@ -210,6 +213,7 @@ bin/heimdall-redum
 bin/heimdall-reel
 bin/heimdall-registry-hygiene
 bin/heimdall-relay-client
+bin/heimdall-render-agy
 bin/heimdall-render-version
 bin/heimdall-repo-checks
 bin/heimdall-report
@@ -242,6 +246,7 @@ bin/heimdall-state
 bin/heimdall-status-json
 bin/heimdall-statusline
 bin/heimdall-statusline-register
+bin/heimdall-statusline-register-agy
 bin/heimdall-statusline-register-cursor
 bin/heimdall-stop-lint
 bin/heimdall-subagent-report-gate
@@ -1025,6 +1030,7 @@ fixtures/attack/clean-sample/webhook.mjs
 guardrails.manifest.json
 heimdall-demo-app/.planning/PLAN.md
 heimdall-skills.json
+hooks.json
 hooks/git/pre-push
 hooks/heimdall-429-detect.sh
 hooks/heimdall-metric-reminder.sh
@@ -1037,6 +1043,7 @@ install.sh
 launch-docs/assets/hmd-mark.icns
 launch-docs/drafts/log-week-2026-08-03.md
 launch-docs/drafts/release-notes-week-2026-08-03.md
+mcp_config.json
 modules/README.md
 modules/_classes/rule-pack.json
 modules/_classes/storage-codec.json
@@ -1081,6 +1088,7 @@ release/publish-checklist.md
 release/runtime-files.txt
 release/ship.sh
 release/sync-release.sh
+rules/AGENTS.md
 sentinels/bloat.sh
 sentinels/doc-sync.sh
 sentinels/hmd-banner.sh
@@ -1105,6 +1113,7 @@ sentinels/security.sh
 sentinels/spec-drift.sh
 sentinels/subagent-statusline.py
 settings.json
+sidecars/heimdall-lifecycle/sidecar.json
 skills-registry.json
 skills.manifest.json
 skills/designmatch/SKILL.md
@@ -1135,6 +1144,7 @@ skills/heimdall/references/quality-gates.md
 skills/heimdall/references/stack-packs.md
 skills/heimdall/references/statusline-ledger.md
 skills/heimdall/references/use-case-tests.md
+skills/hmd-commands/SKILL.md
 skills/mac-deep-clean/SKILL.md
 skills/self-improve/SKILL.md
 skills/stacks/README.md
