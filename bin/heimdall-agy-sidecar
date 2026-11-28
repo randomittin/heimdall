@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""heimdall-agy-sidecar — Antigravity lifecycle & wake sidecar for Heimdall.
+
+Closes the two Claude Code mechanisms that Antigravity's synchronous hook engine
+does not expose natively:
+  1. `SessionEnd` sweep: watches registered sessions in
+     `$HEIMDALL_HOME/agy-sessions/<conversation_id>.json`. When the owning `agy`
+     process exits (`kill -0` fails), runs Heimdall's SessionEnd sequence once
+     (`heimdall-presence keeper-stop`, `heimdall-checkpoint write`,
+     `heimdall-autocommit`, `parallelism-tracker grade`, `verify-edits --quick`,
+     `heimdall-cleanup --auto`, `heimdall-reel record`, `summary-card --receipt`,
+     `heimdall-context-sync sync`) and removes the session record.
+  2. `asyncRewake` phone wake: polls `<repo>/.heimdall/ui/inbox.jsonl` while a
+     companion is connected (`.heimdall/app/connect.json`) and triggers
+     `heimdall-inbox-wake` / `agy --conversation <id> -p "<wake prompt>"` when a
+     paired phone message arrives for an idle session.
+
+Usage:
+  heimdall-agy-sidecar daemon [--once] [--poll-s N]
+  heimdall-agy-sidecar sweep --repo DIR [--session ID]
+  heimdall-agy-sidecar -h | --help
+"""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(HERE)
+BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
+
+WAKE_PROMPT = "phone message waiting"
+_STOP_REQUESTED = False
+
+
+def heimdall_home():
+    override = os.environ.get("HEIMDALL_HOME") or ""
+    if override and os.path.isabs(override):
+        return override
+    return os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".heimdall")
+
+
+def pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _run_best_effort(rel_path, args, repo_dir, timeout_s=15):
+    target = os.path.join(PLUGIN_ROOT, rel_path)
+    if not os.path.isfile(target) or not os.access(target, os.X_OK):
+        return 127
+    env = dict(os.environ)
+    env["PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PROJECT_DIR"] = repo_dir
+    try:
+        proc = subprocess.run(
+            [target] + args,
+            cwd=repo_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+        )
+        return proc.returncode
+    except Exception:
+        return 1
+
+
+def run_session_end_sweep(repo_dir, session_id=""):
+    """Execute the deterministic SessionEnd maintenance pipeline for `repo_dir`."""
+    if not os.path.isdir(repo_dir):
+        return
+    has_state = (
+        os.path.isdir(os.path.join(repo_dir, ".planning"))
+        or os.path.isfile(os.path.join(repo_dir, "heimdall-state.json"))
+        or os.path.isfile(os.path.join(repo_dir, "superx-state.json"))
+    )
+    if session_id:
+        _run_best_effort("bin/heimdall-presence", ["keeper-stop", "--session", session_id], repo_dir, timeout_s=5)
+        _run_best_effort("bin/heimdall-app", ["pair-window", "--stop", "--session", session_id, "--repo", repo_dir], repo_dir, timeout_s=5)
+
+    if has_state:
+        _run_best_effort("bin/heimdall-checkpoint", ["write", "."], repo_dir, timeout_s=12)
+
+    is_git = os.path.isdir(os.path.join(repo_dir, ".git")) or _run_best_effort("bin/heimdall-state", ["status"], repo_dir, timeout_s=3) == 0
+    if (
+        not os.path.exists(os.path.join(repo_dir, ".heimdall-no-autocommit"))
+        and not os.path.exists(os.path.join(repo_dir, ".superx-no-autocommit"))
+        and os.path.exists(os.path.join(repo_dir, ".git"))
+    ):
+        try:
+            st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
+            if st.stdout.strip():
+                _run_best_effort("bin/heimdall-autocommit", ["session-end checkpoint"], repo_dir, timeout_s=12)
+        except Exception:
+            _ = None
+
+    _run_best_effort("bin/parallelism-tracker", ["grade"], repo_dir, timeout_s=5)
+    _run_best_effort("bin/verify-edits", ["--quick"], repo_dir, timeout_s=10)
+    if _run_best_effort("bin/heimdall-cleanup", ["--auto", "--repo", repo_dir], repo_dir, timeout_s=10) == 127:
+        _run_best_effort("bin/heimdall-gc", ["run", "--quiet"], repo_dir, timeout_s=10)
+    if has_state:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        _run_best_effort("bin/heimdall-reel", ["record", ".", "--name", "run-" + stamp], repo_dir, timeout_s=10)
+    _run_best_effort("bin/summary-card", ["--receipt", "."], repo_dir, timeout_s=10)
+    if is_git or os.path.exists(os.path.join(repo_dir, ".git")):
+        _run_best_effort("bin/heimdall-context-sync", ["sync", "--repo", repo_dir], repo_dir, timeout_s=10)
+
+
+def _check_pending_wake(rec):
+    repo_dir = rec.get("repo") or ""
+    sid = rec.get("conversation_id") or ""
+    if not repo_dir or not sid:
+        return
+    inbox = os.path.join(repo_dir, ".heimdall", "ui", "inbox.jsonl")
+    connect = os.path.join(repo_dir, ".heimdall", "app", "connect.json")
+    if not (os.path.isfile(inbox) and os.path.getsize(inbox) > 0 and os.path.isfile(connect)):
+        return
+    # Prefer heimdall-inbox-wake tmux delivery when a pane is registered; fallback to `agy --conversation`.
+    wake_stamp = os.path.join(heimdall_home(), "agy-sessions", sid + ".woken")
+    try:
+        inbox_mtime = os.path.getmtime(inbox)
+        if os.path.isfile(wake_stamp) and os.path.getmtime(wake_stamp) >= inbox_mtime:
+            return
+    except OSError:
+        return
+
+    env = dict(os.environ)
+    env["PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PROJECT_DIR"] = repo_dir
+    agy_bin = os.environ.get("HMD_AGY_BIN") or "agy"
+    try:
+        subprocess.run(
+            [agy_bin, "--conversation", sid, "-p", WAKE_PROMPT],
+            cwd=repo_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        with open(wake_stamp, "w", encoding="utf-8") as fh:
+            fh.write(str(time.time()))
+    except Exception:
+        _ = None
+
+
+def poll_once():
+    sdir = os.path.join(heimdall_home(), "agy-sessions")
+    if not os.path.isdir(sdir):
+        return 0
+    swept = 0
+    for name in sorted(os.listdir(sdir)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(sdir, name)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        ppid = rec.get("ppid")
+        repo_dir = rec.get("repo") or ""
+        sid = rec.get("conversation_id") or name[:-5]
+        if pid_alive(ppid):
+            _check_pending_wake(rec)
+            continue
+        # Owning process has exited -> run SessionEnd sweep once and remove record.
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        woken = os.path.join(sdir, sid + ".woken")
+        if os.path.exists(woken):
+            try:
+                os.unlink(woken)
+            except OSError:
+                _ = None
+        run_session_end_sweep(repo_dir, sid)
+        swept += 1
+    return swept
+
+
+def _handle_sig(_signum, _frame):
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="heimdall-agy-sidecar", description="Heimdall lifecycle & wake sidecar for agy")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_daemon = sub.add_parser("daemon", help="Poll registered agy sessions for exit cleanup and phone wake")
+    p_daemon.add_argument("--once", action="store_true", help="Run a single poll pass and exit")
+    p_daemon.add_argument("--poll-s", type=float, default=2.0, help="Seconds between poll passes")
+
+    p_sweep = sub.add_parser("sweep", help="Run SessionEnd sweep immediately for a repo")
+    p_sweep.add_argument("--repo", default=".", help="Repository root")
+    p_sweep.add_argument("--session", default="", help="Conversation/session ID")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "sweep":
+        run_session_end_sweep(os.path.realpath(args.repo), args.session)
+        return 0
+    if args.cmd == "daemon":
+        signal.signal(signal.SIGTERM, _handle_sig)
+        signal.signal(signal.SIGINT, _handle_sig)
+        if args.once:
+            poll_once()
+            return 0
+        interval = max(0.5, min(60.0, args.poll_s))
+        while not _STOP_REQUESTED:
+            poll_once()
+            time.sleep(interval)
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

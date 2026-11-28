@@ -23,6 +23,7 @@ command -v jq >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 3; }
 BACKENDS=(
   "claude-code|Claude Code|claude|CLAUDECODE|"
   "cursor-cli|Cursor CLI (cursor-agent)|cursor-agent,agent||status"
+  "agy|Antigravity CLI (agy)|agy|ANTIGRAVITY_AGENT|"
 )
 
 PROBE_AUTH=0

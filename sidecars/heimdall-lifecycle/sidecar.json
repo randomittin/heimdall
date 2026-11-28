@@ -1,0 +1,10 @@
+{
+  "display_name": "Heimdall Lifecycle Watchman",
+  "description": "Monitors active Antigravity CLI sessions for exit sweeps (SessionEnd parity) and paired companion wakes.",
+  "command": "python3",
+  "args": [
+    "bin/heimdall-agy-sidecar",
+    "daemon"
+  ],
+  "restart_policy": "on-failure"
+}

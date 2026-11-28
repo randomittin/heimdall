@@ -2323,7 +2323,23 @@ def _apply_host_boundary(data):
                 m["display_name"] = "Cursor"
                 data["model"] = m
         except Exception:
-            pass   # a payload this strange keeps whatever label it already had
+            m = data.get("model")   # preserve existing payload label on unexpected shape   # a payload this strange keeps whatever label it already had
+    elif (
+        '"agent_state"' in _STDIN_RAW
+        or '"antigravity"' in _STDIN_RAW
+        or '"conversationId"' in _STDIN_RAW
+        or (isinstance(data.get("modelName"), str) and data.get("modelName").strip())
+    ):
+        try:
+            m = data.get("model")
+            if not isinstance(m, dict):
+                m = {}
+            if not (m.get("display_name") or "").strip():
+                mn = data.get("modelName")
+                m["display_name"] = mn.strip() if isinstance(mn, str) and mn.strip() else "Antigravity"
+                data["model"] = m
+        except Exception:
+            m = data.get("model")   # preserve existing payload label on unexpected shape
     # CTX honesty. render_gauge() coerces a missing used_percentage to 0.0 (no "unavailable"
     # branch), so a null/absent reading would render "CTX 0%". The payload alone says whether the
     # signal was genuinely absent — never for a real reading, including a genuine 0.

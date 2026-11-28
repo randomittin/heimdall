@@ -39,13 +39,18 @@ command -v jq >/dev/null 2>&1 || { echo "jq is required for this test" >&2; exit
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/hmd-ai-select.XXXXXX")"
 trap 'rm -rf "$SANDBOX"' EXIT
 
-# Isolated PATH: real coreutils/jq/perl, but deliberately EXCLUDES ~/.local/bin
-# and any plugin bin dir, so a real claude/agent install on this machine can't
-# leak into the detection result and mask a bug.
+# Isolated PATH: real coreutils/jq, excluding any real claude/agent/agy binary
+# on the host machine (and clearing inherited host markers like CLAUDECODE /
+# ANTIGRAVITY_AGENT) so host binaries cannot leak into detection results.
+unset CLAUDECODE ANTIGRAVITY_AGENT || true
 FAKEBIN="$SANDBOX/fakebin"
-mkdir -p "$FAKEBIN"
-BASEPATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
-ISOPATH="$FAKEBIN:$BASEPATH"
+TOOLBIN="$SANDBOX/tools"
+mkdir -p "$FAKEBIN" "$TOOLBIN"
+for _t in jq dirname basename cat sed grep tr cut sort head tail rm mv cp mkdir touch chmod ln ls env printf; do
+  _tp="$(PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" command -v "$_t" 2>/dev/null || true)"
+  [ -n "$_tp" ] && ln -sf "$_tp" "$TOOLBIN/$_t"
+done
+ISOPATH="$FAKEBIN:$TOOLBIN:/usr/bin:/bin"
 
 mk_stub() { # $1 = name, $2 = script body
   printf '#!/bin/sh\n%s\n' "$2" > "$FAKEBIN/$1"

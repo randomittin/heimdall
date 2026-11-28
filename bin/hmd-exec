@@ -107,7 +107,7 @@ if command -v readlink &>/dev/null; then
 fi
 PLUGIN_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 
-_HMD_EXEC_BACKENDS="claude-code api"
+_HMD_EXEC_BACKENDS="claude-code api agy"
 
 usage() {
   cat <<'EOF'
@@ -120,7 +120,7 @@ Usage:
   hmd-exec -h | --help
 
 Global flags (before the subcommand):
-  --backend NAME   which backend runs the task: claude-code (default) | api
+  --backend NAME   which backend runs the task: claude-code (default) | api | agy
                     (default also settable via $HMD_EXEC_BACKEND)
   --role ROLE      identify this spawn's role (e.g. hmd:coder) by exporting
                     HMD_AGENT_TYPE=ROLE on the exec'd child. Opt-in only: omit
@@ -135,7 +135,8 @@ Global flags (before the subcommand):
 
 Subcommands:
   run <argv...>    dispatch a headless coding task to the selected backend.
-                    Everything after `run` is passed through byte-for-byte.
+                    Everything after `run` is passed through byte-for-byte on
+                    claude-code, or translated to the backend's CLI/API contract.
   backends         list available backends, status, and which one is selected.
 
 Backends:
@@ -148,6 +149,9 @@ Backends:
                 call, no bypass). NO tool-use: refuses (exit 3) any task whose
                 --allowedTools is non-empty. See that file's header for the full
                 "what this cannot do" list.
+  agy           (implemented) — shells to Antigravity CLI (`agy -p`) translating
+                claude-shaped flags (`--model`, `--permission-mode`,
+                `--output-format`, `--resume`) and retrying transient overload/429s.
 EOF
 }
 
@@ -193,6 +197,7 @@ if [ "$SAW_SUBCOMMAND" = "backends" ]; then
     case "$b" in
       claude-code) note="implemented, default" ;;
       api)         note="implemented, completion-only (no tool-use; see bin/lib/hmd_api_backend.py)" ;;
+      agy)         note="implemented, Antigravity CLI (agy -p; translated claude-shaped flags)" ;;
       *)           note="unknown backend (no status registered)" ;;
     esac
     [ "$b" = "$BACKEND" ] && note="$note [selected]"
@@ -250,6 +255,159 @@ case "$BACKEND" in
     # the claude-code case above, because there is no bash retry loop's errexit
     # interaction to protect against: any retrying happens inside the python process.
     exec "$PLUGIN_DIR/bin/lib/hmd_api_backend.py" "$@"
+    ;;
+  agy)
+    # Antigravity CLI (`agy`) backend: translate Claude-shaped flags (`--model`,
+    # `--permission-mode`, `--output-format`, `--append-system-prompt-file`,
+    # `--resume`, etc.) and retry transient overload / 429 responses using the
+    # shared HMD_OVERLOAD_EXIT sentinel contract.
+    AGY_BIN="${HMD_AGY_BIN:-agy}"
+    OVERLOAD_EXIT="${HMD_OVERLOAD_EXIT:-75}"
+    if ! command -v "$AGY_BIN" >/dev/null 2>&1; then
+      echo "hmd-exec: agy backend requested but '$AGY_BIN' not found in PATH" >&2
+      exit 127
+    fi
+    agy_args=()
+    prepend_prompt=""
+    prompt_val=""
+    has_p=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p|--print)
+          has_p=1
+          shift
+          if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"; shift
+          fi
+          ;;
+        --prompt=*)
+          has_p=1
+          prompt_val="${1#--prompt=}"
+          shift
+          ;;
+        --model)
+          m="${2:-}"; shift 2 || shift
+          case "$m" in
+            haiku|*haiku*)   m="${HEIMDALL_AGY_MODEL_HAIKU:-flash_lite}" ;;
+            sonnet|*sonnet*) m="${HEIMDALL_AGY_MODEL_SONNET:-flash}" ;;
+            opus|*opus*)     m="${HEIMDALL_AGY_MODEL_OPUS:-pro}" ;;
+            inherit|"")      m="" ;;
+          esac
+          [ -n "$m" ] && agy_args+=(--model "$m")
+          ;;
+        --model=*)
+          m="${1#--model=}"; shift
+          case "$m" in
+            haiku|*haiku*)   m="${HEIMDALL_AGY_MODEL_HAIKU:-flash_lite}" ;;
+            sonnet|*sonnet*) m="${HEIMDALL_AGY_MODEL_SONNET:-flash}" ;;
+            opus|*opus*)     m="${HEIMDALL_AGY_MODEL_OPUS:-pro}" ;;
+            inherit|"")      m="" ;;
+          esac
+          [ -n "$m" ] && agy_args+=(--model "$m")
+          ;;
+        --output-format)
+          [ -n "${2:-}" ] && agy_args+=(--output-format "$2")
+          shift 2 || shift
+          ;;
+        --output-format=*)
+          agy_args+=(--output-format "${1#--output-format=}")
+          shift
+          ;;
+        --permission-mode)
+          pm="${2:-}"; shift 2 || shift
+          case "$pm" in
+            bypassPermissions|dontAsk) agy_args+=(--dangerously-skip-permissions) ;;
+            auto) agy_args+=(--mode auto) ;;
+            acceptEdits|accept-edits) agy_args+=(--mode accept-edits) ;;
+            plan) agy_args+=(--mode plan) ;;
+          esac
+          ;;
+        --permission-mode=*)
+          pm="${1#--permission-mode=}"; shift
+          case "$pm" in
+            bypassPermissions|dontAsk) agy_args+=(--dangerously-skip-permissions) ;;
+            auto) agy_args+=(--mode auto) ;;
+            acceptEdits|accept-edits) agy_args+=(--mode accept-edits) ;;
+            plan) agy_args+=(--mode plan) ;;
+          esac
+          ;;
+        --dangerously-skip-permissions|--sandbox|--remote-control|-c|--continue)
+          agy_args+=("$1"); shift
+          ;;
+        -r|--resume|--conversation)
+          [ -n "${2:-}" ] && agy_args+=(--conversation "$2")
+          shift 2 || shift
+          ;;
+        --add-dir|--agent|--effort|--json-schema|--mode|--project|--settings|--print-timeout|--input-format)
+          [ -n "${2:-}" ] && agy_args+=("$1" "$2")
+          shift 2 || shift
+          ;;
+        --append-system-prompt-file)
+          pf="${2:-}"; shift 2 || shift
+          if [ -n "$pf" ] && [ -r "$pf" ]; then
+            prepend_prompt="${prepend_prompt}$(cat "$pf")"$'\n\n'
+          fi
+          ;;
+        --allowedTools|--disallowedTools|--plugin-dir|--max-turns|--max-budget-usd|--system-prompt|--append-system-prompt)
+          shift 2 2>/dev/null || shift
+          ;;
+        --allowedTools=*|--disallowedTools=*|--plugin-dir=*|--max-turns=*|--max-budget-usd=*|--system-prompt=*|--append-system-prompt=*|--no-session-persistence|--verbose)
+          shift
+          ;;
+        --)
+          shift
+          if [ $# -gt 0 ]; then
+            if [ -n "$prompt_val" ]; then agy_args+=("$@"); else prompt_val="$*"; fi
+            break
+          fi
+          ;;
+        *)
+          if [ "$has_p" -eq 1 ] && [ -z "$prompt_val" ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"
+          else
+            agy_args+=("$1")
+          fi
+          shift
+          ;;
+      esac
+    done
+    if [ -n "$prepend_prompt" ] && [ -n "$prompt_val" ]; then
+      prompt_val="${prepend_prompt}${prompt_val}"
+    fi
+    [ "$has_p" -eq 1 ] && agy_args+=(-p)
+    [ -n "$prompt_val" ] && agy_args+=("$prompt_val")
+
+    max_tries="${HMD_AGY_RETRY_MAX:-4}"
+    delay=1
+    attempt=1
+    while true; do
+      errf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-agy-err.XXXXXX")"
+      outf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-agy-out.XXXXXX")"
+      rc=0
+      "$AGY_BIN" "${agy_args[@]}" >"$outf" 2>"$errf" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        cat "$outf"
+        rm -f "$outf" "$errf"
+        exit 0
+      fi
+      if grep -qiE "429|529|rate[_ -]?limit|overloaded|resource_exhausted|quota|too many requests" "$errf" "$outf" 2>/dev/null; then
+        if [ "$attempt" -lt "$max_tries" ]; then
+          sleep "$delay"
+          delay=$((delay * 2))
+          attempt=$((attempt + 1))
+          rm -f "$outf" "$errf"
+          continue
+        fi
+        cat "$outf"
+        cat "$errf" >&2
+        rm -f "$outf" "$errf"
+        exit "$OVERLOAD_EXIT"
+      fi
+      cat "$outf"
+      cat "$errf" >&2
+      rm -f "$outf" "$errf"
+      exit "$rc"
+    done
     ;;
   *)
     echo "hmd-exec: unknown backend '$BACKEND' (available: $_HMD_EXEC_BACKENDS)" >&2

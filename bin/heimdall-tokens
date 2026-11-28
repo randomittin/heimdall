@@ -257,10 +257,11 @@ def _finalize(rec, summed_keys, cost_sum, cost_seen):
 
 
 def _extract_usage(obj):
-    """Return the usage dict from a transcript/json record, or None.
+    """Return a normalized usage dict from a transcript/json record, or None.
 
     Real transcript: usage lives at message.usage on assistant turns.
-    json blob / some shapes: usage at the top level. Tolerate both.
+    json blob / some shapes: usage at top level, or Gemini/Antigravity
+    `usageMetadata` (camelCase token counts). Tolerate all three.
     """
     if not isinstance(obj, dict):
         return None
@@ -269,7 +270,24 @@ def _extract_usage(obj):
         return msg["usage"]
     if isinstance(obj.get("usage"), dict):
         return obj["usage"]
+    if isinstance(msg, dict) and isinstance(msg.get("usageMetadata"), dict):
+        return msg["usageMetadata"]
+    if isinstance(obj.get("usageMetadata"), dict):
+        return obj["usageMetadata"]
     return None
+
+
+def _usage_counts(usage):
+    """Extract (input, output, cache_creation, cache_read) from snake/camel/Gemini usage dicts."""
+    inp = _as_int(usage.get("input_tokens")) or _as_int(usage.get("inputTokens")) or _as_int(usage.get("promptTokenCount"))
+    outp = _as_int(usage.get("output_tokens")) or _as_int(usage.get("outputTokens")) or _as_int(usage.get("candidatesTokenCount"))
+    cc = _as_int(usage.get("cache_creation_input_tokens")) or _as_int(usage.get("cacheCreationInputTokens"))
+    cr = (
+        _as_int(usage.get("cache_read_input_tokens"))
+        or _as_int(usage.get("cacheReadInputTokens"))
+        or _as_int(usage.get("cachedContentTokenCount"))
+    )
+    return inp, outp, cc, cr
 
 
 def _extract_cost(obj):
@@ -366,7 +384,7 @@ def sum_session(path):
                 if not isinstance(obj, dict):
                     continue
                 if session_id is None:
-                    sid = obj.get("sessionId") or obj.get("session_id")
+                    sid = obj.get("sessionId") or obj.get("session_id") or obj.get("conversationId")
                     if isinstance(sid, str) and sid:
                         session_id = sid
                 usage = _extract_usage(obj)
@@ -375,14 +393,11 @@ def sum_session(path):
                 # only count turns that actually carry a usage object (assistant
                 # turns); user/system turns contribute nothing.
                 turns += 1
-                rec["input_tokens"] += _as_int(usage.get("input_tokens"))
-                rec["output_tokens"] += _as_int(usage.get("output_tokens"))
-                rec["cache_creation_tokens"] += _as_int(
-                    usage.get("cache_creation_input_tokens")
-                )
-                rec["cache_read_tokens"] += _as_int(
-                    usage.get("cache_read_input_tokens")
-                )
+                u_in, u_out, u_cc, u_cr = _usage_counts(usage)
+                rec["input_tokens"] += u_in
+                rec["output_tokens"] += u_out
+                rec["cache_creation_tokens"] += u_cc
+                rec["cache_read_tokens"] += u_cr
                 c = _extract_cost(obj)
                 if c is not None:
                     cost_sum += c
@@ -418,13 +433,14 @@ def parse_json_blob(text):
         rec["error"] = "no .usage object in the json blob (degraded)"
         # still try to recover session_id + cost below.
     else:
-        rec["input_tokens"] = _as_int(usage.get("input_tokens"))
-        rec["output_tokens"] = _as_int(usage.get("output_tokens"))
-        rec["cache_creation_tokens"] = _as_int(usage.get("cache_creation_input_tokens"))
-        rec["cache_read_tokens"] = _as_int(usage.get("cache_read_input_tokens"))
+        u_in, u_out, u_cc, u_cr = _usage_counts(usage)
+        rec["input_tokens"] = u_in
+        rec["output_tokens"] = u_out
+        rec["cache_creation_tokens"] = u_cc
+        rec["cache_read_tokens"] = u_cr
         rec["turns"] = 1
 
-    sid = obj.get("session_id") or obj.get("sessionId")
+    sid = obj.get("session_id") or obj.get("sessionId") or obj.get("conversationId")
     if isinstance(sid, str) and sid:
         rec["session_id"] = sid
 

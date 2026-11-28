@@ -45,7 +45,12 @@ import re
 import threading
 import time
 
-SESSION_ENV_NAMES = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "SESSION_ID")
+SESSION_ENV_NAMES = (
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "SESSION_ID",
+)
 HEAD_BYTES = 64 * 1024         # entrypoint probe of a candidate transcript
 PROBE_LIMIT = 12               # newest candidates probed for a non-headless entrypoint
 DIR_SCAN_TTL_S = 2.0

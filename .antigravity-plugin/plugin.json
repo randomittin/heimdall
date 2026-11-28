@@ -1,0 +1,11 @@
+{
+  "name": "hmd",
+  "version": "2.4.17",
+  "description": "Nothing ships unproven. hmd makes your coding agent's work pass a test it didn't write \u2014 and proves that test can fail \u2014 before the push lands. The gate is a plain git pre-push hook, so it holds in any repo. Answer and steer your Claude Code session from your phone (pair with hmd app connect).",
+  "author": {
+    "name": "Heimdall contributors",
+    "url": "https://github.com/randomittin/heimdall"
+  },
+  "homepage": "https://github.com/randomittin/heimdall",
+  "repository": "https://github.com/randomittin/heimdall"
+}

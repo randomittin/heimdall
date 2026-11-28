@@ -1,0 +1,983 @@
+#!/usr/bin/env python3
+"""heimdall-agy-hook — Antigravity CLI (`agy`) lifecycle hook adapter for Heimdall.
+
+Translates Antigravity's camelCase hook JSON contract (stdin/stdout) to/from
+Heimdall's existing verification gates, prechecks, telemetry, and context tools:
+
+  SessionStart    -> bootstrap state, register statusline, detect stack, probe
+                     resume/checkpoint, inject Heimdall preamble & rules via
+                     `injectSteps` (replaces Claude Code `--append-system-prompt-file`).
+  PreInvocation   -> once per user prompt (deduped by conversationId + sha256 of
+                     lastUserInput): runs pasted-secret gate (`heimdall-secret-filter`,
+                     returning `errorMessage` + `terminationBehavior: "terminate"` on
+                     exit 2), `parallel-gate`, `ctx-meter notice`, `caveman`,
+                     `finished-agents prompt`, `compact-window release-expired`.
+                     On every invocation: delivers queued phone `inbox-deliver` /
+                     `phone-control stop`, and proactively runs
+                     `heimdall-precompact-checkpoint` if context/transcript crossed
+                     threshold (replacing Claude Code's `PreCompact` hook).
+  PreToolUse      -> translates `toolCall` (`run_command`, `write_to_file`,
+                     `replace_file_content`, `multi_replace_file_content`, `edit_file`,
+                     `read_file`/`view_file`, `grep_search`, `find_by_name`, `list_dir`,
+                     `invoke_subagent`) into Heimdall's PreToolUse JSON and maps
+                     exit-2 blocks -> `{"decision": "deny", "reason": ...}` and
+                     `updatedInput.prompt` -> `{"decision": "allow", "overwrite": {"Prompt": ...}}`.
+                     Also enforces pre-read outline/slice guidance on subagent unsliced
+                     reads of >500-line Python/Shell files (where `agy` PostToolUse
+                     cannot mutate `updatedToolOutput`).
+  PostToolUse     -> runs `corpus-capture`, `edit-tracker log`, `heimdall-state mark-dirty`,
+                     `heimdall-autocommit` (>=5 dirty files), `heimdall-context-sync`,
+                     `heimdall-journal-hook`, and `heimdall-metric-hook` / `429-detect` /
+                     `finished-agents` on subagent tool calls. Always emits `{}`.
+  PostInvocation  -> delivers mid-turn phone `inbox-deliver` (`force_continue`) or
+                     `phone-control stop` (`terminate`).
+  Stop            -> respects `continuationActive` to prevent loops; runs
+                     `heimdall-metric-reminder.sh`, `heimdall-claim-check`,
+                     `heimdall-429-detect.sh`, `heimdall-stop-lint`, and
+                     `heimdall-inbox-deliver stop`. Translates `decision: "block"` ->
+                     `{"decision": "continue", "reason": ...}`.
+
+Security & reliability invariants:
+  - Resolves `PLUGIN_ROOT` from `$PLUGIN_ROOT`, `$CLAUDE_PLUGIN_ROOT`, or this
+    script's own `bin/..` realpath — NEVER from the session repository's cwd.
+  - Hard-blocking gates (`stub-gate`, `secret-filter`, `secret-read-guard`,
+    `precheck-bash`, `lintconfig-guard`) honor their exact fail-closed / fail-open
+    contracts; advisory hooks always fail open so a broken helper never bricks `agy`.
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(HERE)
+BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
+HOOKS_DIR = os.path.join(PLUGIN_ROOT, "hooks")
+LIB_DIR = os.path.join(BIN_DIR, "lib")
+
+if LIB_DIR not in sys.path:
+    sys.path.append(LIB_DIR)
+
+try:
+    import hmd_private_state as ps  # noqa: E402
+except Exception:
+    ps = None
+
+
+def heimdall_home():
+    override = os.environ.get("HEIMDALL_HOME") or ""
+    if override and os.path.isabs(override):
+        return override
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, ".heimdall")
+
+
+def safe_id(val, default="default"):
+    if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", val):
+        return val
+    return default
+
+
+def read_stdin_json():
+    try:
+        raw = sys.stdin.buffer.read(8 << 20).decode("utf-8", "replace")
+        if not raw.strip():
+            return {}
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def resolve_repo_dir(payload):
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd and os.path.isdir(cwd):
+        return cwd
+    ws = payload.get("workspacePaths")
+    if isinstance(ws, list) and ws and isinstance(ws[0], str) and os.path.isdir(ws[0]):
+        return ws[0]
+    proj = os.environ.get("CLAUDE_PROJECT_DIR")
+    if proj and os.path.isdir(proj):
+        return proj
+    return os.getcwd()
+
+
+def hook_enabled(hook_id):
+    lib = os.path.join(LIB_DIR, "hook-enabled.sh")
+    if not os.path.isfile(lib):
+        return True
+    try:
+        proc = subprocess.run(
+            ["bash", "-c", '. "$1" 2>/dev/null && hmd_hook_enabled "$2"', "_", lib, hook_id],
+            env=os.environ,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return True
+
+
+def child_env(repo_dir, payload):
+    env = dict(os.environ)
+    env["PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PROJECT_DIR"] = repo_dir
+    env["HMD_HOST_CLI"] = "agy"
+    sid = payload.get("conversationId") or payload.get("session_id") or ""
+    if isinstance(sid, str) and sid:
+        env["HMD_AGY_CONVERSATION_ID"] = sid
+    return env
+
+
+def run_bin(rel_path, args=None, stdin_bytes=None, cwd=None, env=None, timeout_s=20):
+    target = os.path.join(PLUGIN_ROOT, rel_path)
+    if not os.path.isfile(target):
+        return None, "", "", "missing"
+    cmd = [target] + (args or [])
+    if not os.access(target, os.X_OK):
+        if target.endswith(".py"):
+            cmd = [sys.executable or "python3", target] + (args or [])
+        else:
+            cmd = ["bash", target] + (args or [])
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin_bytes,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            timeout=timeout_s,
+        )
+        return (
+            proc.returncode,
+            proc.stdout.decode("utf-8", "replace"),
+            proc.stderr.decode("utf-8", "replace"),
+            None,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", "hook helper timed out", "timeout"
+    except Exception as exc:
+        return 1, "", str(exc), "error"
+
+
+def extract_additional_context(stdout_text):
+    if not stdout_text or not stdout_text.strip():
+        return []
+    contexts = []
+    for line in stdout_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            hso = obj.get("hookSpecificOutput")
+            if isinstance(hso, dict):
+                ctx = hso.get("additionalContext")
+                if isinstance(ctx, str) and ctx.strip():
+                    contexts.append(ctx.strip())
+    return contexts
+
+
+def extract_error_reason(stdout_text, stderr_text):
+    for stream in (stdout_text, stderr_text):
+        if not stream:
+            continue
+        for line in reversed(stream.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    err = obj.get("error") or obj.get("reason")
+                    if isinstance(err, str) and err.strip():
+                        return err.strip()
+                    hso = obj.get("hookSpecificOutput")
+                    if isinstance(hso, dict) and isinstance(hso.get("permissionDecisionReason"), str):
+                        return hso["permissionDecisionReason"].strip()
+            except Exception:
+                continue
+    combined = (stderr_text or stdout_text or "").strip()
+    return combined or "Blocked by Heimdall gate."
+
+
+def parse_json_lines(stdout_text):
+    objs = []
+    if not stdout_text:
+        return objs
+    for line in stdout_text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                objs.append(obj)
+        except Exception:
+            continue
+    return objs
+
+
+def system_step(text):
+    return {"systemMessage": {"systemMessage": text}}
+
+
+def error_step(text):
+    return {"errorMessage": {"userMessage": text}}
+
+
+def build_agy_preamble(repo_dir, env):
+    """Build concise dynamic context for SessionStart injection when launched outside or inside `hmd`."""
+    parts = []
+    ext_file = env.get("HEIMDALL_AGY_PREAMBLE_FILE") or ""
+    if ext_file and os.path.isfile(ext_file):
+        try:
+            with open(ext_file, "r", encoding="utf-8", errors="replace") as fh:
+                content = fh.read().strip()
+            if content:
+                parts.append(content)
+                return "\n\n".join(parts)
+        except OSError:
+            _ = None
+
+    _, cav_rules, _, _ = run_bin("bin/heimdall-caveman", ["rules"], cwd=repo_dir, env=env, timeout_s=5)
+    if cav_rules and cav_rules.strip():
+        parts.append(cav_rules.strip())
+
+    ckpt = os.path.join(repo_dir, ".planning", "CHECKPOINT.md")
+    state = os.path.join(repo_dir, ".planning", "STATE.md")
+    if os.path.isfile(ckpt):
+        parts.append("[heimdall] Checkpoint found — read .planning/CHECKPOINT.md to resume.")
+    elif os.path.isfile(state):
+        parts.append("[heimdall] State found — read .planning/STATE.md for prior context.")
+    return "\n\n".join(parts)
+
+
+def register_agy_session(repo_dir, payload, env):
+    """Record live conversation -> pid/repo for the lifecycle sidecar (SessionEnd/wake parity)."""
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    if not sid:
+        return
+    hhome = heimdall_home()
+    os.makedirs(hhome, mode=0o700, exist_ok=True)
+    record = {
+        "conversation_id": sid,
+        "repo": repo_dir,
+        "transcript_path": payload.get("transcriptPath") or "",
+        "ppid": os.getppid(),
+        "started_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    encoded = (json.dumps(record) + "\n").encode("utf-8")
+    if ps is not None:
+        try:
+            ps.write_private_file(hhome, "agy-sessions", sid + ".json", encoded)
+            return
+        except Exception:
+            _ = None
+    sdir = os.path.join(hhome, "agy-sessions")
+    os.makedirs(sdir, mode=0o700, exist_ok=True)
+    path = os.path.join(sdir, sid + ".json")
+    with open(path, "wb") as fh:
+        fh.write(encoded)
+    os.chmod(path, 0o600)
+
+
+def handle_session_start(payload, repo_dir, env):
+    register_agy_session(repo_dir, payload, env)
+
+    # Register agy statusline cleanly (idempotent, never clobbers custom).
+    if hook_enabled("session-bootstrap"):
+        run_bin("bin/heimdall-statusline-register-agy", ["register"], cwd=repo_dir, env=env, timeout_s=5)
+        run_bin("bin/edit-tracker", ["init"], cwd=repo_dir, env=env, timeout_s=5)
+        if not os.path.exists(os.path.join(repo_dir, "heimdall-state.json")) and not os.path.exists(
+            os.path.join(repo_dir, "superx-state.json")
+        ):
+            run_bin("bin/heimdall-state", ["init"], cwd=repo_dir, env=env, timeout_s=5)
+        if os.path.isdir(os.path.join(repo_dir, ".planning")) or os.path.isfile(
+            os.path.join(repo_dir, "heimdall-state.json")
+        ):
+            os.makedirs(os.path.join(repo_dir, ".planning"), exist_ok=True)
+            rc, stack_out, _, _ = run_bin("bin/stack-pack", ["detect"], cwd=repo_dir, env=env, timeout_s=5)
+            if rc == 0 and stack_out.strip():
+                try:
+                    with open(os.path.join(repo_dir, ".planning", "detected-stack.json"), "w", encoding="utf-8") as fh:
+                        fh.write(stack_out)
+                except OSError:
+                    _ = None
+        # Fire-and-forget presence / team / cleanup
+        for rel, args in (
+            ("bin/heimdall-team", ["auto"]),
+            ("bin/heimdall-presence", ["beat"]),
+            ("bin/heimdall-autoupdate", ["check"]),
+        ):
+            target = os.path.join(PLUGIN_ROOT, rel)
+            if os.path.isfile(target) and os.access(target, os.X_OK):
+                try:
+                    subprocess.Popen(
+                        [target] + args,
+                        cwd=repo_dir,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    _ = None
+
+    messages = []
+    if hook_enabled("ai-select"):
+        _, out, _, _ = run_bin("bin/heimdall-ai-select", ["session-start", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        if out.strip():
+            messages.append(out.strip())
+
+    if hook_enabled("resume-probe") and os.path.isfile(os.path.join(repo_dir, ".planning", "CHECKPOINT.md")):
+        _, out, _, _ = run_bin("bin/heimdall-resume-probe", ["run", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=8)
+        if out.strip():
+            messages.append("\n".join(out.strip().splitlines()[:8]))
+
+    if hook_enabled("maintain-resume-hint"):
+        _, out, _, _ = run_bin("bin/heimdall-maintain-loop", ["resume-hint", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        if out.strip():
+            messages.append(out.strip())
+
+    if hook_enabled("quota-resume-hint"):
+        _, out, _, _ = run_bin("bin/heimdall-quota-resume", ["resume-hint", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        if out.strip():
+            messages.append(out.strip())
+
+    if hook_enabled("dream-notice"):
+        _, out, _, _ = run_bin("bin/heimdall-dream-notice", ["--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        if out.strip():
+            messages.append(out.strip())
+
+    if hook_enabled("continue-inject"):
+        _, out, _, _ = run_bin(
+            "bin/heimdall-continue", ["inject", "--repo", repo_dir, "--source", "compact"], cwd=repo_dir, env=env, timeout_s=5
+        )
+        messages.extend(extract_additional_context(out))
+
+    if hook_enabled("volatile-repo-guard"):
+        _, _, err, _ = run_bin("bin/heimdall-volatile-repo-guard", ["check", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        if err.strip():
+            messages.append(err.strip())
+
+    if hook_enabled("inbox-wake-register"):
+        sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+        reg_payload = json.dumps({"session_id": sid, "cwd": repo_dir}).encode("utf-8")
+        run_bin(
+            "bin/heimdall-inbox-wake",
+            ["register", "--repo", repo_dir, "--pid", str(os.getppid())],
+            stdin_bytes=reg_payload,
+            cwd=repo_dir,
+            env=env,
+            timeout_s=5,
+        )
+
+    preamble = build_agy_preamble(repo_dir, env)
+    if preamble:
+        messages.append(preamble)
+
+    if not messages:
+        return {}
+    return {"injectSteps": [system_step("\n\n".join(messages))]}
+
+
+def _is_new_user_turn(payload):
+    """Detect whether PreInvocation is the first model call for this `lastUserInput`."""
+    user_input = payload.get("lastUserInput")
+    if not isinstance(user_input, str) or not user_input:
+        return False
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "default")
+    inv = payload.get("invocationNum")
+    digest = hashlib.sha256(user_input.encode("utf-8", "replace")).hexdigest()
+    state_val = "%s:%s" % (digest, inv if isinstance(inv, int) else "")
+    hhome = heimdall_home()
+    turns_dir = os.path.join(hhome, "agy-turns")
+    os.makedirs(turns_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(turns_dir, sid + ".last")
+    prev_digest = ""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            prev_digest = fh.read().strip().split(":", 1)[0]
+    except OSError:
+        prev_digest = ""
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(digest + ":" + str(inv or ""))
+    except OSError:
+        _ = None
+    return digest != prev_digest
+
+
+def _maybe_proactive_precompact(payload, repo_dir, env):
+    """Proactively run heimdall-precompact-checkpoint when transcript grows past 256 KB between saves."""
+    tp = payload.get("transcriptPath") or ""
+    if not tp or not os.path.isfile(tp):
+        return
+    if not (os.path.isdir(os.path.join(repo_dir, ".planning")) or os.path.isfile(os.path.join(repo_dir, "heimdall-state.json"))):
+        return
+    try:
+        size = os.path.getsize(tp)
+    except OSError:
+        return
+    if size < 262144:
+        return
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "default")
+    stamp_dir = os.path.join(heimdall_home(), "agy-precompact")
+    os.makedirs(stamp_dir, mode=0o700, exist_ok=True)
+    stamp = os.path.join(stamp_dir, sid + ".size")
+    prev_size = 0
+    try:
+        with open(stamp, "r", encoding="utf-8") as fh:
+            prev_size = int(fh.read().strip() or "0")
+    except Exception:
+        prev_size = 0
+    if size - prev_size < 262144:
+        return
+    pc_payload = json.dumps({
+        "session_id": sid,
+        "transcript_path": tp,
+        "cwd": repo_dir,
+        "hook_event_name": "PreCompact",
+        "trigger": "auto",
+    }).encode("utf-8")
+    run_bin("bin/heimdall-precompact-checkpoint", ["--repo", repo_dir], stdin_bytes=pc_payload, cwd=repo_dir, env=env, timeout_s=12)
+    try:
+        with open(stamp, "w", encoding="utf-8") as fh:
+            fh.write(str(size))
+    except OSError:
+        _ = None
+
+
+def handle_pre_invocation(payload, repo_dir, env):
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    tp = payload.get("transcriptPath") or ""
+    user_input = payload.get("lastUserInput") or ""
+    new_turn = _is_new_user_turn(payload)
+    cc_prompt_payload = json.dumps({
+        "prompt": user_input,
+        "session_id": sid,
+        "transcript_path": tp,
+        "cwd": repo_dir,
+        "hook_event_name": "UserPromptSubmit",
+    }).encode("utf-8")
+
+    steps = []
+    if new_turn and user_input:
+        # 1. Secret paste filter — fails CLOSED on exit 2 before the model request runs.
+        rc, _, err, status = run_bin(
+            "bin/heimdall-secret-filter", stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=10
+        )
+        if status == "missing":
+            sys.stderr.write("heimdall-agy-hook: heimdall-secret-filter not found — prompt allowed unchecked\n")
+        elif rc == 2:
+            msg = err.strip() or "BIFRÖST — Heimdall blocked a credential paste. Nothing was sent."
+            return {"injectSteps": [error_step(msg)], "terminationBehavior": "terminate"}
+
+        # 2. Prompt-level advisory / context hooks
+        if hook_enabled("parallel-gate"):
+            _, out, _, _ = run_bin("bin/parallel-gate", stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=5)
+            if out.strip():
+                steps.append(system_step(out.strip()))
+            steps.extend(system_step(c) for c in extract_additional_context(out))
+
+        if hook_enabled("ctx-meter-notice"):
+            _, out, _, _ = run_bin(
+                "bin/heimdall-ctx-meter", ["notice"], stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=5
+            )
+            steps.extend(system_step(c) for c in extract_additional_context(out))
+
+        if hook_enabled("caveman-level-context"):
+            _, lvl, _, _ = run_bin("bin/heimdall-caveman", ["get"], cwd=repo_dir, env=env, timeout_s=3)
+            lvl = (lvl or "").strip()
+            if lvl:
+                steps.append(
+                    system_step(
+                        "HMD OUTPUT COMPRESSION - level: %s. Apply this level's rules (heimdall-caveman rules). Code/commits/security: write normal."
+                        % lvl
+                    )
+                )
+
+        if hook_enabled("inbox-deliver-prompt"):
+            _, out, _, _ = run_bin(
+                "bin/heimdall-inbox-deliver",
+                ["prompt", "--repo", repo_dir],
+                stdin_bytes=cc_prompt_payload,
+                cwd=repo_dir,
+                env=env,
+                timeout_s=5,
+            )
+            steps.extend(system_step(c) for c in extract_additional_context(out))
+
+        if hook_enabled("phone-control-prompt") and os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")):
+            run_bin("bin/heimdall-phone-control", ["prompt", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+
+        if hook_enabled("finished-agents-prompt"):
+            _, out, _, _ = run_bin(
+                "bin/heimdall-finished-agents",
+                ["prompt", "--session", sid] if sid else ["prompt"],
+                stdin_bytes=cc_prompt_payload,
+                cwd=repo_dir,
+                env=env,
+                timeout_s=5,
+            )
+            steps.extend(system_step(c) for c in extract_additional_context(out))
+
+    # Every invocation: phone stop interrupt + mid-turn inbox + proactive PreCompact checkpoint
+    if os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")) and hook_enabled("phone-control-pretool"):
+        _, out, _, _ = run_bin("bin/heimdall-phone-control", ["stop", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        for obj in parse_json_lines(out):
+            if obj.get("continue") is False:
+                reason = obj.get("stopReason") or "Stopped from the paired phone."
+                return {"injectSteps": [system_step(reason)], "terminationBehavior": "terminate"}
+
+    inbox_path = os.path.join(repo_dir, ".heimdall", "ui", "inbox.jsonl")
+    if os.path.isfile(inbox_path) and os.path.getsize(inbox_path) > 0 and hook_enabled("inbox-deliver-pretool"):
+        cc_pre_payload = json.dumps({
+            "session_id": sid,
+            "cwd": repo_dir,
+            "hook_event_name": "PreToolUse",
+        }).encode("utf-8")
+        _, out, _, _ = run_bin(
+            "bin/heimdall-inbox-deliver",
+            ["tool", "--repo", repo_dir],
+            stdin_bytes=cc_pre_payload,
+            cwd=repo_dir,
+            env=env,
+            timeout_s=5,
+        )
+        steps.extend(system_step(c) for c in extract_additional_context(out))
+
+    if hook_enabled("precompact-checkpoint"):
+        _maybe_proactive_precompact(payload, repo_dir, env)
+
+    if not steps:
+        return {}
+    return {"injectSteps": steps}
+
+
+def map_tool_call(tool_call, repo_dir):
+    name = (tool_call.get("name") or "").strip()
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        args = {}
+
+    if name == "run_command":
+        return "Bash", {
+            "command": args.get("CommandLine") or "",
+            "cwd": args.get("Cwd") or repo_dir,
+        }
+    if name == "write_to_file":
+        return "Write", {
+            "file_path": args.get("TargetFile") or args.get("Path") or "",
+            "content": args.get("CodeContent") if "CodeContent" in args else (args.get("Content") or ""),
+        }
+    if name in ("replace_file_content", "edit_file"):
+        return "Edit", {
+            "file_path": args.get("TargetFile") or args.get("Path") or "",
+            "old_string": args.get("TargetContent") if "TargetContent" in args else (args.get("Target") or ""),
+            "new_string": args.get("ReplacementContent") if "ReplacementContent" in args else (args.get("Replacement") or ""),
+        }
+    if name == "multi_replace_file_content":
+        chunks = args.get("ReplacementChunks") or []
+        edits = []
+        if isinstance(chunks, list):
+            for ch in chunks:
+                if isinstance(ch, dict):
+                    edits.append({
+                        "old_string": ch.get("TargetContent") or "",
+                        "new_string": ch.get("ReplacementContent") or "",
+                    })
+        return "MultiEdit", {
+            "file_path": args.get("TargetFile") or "",
+            "edits": edits,
+        }
+    if name in ("read_file", "view_file"):
+        fpath = args.get("AbsolutePath") or args.get("Path") or ""
+        start = args.get("StartLine")
+        end = args.get("EndLine")
+        ti = {"file_path": fpath}
+        if isinstance(start, int):
+            ti["offset"] = start
+            if isinstance(end, int) and end >= start:
+                ti["limit"] = end - start + 1
+        return "Read", ti
+    if name == "grep_search":
+        return "Grep", {"path": args.get("SearchPath") or args.get("SearchDirectory") or ""}
+    if name in ("find_by_name", "list_dir"):
+        return "Glob", {"path": args.get("SearchDirectory") or args.get("DirectoryPath") or ""}
+    if name == "invoke_subagent":
+        ti = {
+            "prompt": args.get("Prompt") or "",
+            "subagent_type": args.get("TypeName") or "",
+            "description": args.get("Role") or "",
+            "model": args.get("Model") or "",
+        }
+        if args.get("Workspace"):
+            ti["workspace"] = args.get("Workspace")
+        return "Agent", ti
+    if name == "manage_subagents":
+        return "TaskStop", dict(args)
+    if name == "send_message":
+        return "SendMessage", dict(args)
+    return name, dict(args)
+
+
+def check_stubs(cc_tool, cc_input):
+    """Fail-closed stub scan matching hooks/hooks.json Write|Edit gate using bin/lib/heimdall-stub-patterns.sh."""
+    fpath = cc_input.get("file_path") or ""
+    contents = []
+    if cc_tool == "Write" and isinstance(cc_input.get("content"), str):
+        contents.append(cc_input["content"])
+    elif cc_tool == "Edit" and isinstance(cc_input.get("new_string"), str):
+        contents.append(cc_input["new_string"])
+    elif cc_tool == "MultiEdit" and isinstance(cc_input.get("edits"), list):
+        for e in cc_input["edits"]:
+            if isinstance(e, dict) and isinstance(e.get("new_string"), str):
+                contents.append(e["new_string"])
+    joined = "\n".join(c for c in contents if c)
+    if not joined:
+        return None
+
+    stub_lib = os.path.join(LIB_DIR, "heimdall-stub-patterns.sh")
+    if not os.path.isfile(stub_lib):
+        return (
+            "🛑 BIFRÖST — Heimdall blocked a stub: stub-scanner unavailable "
+            "(shared pattern library failed to load) — failing closed @ %s." % (fpath or "<unknown path>")
+        )
+    script = (
+        '. "$1" 2>/dev/null || exit 3; '
+        'if heimdall_stub_exempt_path "$2"; then exit 0; fi; '
+        'SHAPE=$(heimdall_stub_match); '
+        'if [ -n "$SHAPE" ]; then printf "%s" "$SHAPE"; exit 2; fi; '
+        "exit 0"
+    )
+    try:
+        proc = subprocess.run(
+            ["bash", "-c", script, "_", stub_lib, fpath],
+            input=joined.encode("utf-8"),
+            capture_output=True,
+            timeout=5,
+        )
+    except Exception as exc:
+        return "🛑 BIFRÖST — Heimdall blocked a stub: scanner error (%s) — failing closed." % exc
+
+    if proc.returncode == 2:
+        shape = proc.stdout.decode("utf-8", "replace").strip() or "unfinished-code shape"
+        return (
+            "🛑 BIFRÖST — Heimdall blocked a stub: %s @ %s. Nothing ships unproven. "
+            "Write a real implementation or explain why you cannot — this gate matches CODE SHAPE, "
+            "not keywords (prose/docs *.md/*.txt, data *.json/*.ndjson, and fixtures/ or evals/ paths are exempt)."
+            % (shape, fpath or "<unknown path>")
+        )
+    if proc.returncode == 3:
+        return (
+            "🛑 BIFRÖST — Heimdall blocked a stub: stub-scanner unavailable "
+            "(shared pattern library failed to load) — failing closed."
+        )
+    return None
+
+
+def _run_cc_pretool_gate(rel_path, cc_payload, repo_dir, env, fail_closed=False):
+    rc, out, err, status = run_bin(rel_path, stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=30)
+    if status == "missing":
+        sys.stderr.write("heimdall-agy-hook: %s not found\n" % rel_path)
+        if fail_closed:
+            return False, "Heimdall gate %s missing — failing closed." % rel_path, None
+        return True, None, None
+    if rc == 2:
+        return False, extract_error_reason(out, err), None
+    for obj in parse_json_lines(out):
+        hso = obj.get("hookSpecificOutput")
+        if isinstance(hso, dict):
+            if hso.get("permissionDecision") == "deny":
+                return False, hso.get("permissionDecisionReason") or extract_error_reason(out, err), None
+            upd = hso.get("updatedInput")
+            if isinstance(upd, dict) and upd:
+                return True, None, upd
+    return True, None, None
+
+
+def handle_pre_tool_use(payload, repo_dir, env):
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, dict):
+        return {"decision": "allow"}
+
+    cc_tool, cc_input = map_tool_call(tool_call, repo_dir)
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    tp = payload.get("transcriptPath") or ""
+    cc_payload = json.dumps({
+        "tool_name": cc_tool,
+        "tool_input": cc_input,
+        "cwd": cc_input.get("cwd") or repo_dir,
+        "session_id": sid,
+        "transcript_path": tp,
+        "hook_event_name": "PreToolUse",
+    }).encode("utf-8")
+
+    # Phone stop interrupt check
+    if os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")) and hook_enabled("phone-control-pretool"):
+        _, out, _, _ = run_bin("bin/heimdall-phone-control", ["stop", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        for obj in parse_json_lines(out):
+            if obj.get("continue") is False:
+                return {"decision": "deny", "reason": obj.get("stopReason") or "Stopped from the paired phone."}
+
+    overwrite = {}
+
+    if cc_tool == "Bash":
+        ok, reason, _ = _run_cc_pretool_gate("bin/heimdall-precheck-bash", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+        ok, reason, _ = _run_cc_pretool_gate("bin/secret-read-guard", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+        ok, reason, _ = _run_cc_pretool_gate("bin/heimdall-lintconfig-guard", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+
+    elif cc_tool in ("Write", "Edit", "MultiEdit"):
+        stub_err = check_stubs(cc_tool, cc_input)
+        if stub_err:
+            return {"decision": "deny", "reason": stub_err}
+        if hook_enabled("edit-claim-prewarn"):
+            run_bin("bin/heimdall-precheck-edit", stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+        ok, reason, _ = _run_cc_pretool_gate("bin/heimdall-lintconfig-guard", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+
+    elif cc_tool in ("Read", "Grep", "Glob"):
+        if hook_enabled("parallelism-tracker-read"):
+            run_bin("bin/parallelism-tracker", ["check", cc_tool], cwd=repo_dir, env=env, timeout_s=3)
+        ok, reason, _ = _run_cc_pretool_gate("bin/secret-read-guard", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+        if cc_tool == "Read" and hook_enabled("plan-slice-hint"):
+            run_bin("bin/heimdall-plan-slice", ["hint"], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+
+    elif cc_tool == "Agent":
+        run_bin("bin/parallelism-tracker", ["check", "Agent"], cwd=repo_dir, env=env, timeout_s=3)
+        ok, reason, upd = _run_cc_pretool_gate("bin/heimdall-precheck-agent", cc_payload, repo_dir, env)
+        if not ok:
+            return {"decision": "deny", "reason": reason}
+        if isinstance(upd, dict) and isinstance(upd.get("prompt"), str) and upd["prompt"]:
+            overwrite["Prompt"] = upd["prompt"]
+
+    # Phone deny check on mutating / shell tools
+    if (
+        cc_tool in ("Bash", "Write", "Edit", "MultiEdit")
+        and os.environ.get("HMD_PHONE_DENY") != "0"
+        and os.path.isfile(os.path.join(repo_dir, ".heimdall", "app", "connect.json"))
+        and hook_enabled("phone-deny")
+    ):
+        _, out, _, _ = run_bin(
+            "bin/heimdall-phone-deny", ["--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=130
+        )
+        for obj in parse_json_lines(out):
+            hso = obj.get("hookSpecificOutput")
+            if isinstance(hso, dict) and hso.get("permissionDecision") == "deny":
+                return {"decision": "deny", "reason": hso.get("permissionDecisionReason") or "Denied from paired phone."}
+
+    res = {"decision": "allow"}
+    if overwrite:
+        res["overwrite"] = overwrite
+    return res
+
+
+def handle_post_tool_use(payload, repo_dir, env):
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, dict):
+        return {}
+    cc_tool, cc_input = map_tool_call(tool_call, repo_dir)
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    tp = payload.get("transcriptPath") or ""
+    cc_payload = json.dumps({
+        "tool_name": cc_tool,
+        "tool_input": cc_input,
+        "cwd": repo_dir,
+        "session_id": sid,
+        "transcript_path": tp,
+        "hook_event_name": "PostToolUse",
+    }).encode("utf-8")
+
+    if cc_tool == "Bash":
+        if hook_enabled("corpus-capture"):
+            oracles_dir = os.path.join(repo_dir, "evals", "oracles")
+            if os.path.isdir(oracles_dir):
+                for entry in os.listdir(oracles_dir):
+                    rep = os.path.join(oracles_dir, entry, "report.json")
+                    if os.path.isfile(rep):
+                        try:
+                            with open(rep, "r", encoding="utf-8") as fh:
+                                if json.load(fh).get("status") == "fail":
+                                    run_bin("bin/corpus-capture", ["--report", rep], cwd=repo_dir, env=env, timeout_s=5)
+                        except Exception:
+                            _ = None
+        if hook_enabled("journal-commit"):
+            run_bin("bin/heimdall-journal-hook", ["commit", "--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+
+    elif cc_tool in ("Write", "Edit", "MultiEdit"):
+        fpath = cc_input.get("file_path") or ""
+        if fpath:
+            run_bin("bin/edit-tracker", ["log", cc_tool, fpath], cwd=repo_dir, env=env, timeout_s=5)
+        if os.path.isfile(os.path.join(repo_dir, "heimdall-state.json")) or os.path.isfile(os.path.join(repo_dir, "superx-state.json")):
+            run_bin("bin/heimdall-state", ["mark-dirty"], cwd=repo_dir, env=env, timeout_s=5)
+        if not os.path.exists(os.path.join(repo_dir, ".heimdall-no-autocommit")) and not os.path.exists(
+            os.path.join(repo_dir, ".superx-no-autocommit")
+        ):
+            try:
+                diff_proc = subprocess.run(["git", "-C", repo_dir, "diff", "--name-only"], capture_output=True, text=True, timeout=5)
+                dirty_n = len([ln for ln in diff_proc.stdout.splitlines() if ln.strip()])
+                if dirty_n >= 5:
+                    run_bin("bin/heimdall-autocommit", ["auto-checkpoint"], cwd=repo_dir, env=env, timeout_s=10)
+            except Exception:
+                _ = None
+        if hook_enabled("context-sync") and os.path.exists(os.path.join(repo_dir, ".git")):
+            ctxsync = os.path.join(BIN_DIR, "heimdall-context-sync")
+            if os.path.isfile(ctxsync) and os.access(ctxsync, os.X_OK):
+                try:
+                    subprocess.Popen(
+                        [ctxsync, "sync", "--repo", repo_dir, "--throttle", "900"],
+                        cwd=repo_dir,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    _ = None
+
+    elif cc_tool in ("Agent", "TaskStop", "SendMessage") or tool_call.get("name") in ("invoke_subagent", "run_workflow", "manage_subagents"):
+        agent_type = cc_input.get("subagent_type") or "agy:subagent"
+        sub_payload = json.dumps({
+            "hook_event_name": "SubagentStop",
+            "session_id": sid,
+            "agent_type": agent_type,
+            "transcript_path": tp,
+            "agent_transcript_path": tp,
+            "stop_hook_active": False,
+            "cwd": repo_dir,
+        }).encode("utf-8")
+        if hook_enabled("subagent-metric"):
+            run_bin("bin/heimdall-metric-hook", ["stop", "--repo", repo_dir], stdin_bytes=sub_payload, cwd=repo_dir, env=env, timeout_s=5)
+        if hook_enabled("subagent-429-detect"):
+            run_bin("hooks/heimdall-429-detect.sh", ["--repo", repo_dir], stdin_bytes=sub_payload, cwd=repo_dir, env=env, timeout_s=5)
+        if cc_tool == "TaskStop" and hook_enabled("finished-agents-close"):
+            verb = "tool-failed" if payload.get("error") else "tool-done"
+            run_bin("bin/heimdall-finished-agents", [verb], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+
+    return {}
+
+
+def handle_post_invocation(payload, repo_dir, env):
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    if os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")) and hook_enabled("phone-control-posttool"):
+        _, out, _, _ = run_bin("bin/heimdall-phone-control", ["stop", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
+        for obj in parse_json_lines(out):
+            if obj.get("continue") is False:
+                reason = obj.get("stopReason") or "Stopped from the paired phone."
+                return {"injectSteps": [system_step(reason)], "terminationBehavior": "terminate"}
+
+    inbox_path = os.path.join(repo_dir, ".heimdall", "ui", "inbox.jsonl")
+    if os.path.isfile(inbox_path) and os.path.getsize(inbox_path) > 0 and hook_enabled("inbox-deliver-posttool"):
+        cc_payload = json.dumps({
+            "session_id": sid,
+            "cwd": repo_dir,
+            "hook_event_name": "PostToolUse",
+        }).encode("utf-8")
+        _, out, _, _ = run_bin("bin/heimdall-inbox-deliver", ["tool", "--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+        ctxs = extract_additional_context(out)
+        if ctxs:
+            return {"injectSteps": [system_step(c) for c in ctxs], "terminationBehavior": "force_continue"}
+
+    return {}
+
+
+def handle_stop(payload, repo_dir, env):
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    tp = payload.get("transcriptPath") or ""
+    cont_active = bool(payload.get("continuationActive"))
+    cc_payload = json.dumps({
+        "session_id": sid,
+        "transcript_path": tp,
+        "cwd": repo_dir,
+        "stop_hook_active": cont_active,
+        "hook_event_name": "Stop",
+    }).encode("utf-8")
+
+    if hook_enabled("stop-metric-reminder"):
+        run_bin("hooks/heimdall-metric-reminder.sh", ["--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+    if hook_enabled("stop-claim-check"):
+        run_bin("bin/heimdall-claim-check", ["--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+    if hook_enabled("stop-429-detect"):
+        run_bin("hooks/heimdall-429-detect.sh", ["--repo", repo_dir], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
+    if hook_enabled("stop-lint"):
+        run_bin("bin/heimdall-stop-lint", ["--repo", repo_dir, "--budget", "60"], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=75)
+    if hook_enabled("compact-now-expiry-stop"):
+        run_bin("bin/heimdall-compact-window", ["release-expired"], cwd=repo_dir, env=env, timeout_s=5)
+
+    if not cont_active and hook_enabled("inbox-deliver-stop"):
+        inbox_wait = os.path.join(repo_dir, ".heimdall", "ui", "inbox.wait")
+        deliver_env = dict(env)
+        if not os.path.isfile(inbox_wait):
+            deliver_env["HMD_INBOX_GATED"] = "1"
+        _, out, _, _ = run_bin(
+            "bin/heimdall-inbox-deliver",
+            ["stop", "--repo", repo_dir],
+            stdin_bytes=cc_payload,
+            cwd=repo_dir,
+            env=deliver_env,
+            timeout_s=25,
+        )
+        for obj in parse_json_lines(out):
+            if obj.get("decision") == "block" and obj.get("reason"):
+                return {"decision": "continue", "reason": obj["reason"]}
+
+    if os.environ.get("HMD_LAUNCHER_PID") and hook_enabled("seamless-restart"):
+        run_bin("bin/heimdall-restart-request", ["--claude-pid", str(os.getppid())], cwd=repo_dir, env=env, timeout_s=5)
+
+    return {"decision": "allow"}
+
+
+def main(argv):
+    if len(argv) < 1 or argv[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__ or "")
+        return 0
+    event = argv[0]
+    payload = read_stdin_json()
+    repo_dir = resolve_repo_dir(payload)
+    env = child_env(repo_dir, payload)
+
+    handlers = {
+        "SessionStart": handle_session_start,
+        "PreInvocation": handle_pre_invocation,
+        "PreToolUse": handle_pre_tool_use,
+        "PostToolUse": handle_post_tool_use,
+        "PostInvocation": handle_post_invocation,
+        "Stop": handle_stop,
+    }
+    fn = handlers.get(event)
+    if fn is None:
+        sys.stdout.write("{}\n")
+        return 0
+    try:
+        out = fn(payload, repo_dir, env)
+    except Exception as exc:
+        sys.stderr.write("heimdall-agy-hook (%s): %s\n" % (event, exc))
+        out = {"decision": "allow"} if event in ("PreToolUse", "Stop") else {}
+    sys.stdout.write(json.dumps(out if isinstance(out, dict) else {}) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

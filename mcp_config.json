@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "heimdall-ledger": {
+      "command": "python3",
+      "args": [
+        "${PLUGIN_ROOT}/bin/heimdall-ledger-mcp"
+      ],
+      "env": {}
+    }
+  }
+}

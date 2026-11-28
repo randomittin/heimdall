@@ -223,7 +223,7 @@ command -v jq >/dev/null 2>&1 || { _trace_outcome="skipped-no-jq"; exit 0; }
 
 _trace_v="$(printf '%s' "$input" | jq -r 'if (.agent_transcript_path // "") != "" then "true" else "false" end' 2>/dev/null || true)"
 case "$_trace_v" in true|false) _trace_had_agent_tp="$_trace_v" ;; esac
-_trace_v="$(printf '%s' "$input" | jq -r 'if (.transcript_path // "") != "" then "true" else "false" end' 2>/dev/null || true)"
+_trace_v="$(printf '%s' "$input" | jq -r 'if ((.transcript_path // .transcriptPath // "") != "") then "true" else "false" end' 2>/dev/null || true)"
 case "$_trace_v" in true|false) _trace_had_tp="$_trace_v" ;; esac
 
 # Parsed here, deliberately BEFORE the transcript_path resolution/validation
@@ -233,19 +233,17 @@ case "$_trace_v" in true|false) _trace_had_tp="$_trace_v" ;; esac
 # down (skipped-no-transcript-path / -not-found / -unreadable). jq is
 # already confirmed present above, so nothing here can fail for a reason
 # those guards would also need to check.
-event_name="$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null || true)"
+event_name="$(printf '%s' "$input" | jq -r '.hook_event_name // .hookEventName // empty' 2>/dev/null || true)"
 [ -n "$event_name" ] || event_name="hook"
 safe_event="$(printf '%s' "$event_name" | tr -c 'A-Za-z0-9_-' '-' | tr '[:upper:]' '[:lower:]')"
 [ -n "$safe_event" ] || safe_event="hook"
 _trace_event_name="\"$safe_event\""
 
-# Prefer SubagentStop's own field name; fall back to Stop's -- the same
-# dual-field-name fallback bin/heimdall-claim-check already uses for the
-# same two events (there the fields are last_assistant_message/
-# transcript_path; here they are agent_transcript_path/transcript_path).
+# Prefer SubagentStop's own field name; fall back to Stop's (and Antigravity's
+# camelCase `transcriptPath`) -- the same dual-field fallback claim-check uses.
 transcript_path="$(printf '%s' "$input" | jq -r '.agent_transcript_path // empty' 2>/dev/null || true)"
 if [ -z "$transcript_path" ]; then
-  transcript_path="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null || true)"
+  transcript_path="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null || true)"
 fi
 # MEASURED 2026-09-02: SubagentStop does NOT fire when a subagent dies from
 # a 429. Three real 429 deaths this session; .planning/metrics.jsonl (written
@@ -392,8 +390,12 @@ match_ts="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
   | jq -R -r --argjson window "$window_secs" '
       try (
         (. | fromjson) as $r
-        | select($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
-        | ($r.timestamp // empty) as $ts
+        | select(
+            ($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
+            or (($r.error?.code? // $r.statusCode? // $r.apiErrorStatus? // 0) == 429)
+            or (($r.error?.status? // "") == "RESOURCE_EXHAUSTED")
+          )
+        | ($r.timestamp // $r.ts // empty) as $ts
         | select($ts != "")
         | ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $ts_epoch
         | (now - $ts_epoch) as $age

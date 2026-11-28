@@ -397,6 +397,19 @@ ensure_cursor_statusline_registered() {
   "$reg" register 2>/dev/null || printf 'skipped'
 }
 
+# Antigravity CLI (`agy`) sibling — gated on `agy` being detected via heimdall-ai-select.
+ensure_agy_statusline_registered() {
+  local plugin_dir="$1"
+  local aisel="$plugin_dir/bin/heimdall-ai-select"
+  local reg="$plugin_dir/bin/heimdall-statusline-register-agy"
+  [ -x "$aisel" ] && [ -x "$reg" ] || { printf 'skipped'; return 0; }
+  command -v jq >/dev/null 2>&1 || { printf 'skipped'; return 0; }
+  local avail
+  avail="$("$aisel" detect 2>/dev/null | jq -r '[.[] | select(.id=="agy")] | .[0].available // false' 2>/dev/null || echo false)"
+  [ "$avail" = "true" ] || { printf 'not-applicable'; return 0; }
+  "$reg" register 2>/dev/null || printf 'skipped'
+}
+
 # Drop the per-dev control-plane endpoint config so SERVER-SYNCED TEAM PRESENCE
 # auto-resolves with ZERO manual exports. bin/heimdall-presence reads the CP url +
 # enroll token from $HOME/.heimdall/cp-endpoint.json and persists per-dev Ed25519
@@ -974,6 +987,22 @@ install_hmd_plugin() {
     fi
   fi
   return "$rc"
+}
+
+# Best-effort native Antigravity plugin staging + registration when `agy` is installed.
+ensure_agy_plugin_installed() {
+  local dir="$1"
+  [ "${HEIMDALL_NO_AGY_PLUGIN_REGISTER:-0}" = "1" ] && { printf 'skipped'; return 0; }
+  command -v agy >/dev/null 2>&1 || { printf 'not-applicable'; return 0; }
+  local render="$dir/bin/heimdall-render-agy"
+  [ -x "$render" ] || { printf 'skipped'; return 0; }
+  local stage_dir="$dir/.agy-plugin"
+  "$render" --repo "$dir" --stage "$stage_dir" >/dev/null 2>&1 || { printf 'skipped'; return 0; }
+  if agy plugin install "$stage_dir" >/dev/null 2>&1; then
+    printf 'installed'
+  else
+    printf 'failed'
+  fi
 }
 
 # ── Lean reset: `install.sh --reset` (3.x lean-core plan, T4.4: docs/superpowers/plans/2026-11-12-3x-lean-core.md) ───────────────────
@@ -1580,6 +1609,10 @@ main() {
       plugin-install-failed "claude plugins install exit $PLG_RC"
     step_ok "Installing plugin ($PLUGIN_ID)" "failed, continuing without it"
   fi
+  local AGY_PLG_STATE; AGY_PLG_STATE="$(ensure_agy_plugin_installed "$PLUGIN_DIR")"
+  if [ "$AGY_PLG_STATE" = "installed" ]; then
+    step_ok "Installing Antigravity plugin (agy)" "installed"
+  fi
 
   # Step: link entry points (hmd + heimdall) via SYMLINK (A0.7) — symlink, not
   # hardlink, so the launcher resolves its siblings in the plugin dir. REQUIRED
@@ -1675,6 +1708,10 @@ main() {
   local CURSOR_SL_STATE; CURSOR_SL_STATE="$(ensure_cursor_statusline_registered "$PLUGIN_DIR")"
   if [ "$CURSOR_SL_STATE" = "registered" ]; then
     step_ok "Activating Cursor CLI statusline HUD" "registered (undo: heimdall cursor-statusline unregister)"
+  fi
+  local AGY_SL_STATE; AGY_SL_STATE="$(ensure_agy_statusline_registered "$PLUGIN_DIR")"
+  if [ "$AGY_SL_STATE" = "registered" ]; then
+    step_ok "Activating Antigravity CLI statusline HUD" "registered (undo: heimdall agy-statusline unregister)"
   fi
 
   # Step: configure the control-plane endpoint so SERVER-SYNCED TEAM PRESENCE

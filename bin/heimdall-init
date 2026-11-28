@@ -61,11 +61,13 @@ usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 FORCE=""
 AGENTS_ONLY=""
 NO_CURSOR_STATUSLINE=""
+NO_AGY_STATUSLINE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1; shift ;;
     --agents-only) AGENTS_ONLY=1; shift ;;
     --no-cursor-statusline) NO_CURSOR_STATUSLINE=1; shift ;;
+    --no-agy-statusline) NO_AGY_STATUSLINE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "heimdall-init: unexpected argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -531,6 +533,26 @@ if [ -z "$NO_CURSOR_STATUSLINE" ]; then
   fi
 fi
 
+# ── Antigravity CLI (agy) statusline auto-registration (best-effort) ─────────
+AGY_STATE=""
+if [ -z "$NO_AGY_STATUSLINE" ]; then
+  AISEL="$PLUGIN_BIN/heimdall-ai-select"
+  AGY_REG="$PLUGIN_BIN/heimdall-statusline-register-agy"
+  if [ -x "$AISEL" ] && [ -x "$AGY_REG" ] && command -v jq >/dev/null 2>&1; then
+    AGY_AVAILABLE="$("$AISEL" detect 2>/dev/null | jq -r '[.[] | select(.id=="agy")] | .[0].available // false' 2>/dev/null || echo false)"
+    if [ "$AGY_AVAILABLE" = "true" ]; then
+      AGY_PRECHECK="$("$AGY_REG" status 2>/dev/null || echo skipped)"
+      if [ "$AGY_PRECHECK" = "would-register" ]; then
+        AGY_CFG="${HEIMDALL_AGY_CLI_CONFIG:-$HOME/.gemini/antigravity-cli/settings.json}"
+        if [ -f "$AGY_CFG" ]; then
+          cp -p "$AGY_CFG" "$AGY_CFG.heimdall-init-$(date -u +%Y%m%d%H%M%S 2>/dev/null || echo 0).bak" 2>/dev/null || true
+        fi
+        AGY_STATE="$("$AGY_REG" register 2>/dev/null || echo skipped)"
+      fi
+    fi
+  fi
+fi
+
 # ── done — the watchman is keeping watch ───────────────────────────────────────
 printf '\n'
 printf "  ${G}${B}✓ Heimdall is watching this repo.${R}\n"
@@ -554,6 +576,9 @@ if [ ! -e "$REPO/.heimdall/repo-checks.json" ] && [ -x "$PLUGIN_BIN/heimdall-rep
 fi
 if [ "$CURSOR_STATE" = "registered" ]; then
   printf "  ${D}cursor HUD →${R} registered ${D}(undo: hmd cursor-statusline unregister)${R}\n"
+fi
+if [ "$AGY_STATE" = "registered" ]; then
+  printf "  ${D}agy HUD    →${R} registered ${D}(undo: hmd agy-statusline unregister)${R}\n"
 fi
 
 # ── Δ2 audit-on-init: a fast, fully-offline repo audit → A NUMBER WORTH POSTING,

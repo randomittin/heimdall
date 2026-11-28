@@ -56,8 +56,8 @@ HEIMDALL_HOME_DIR="${HEIMDALL_HOME:-$HOME/.heimdall}"
 C='\033[38;2;0;212;255m'; G='\033[38;2;78;204;163m'; W='\033[38;2;255;200;80m'
 D='\033[2m'; B='\033[1m'; R='\033[0m'
 
-# The five tools §7 names. One list, used by validation, detection and help alike.
-TOOLS="claude cursor codex gemini aider"
+# The supported tools §7 names (+ Antigravity CLI `agy`). One list, used by validation, detection and help alike.
+TOOLS="claude cursor codex gemini aider agy"
 
 QUIET=0
 # shellcheck disable=SC2059  # printf wrapper: every caller passes a literal format string as "$1"
@@ -300,7 +300,7 @@ launch_tool() {
         say "  ${G}✓${R} headroom ${D}generation routed via %s — judgment is not (hmd modules status headroom)${R}\n" \
           "$HMD_HEADROOM_BASE_URL"
         ;;
-      codex|gemini)
+      codex|gemini|agy)
         say "  ${W}·${R} headroom ${D}ANTHROPIC_BASE_URL is set, but %s does not read it — generation is NOT routed for this tool${R}\n" \
           "$tool"
         ;;
@@ -322,6 +322,9 @@ launch_tool() {
 
   if [ "$tool" = "claude" ] && [ -x "$BIN_DIR/heimdall" ]; then
     HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall"
+  fi
+  if [ "$tool" = "agy" ] && [ -x "$BIN_DIR/heimdall" ]; then
+    HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall" --backend agy
   fi
   local real; real="$(real_binary "$tool")"
   [ -n "$real" ] || die "$tool is not installed (not found on PATH) — the repo is wrapped; install $tool and run it"
