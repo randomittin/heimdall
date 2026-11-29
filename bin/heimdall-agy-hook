@@ -870,6 +870,212 @@ def _run_cc_pretool_gate(rel_path, cc_payload, repo_dir, env, fail_closed=False)
     return True, None, None
 
 
+def _agy_subagents_dir():
+    return os.path.join(heimdall_home(), "agy-subagents")
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _prune_agy_subagents(stop_conv_id="", dead_session_id=""):
+    sdir = _agy_subagents_dir()
+    if not os.path.isdir(sdir):
+        return
+    now = time.time()
+    for name in os.listdir(sdir):
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(sdir, name)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            try:
+                os.unlink(p)
+            except OSError:
+                _ = None
+            continue
+        if not isinstance(rec, dict):
+            continue
+        drop = False
+        if stop_conv_id and rec.get("subagent_conversation_id") == stop_conv_id:
+            drop = True
+        elif dead_session_id and rec.get("session_id") == dead_session_id:
+            drop = True
+        elif isinstance(rec.get("parent_pid"), int) and not _pid_alive(rec["parent_pid"]):
+            drop = True
+        else:
+            st = rec.get("started_epoch")
+            ttl = rec.get("ttl_secs")
+            if isinstance(st, (int, float)) and not isinstance(st, bool):
+                ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
+                if now - float(st) > ttl_val:
+                    drop = True
+        if drop:
+            try:
+                os.unlink(p)
+            except OSError:
+                _ = None
+
+
+def _write_agy_subagent_record(rec):
+    sdir = _agy_subagents_dir()
+    os.makedirs(sdir, mode=0o700, exist_ok=True)
+    sid = safe_id(rec.get("id") or "", "sub-%d" % int(time.time() * 1000))
+    rec["id"] = sid
+    target = os.path.join(sdir, sid + ".json")
+    tmp = os.path.join(sdir, ".%s.%d.tmp" % (sid, os.getpid()))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, target)
+
+
+def _record_agy_subagents(tool_call, payload, repo_dir):
+    _prune_agy_subagents()
+    name = (tool_call.get("name") or "").strip()
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        args = {}
+    raw_call_id = str(tool_call.get("id") or "agy-%d-%d" % (os.getpid(), int(time.time() * 1000)))
+    call_id = safe_id(raw_call_id, "agy-%d" % os.getpid())
+    sess_id = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    try:
+        ttl_s = int(os.environ.get("HMD_AGY_SUBAGENT_TTL") or "900")
+    except Exception:
+        ttl_s = 900
+    if ttl_s <= 0:
+        ttl_s = 900
+    repo_real = os.path.realpath(repo_dir) if repo_dir and os.path.exists(repo_dir) else (repo_dir or "")
+    now_ep = time.time()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _base(idx_id, role, desc, model):
+        return {
+            "id": idx_id,
+            "tool_call_id": call_id,
+            "kind": name,
+            "session_id": sess_id,
+            "parent_pid": os.getppid(),
+            "role": (role or "subagent").strip()[:32],
+            "description": (desc or "").strip()[:64],
+            "model": (model or "").strip()[:32],
+            "repo": repo_real,
+            "started_at": now_iso,
+            "started_epoch": now_ep,
+            "ttl_secs": ttl_s,
+            "status": "active",
+        }
+
+    if name == "invoke_subagent":
+        tname = (args.get("TypeName") or "").strip()
+        rname = (args.get("Role") or "").strip()
+        role = tname if tname and tname != "self" else (rname or "subagent")
+        model = (args.get("Model") or "").strip()
+        if model == "inherit":
+            model = ""
+        _write_agy_subagent_record(_base(call_id, role, rname, model))
+    elif name == "run_workflow":
+        desc = (args.get("Description") or args.get("ScriptPath") or "workflow").strip()
+        _write_agy_subagent_record(_base(call_id, "workflow", desc, ""))
+    elif name == "swarm" and (args.get("action") or "").strip() == "add":
+        base_role = (args.get("name") or "worker").strip()
+        model = (args.get("model") or "").strip()
+        tasks = args.get("tasks")
+        n = args.get("n")
+        if isinstance(tasks, list) and tasks:
+            for i, t in enumerate(tasks[:16], 1):
+                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), str(t), model))
+        elif isinstance(n, int) and n > 1:
+            for i in range(1, min(n, 16) + 1):
+                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), args.get("brief") or "", model))
+        else:
+            _write_agy_subagent_record(_base(call_id, base_role, args.get("brief") or "", model))
+
+
+def _update_agy_subagent_post(tool_call, payload, sid):
+    sdir = _agy_subagents_dir()
+    if not os.path.isdir(sdir):
+        return
+    name = (tool_call.get("name") or "").strip()
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        args = {}
+    call_id = safe_id(str(tool_call.get("id") or ""), "")
+    err = payload.get("error")
+
+    if name == "manage_subagents":
+        action = (args.get("Action") or "").strip()
+        if action == "kill_all":
+            _prune_agy_subagents(dead_session_id=sid)
+            return
+        if action == "kill":
+            cids = set(str(c) for c in (args.get("ConversationIds") or []) if c)
+            for fname in os.listdir(sdir):
+                if not fname.endswith(".json"):
+                    continue
+                p = os.path.join(sdir, fname)
+                try:
+                    with open(p, "r", encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if rec.get("subagent_conversation_id") in cids or rec.get("id") in cids:
+                        os.unlink(p)
+                except Exception:
+                    _ = None
+            return
+
+    if name == "swarm" and (args.get("action") or "").strip() == "kill":
+        target_name = (args.get("name") or "").strip()
+        if target_name:
+            for fname in os.listdir(sdir):
+                if not fname.endswith(".json"):
+                    continue
+                p = os.path.join(sdir, fname)
+                try:
+                    with open(p, "r", encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if rec.get("kind") == "swarm" and rec.get("role") == target_name:
+                        os.unlink(p)
+                except Exception:
+                    _ = None
+        return
+
+    if not call_id:
+        return
+    rec_path = os.path.join(sdir, call_id + ".json")
+    if not os.path.isfile(rec_path):
+        return
+    if err:
+        try:
+            os.unlink(rec_path)
+        except OSError:
+            _ = None
+        return
+    resp = payload.get("toolResponse") or payload.get("result") or payload.get("output") or ""
+    resp_text = json.dumps(resp) if isinstance(resp, (dict, list)) else str(resp)
+    m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", resp_text)
+    if m:
+        try:
+            with open(rec_path, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+            if isinstance(rec, dict) and rec.get("subagent_conversation_id") != m.group(1):
+                rec["subagent_conversation_id"] = m.group(1)
+                _write_agy_subagent_record(rec)
+        except Exception:
+            _ = None
+
+
 def handle_pre_tool_use(payload, repo_dir, env):
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
