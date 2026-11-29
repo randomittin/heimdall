@@ -410,6 +410,26 @@ def handle_session_start(payload, repo_dir, env):
                 except Exception:
                     _ = None
 
+    if sid and not env.get("CLAUDE_CODE_CHILD_SESSION") and hook_enabled("pair-window-start"):
+        pw_bin = os.path.join(PLUGIN_ROOT, "bin", "heimdall-app")
+        if os.path.isfile(pw_bin) and os.access(pw_bin, os.X_OK):
+            tp = payload.get("transcriptPath") or ""
+            pw_args = [pw_bin, "pair-window", "--session", sid, "--pid", str(os.getppid()), "--repo", repo_dir]
+            if isinstance(tp, str) and tp.startswith("/"):
+                pw_args += ["--transcript", tp]
+            try:
+                subprocess.Popen(
+                    pw_args,
+                    cwd=repo_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except Exception:
+                _ = None
+
     if hook_enabled("presence-connect-prompt"):
         _, out, _, _ = run_bin("bin/heimdall-presence", ["connect-prompt"], cwd=repo_dir, env=env, timeout_s=4)
         if out.strip():
