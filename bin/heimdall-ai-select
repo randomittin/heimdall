@@ -163,6 +163,11 @@ cmd_default() {
 # {} if missing/corrupt), merge, write via mktemp+mv. Every OTHER top-level
 # key in settings.json (parallelism, model_routing, commands, governance,
 # avoid_dirs, user_preferences, goal, ...) must survive untouched.
+_hmd_ai_global_file() {
+  local hh="${HEIMDALL_HOME:-$HOME/.heimdall}"
+  printf '%s/ai-backend' "$hh"
+}
+
 persist_selection() {
   local id="$1" source="$2" dir="${3:-.}"
   local planning="$dir/.planning"
@@ -183,15 +188,29 @@ persist_selection() {
   printf '%s' "$base" | jq --arg id "$id" --arg src "$source" --arg ts "$ts" \
     '.ai_backend = {selected: $id, selected_at: $ts, source: $src}' \
     >"$tmp" && mv "$tmp" "$f"
+
+  if [ "$source" = "user" ] || [ "$source" = "first-launch" ]; then
+    local gf; gf="$(_hmd_ai_global_file)"
+    mkdir -p "$(dirname "$gf")" 2>/dev/null || true
+    printf '%s\n' "$id" > "$gf" 2>/dev/null || true
+  fi
 }
 
 cmd_current() {
   local dir="${1:-.}"
   local f="$dir/.planning/settings.json"
-  [ -f "$f" ] || { echo "none"; return 0; }
-  local sel
-  sel="$(jq -r '.ai_backend.selected // "none"' "$f" 2>/dev/null || echo "none")"
-  [ -n "$sel" ] || sel="none"
+  local sel="none"
+  if [ -f "$f" ]; then
+    sel="$(jq -r '.ai_backend.selected // "none"' "$f" 2>/dev/null || echo "none")"
+    [ -n "$sel" ] || sel="none"
+  fi
+  if [ "$sel" = "none" ]; then
+    local gf; gf="$(_hmd_ai_global_file)"
+    if [ -r "$gf" ]; then
+      local gsel; gsel="$(head -n1 "$gf" 2>/dev/null | tr -d '[:space:]')"
+      [ -n "$gsel" ] && sel="$gsel"
+    fi
+  fi
   printf '%s\n' "$sel"
 }
 

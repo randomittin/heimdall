@@ -89,17 +89,30 @@ _heimdall_relaunch_quiet
 # branch can crash on this var, without changing behaviour for any path that
 # already worked.
 PERMISSION_FLAG="--dangerously-skip-permissions"
+if [ -r "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" ]; then
+  # shellcheck source=lib/hmd-harness-guards.sh
+  . "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" 2>/dev/null || true
+fi
 _hmd_normalize_backend() {
+  if command -v hmd_normalize_backend >/dev/null 2>&1; then
+    hmd_normalize_backend "${1:-claude-code}"
+    return 0
+  fi
   case "${1:-claude-code}" in
     claude|claude-code|"") printf 'claude-code' ;;
-    agy)                   printf 'agy' ;;
+    agy|antigravity)       printf 'agy' ;;
     cursor|cursor-agent|cursor-cli) printf 'cursor-cli' ;;
     codex|openai)          printf 'codex' ;;
-    grok)                  printf 'grok' ;;
+    grok|xai)              printf 'grok' ;;
     *)                     printf '%s' "$1" ;;
   esac
 }
+_HMD_BACKEND_EXPLICIT=0
+if [ -n "${HMD_BACKEND:-}" ]; then
+  _HMD_BACKEND_EXPLICIT=1
+fi
 HMD_BACKEND="$(_hmd_normalize_backend "${HMD_BACKEND:-claude-code}")"
+_HMD_SKIP_CREDS="${HMD_SKIP_CREDS:-0}"
 _hmd_is_claude_backend() { [ "${HMD_BACKEND:-claude-code}" = "claude-code" ]; }
 _hmd_is_agy_backend() { [ "${HMD_BACKEND:-claude-code}" = "agy" ]; }
 _hmd_is_external_backend() { [ "${HMD_BACKEND:-claude-code}" != "claude-code" ]; }
@@ -1980,7 +1993,296 @@ esac
 # library mode skips the run-count bump and the whole dispatch HERE, then stops at
 # part 2 once those definitions have been read. Both halves are required; neither
 # alone makes the documented "no setup side-effects" contract true.
+# Read saved backend preference (repo .planning/settings.json first, then $HEIMDALL_HOME/ai-backend).
+_hmd_saved_backend() {
+  local sel="" sfile="$WORK_DIR/.planning/settings.json" gfile="$HEIMDALL_HOME_DIR/ai-backend"
+  if [ -r "$sfile" ] && command -v jq >/dev/null 2>&1; then
+    sel="$(jq -r '.ai_backend.selected // empty' "$sfile" 2>/dev/null || true)"
+  elif [ -r "$sfile" ] && command -v python3 >/dev/null 2>&1; then
+    sel="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("ai_backend") or {}).get("selected") or "")' "$sfile" 2>/dev/null || true)"
+  fi
+  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
+    if [ -r "$gfile" ]; then
+      sel="$(head -n1 "$gfile" 2>/dev/null | tr -d '[:space:]')"
+    fi
+  fi
+  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
+    return 1
+  fi
+  sel="$(_hmd_normalize_backend "$sel")"
+  case "$sel" in
+    claude-code|agy|cursor-cli|codex|grok) printf '%s' "$sel"; return 0 ;;
+  esac
+  return 1
+}
+
+# Persist chosen backend to $HEIMDALL_HOME/ai-backend, $HEIMDALL_HOME/wrap-default,
+# and (when inside a git/heimdall repo or source=user) .planning/settings.json.
+_hmd_persist_backend_choice() {
+  local chosen="$1" src="${2:-user}"
+  chosen="$(_hmd_normalize_backend "$chosen")"
+  _heimdall_home_ensure >/dev/null 2>&1 || true
+  printf '%s\n' "$chosen" > "$HEIMDALL_HOME_DIR/ai-backend" 2>/dev/null || true
+  if command -v hmd_backend_to_wrap_tool >/dev/null 2>&1; then
+    local wtool; wtool="$(hmd_backend_to_wrap_tool "$chosen")"
+    if [ -n "$wtool" ]; then
+      printf '%s\n' "$wtool" > "$HEIMDALL_HOME_DIR/wrap-default" 2>/dev/null || true
+    fi
+  fi
+  if [ "$src" = "user" ] || [ -d "$WORK_DIR/.git" ] || [ -d "$WORK_DIR/.planning" ] || [ -f "$WORK_DIR/heimdall-state.json" ]; then
+    local selector="$PLUGIN_DIR/bin/heimdall-ai-select" sdone=0
+    if [ -x "$selector" ] && command -v jq >/dev/null 2>&1; then
+      if "$selector" select "$chosen" "$WORK_DIR" >/dev/null 2>&1; then sdone=1; fi
+    fi
+    if [ "$sdone" -eq 0 ] && command -v python3 >/dev/null 2>&1; then
+      mkdir -p "$WORK_DIR/.planning" 2>/dev/null || true
+      python3 -I - "$WORK_DIR/.planning/settings.json" "$chosen" "$src" <<'PY' 2>/dev/null || true
+import datetime, json, os, sys, tempfile
+p, bid, src = sys.argv[1:4]
+try:
+    with open(p, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+data["ai_backend"] = {"selected": bid, "selected_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "source": src}
+d = os.path.dirname(p) or "."
+fd, tmp = tempfile.mkstemp(dir=d, prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, p)
+PY
+    fi
+  fi
+}
+
+# Prompt the user to choose an AI backend (first launch or `hmd backend select`).
+_hmd_select_backend_interactive() {
+  local force="${1:-0}"
+  if [ "$force" != "1" ]; then
+    if [ "${HEIMDALL_NO_BACKEND_PROMPT:-0}" = "1" ]; then return 1; fi
+    if ! { [ -t 0 ] && [ -t 1 ]; } && [ "${HMD_SELECT_FORCE_TTY:-0}" != "1" ]; then return 1; fi
+  fi
+
+  local -a ids=(claude-code agy cursor-cli codex grok)
+  local -a labels=(
+    "Claude Code (claude)"
+    "Antigravity CLI (agy)"
+    "Cursor CLI (cursor-agent)"
+    "OpenAI Codex CLI (codex)"
+    "Grok CLI (grok)"
+  )
+  local -a display=()
+  local i id lbl status host_idx=-1 first_avail=-1 bin_found
+  for ((i=0; i<${#ids[@]}; i++)); do
+    id="${ids[$i]}"
+    lbl="${labels[$i]}"
+    bin_found=0
+    case "$id" in
+      claude-code) if command -v "${HMD_CLAUDE_BIN:-claude}" >/dev/null 2>&1; then bin_found=1; fi ;;
+      agy)         if command -v "${HMD_AGY_BIN:-agy}" >/dev/null 2>&1; then bin_found=1; fi ;;
+      cursor-cli)
+        if command -v "${HMD_CURSOR_BIN:-cursor-agent}" >/dev/null 2>&1 || command -v agent >/dev/null 2>&1; then
+          bin_found=1
+        fi ;;
+      codex)       if command -v "${HMD_CODEX_BIN:-codex}" >/dev/null 2>&1; then bin_found=1; fi ;;
+      grok)        if command -v "${HMD_GROK_BIN:-grok}" >/dev/null 2>&1; then bin_found=1; fi ;;
+    esac
+    status="not installed"
+    if [ "$bin_found" -eq 1 ]; then
+      status="installed"
+      if [ "$first_avail" -lt 0 ]; then first_avail="$i"; fi
+    fi
+    if [ "$id" = "claude-code" ] && [ "${CLAUDECODE:-0}" = "1" ]; then
+      host_idx="$i"; status="active host"
+    elif [ "$id" = "agy" ] && [ -n "${ANTIGRAVITY_AGENT:-}" ]; then
+      host_idx="$i"; status="active host"
+    elif [ "$id" = "codex" ] && [ -n "${CODEX_CI:-}" ]; then
+      host_idx="$i"; status="active host"
+    elif [ "$id" = "grok" ] && [ -n "${GROK_CLI:-}" ]; then
+      host_idx="$i"; status="active host"
+    fi
+    display+=("$lbl [$status]")
+  done
+
+  local def_idx=0
+  if [ "$host_idx" -ge 0 ]; then def_idx="$host_idx"
+  elif [ "$first_avail" -ge 0 ]; then def_idx="$first_avail"; fi
+
+  local picked_idx="$def_idx"
+  if { [ -t 0 ] && [ -t 1 ] || [ "${HMD_SELECT_FORCE_TTY:-0}" = "1" ]; } && command -v hmd_select >/dev/null 2>&1; then
+    local _ee="" _sel_rc=0
+    case "$-" in *e*) _ee=1 ;; esac
+    HMD_SELECT_INDEX="$def_idx"
+    set +e
+    hmd_select "$def_idx" "  First-launch setup — choose your AI CLI backend (change anytime via \`hmd backend\`):" "${display[@]}"
+    _sel_rc=$?
+    [ -n "$_ee" ] && set -e
+    if [ "$_sel_rc" -ne 0 ] || [ "${HMD_SELECT_ABORTED:-0}" = "1" ]; then return 1; fi
+    picked_idx="$HMD_SELECT_INDEX"
+  else
+    printf "\n  Choose your AI CLI backend:\n" >&2
+    for ((i=0; i<${#display[@]}; i++)); do
+      printf "    %d) %s\n" "$((i + 1))" "${display[$i]}" >&2
+    done
+    local ans=""
+    printf "  Selection [1-%d, default %d]: " "${#display[@]}" "$((def_idx + 1))" >&2
+    read -r ans 2>/dev/null || ans=""
+    ans="$(printf '%s' "$ans" | tr -d '[:space:]')"
+    case "$ans" in
+      '') picked_idx="$def_idx" ;;
+      [1-9]*)
+        if [ "$ans" -ge 1 ] && [ "$ans" -le "${#ids[@]}" ]; then
+          picked_idx=$((ans - 1))
+        fi ;;
+      *)
+        local norm_ans; norm_ans="$(_hmd_normalize_backend "$ans")"
+        for ((i=0; i<${#ids[@]}; i++)); do
+          if [ "${ids[$i]}" = "$norm_ans" ]; then picked_idx="$i"; fi
+        done ;;
+    esac
+  fi
+
+  local picked="${ids[$picked_idx]}"
+  local src_label="first-launch"
+  if [ "$force" = "1" ]; then src_label="user"; fi
+  _hmd_persist_backend_choice "$picked" "$src_label"
+  HMD_BACKEND="$picked"
+  export HMD_BACKEND
+  printf "  \033[38;2;78;204;163m✓\033[0m Backend selected: %s\n" "$HMD_BACKEND" >&2
+  return 0
+}
+
+_hmd_resolve_backend_runtime() {
+  local subcmd="${1:-}" saved=""
+  if [ "$_HMD_BACKEND_EXPLICIT" -eq 0 ]; then
+    if saved="$(_hmd_saved_backend 2>/dev/null)"; then
+      HMD_BACKEND="$saved"
+    else
+      case "$subcmd" in
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report)
+          ;;
+        *)
+          if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
+             && [ "${HEIMDALL_NO_INTRO:-0}" != "1" ] && [ "${HMD_RELAUNCH_QUIET:-0}" != "1" ]; then
+            _hmd_select_backend_interactive 0 || true
+          fi
+          ;;
+      esac
+    fi
+  fi
+  HMD_BACKEND="$(_hmd_normalize_backend "$HMD_BACKEND")"
+  export HMD_BACKEND
+  case "$HMD_BACKEND" in
+    claude-code) ;;
+    agy|cursor-cli|codex|grok)
+      : "${HMD_EXEC_BACKEND:=$HMD_BACKEND}"
+      export HMD_EXEC_BACKEND
+      ;;
+    *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2 ;;
+  esac
+  if command -v hmd_skip_creds_env >/dev/null 2>&1; then
+    hmd_skip_creds_env "$HMD_BACKEND" "$_HMD_SKIP_CREDS"
+  fi
+}
+
+_hmd_cmd_backend() {
+  local sub="${1:-}" selector="$PLUGIN_DIR/bin/heimdall-ai-select"
+  case "$sub" in
+    show|current)
+      local cur="none"
+      if cur="$(_hmd_saved_backend 2>/dev/null)"; then :; else cur="none (default: $HMD_BACKEND)"; fi
+      printf 'active=%s saved=%s\n' "$HMD_BACKEND" "$cur"
+      ;;
+    list)
+      if [ -x "$selector" ] && command -v jq >/dev/null 2>&1; then
+        "$selector" list
+      else
+        printf 'claude-code\nagy\ncursor-cli\ncodex\ngrok\n'
+      fi
+      ;;
+    select|"")
+      if [ -n "${2:-}" ]; then
+        local chosen; chosen="$(_hmd_normalize_backend "$2")"
+        case "$chosen" in
+          claude-code|agy|cursor-cli|codex|grok)
+            _hmd_persist_backend_choice "$chosen" "user"
+            printf 'AI backend set: %s\n' "$chosen"
+            return 0
+            ;;
+          *)
+            echo "  Error: unknown backend '$2' (expected: claude-code|agy|cursor-cli|codex|grok)" >&2
+            return 2
+            ;;
+        esac
+      fi
+      if _hmd_select_backend_interactive 1; then
+        return 0
+      fi
+      echo "  No TTY for interactive menu; pass: hmd backend select <claude-code|agy|cursor-cli|codex|grok>" >&2
+      return 1
+      ;;
+    *)
+      local chosen; chosen="$(_hmd_normalize_backend "$sub")"
+      case "$chosen" in
+        claude-code|agy|cursor-cli|codex|grok)
+          _hmd_persist_backend_choice "$chosen" "user"
+          printf 'AI backend set: %s\n' "$chosen"
+          return 0
+          ;;
+        *)
+          echo "Usage: hmd backend [show|list|select <claude-code|agy|cursor-cli|codex|grok>]" >&2
+          return 2
+          ;;
+      esac
+      ;;
+  esac
+}
+
 if [ "$HMD_LIB_ONLY" = 0 ]; then
+
+# Parse -b|--backend|via <backend> and --skip-creds BEFORE dispatching any action so
+# EVERY command (`hmd via agy verdict`, `hmd -b codex init`, `hmd via agy --resume`,
+# `hmd -b cursor-cli "task"`, etc.) honors the chosen backend & credential policy.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -b|--backend)
+      [ $# -ge 2 ] || { echo "  Error: $1 requires an argument (claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2; }
+      HMD_BACKEND="$(_hmd_normalize_backend "$2")"
+      _HMD_BACKEND_EXPLICIT=1
+      shift 2
+      ;;
+    -b=*|--backend=*)
+      HMD_BACKEND="$(_hmd_normalize_backend "${1#*=}")"
+      _HMD_BACKEND_EXPLICIT=1
+      shift
+      ;;
+    --skip-creds)
+      _HMD_SKIP_CREDS=1
+      export HMD_SKIP_CREDS=1
+      shift
+      ;;
+    via)
+      if [ $# -ge 2 ]; then
+        _via_norm="$(_hmd_normalize_backend "$2")"
+        case "$_via_norm" in
+          claude-code|agy|cursor-cli|codex|grok)
+            HMD_BACKEND="$_via_norm"
+            _HMD_BACKEND_EXPLICIT=1
+            shift 2
+            continue
+            ;;
+        esac
+      fi
+      break
+      ;;
+    *) break ;;
+  esac
+done
+
+_hmd_resolve_backend_runtime "${1:-}"
 
 hmd_bump_run_count || true
 hmd_skills_consent_init
@@ -2003,6 +2305,11 @@ case "${1:-}" in
       [ -n "$sha" ] && echo "  commit $sha"
     fi
     exit 0
+    ;;
+  backend|select-backend)
+    shift
+    _hmd_cmd_backend "$@"
+    exit $?
     ;;
   help)
     # Route the bare `help` subcommand into the existing --help handler below.
@@ -3796,16 +4103,11 @@ EOF
     # runs under `set -euo pipefail`, where a bare call to an absent helper exits
     # 127 and kills the whole launcher — so the guard is `[ -x ]`, never a bare call.
     if [ "${HEIMDALL_WRAP_LAUNCHED:-0}" = "1" ]; then
-      # ONE HOP, THEN GONE. heimdall-wrap set this on the `exec` that re-entered
-      # this script, so it lives in our environ and every process we go on to
-      # launch — the claude session, and every `hmd` the user runs INSIDE it —
-      # would inherit it. That turned a one-hop recursion guard into a permanent
-      # kill switch: bare `hmd` in a wrapped session silently took the task
-      # prompt instead of wrapping, on the entry point most people use for
-      # everything. Consume it here, where it has just done its only job, so the
-      # guard still stops the wrap→heimdall→wrap loop and stops nothing else.
-      # `unset` drops it from the exported environment, not just this shell.
       unset HEIMDALL_WRAP_LAUNCHED
+    elif [ "${_HMD_BACKEND_EXPLICIT:-0}" -eq 1 ] || _hmd_is_external_backend; then
+      # User explicitly selected a backend (-b / via / --backend / saved non-Claude
+      # backend): continue straight to interactive launch below for that backend.
+      :
     else
       WRAP_BIN="$PLUGIN_DIR/bin/heimdall-wrap"
       if [ -x "$WRAP_BIN" ]; then
@@ -4144,7 +4446,10 @@ _hmd_launch_external_interactive() {
     fi
     ext_args+=(--plugin-dir "$PLUGIN_DIR" --yolo)
     [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
-    [ "$mode" = "resume" ] && ext_args+=("$(cat "$preamble_file" 2>/dev/null || printf 'heimdall resumed')")
+    export HMD_PREAMBLE_FILE="$preamble_file"
+    if [ -r "$preamble_file" ]; then
+      ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
+    fi
   elif [ "$HMD_BACKEND" = "codex" ]; then
     if [ -n "${RESTART_SID:-}" ]; then
       ext_args+=(resume "$RESTART_SID")
@@ -4160,10 +4465,12 @@ _hmd_launch_external_interactive() {
       *) ext_args+=(--dangerously-bypass-approvals-and-sandbox) ;;
     esac
     [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    export HMD_PREAMBLE_FILE="$preamble_file"
     if [ "$mode" != "resume" ] || [ -z "${RESTART_SID:-}" ]; then
       ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
     fi
   elif [ "$HMD_BACKEND" = "grok" ]; then
+    export HMD_PREAMBLE_FILE="$preamble_file"
     if [ -n "${RESTART_SID:-}" ]; then
       ext_args+=(--resume "$RESTART_SID")
     elif [ "$mode" = "resume" ]; then
@@ -4174,6 +4481,16 @@ _hmd_launch_external_interactive() {
       fi
     fi
     [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+  fi
+
+  local _ext_base="" _ext_pre_dirty=""
+  if command -v hmd_snapshot_dirty_paths >/dev/null 2>&1; then
+    _ext_base="$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || true)"
+    _ext_pre_dirty="$(mktemp "${TMPDIR:-/tmp}/hmd-ext-dirty.XXXXXX" 2>/dev/null || true)"
+    [ -n "$_ext_pre_dirty" ] && hmd_snapshot_dirty_paths "$WORK_DIR" "$_ext_pre_dirty"
+  fi
+  if command -v hmd_skip_creds_env >/dev/null 2>&1; then
+    hmd_skip_creds_env "$HMD_BACKEND" "$_HMD_SKIP_CREDS"
   fi
 
   _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" || true
@@ -4190,6 +4507,12 @@ _hmd_launch_external_interactive() {
   if _hmd_is_agy_backend && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
     "$PLUGIN_DIR/bin/heimdall-agy-sidecar" sweep --repo "$WORK_DIR" >/dev/null 2>&1 || true
   fi
+  if [ "$ext_rc" -eq 0 ] && command -v hmd_guard_changed_stubs >/dev/null 2>&1; then
+    if ! hmd_guard_changed_stubs "$PLUGIN_DIR" "$WORK_DIR" "$_ext_base" "$_ext_pre_dirty"; then
+      ext_rc=2
+    fi
+  fi
+  [ -n "$_ext_pre_dirty" ] && rm -f "$_ext_pre_dirty" 2>/dev/null || true
   _hmd_tmux_hud_stop || true
   _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" widget || true
   return "$ext_rc"
@@ -4293,34 +4616,8 @@ _heimdall_resume_attach_bg() {
   exit "$attach_rc"
 }
 
-# -b|--backend <backend> / via <backend>: select execution harness (env HMD_BACKEND fallback)
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -b|--backend)
-      [ $# -ge 2 ] || { echo "  Error: $1 requires an argument (claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2; }
-      HMD_BACKEND="$(_hmd_normalize_backend "$2")"
-      shift 2
-      ;;
-    -b=*|--backend=*)
-      HMD_BACKEND="$(_hmd_normalize_backend "${1#*=}")"
-      shift
-      ;;
-    via)
-      if [ $# -ge 2 ]; then
-        _via_norm="$(_hmd_normalize_backend "$2")"
-        case "$_via_norm" in
-          claude-code|agy|cursor-cli|codex|grok)
-            HMD_BACKEND="$_via_norm"
-            shift 2
-            continue
-            ;;
-        esac
-      fi
-      break
-      ;;
-    *) break ;;
-  esac
-done
+# Backend selection was already resolved before subcommand dispatch; validate here too.
+HMD_BACKEND="$(_hmd_normalize_backend "$HMD_BACKEND")"
 export HMD_BACKEND
 case "$HMD_BACKEND" in
   claude-code) ;;
@@ -4564,6 +4861,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --auto           Use auto-mode (safer alternative to skip-permissions)"
   echo "  heimdall -b|--backend <claude-code|agy|cursor-cli|codex|grok> [...]  Choose CLI backend (default: claude-code)"
   echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
+  echo "  heimdall backend [list|show|select <id>]                             Choose/persist default AI CLI backend"
+  echo "  heimdall --skip-creds [...]                                          Scrub cross-provider & repo tokens from child env"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
   echo "  heimdall agy-sidecar      Run Antigravity SessionEnd sweep & phone wake sidecar"
@@ -6336,6 +6635,12 @@ RUN_MODEL="${MODEL_FLAG#--model }"
 if [ $# -gt 0 ]; then
   # Non-interactive: wrap task in goal-driven execution
   USER_TASK="${*}"
+  if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "$USER_TASK" || exit $?
+  fi
+  if command -v hmd_skip_creds_env >/dev/null 2>&1; then
+    hmd_skip_creds_env "$HMD_BACKEND" "$_HMD_SKIP_CREDS"
+  fi
   if [ "$USE_GOAL" = true ]; then
     GOAL_PROMPT="/goal ${USER_TASK} — fully implemented, all tests pass, lint clean, build succeeds, no TODO/stub/placeholder code in changed files
 
@@ -6345,9 +6650,14 @@ ${USER_TASK}"
     GOAL_PROMPT="$USER_TASK"
   fi
 
-  # Snapshot HEAD before the run so the reuse metric diffs exactly the work the
-  # task produces. Empty when WORK_DIR is not a git repo (metric self-skips).
+  # Snapshot HEAD and any pre-existing dirty files before the run so reuse metric and
+  # post-run stub gate diff cleanly against what THIS invocation touched.
   REUSE_BASE="$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo '')"
+  _TASK_PRE_DIRTY=""
+  if command -v hmd_snapshot_dirty_paths >/dev/null 2>&1; then
+    _TASK_PRE_DIRTY="$(mktemp "${TMPDIR:-/tmp}/hmd-task-dirty.XXXXXX" 2>/dev/null || true)"
+    [ -n "$_TASK_PRE_DIRTY" ] && hmd_snapshot_dirty_paths "$WORK_DIR" "$_TASK_PRE_DIRTY"
+  fi
 
   # SWITCH-only session-wide fallback routing -- must run before the launch
   # below so a 'switch' verdict's exported env reaches the claude process
@@ -6385,8 +6695,14 @@ ${USER_TASK}"
     "$PLUGIN_DIR/bin/heimdall-agy-sidecar" sweep --repo "$WORK_DIR" >/dev/null 2>&1 || true
   fi
   if _hmd_is_external_backend; then
+    if [ "$TASK_RC" -eq 0 ] && command -v hmd_guard_changed_stubs >/dev/null 2>&1; then
+      if ! hmd_guard_changed_stubs "$PLUGIN_DIR" "$WORK_DIR" "$REUSE_BASE" "$_TASK_PRE_DIRTY"; then
+        TASK_RC=2
+      fi
+    fi
     _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" widget || true
   fi
+  [ -n "$_TASK_PRE_DIRTY" ] && rm -f "$_TASK_PRE_DIRTY" 2>/dev/null || true
 
   # Completion handler: emit the reuse record over the run's changed files.
   [ -n "$REUSE_BASE" ] && emit_reuse_metric "$REUSE_BASE"
@@ -6396,12 +6712,14 @@ ${USER_TASK}"
   # was not --force'd. When it fires we exit with the advisory code (7) so an
   # auto-continue loop stops and the reinvention is inspected; otherwise we exit
   # with the task's real status. Captured without aborting under set -e.
-  set +e
-  check_reuse_halt
-  REUSE_HALT_RC=$?
-  set -e
-  if [ "$REUSE_HALT_RC" -eq 7 ]; then
-    exit 7
+  if [ "$TASK_RC" -eq 0 ]; then
+    set +e
+    check_reuse_halt
+    REUSE_HALT_RC=$?
+    set -e
+    if [ "$REUSE_HALT_RC" -eq 7 ]; then
+      exit 7
+    fi
   fi
 
   exit "$TASK_RC"

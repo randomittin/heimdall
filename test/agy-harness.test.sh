@@ -643,6 +643,107 @@ else
   bad "agy invocation / initiation parity failed" "VIA=$VIA_OUT B=$SH_B_OUT HEX=$HEX_B_OUT"
 fi
 
+# 7h. First-launch backend chooser, `hmd via <backend> <action>`, --skip-creds, secret filter, caveman token savings, & post-run stub gate across ALL backends
+CHOOSER_HOME="$WORK/chooser-home"; mkdir -p "$CHOOSER_HOME"
+CHOOSER_CFG="$WORK/chooser-agy.json"
+CHOOSER_OUT="$(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$STUBBIN:$ISO_PATH" HOME="$WORK/fakehome" \
+  HEIMDALL_HOME="$CHOOSER_HOME" HMD_AGY_BIN="$STUBBIN/agy-init" HMD_CODEX_BIN="$MULTI_BIN/codex" \
+  HEIMDALL_AGY_CLI_CONFIG="$CHOOSER_CFG" \
+  "$BIN/heimdall" backend select codex 2>&1)"
+# First-launch interactive selector (TTY simulation via select.sh's HMD_SELECT_FORCE_TTY=1 test seam)
+FL_HOME="$WORK/fl-home"; mkdir -p "$FL_HOME"
+FL_REPO="$WORK/fl-repo"; mkdir -p "$FL_REPO/.planning"
+git -C "$FL_REPO" init -q 2>/dev/null || true
+FL_OUT="$(cd "$FL_REPO" && printf '\033[B\n' | env -u HMD_BACKEND -u HMD_EXEC_BACKEND \
+  PATH="$MULTI_BIN:$STUBBIN:$ISO_PATH" HOME="$WORK/fakehome" \
+  HEIMDALL_HOME="$FL_HOME" HMD_AGY_BIN="$STUBBIN/agy-init" HMD_CURSOR_BIN="$MULTI_BIN/cursor-agent" \
+  HEIMDALL_AGY_CLI_CONFIG="$CHOOSER_CFG" HEIMDALL_AGY_CONFIG_ROOT="$WORK/fake-agy-root" \
+  HEIMDALL_NO_INTRO=0 HMD_SELECT_FORCE_TTY=1 \
+  "$BIN/heimdall" --no-goal "first launch test" 2>&1 || true)"
+
+# All hmd actions work via `hmd via <backend> <action>` and `hmd -b <backend> <action>`
+ACT_CAV="$(cd "$FL_REPO" && PATH="$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  "$BIN/heimdall" via agy caveman get 2>&1)"
+ACT_VERD="$(cd "$TEST_REPO" && PATH="$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  "$BIN/heimdall" -b codex verdict 2>&1 || true)"
+
+# Secret filter blocks pasted API key BEFORE reaching any external backend, and --skip-creds strips tokens
+SEC_BIN_CALLED="$WORK/sec-called"
+cat > "$MULTI_BIN/codex-sec" <<EOF
+#!/usr/bin/env bash
+touch "$SEC_BIN_CALLED"
+env > "$WORK/skipcreds.env"
+echo "codex-sec-ok"
+EOF
+chmod +x "$MULTI_BIN/codex-sec"
+SECRET_SAMPLE="sk-proj-$(printf 'a%.0s' {1..24})"
+SEC_RC=0
+SEC_ERR="$WORK/sec-block.err"
+(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  HMD_CODEX_BIN="$MULTI_BIN/codex-sec" \
+  "$BIN/heimdall" via codex --no-goal "use key $SECRET_SAMPLE" >/dev/null 2>"$SEC_ERR") || SEC_RC=$?
+SEC_CALLED_ON_PASTE=0
+[ -e "$SEC_BIN_CALLED" ] && SEC_CALLED_ON_PASTE=1
+SC_OUT="$(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  HMD_CODEX_BIN="$MULTI_BIN/codex-sec" OPENAI_API_KEY="drop-me" GH_TOKEN="drop-gh" \
+  "$BIN/heimdall" via codex --skip-creds --no-goal "clean prompt" 2>"$WORK/sc.err")"
+
+# Caveman token-savings rules reach external backend prompt/preamble + post-run stub gate catches stub files
+STUB_REPO="$WORK/stub-ext-repo"; mkdir -p "$STUB_REPO"
+git -C "$STUB_REPO" init -q && git -C "$STUB_REPO" config user.email t@t.io && git -C "$STUB_REPO" config user.name t
+printf 'ok = 1\n' > "$STUB_REPO/mod.py"
+git -C "$STUB_REPO" add mod.py && git -C "$STUB_REPO" commit -qm init
+cat > "$MULTI_BIN/grok-stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > ./grok-received.txt
+if [ "${MAKE_STUB:-0}" = "1" ]; then
+  printf 'def incomplete():\n    raise %sError\n' "NotImplemented" > ./bad_impl.py
+else
+  printf 'def complete():\n    return 42\n' > ./good_impl.py
+fi
+echo "grok-done"
+EOF
+chmod +x "$MULTI_BIN/grok-stub"
+STUB_RC=0
+STUB_ERR="$WORK/grok-stub.err"
+(cd "$STUB_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  HMD_GROK_BIN="$MULTI_BIN/grok-stub" MAKE_STUB=1 HEIMDALL_FORCE=1 \
+  "$BIN/heimdall" -b grok --no-goal "write impl" >/dev/null 2>"$STUB_ERR") || STUB_RC=$?
+rm -f "$STUB_REPO/bad_impl.py"
+CLEAN_RC=0
+(cd "$STUB_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$CHOOSER_HOME" \
+  HMD_GROK_BIN="$MULTI_BIN/grok-stub" MAKE_STUB=0 HEIMDALL_FORCE=1 \
+  "$BIN/heimdall" via grok --no-goal "write real impl" >/dev/null 2>"$WORK/grok-clean.err") || CLEAN_RC=$?
+
+if [ "$(cat "$CHOOSER_HOME/ai-backend" 2>/dev/null)" = "codex" ] \
+   && [ -f "$FL_HOME/ai-backend" ] && printf '%s' "$FL_OUT" | grep -q 'First-launch setup'; then
+  ok "first-launch interactive chooser & hmd backend select persist choice cleanly"
+else
+  bad "first-launch chooser failed" "CH=$(cat "$CHOOSER_HOME/ai-backend" 2>/dev/null) FL=$(cat "$FL_HOME/ai-backend" 2>/dev/null)"
+fi
+
+if printf '%s' "$ACT_CAV" | grep -q 'ultra' \
+   && printf '%s' "$ACT_VERD" | grep -qiE 'verdict|gate|no |HEAD|PASS|FAIL|\{\}'; then
+  ok "all hmd actions (caveman, verdict) run cleanly via hmd via/-b <backend>"
+else
+  bad "hmd via/-b action dispatch failed" "CAV=$ACT_CAV VERD=$ACT_VERD"
+fi
+
+if [ "$SEC_RC" -eq 2 ] && [ "$SEC_CALLED_ON_PASTE" -eq 0 ] && grep -q 'blocked a credential paste' "$SEC_ERR" \
+   && printf '%s' "$SC_OUT" | grep -q 'codex-sec-ok' \
+   && ! grep -qE '^(OPENAI_API_KEY|GH_TOKEN)=' "$WORK/skipcreds.env"; then
+  ok "secret filter blocks raw pasted creds pre-wire and --skip-creds strips provider/repo tokens"
+else
+  bad "secret filter / --skip-creds failed" "SEC_RC=$SEC_RC ERR=$(cat "$SEC_ERR" 2>/dev/null) SC=$SC_OUT"
+fi
+
+if [ "$STUB_RC" -eq 2 ] && grep -q 'blocked stub / incomplete code' "$STUB_ERR" \
+   && [ "$CLEAN_RC" -eq 0 ] && grep -qiE 'OUTPUT COMPRESSION|ultra|caveman' "$STUB_REPO/grok-received.txt"; then
+  ok "token savings (caveman) reach external backends and post-run stub gate catches incomplete code"
+else
+  bad "external caveman / post-run stub gate failed" "STUB=$STUB_RC CLEAN=$CLEAN_RC GROK=$(head -n 3 "$STUB_REPO/grok-received.txt" 2>/dev/null || true)"
+fi
+
 echo "── 8. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""

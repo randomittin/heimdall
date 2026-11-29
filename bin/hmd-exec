@@ -108,8 +108,16 @@ fi
 PLUGIN_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 
 _HMD_EXEC_BACKENDS="claude-code api agy cursor-cli codex grok"
+if [ -r "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" ]; then
+  # shellcheck source=lib/hmd-harness-guards.sh
+  . "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" 2>/dev/null || true
+fi
 
 normalize_backend() {
+  if command -v hmd_normalize_backend >/dev/null 2>&1; then
+    hmd_normalize_backend "${1:-}"
+    return 0
+  fi
   case "${1:-}" in
     claude) printf 'claude-code' ;;
     cursor|cursor-agent) printf 'cursor-cli' ;;
@@ -174,6 +182,7 @@ EOF
 
 BACKEND="$(normalize_backend "${HMD_EXEC_BACKEND:-claude-code}")"
 STRICT=0
+SKIP_CREDS="${HMD_SKIP_CREDS:-0}"
 SAW_SUBCOMMAND=""
 ROLE=""
 
@@ -181,6 +190,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -b|--backend) BACKEND="$(normalize_backend "${2:?--backend needs a NAME}")"; shift 2 ;;
     -b=*|--backend=*) BACKEND="$(normalize_backend "${1#*=}")"; shift ;;
+    --skip-creds) SKIP_CREDS=1; shift ;;
     --strict) STRICT=1; shift ;;
     --role) ROLE="${2:?--role needs a ROLE}"; shift 2 ;;
     --role=*) ROLE="${1#--role=}"; : "${ROLE:?--role= needs a non-empty ROLE}"; shift ;;
@@ -244,6 +254,28 @@ printf 'hmd-exec: backend=%s\n' "$BACKEND" >&2
 # coop native-spawn refusal fence for the two consumers this feeds.
 if [ -n "$ROLE" ]; then
   export HMD_AGENT_TYPE="$ROLE"
+fi
+
+# Enforce shared harness security controls across ALL backends cleanly before dispatch.
+if command -v hmd_skip_creds_env >/dev/null 2>&1; then
+  hmd_skip_creds_env "$BACKEND" "$SKIP_CREDS"
+fi
+if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+  _hmd_scan_prompt="" _hmd_next_p=0
+  for _a in "$@"; do
+    if [ "$_hmd_next_p" -eq 1 ]; then
+      if [ "${_a#-}" = "$_a" ]; then _hmd_scan_prompt="$_a"; fi
+      _hmd_next_p=0
+      continue
+    fi
+    case "$_a" in
+      -p|--print|--prompt) _hmd_next_p=1 ;;
+      --prompt=*) _hmd_scan_prompt="${_a#--prompt=}" ;;
+    esac
+  done
+  if [ -n "$_hmd_scan_prompt" ]; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "$_hmd_scan_prompt" || exit $?
+  fi
 fi
 
 _hmd_exec_cli_with_retry() {
