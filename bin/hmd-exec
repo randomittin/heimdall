@@ -107,7 +107,16 @@ if command -v readlink &>/dev/null; then
 fi
 PLUGIN_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 
-_HMD_EXEC_BACKENDS="claude-code api agy"
+_HMD_EXEC_BACKENDS="claude-code api agy cursor-cli codex grok"
+
+normalize_backend() {
+  case "${1:-}" in
+    claude) printf 'claude-code' ;;
+    cursor|cursor-agent) printf 'cursor-cli' ;;
+    openai) printf 'codex' ;;
+    *) printf '%s' "${1:-}" ;;
+  esac
+}
 
 usage() {
   cat <<'EOF'
@@ -120,8 +129,9 @@ Usage:
   hmd-exec -h | --help
 
 Global flags (before the subcommand):
-  --backend NAME   which backend runs the task: claude-code (default) | api | agy
-                    (default also settable via $HMD_EXEC_BACKEND)
+  --backend NAME   which backend runs the task:
+                   claude-code (default) | api | agy | cursor-cli | codex | grok
+                   (aliases: claude, cursor, openai; also settable via $HMD_EXEC_BACKEND)
   --role ROLE      identify this spawn's role (e.g. hmd:coder) by exporting
                     HMD_AGENT_TYPE=ROLE on the exec'd child. Opt-in only: omit
                     it and HMD_AGENT_TYPE stays untouched, so an unidentified
@@ -149,21 +159,28 @@ Backends:
                 call, no bypass). NO tool-use: refuses (exit 3) any task whose
                 --allowedTools is non-empty. See that file's header for the full
                 "what this cannot do" list.
-  agy           (implemented) — shells to Antigravity CLI (`agy -p`) translating
-                claude-shaped flags (`--model`, `--permission-mode`,
-                `--output-format`, `--resume`) and retrying transient overload/429s.
+  agy           (implemented) — Antigravity CLI (`agy -p`) translating claude-shaped
+                flags (`--model`, `--permission-mode`, `--output-format`, `--resume`)
+                and retrying transient overload/429s.
+  cursor-cli    (implemented) — Cursor CLI (`cursor-agent -p` / `agent -p`)
+                translating claude-shaped flags and retrying transient overload/429s.
+  codex         (implemented) — OpenAI Codex CLI (`codex exec`) translating
+                claude-shaped flags (`--model`, `--permission-mode`, `--output-format`,
+                `--resume`) and retrying transient overload/429s.
+  grok          (implemented) — Grok CLI (`grok -p`) translating claude-shaped
+                flags and retrying transient overload/429s.
 EOF
 }
 
-BACKEND="${HMD_EXEC_BACKEND:-claude-code}"
+BACKEND="$(normalize_backend "${HMD_EXEC_BACKEND:-claude-code}")"
 STRICT=0
 SAW_SUBCOMMAND=""
 ROLE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --backend) BACKEND="${2:?--backend needs a NAME}"; shift 2 ;;
-    --backend=*) BACKEND="${1#--backend=}"; shift ;;
+    --backend) BACKEND="$(normalize_backend "${2:?--backend needs a NAME}")"; shift 2 ;;
+    --backend=*) BACKEND="$(normalize_backend "${1#--backend=}")"; shift ;;
     --strict) STRICT=1; shift ;;
     --role) ROLE="${2:?--role needs a ROLE}"; shift 2 ;;
     --role=*) ROLE="${1#--role=}"; : "${ROLE:?--role= needs a non-empty ROLE}"; shift ;;
@@ -198,6 +215,9 @@ if [ "$SAW_SUBCOMMAND" = "backends" ]; then
       claude-code) note="implemented, default" ;;
       api)         note="implemented, completion-only (no tool-use; see bin/lib/hmd_api_backend.py)" ;;
       agy)         note="implemented, Antigravity CLI (agy -p; translated claude-shaped flags)" ;;
+      cursor-cli)  note="implemented, Cursor CLI (cursor-agent -p; translated claude-shaped flags)" ;;
+      codex)       note="implemented, OpenAI Codex CLI (codex exec; translated claude-shaped flags)" ;;
+      grok)        note="implemented, Grok CLI (grok -p; translated claude-shaped flags)" ;;
       *)           note="unknown backend (no status registered)" ;;
     esac
     [ "$b" = "$BACKEND" ] && note="$note [selected]"
@@ -226,43 +246,56 @@ if [ -n "$ROLE" ]; then
   export HMD_AGENT_TYPE="$ROLE"
 fi
 
+_hmd_exec_cli_with_retry() {
+  local label="$1" bin_path="$2" max_tries="$3"
+  shift 3
+  local overload_exit="${HMD_OVERLOAD_EXIT:-75}"
+  local delay=1 attempt=1 errf outf rc
+  while true; do
+    errf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-${label}-err.XXXXXX")"
+    outf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-${label}-out.XXXXXX")"
+    rc=0
+    "$bin_path" "$@" >"$outf" 2>"$errf" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      cat "$outf"
+      rm -f "$outf" "$errf"
+      return 0
+    fi
+    if grep -qiE "429|529|rate[_ -]?limit|overloaded|resource_exhausted|quota|too many requests|server_is_overloaded" "$errf" "$outf" 2>/dev/null; then
+      if [ "$attempt" -lt "$max_tries" ]; then
+        sleep "$delay"
+        delay=$((delay * 2))
+        attempt=$((attempt + 1))
+        rm -f "$outf" "$errf"
+        continue
+      fi
+      cat "$outf"
+      cat "$errf" >&2
+      rm -f "$outf" "$errf"
+      return "$overload_exit"
+    fi
+    cat "$outf"
+    cat "$errf" >&2
+    rm -f "$outf" "$errf"
+    return "$rc"
+  done
+}
+
 case "$BACKEND" in
   claude-code)
     # shellcheck source=lib/hmd-claude-retry.sh
     . "$PLUGIN_DIR/bin/lib/hmd-claude-retry.sh"
-    # Per-spawn fallback-gate seam (Wave 1 Task 1.2): default HMD_CLAUDE_BIN to the
-    # routing shim so every claude-code spawn re-consults the gate fresh, per process.
-    # `: "${VAR:=...}"` only assigns when unset/empty, so a caller-set HMD_CLAUDE_BIN —
-    # the pre-existing test seam (test/hmd-exec.test.sh) — is never overridden.
     : "${HMD_CLAUDE_BIN:="$PLUGIN_DIR/bin/lib/hmd-route-claude"}"
     export HMD_CLAUDE_BIN
-    # `|| rc=$?` (never a bare call) is load-bearing, not style: hmd_claude_retry's own
-    # retry loop does an UNPROTECTED `out="$(...)"; rc=$?` internally. Under this script's
-    # `set -e`, calling the function bare lets the first overloaded attempt's non-zero
-    # status trip errexit before the library's own retry logic ever runs — verified
-    # empirically that bin/decompose has exactly this latent bug today (bare call under
-    # its own `set -e`: the first 529 kills the script instead of retrying). Wrapping the
-    # call so its status is "tested" suspends errexit for the whole call, matching the
-    # protected style bin/session-fork already uses safely.
     rc=0
     hmd_claude_retry "$@" || rc=$?
     exit "$rc"
     ;;
   api)
-    # A completion-only backend (bin/lib/hmd_api_backend.py's own header explains the
-    # (a)-vs-(b) choice in full). `exec` hands off the process image directly, so its
-    # exit code IS this script's exit code — no `|| rc=$?` dance needed here, unlike
-    # the claude-code case above, because there is no bash retry loop's errexit
-    # interaction to protect against: any retrying happens inside the python process.
     exec "$PLUGIN_DIR/bin/lib/hmd_api_backend.py" "$@"
     ;;
   agy)
-    # Antigravity CLI (`agy`) backend: translate Claude-shaped flags (`--model`,
-    # `--permission-mode`, `--output-format`, `--append-system-prompt-file`,
-    # `--resume`, etc.) and retry transient overload / 429 responses using the
-    # shared HMD_OVERLOAD_EXIT sentinel contract.
     AGY_BIN="${HMD_AGY_BIN:-agy}"
-    OVERLOAD_EXIT="${HMD_OVERLOAD_EXIT:-75}"
     if ! command -v "$AGY_BIN" >/dev/null 2>&1; then
       echo "hmd-exec: agy backend requested but '$AGY_BIN' not found in PATH" >&2
       exit 127
@@ -285,18 +318,8 @@ case "$BACKEND" in
           prompt_val="${1#--prompt=}"
           shift
           ;;
-        --model)
-          m="${2:-}"; shift 2 || shift
-          case "$m" in
-            haiku|*haiku*)   m="${HEIMDALL_AGY_MODEL_HAIKU:-flash_lite}" ;;
-            sonnet|*sonnet*) m="${HEIMDALL_AGY_MODEL_SONNET:-flash}" ;;
-            opus|*opus*)     m="${HEIMDALL_AGY_MODEL_OPUS:-pro}" ;;
-            inherit|"")      m="" ;;
-          esac
-          [ -n "$m" ] && agy_args+=(--model "$m")
-          ;;
-        --model=*)
-          m="${1#--model=}"; shift
+        --model|--model=*)
+          if [ "$1" = "--model" ]; then m="${2:-}"; shift 2 || shift; else m="${1#--model=}"; shift; fi
           case "$m" in
             haiku|*haiku*)   m="${HEIMDALL_AGY_MODEL_HAIKU:-flash_lite}" ;;
             sonnet|*sonnet*) m="${HEIMDALL_AGY_MODEL_SONNET:-flash}" ;;
@@ -313,17 +336,8 @@ case "$BACKEND" in
           agy_args+=(--output-format "${1#--output-format=}")
           shift
           ;;
-        --permission-mode)
-          pm="${2:-}"; shift 2 || shift
-          case "$pm" in
-            bypassPermissions|dontAsk) agy_args+=(--dangerously-skip-permissions) ;;
-            auto) agy_args+=(--mode auto) ;;
-            acceptEdits|accept-edits) agy_args+=(--mode accept-edits) ;;
-            plan) agy_args+=(--mode plan) ;;
-          esac
-          ;;
-        --permission-mode=*)
-          pm="${1#--permission-mode=}"; shift
+        --permission-mode|--permission-mode=*)
+          if [ "$1" = "--permission-mode" ]; then pm="${2:-}"; shift 2 || shift; else pm="${1#--permission-mode=}"; shift; fi
           case "$pm" in
             bypassPermissions|dontAsk) agy_args+=(--dangerously-skip-permissions) ;;
             auto) agy_args+=(--mode auto) ;;
@@ -376,38 +390,291 @@ case "$BACKEND" in
     fi
     [ "$has_p" -eq 1 ] && agy_args+=(-p)
     [ -n "$prompt_val" ] && agy_args+=("$prompt_val")
-
-    max_tries="${HMD_AGY_RETRY_MAX:-4}"
-    delay=1
-    attempt=1
-    while true; do
-      errf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-agy-err.XXXXXX")"
-      outf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-agy-out.XXXXXX")"
-      rc=0
-      "$AGY_BIN" "${agy_args[@]}" >"$outf" 2>"$errf" || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        cat "$outf"
-        rm -f "$outf" "$errf"
-        exit 0
+    _hmd_exec_cli_with_retry agy "$AGY_BIN" "${HMD_AGY_RETRY_MAX:-4}" "${agy_args[@]}"
+    exit "$?"
+    ;;
+  cursor-cli)
+    CURSOR_BIN="${HMD_CURSOR_BIN:-}"
+    if [ -z "$CURSOR_BIN" ]; then
+      if command -v cursor-agent >/dev/null 2>&1; then CURSOR_BIN="cursor-agent"
+      elif command -v agent >/dev/null 2>&1; then CURSOR_BIN="agent"
+      else CURSOR_BIN="cursor-agent"
       fi
-      if grep -qiE "429|529|rate[_ -]?limit|overloaded|resource_exhausted|quota|too many requests" "$errf" "$outf" 2>/dev/null; then
-        if [ "$attempt" -lt "$max_tries" ]; then
-          sleep "$delay"
-          delay=$((delay * 2))
-          attempt=$((attempt + 1))
-          rm -f "$outf" "$errf"
-          continue
-        fi
-        cat "$outf"
-        cat "$errf" >&2
-        rm -f "$outf" "$errf"
-        exit "$OVERLOAD_EXIT"
-      fi
-      cat "$outf"
-      cat "$errf" >&2
-      rm -f "$outf" "$errf"
-      exit "$rc"
+    fi
+    if ! command -v "$CURSOR_BIN" >/dev/null 2>&1; then
+      echo "hmd-exec: cursor-cli backend requested but '$CURSOR_BIN' not found in PATH" >&2
+      exit 127
+    fi
+    cursor_args=()
+    prepend_prompt=""
+    prompt_val=""
+    has_p=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p|--print)
+          has_p=1
+          shift
+          if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"; shift
+          fi
+          ;;
+        --prompt=*)
+          has_p=1
+          prompt_val="${1#--prompt=}"
+          shift
+          ;;
+        --model|--model=*)
+          if [ "$1" = "--model" ]; then m="${2:-}"; shift 2 || shift; else m="${1#--model=}"; shift; fi
+          case "$m" in
+            inherit|"") m="" ;;
+          esac
+          [ -n "$m" ] && cursor_args+=(--model "$m")
+          ;;
+        --output-format)
+          [ -n "${2:-}" ] && cursor_args+=(--output-format "$2")
+          shift 2 || shift
+          ;;
+        --output-format=*)
+          cursor_args+=(--output-format "${1#--output-format=}")
+          shift
+          ;;
+        --permission-mode|--permission-mode=*)
+          if [ "$1" = "--permission-mode" ]; then pm="${2:-}"; shift 2 || shift; else pm="${1#--permission-mode=}"; shift; fi
+          case "$pm" in
+            bypassPermissions|dontAsk|acceptEdits|accept-edits|auto) cursor_args+=(--yolo) ;;
+            plan) cursor_args+=(--mode plan) ;;
+          esac
+          ;;
+        --dangerously-skip-permissions|--yolo|-f|--force)
+          cursor_args+=(--yolo); shift
+          ;;
+        -c|--continue|--sandbox)
+          cursor_args+=("$1"); shift
+          ;;
+        -r|--resume|--conversation)
+          [ -n "${2:-}" ] && cursor_args+=(--resume "$2")
+          shift 2 || shift
+          ;;
+        --plugin-dir|--mode)
+          [ -n "${2:-}" ] && cursor_args+=("$1" "$2")
+          shift 2 || shift
+          ;;
+        --append-system-prompt-file)
+          pf="${2:-}"; shift 2 || shift
+          if [ -n "$pf" ] && [ -r "$pf" ]; then
+            prepend_prompt="${prepend_prompt}$(cat "$pf")"$'\n\n'
+          fi
+          ;;
+        --allowedTools|--disallowedTools|--max-turns|--max-budget-usd|--system-prompt|--append-system-prompt|--add-dir|--agent|--effort|--json-schema|--project|--settings|--print-timeout|--input-format)
+          shift 2 2>/dev/null || shift
+          ;;
+        --allowedTools=*|--disallowedTools=*|--max-turns=*|--max-budget-usd=*|--system-prompt=*|--append-system-prompt=*|--no-session-persistence|--verbose)
+          shift
+          ;;
+        --)
+          shift
+          if [ $# -gt 0 ]; then
+            if [ -n "$prompt_val" ]; then cursor_args+=("$@"); else prompt_val="$*"; fi
+            break
+          fi
+          ;;
+        *)
+          if [ "$has_p" -eq 1 ] && [ -z "$prompt_val" ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"
+          else
+            cursor_args+=("$1")
+          fi
+          shift
+          ;;
+      esac
     done
+    if [ -n "$prepend_prompt" ] && [ -n "$prompt_val" ]; then
+      prompt_val="${prepend_prompt}${prompt_val}"
+    fi
+    [ "$has_p" -eq 1 ] && cursor_args+=(-p)
+    [ -n "$prompt_val" ] && cursor_args+=("$prompt_val")
+    _hmd_exec_cli_with_retry cursor "$CURSOR_BIN" "${HMD_CURSOR_RETRY_MAX:-4}" "${cursor_args[@]}"
+    exit "$?"
+    ;;
+  codex)
+    CODEX_BIN="${HMD_CODEX_BIN:-codex}"
+    if ! command -v "$CODEX_BIN" >/dev/null 2>&1; then
+      echo "hmd-exec: codex backend requested but '$CODEX_BIN' not found in PATH" >&2
+      exit 127
+    fi
+    codex_args=()
+    prepend_prompt=""
+    prompt_val=""
+    has_p=0
+    resume_target=""
+    want_last=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        exec)
+          shift
+          ;;
+        -p|--print)
+          has_p=1
+          shift
+          if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"; shift
+          fi
+          ;;
+        --prompt=*)
+          has_p=1
+          prompt_val="${1#--prompt=}"
+          shift
+          ;;
+        --model|--model=*)
+          if [ "$1" = "--model" ]; then m="${2:-}"; shift 2 || shift; else m="${1#--model=}"; shift; fi
+          case "$m" in
+            inherit|"") m="" ;;
+          esac
+          [ -n "$m" ] && codex_args+=(--model "$m")
+          ;;
+        --output-format|--output-format=*)
+          if [ "$1" = "--output-format" ]; then ofmt="${2:-}"; shift 2 || shift; else ofmt="${1#--output-format=}"; shift; fi
+          case "$ofmt" in
+            json|stream-json) codex_args+=(--json) ;;
+          esac
+          ;;
+        --permission-mode|--permission-mode=*)
+          if [ "$1" = "--permission-mode" ]; then pm="${2:-}"; shift 2 || shift; else pm="${1#--permission-mode=}"; shift; fi
+          case "$pm" in
+            bypassPermissions|dontAsk) codex_args+=(--dangerously-bypass-approvals-and-sandbox) ;;
+            acceptEdits|accept-edits|auto) codex_args+=(--full-auto) ;;
+          esac
+          ;;
+        --dangerously-skip-permissions)
+          codex_args+=(--dangerously-bypass-approvals-and-sandbox); shift
+          ;;
+        -c|--continue)
+          want_last=1; shift
+          ;;
+        -r|--resume|--conversation)
+          resume_target="${2:-}"; shift 2 || shift
+          ;;
+        --add-dir)
+          [ -n "${2:-}" ] && codex_args+=(--add-dir "$2")
+          shift 2 || shift
+          ;;
+        --append-system-prompt-file)
+          pf="${2:-}"; shift 2 || shift
+          if [ -n "$pf" ] && [ -r "$pf" ]; then
+            prepend_prompt="${prepend_prompt}$(cat "$pf")"$'\n\n'
+          fi
+          ;;
+        --allowedTools|--disallowedTools|--plugin-dir|--max-turns|--max-budget-usd|--system-prompt|--append-system-prompt|--agent|--effort|--json-schema|--mode|--project|--settings|--print-timeout|--input-format)
+          shift 2 2>/dev/null || shift
+          ;;
+        --allowedTools=*|--disallowedTools=*|--plugin-dir=*|--max-turns=*|--max-budget-usd=*|--system-prompt=*|--append-system-prompt=*|--no-session-persistence|--verbose)
+          shift
+          ;;
+        --)
+          shift
+          if [ $# -gt 0 ]; then
+            if [ -n "$prompt_val" ]; then codex_args+=("$@"); else prompt_val="$*"; fi
+            break
+          fi
+          ;;
+        *)
+          if [ "$has_p" -eq 1 ] && [ -z "$prompt_val" ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"
+          else
+            codex_args+=("$1")
+          fi
+          shift
+          ;;
+      esac
+    done
+    if [ -n "$prepend_prompt" ] && [ -n "$prompt_val" ]; then
+      prompt_val="${prepend_prompt}${prompt_val}"
+    fi
+    final_codex=(exec)
+    if [ -n "$resume_target" ]; then
+      final_codex+=(resume "$resume_target")
+    elif [ "$want_last" -eq 1 ]; then
+      final_codex+=(resume --last)
+    fi
+    final_codex+=("${codex_args[@]}")
+    [ -n "$prompt_val" ] && final_codex+=("$prompt_val")
+    _hmd_exec_cli_with_retry codex "$CODEX_BIN" "${HMD_CODEX_RETRY_MAX:-4}" "${final_codex[@]}"
+    exit "$?"
+    ;;
+  grok)
+    GROK_BIN="${HMD_GROK_BIN:-grok}"
+    if ! command -v "$GROK_BIN" >/dev/null 2>&1; then
+      echo "hmd-exec: grok backend requested but '$GROK_BIN' not found in PATH" >&2
+      exit 127
+    fi
+    grok_args=()
+    prepend_prompt=""
+    prompt_val=""
+    has_p=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p|--print)
+          has_p=1
+          shift
+          if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"; shift
+          fi
+          ;;
+        --prompt=*)
+          has_p=1
+          prompt_val="${1#--prompt=}"
+          shift
+          ;;
+        --model|--model=*|-m)
+          if [ "$1" = "--model" ] || [ "$1" = "-m" ]; then m="${2:-}"; shift 2 || shift; else m="${1#--model=}"; shift; fi
+          case "$m" in
+            inherit|"") m="" ;;
+          esac
+          [ -n "$m" ] && grok_args+=(--model "$m")
+          ;;
+        -c|--continue)
+          grok_args+=("$1"); shift
+          ;;
+        -r|--resume|--conversation)
+          [ -n "${2:-}" ] && grok_args+=(--resume "$2")
+          shift 2 || shift
+          ;;
+        --append-system-prompt-file)
+          pf="${2:-}"; shift 2 || shift
+          if [ -n "$pf" ] && [ -r "$pf" ]; then
+            prepend_prompt="${prepend_prompt}$(cat "$pf")"$'\n\n'
+          fi
+          ;;
+        --allowedTools|--disallowedTools|--plugin-dir|--output-format|--permission-mode|--max-turns|--max-budget-usd|--system-prompt|--append-system-prompt|--add-dir|--agent|--effort|--json-schema|--mode|--project|--settings|--print-timeout|--input-format)
+          shift 2 2>/dev/null || shift
+          ;;
+        --allowedTools=*|--disallowedTools=*|--plugin-dir=*|--output-format=*|--permission-mode=*|--max-turns=*|--max-budget-usd=*|--system-prompt=*|--append-system-prompt=*|--no-session-persistence|--verbose|--dangerously-skip-permissions)
+          shift
+          ;;
+        --)
+          shift
+          if [ $# -gt 0 ]; then
+            if [ -n "$prompt_val" ]; then grok_args+=("$@"); else prompt_val="$*"; fi
+            break
+          fi
+          ;;
+        *)
+          if [ "$has_p" -eq 1 ] && [ -z "$prompt_val" ] && [ "${1#-}" = "$1" ]; then
+            prompt_val="$1"
+          else
+            grok_args+=("$1")
+          fi
+          shift
+          ;;
+      esac
+    done
+    if [ -n "$prepend_prompt" ] && [ -n "$prompt_val" ]; then
+      prompt_val="${prepend_prompt}${prompt_val}"
+    fi
+    [ "$has_p" -eq 1 ] && grok_args+=(-p)
+    [ -n "$prompt_val" ] && grok_args+=("$prompt_val")
+    _hmd_exec_cli_with_retry grok "$GROK_BIN" "${HMD_GROK_RETRY_MAX:-4}" "${grok_args[@]}"
+    exit "$?"
     ;;
   *)
     echo "hmd-exec: unknown backend '$BACKEND' (available: $_HMD_EXEC_BACKENDS)" >&2

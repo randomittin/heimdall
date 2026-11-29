@@ -24,6 +24,8 @@ BACKENDS=(
   "claude-code|Claude Code|claude|CLAUDECODE|"
   "cursor-cli|Cursor CLI (cursor-agent)|cursor-agent,agent||status"
   "agy|Antigravity CLI (agy)|agy|ANTIGRAVITY_AGENT|"
+  "codex|OpenAI Codex CLI (codex)|codex,openai|CODEX_CI|"
+  "grok|Grok CLI (grok)|grok|GROK_CLI|"
 )
 
 PROBE_AUTH=0
@@ -208,6 +210,11 @@ resolve_backend() {
   fi
 
   if [ -z "$resolved" ]; then
+    case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
+      claude) arg="claude-code" ;;
+      cursor|cursor-agent) arg="cursor-cli" ;;
+      openai) arg="codex" ;;
+    esac
     resolved="$(printf '%s' "$avail_json" | jq -r --arg a "$arg" '[.[] | select(.id == $a)] | .[0].id // empty')"
   fi
 

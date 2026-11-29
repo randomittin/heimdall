@@ -379,7 +379,231 @@ else
   bad "tokens/429 detect failed" "TOK=$TOK_OUT MARK=$(test -f "$MARK_BIN_STUB" && echo yes || echo no)"
 fi
 
-echo "── 7. Hermetic guard: real user configs untouched ────────────────────────────"
+echo "── 7. Multi-backend parity: HUD always renders, no Anthropic URL, supervision & issue_loop ──"
+# 7a. HUD always renders to stderr when invoked via hmd --backend agy, stdout stays clean
+if grep -qE 'HEIMDALL|⛭|watching|PASS|FAIL|HEAD' "$WORK/hmd-agy.err" \
+   && [ -x "$BIN/heimdall-statusline-register-agy" ]; then
+  ok "hmd --backend agy always renders Heimdall HUD to stderr while preserving clean task stdout"
+else
+  bad "hmd --backend agy did not render HUD to stderr" "ERR=$(cat "$WORK/hmd-agy.err" 2>/dev/null || true)"
+fi
+
+# SessionStart injects [hmd HUD] and writes .heimdall/statusline-latest.txt; registers supervised-sessions/<ppid>.json
+SS_HUD_REPO="$WORK/ss-hud-repo"
+mkdir -p "$SS_HUD_REPO"
+SS_HUD_HOME="$WORK/ss-hud-home"
+mkdir -p "$SS_HUD_HOME"
+SS_HUD_OUT="$(printf '{"hookEventName":"SessionStart","conversationId":"conv-hud-9","cwd":"%s"}\n' "$SS_HUD_REPO" \
+  | HEIMDALL_HOME="$SS_HUD_HOME" HOME="$WORK/fakehome" HEIMDALL_AGY_CLI_CONFIG="$WORK/ss-agy-cfg.json" \
+    HMD_LAUNCHER_PID=$$ python3 "$BIN/heimdall-agy-hook" SessionStart)"
+if printf '%s' "$SS_HUD_OUT" | jq -e '.injectSteps[0].systemMessage.systemMessage | contains("[hmd HUD]")' >/dev/null 2>&1 \
+   && [ -s "$SS_HUD_REPO/.heimdall/statusline-latest.txt" ]; then
+  ok "agy SessionStart injects [hmd HUD] and writes .heimdall/statusline-latest.txt"
+else
+  bad "agy SessionStart HUD injection missing" "OUT=$SS_HUD_OUT"
+fi
+
+# 7b. Non-Anthropic backends never receive ANTHROPIC_BASE_URL even when fallback state=switch
+ENV_DUMP="$WORK/agy-env-dump.txt"
+cat > "$STUBBIN/agy-envcheck" <<EOF
+#!/usr/bin/env bash
+env > "$ENV_DUMP"
+echo '{"session_id":"conv-no-url","result":"ENV-OK","usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}'
+EOF
+chmod +x "$STUBBIN/agy-envcheck"
+NOURL_REPO="$WORK/nourl-repo"
+mkdir -p "$NOURL_REPO/.heimdall"
+cat > "$NOURL_REPO/.heimdall/fallback.json" <<'EOF'
+{"state":"switch","endpoint":"http://127.0.0.1:20128","model":"openai/gpt-5"}
+EOF
+TEST_HOME="$WORK/test-hmdhome"
+mkdir -p "$TEST_HOME"
+(cd "$NOURL_REPO" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
+  PATH="$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_AGY_BIN="$STUBBIN/agy-envcheck" HEIMDALL_AGY_CLI_CONFIG="$AGY_CFG" \
+  HEIMDALL_AGY_CONFIG_ROOT="$WORK/fake-agy-root" \
+  "$BIN/heimdall" --backend agy --no-goal "check env" >/dev/null 2>&1 || true)
+if ! grep -q '^ANTHROPIC_BASE_URL=' "$ENV_DUMP" 2>/dev/null \
+   && ! grep -q '^ANTHROPIC_AUTH_TOKEN=' "$ENV_DUMP" 2>/dev/null; then
+  ok "non-Anthropic backend (agy) skips ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN even under switch"
+else
+  bad "ANTHROPIC_BASE_URL leaked to agy" "$(grep '^ANTHROPIC_' "$ENV_DUMP" 2>/dev/null || true)"
+fi
+
+# 7c. hmd-exec & hmd support cursor-cli, codex, and grok + ai-select alias resolution
+MULTI_BIN="$WORK/multibin"; mkdir -p "$MULTI_BIN"
+for tool in claude cursor-agent codex grok; do
+  cat > "$MULTI_BIN/$tool" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$WORK/${tool}.argv"
+printf '%s-STUB-OK\n' "$tool"
+EOF
+  chmod +x "$MULTI_BIN/$tool"
+done
+
+C_OUT="$(PATH="$MULTI_BIN:$ISO_PATH" "$BIN/hmd-exec" --backend cursor run --permission-mode acceptEdits -p "fix cursor" 2>"$WORK/c.err")"
+X_OUT="$(PATH="$MULTI_BIN:$ISO_PATH" "$BIN/hmd-exec" --backend openai run --model o3 --permission-mode bypassPermissions --output-format json -p "fix codex" 2>"$WORK/x.err")"
+G_OUT="$(PATH="$MULTI_BIN:$ISO_PATH" "$BIN/hmd-exec" --backend grok run -m grok-3 -p "fix grok" 2>"$WORK/g.err")"
+if [ "$C_OUT" = "cursor-agent-STUB-OK" ] && grep -q -- '^--yolo$' "$WORK/cursor-agent.argv" \
+   && [ "$X_OUT" = "codex-STUB-OK" ] && grep -q '^exec$' "$WORK/codex.argv" && grep -q -- '^--dangerously-bypass-approvals-and-sandbox$' "$WORK/codex.argv" \
+   && [ "$G_OUT" = "grok-STUB-OK" ] && grep -q '^grok-3$' "$WORK/grok.argv"; then
+  ok "hmd-exec translates and executes cursor-cli, codex (openai alias), and grok"
+else
+  bad "hmd-exec multi-backend failed" "C=$C_OUT X=$X_OUT G=$G_OUT"
+fi
+
+# ai-select detects all 5 CLIs when on PATH and resolves openai -> codex
+DETECT_MULTI="$(PATH="$STUBBIN:$MULTI_BIN:$ISO_PATH" "$BIN/heimdall-ai-select" detect)"
+SEL_CODEX="$(PATH="$STUBBIN:$MULTI_BIN:$ISO_PATH" "$BIN/heimdall-ai-select" select openai "$WORK/sel-repo" 2>/dev/null | head -1)"
+if printf '%s' "$DETECT_MULTI" | jq -e '([.[] | select(.available) | .id] | sort) == ["agy","claude-code","codex","cursor-cli","grok"]' >/dev/null 2>&1 \
+   && [ "$(jq -r '.ai_backend.selected' "$WORK/sel-repo/.planning/settings.json" 2>/dev/null)" = "codex" ]; then
+  ok "heimdall-ai-select detects all 5 backends and resolves openai alias to codex"
+else
+  bad "heimdall-ai-select multi-backend failed" "DETECT=$DETECT_MULTI SEL=$SEL_CODEX"
+fi
+
+# hmd --backend cursor-cli/codex/grok invoke cleanly + render HUD on stderr
+HMD_C_ERR="$WORK/hmd-cursor.err"
+HMD_C_OUT="$(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_CURSOR_BIN="$MULTI_BIN/cursor-agent" HEIMDALL_NO_STATUSLINE_REGISTER=1 \
+  "$BIN/heimdall" --backend cursor-cli --no-goal "cursor task" 2>"$HMD_C_ERR")"
+HMD_X_ERR="$WORK/hmd-codex.err"
+HMD_X_OUT="$(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_CODEX_BIN="$MULTI_BIN/codex" \
+  "$BIN/heimdall" --backend codex --no-goal "codex task" 2>"$HMD_X_ERR")"
+HMD_G_ERR="$WORK/hmd-grok.err"
+HMD_G_OUT="$(cd "$NOURL_REPO" && PATH="$MULTI_BIN:$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_GROK_BIN="$MULTI_BIN/grok" \
+  "$BIN/heimdall" --backend grok --no-goal "grok task" 2>"$HMD_G_ERR")"
+if printf '%s' "$HMD_C_OUT" | grep -q 'cursor-agent-STUB-OK' && grep -qE 'HEIMDALL|⛭|watching|PASS|FAIL|HEAD' "$HMD_C_ERR" \
+   && printf '%s' "$HMD_X_OUT" | grep -q 'codex-STUB-OK' && grep -qE 'HEIMDALL|⛭|watching|PASS|FAIL|HEAD' "$HMD_X_ERR" \
+   && printf '%s' "$HMD_G_OUT" | grep -q 'grok-STUB-OK' && grep -qE 'HEIMDALL|⛭|watching|PASS|FAIL|HEAD' "$HMD_G_ERR"; then
+  ok "hmd runs cleanly and renders HUD across cursor-cli, codex, and grok"
+else
+  bad "hmd multi-backend run failed" "C=$HMD_C_OUT X=$HMD_X_OUT G=$HMD_G_OUT"
+fi
+
+# 7d. Generalized update-pending + restart-request --pid + hmd_supervised_launch
+UPD_PLUG="$WORK/upd-plugin"; mkdir -p "$UPD_PLUG/.claude-plugin"
+printf '{"name":"heimdall","version":"99.0.0"}\n' > "$UPD_PLUG/.claude-plugin/plugin.json"
+SUP_OUT="$(HMD_BACKEND=agy HMD_UPDATE_PLUGIN_DIR="$UPD_PLUG" HMD_UPDATE_CC_PENDING_CMD="" \
+  python3 "$BIN/lib/hmd_update_pending.py" --launcher-start-hmd 0.0.1 --json)"
+if printf '%s' "$SUP_OUT" | jq -e '.hmd == ["0.0.1", "99.0.0"] and (has("claude") | not)' >/dev/null 2>&1; then
+  ok "hmd_update_pending skips Claude npm check for non-Claude backends"
+else
+  bad "hmd_update_pending non-Claude skip failed" "OUT=$SUP_OUT"
+fi
+
+# Stop hook in heimdall-agy-hook forwards stdin payload to heimdall-restart-request with --pid
+REQ_DIR="$WORK/restart-req-dir"; mkdir -p "$REQ_DIR"
+printf '{"hookEventName":"Stop","conversationId":"conv-sup-42","continuationActive":false,"cwd":"%s"}\n' "$SS_HUD_REPO" \
+  | PATH="$STUBBIN:$ISO_PATH" HMD_LAUNCHER_PID=1 HMD_RESTART_DIR="$REQ_DIR" \
+    HMD_BACKEND=agy HOME="$WORK/fakehome" HEIMDALL_HOME="$SS_HUD_HOME" \
+    python3 "$BIN/heimdall-agy-hook" Stop >/dev/null 2>&1 || true
+# Also exercise hmd_supervise.sh re-exec of non-Claude backend with a live child triggering SIGUSR1
+SUP_TEST_DIR="$WORK/sup-e2e"; mkdir -p "$SUP_TEST_DIR"
+cat > "$SUP_TEST_DIR/fake-gate" <<'EOF'
+#!/usr/bin/env bash
+echo "SAFE"
+exit 0
+EOF
+cat > "$SUP_TEST_DIR/fake-pending" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--json" ]; then
+    echo '{"hmd":["1.0.0","99.0.0"]}'
+    exit 0
+  fi
+done
+echo "hmd 1.0.0 99.0.0"
+exit 0
+EOF
+cat > "$SUP_TEST_DIR/fake-hmd" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+ORIG_ARGV=("\$@")
+HEIMDALL_SELF="$SUP_TEST_DIR/fake-hmd"
+export HEIMDALL_HOME="$SUP_TEST_DIR/hmdhome"
+export PATH="$BIN:$STUBBIN:\$PATH"
+. "$BIN/lib/hmd_supervise.sh"
+if [ "\${1:-}" = "--restarted-marker" ] || [ -n "\${HMD_RESUME_SESSION_ID:-}" ]; then
+  printf 'RELAUNCHED:%s:%s\n' "\${HMD_RESUME_SESSION_ID:-none}" "\$*" > "$SUP_TEST_DIR/relaunch.txt"
+  exit 0
+fi
+cleanup_fn() { touch "$SUP_TEST_DIR/cleaned"; }
+unset HMD_AUTO_RESTART
+export HMD_SUPERVISED=1
+export HMD_SUPERVISE_CLEANUP_FN=cleanup_fn
+export HMD_UPDATE_PENDING_CMD="$SUP_TEST_DIR/fake-pending"
+export HMD_RESTART_GATE_CMD="$SUP_TEST_DIR/fake-gate"
+export HMD_CHECKPOINT_CMD="true"
+export HMD_RESTART_POLL_S=1
+export HMD_RESTART_RECHECK_S=1
+export HMD_BACKEND=agy
+hmd_supervised_launch agy "$SUP_TEST_DIR/child-agy"
+EOF
+cat > "$SUP_TEST_DIR/child-agy" <<EOF
+#!/usr/bin/env bash
+printf '{"session_id":"conv-e2e-7","stop_hook_active":false}\n' \
+  | "$BIN/heimdall-restart-request" --pid "\$\$"
+sleep 12
+EOF
+chmod +x "$SUP_TEST_DIR/fake-gate" "$SUP_TEST_DIR/fake-pending" "$SUP_TEST_DIR/fake-hmd" "$SUP_TEST_DIR/child-agy"
+SUP_E2E_RC=0
+perl -e 'alarm 15; exec @ARGV' -- "$SUP_TEST_DIR/fake-hmd" --backend agy >/dev/null 2>&1 || SUP_E2E_RC=$?
+if [ "$SUP_E2E_RC" -eq 0 ] && [ -f "$SUP_TEST_DIR/cleaned" ] \
+   && grep -q '^RELAUNCHED:conv-e2e-7:--backend agy$' "$SUP_TEST_DIR/relaunch.txt" 2>/dev/null; then
+  ok "hmd_supervised_launch seamlessly restarts and resumes non-Claude (agy) session"
+else
+  bad "hmd_supervised_launch agy e2e failed" "RC=$SUP_E2E_RC RELAUNCH=$(cat "$SUP_TEST_DIR/relaunch.txt" 2>/dev/null || true)"
+fi
+
+# 7e. issue_loop._run_claude_fix dispatches via hmd-exec on non-Claude backend with scrubbed secrets
+IL_REPO="$WORK/il-repo"; mkdir -p "$IL_REPO"
+cat > "$MULTI_BIN/agy-il-fix" <<'EOF'
+#!/usr/bin/env bash
+env > ./child-env.txt
+printf 'FIXED-BY-AGY\n' > ./fixed.txt
+echo "agy-il-fix done"
+EOF
+chmod +x "$MULTI_BIN/agy-il-fix"
+IL_RES="$(cd "$IL_REPO" && HEIMDALL_FIX_WITH_CLAUDE=1 HEIMDALL_FIX_BACKEND=agy \
+  HMD_AGY_BIN="$MULTI_BIN/agy-il-fix" GH_TOKEN="secret-gh-token" ANTHROPIC_API_KEY="secret-anth-key" \
+  PYTHONPATH="$BIN/lib" python3 - "$IL_REPO" <<'PY'
+import json, sys
+import issue_loop as il
+res = il._run_claude_fix({"number": 1, "title": "Fix bug", "body": "fix it"}, {}, sys.argv[1])
+print(json.dumps(res))
+PY
+)"
+if printf '%s' "$IL_RES" | jq -e '.invoked == true and .exit == 0' >/dev/null 2>&1 \
+   && [ -f "$IL_REPO/fixed.txt" ] \
+   && ! grep -q '^GH_TOKEN=' "$IL_REPO/child-env.txt" \
+   && ! grep -q '^ANTHROPIC_API_KEY=' "$IL_REPO/child-env.txt"; then
+  ok "issue_loop dispatches non-Claude fix backend cleanly with strict credential scrubbing"
+else
+  bad "issue_loop non-Claude fix dispatch failed" "RES=$IL_RES"
+fi
+
+# 7f. Many-agents invocation on agy: invoke_subagent worktree rules, swarm add overwrite.brief, & parallel session-fork
+SUB_BR_OUT="$(printf '{"hookEventName":"PreToolUse","conversationId":"conv-multi-1","cwd":"%s","toolCall":{"name":"invoke_subagent","args":{"TypeName":"self","Role":"Worker","Workspace":"branch","Prompt":"implement module A"}}}\n' "$TEST_REPO" \
+  | HMD_MIN_FREE_PCT=0 python3 "$BIN/heimdall-agy-hook" PreToolUse)"
+SWARM_OUT="$(printf '{"hookEventName":"PreToolUse","conversationId":"conv-multi-1","cwd":"%s","toolCall":{"name":"swarm","args":{"action":"add","name":"worker","workspace":"branch","tasks":["a","b","c"],"brief":"ship worker shard"}}}\n' "$TEST_REPO" \
+  | HMD_MIN_FREE_PCT=0 python3 "$BIN/heimdall-agy-hook" PreToolUse)"
+FORK_DIR="$WORK/forks-agy"; mkdir -p "$FORK_DIR"
+FORK_OUT="$(HMD_BACKEND=agy HMD_AGY_BIN="$STUBBIN/agy" HEIMDALL_FORK_DIR="$FORK_DIR" PATH="$ISO_PATH" \
+  "$BIN/session-fork" wave '[{"id":"w1","prompt":"task 1","role":"hmd:coder"},{"id":"w2","prompt":"task 2","role":"hmd:coder"},{"id":"w3","prompt":"task 3","role":"hmd:coder"}]' 2>"$WORK/fork.err")"
+if printf '%s' "$SUB_BR_OUT" | jq -e '.decision == "allow" and (.overwrite.Prompt | contains("Commit early and often in your worktree"))' >/dev/null 2>&1 \
+   && printf '%s' "$SWARM_OUT" | jq -e '.decision == "allow" and (.overwrite.brief | contains("[hmd agent rules]"))' >/dev/null 2>&1 \
+   && [ "$(cat "$FORK_DIR/status/w1" 2>/dev/null)" = "done" ] \
+   && [ "$(cat "$FORK_DIR/status/w2" 2>/dev/null)" = "done" ] \
+   && [ "$(cat "$FORK_DIR/status/w3" 2>/dev/null)" = "done" ]; then
+  ok "many-agents invocation (invoke_subagent worktree, swarm shards, 3-way session-fork) works on agy"
+else
+  bad "many-agents invocation failed" "SUB=$SUB_BR_OUT SWARM=$SWARM_OUT W=$(cat "$FORK_DIR/status/w1" "$FORK_DIR/status/w2" "$FORK_DIR/status/w3" 2>/dev/null || true)"
+fi
+
+echo "── 8. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""
 [ -f "$REAL_AGY_CFG" ] && REAL_AGY_AFTER="$(sha256_of "$REAL_AGY_CFG")"

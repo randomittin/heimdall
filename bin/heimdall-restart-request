@@ -48,17 +48,19 @@ main() {
   umask 077
   local launcher="$HMD_LAUNCHER_PID" dir="${HMD_RESTART_DIR:-}" claude_pid="$PPID" payload fields sid active parent pending tmp self here
   local -a up
-  [ "${1:-}" = --claude-pid ] && claude_pid="${2:-}"
+  case "${1:-}" in
+    --claude-pid|--pid) claude_pid="${2:-}" ;;
+  esac
 
   is_pid "$launcher" || skip "HMD_LAUNCHER_PID is not a process id"
   kill -0 "$launcher" 2>/dev/null || skip "the launcher (pid $launcher) is gone"
   case "$dir" in /?*) ;; *) skip "HMD_RESTART_DIR is not an absolute path" ;; esac
-  is_pid "$claude_pid" || skip "the claude pid is not a process id"
+  is_pid "$claude_pid" || skip "the supervised pid is not a process id"
   [ -t 0 ] && skip "stdin is a terminal, the Stop payload is expected on it"
   command -v jq >/dev/null 2>&1 || skip "jq is not installed"
 
   IFS= read -r -d '' payload
-  fields="$(printf '%s' "$payload" | jq -r 'select((.session_id | type) == "string" and (.session_id | test("\\A[0-9A-Za-z][0-9A-Za-z._-]{0,127}\\z"))) | "\(.session_id) \(.stop_hook_active == true)"' 2>/dev/null)" \
+  fields="$(printf '%s' "$payload" | jq -r '(.session_id // .conversationId // .sessionId // "") as $sid | select(($sid | type) == "string" and ($sid | test("\\A[0-9A-Za-z][0-9A-Za-z._-]{0,127}\\z"))) | "\($sid) \(.stop_hook_active == true)"' 2>/dev/null)" \
     || skip "the Stop payload is not a JSON object"
   [ -n "$fields" ] || skip "the Stop payload has no usable session_id"
   sid="${fields% *}"

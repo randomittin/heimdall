@@ -102,7 +102,7 @@ _hmd_sv_log() { printf '%s %s\n' "$(date +%s)" "$*" >> "$HMD_RESTART_DIR/supervi
 _hmd_sv_parse_pending() {
   local name a b rest desc="" from="" to=""
   while read -r name a b rest; do
-    case "$name" in claude|hmd) ;; *) continue ;; esac
+    case "$name" in claude|agy|cursor|codex|grok|hmd) ;; *) continue ;; esac
     if ! _hmd_sv_safe_ver "$a" || ! _hmd_sv_safe_ver "$b"; then continue; fi
     desc="$desc${desc:+, }$name $a->$b"
     from="$from${from:+, }\"$name\": \"$a\""
@@ -193,7 +193,7 @@ _hmd_sv_start() {
   _HMD_SV_PENDING_LINE="$(_hmd_sv_q "$_HMD_SV_PENDING") --launcher-start-hmd $(_hmd_sv_q "$_HMD_SV_START_HMD") --pid $_HMD_SV_PID"
 }
 
-# resume -> --continue -> nothing: the arguments of the next attempt after a resume that failed fast
+# resume -> continue -> fresh: the arguments of the next attempt after a resume that failed fast
 _hmd_sv_retarget() {
   local mode=$1 a skip=0 n=0
   local -a out
@@ -201,12 +201,17 @@ _hmd_sv_retarget() {
   for a in ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; do
     if [ "$skip" = 1 ]; then skip=0; continue; fi
     case "$a" in
-      --resume) skip=1 ;;
-      --resume=*|--continue) ;;
+      --resume|--conversation) skip=1 ;;
+      --resume=*|--conversation=*|--continue) ;;
       *) out[$n]=$a; n=$((n + 1)) ;;
     esac
   done
-  if [ "$mode" = continue ]; then out[$n]=--continue; fi
+  if [ "$mode" = continue ]; then
+    case "${_HMD_SV_BACKEND:-claude-code}" in
+      codex) out[$n]=resume; n=$((n + 1)); out[$n]=--last ;;
+      *)     out[$n]=--continue ;;
+    esac
+  fi
   _HMD_SV_ARGS=(${out[@]+"${out[@]}"})
 }
 
@@ -243,6 +248,9 @@ _hmd_sv_decide() {
   _hmd_sv_parse_pending "$pend" || return 0
   # the id in effect NOW: /clear changes it after the last Stop, so the request's id is only the fallback
   sid=$(_hmd_sv_json_str "$_HMD_SV_SESSIONS/$_HMD_SV_PID.json" sessionId)
+  if ! _hmd_sv_safe_id "$sid"; then
+    sid=$(_hmd_sv_json_str "$_HMD_SV_HOME/supervised-sessions/$_HMD_SV_PID.json" sessionId)
+  fi
   if ! _hmd_sv_safe_id "$sid"; then sid=$(_hmd_sv_json_str "$HMD_RESTART_DIR/req.json" session_id); fi
   if ! _hmd_sv_safe_id "$sid"; then
     _hmd_sv_log "no restart: no usable session id in the sessions file or the request"
@@ -356,13 +364,16 @@ _hmd_sv_relaunch() {
   printf '[heimdall] could not relaunch %s: the session was ended\n' "$HEIMDALL_SELF" >&2
 }
 
-hmd_supervised_claude() {
-  local rc=0 level=resume resume_attempt=0 count=${HMD_RESTART_COUNT:-0}
-  _HMD_SV_BIN=${HMD_CLAUDE_BIN:-claude}
+hmd_supervised_launch() {
+  local backend=$1 bin=$2 rc=0 level=resume resume_attempt=0 count=${HMD_RESTART_COUNT:-0}
+  shift 2
+  _HMD_SV_BACKEND=${backend:-claude-code}
+  _HMD_SV_BIN=$bin
   if [ "$(_hmd_sv_lc "${HMD_AUTO_RESTART:-}")" = off ] || [ "${HMD_SUPERVISED:-}" != 1 ] || ! _hmd_sv_setup; then
     "$_HMD_SV_BIN" "$@" || rc=$?
     return "$rc"
   fi
+  export HMD_SUPERVISED_BACKEND="$_HMD_SV_BACKEND"
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   if [ "$count" -ge 1 ] && [ -n "${HMD_RESUME_SESSION_ID:-}" ]; then resume_attempt=1; fi
   _HMD_SV_ARGS=("$@")
@@ -402,4 +413,8 @@ hmd_supervised_claude() {
   rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" 2>/dev/null || true
   rmdir "$HMD_RESTART_DIR" 2>/dev/null || true
   return "$rc"
+}
+
+hmd_supervised_claude() {
+  hmd_supervised_launch claude-code "${HMD_CLAUDE_BIN:-claude}" "$@"
 }

@@ -223,7 +223,10 @@ def pending(args):
         raise Unreadable("--pid %r is not a process id" % args.pid[:40])
     halves = {}
     hmd = hmd_half(start.group(1), os.environ.get("HMD_UPDATE_PLUGIN_DIR") or DEFAULT_PLUGIN_DIR)
-    claude = claude_half(args.pid)
+    backend = (os.environ.get("HMD_BACKEND") or "claude-code").strip()
+    claude = None
+    if backend == "claude-code" or os.environ.get("HMD_UPDATE_CC_PENDING_CMD"):
+        claude = claude_half(args.pid)
     if claude:
         halves["claude"] = claude
     if hmd:

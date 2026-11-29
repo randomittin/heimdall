@@ -82,6 +82,7 @@ mkdir -p "$FRESH_HOME/.heimdall"
 uc_run "$FRESH_HOME" "$NEW_PROJ" UC_AGY_LOG="$UC_AGY_LOG" HMD_AGY_BIN="$UC_BIN/agy" \
   -- "$UC_TREE/bin/heimdall" --backend agy --no-goal "build a file renamer"
 uc_rc "B1 cold launch via --backend agy finishes cleanly" 0
+uc_has "B4 HUD statusline renders on cold agy launch stderr" "$UC_ERR" "HEIMDALL|⛭|watching|PASS|FAIL|HEAD"
 uc_lacks "B2 does not nag to sign in to Claude Code" "$UC_OUT" 'Not signed in to Claude Code'
 uc_has "B3 invokes agy rather than claude" "$UC_AGY_LOG" 'build a file renamer'
 if [ ! -s "$UC_CLAUDE_LOG" ]; then

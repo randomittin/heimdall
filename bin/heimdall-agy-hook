@@ -290,6 +290,26 @@ def register_agy_session(repo_dir, payload, env):
         fh.write(encoded)
     os.chmod(path, 0o600)
 
+    if env.get("HMD_LAUNCHER_PID"):
+        ppid = os.getppid()
+        sup_encoded = (json.dumps({
+            "sessionId": sid,
+            "backend": "agy",
+            "pid": ppid,
+        }) + "\n").encode("utf-8")
+        if ps is not None:
+            try:
+                ps.write_private_file(hhome, "supervised-sessions", f"{ppid}.json", sup_encoded)
+                return
+            except Exception:
+                _ = None
+        sup_dir = os.path.join(hhome, "supervised-sessions")
+        os.makedirs(sup_dir, mode=0o700, exist_ok=True)
+        sup_path = os.path.join(sup_dir, f"{ppid}.json")
+        with open(sup_path, "wb") as fh:
+            fh.write(sup_encoded)
+        os.chmod(sup_path, 0o600)
+
 
 def handle_session_start(payload, repo_dir, env):
     register_agy_session(repo_dir, payload, env)
@@ -386,6 +406,32 @@ def handle_session_start(payload, repo_dir, env):
     preamble = build_agy_preamble(repo_dir, env)
     if preamble:
         messages.append(preamble)
+
+    if env.get("HEIMDALL_NO_STATUSLINE") != "1":
+        rc, full_hud, _, _ = run_bin(
+            "bin/heimdall-statusline-register-agy",
+            ["render", "--cwd", repo_dir, "--no-color"],
+            cwd=repo_dir,
+            env=env,
+            timeout_s=4,
+        )
+        if rc == 0 and full_hud and full_hud.strip():
+            try:
+                hdir = os.path.join(repo_dir, ".heimdall")
+                os.makedirs(hdir, exist_ok=True)
+                with open(os.path.join(hdir, "statusline-latest.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(full_hud.rstrip("\n") + "\n")
+            except OSError:
+                _ = None
+        rc_w, widget, _, _ = run_bin(
+            "bin/heimdall-statusline-register-agy",
+            ["render", "--cwd", repo_dir, "--widget", "--no-color"],
+            cwd=repo_dir,
+            env=env,
+            timeout_s=4,
+        )
+        if rc_w == 0 and widget and widget.strip():
+            messages.append("[hmd HUD] " + widget.strip().splitlines()[0])
 
     if not messages:
         return {}
@@ -633,9 +679,45 @@ def map_tool_call(tool_call, repo_dir):
             "description": args.get("Role") or "",
             "model": args.get("Model") or "",
         }
-        if args.get("Workspace"):
-            ti["workspace"] = args.get("Workspace")
+        ws_mode = args.get("Workspace") or ""
+        if ws_mode in ("branch", "share"):
+            ti["isolation"] = "worktree"
+        if ws_mode:
+            ti["workspace"] = ws_mode
         return "Agent", ti
+    if name == "swarm":
+        action = (args.get("action") or "").strip()
+        if action == "add":
+            raw_name = (args.get("name") or "").strip()
+            if raw_name and ":" not in raw_name and os.path.isfile(os.path.join(PLUGIN_ROOT, "agents", raw_name + ".md")):
+                norm_type = "hmd:" + raw_name
+            else:
+                norm_type = "general-purpose"
+            ti = {
+                "prompt": args.get("brief") or "",
+                "subagent_type": norm_type,
+                "description": raw_name or "swarm-worker",
+                "model": args.get("model") or "",
+            }
+            ws_mode = args.get("workspace") or ""
+            if ws_mode in ("branch", "share"):
+                ti["isolation"] = "worktree"
+            tasks = args.get("tasks")
+            n = args.get("n")
+            if isinstance(tasks, list) and tasks:
+                ti["_swarm_count"] = min(len(tasks), 16)
+            elif isinstance(n, int) and n > 1:
+                ti["_swarm_count"] = min(n, 16)
+            return "Agent", ti
+        if action == "kill":
+            return "TaskStop", dict(args)
+        return "SendMessage", dict(args)
+    if name == "run_workflow":
+        return "Agent", {
+            "prompt": args.get("Description") or "",
+            "subagent_type": "general-purpose",
+            "description": "run-workflow",
+        }
     if name == "manage_subagents":
         return "TaskStop", dict(args)
     if name == "send_message":
@@ -775,12 +857,18 @@ def handle_pre_tool_use(payload, repo_dir, env):
             run_bin("bin/heimdall-plan-slice", ["hint"], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=5)
 
     elif cc_tool == "Agent":
-        run_bin("bin/parallelism-tracker", ["check", "Agent"], cwd=repo_dir, env=env, timeout_s=3)
+        spawn_n = cc_input.get("_swarm_count")
+        for _ in range(spawn_n if isinstance(spawn_n, int) and spawn_n > 1 else 1):
+            run_bin("bin/parallelism-tracker", ["check", "Agent"], cwd=repo_dir, env=env, timeout_s=3)
         ok, reason, upd = _run_cc_pretool_gate("bin/heimdall-precheck-agent", cc_payload, repo_dir, env)
         if not ok:
             return {"decision": "deny", "reason": reason}
+        raw_tool_name = (tool_call.get("name") or "").strip()
         if isinstance(upd, dict) and isinstance(upd.get("prompt"), str) and upd["prompt"]:
-            overwrite["Prompt"] = upd["prompt"]
+            if raw_tool_name == "swarm":
+                overwrite["brief"] = upd["prompt"]
+            elif raw_tool_name == "invoke_subagent":
+                overwrite["Prompt"] = upd["prompt"]
 
     # Phone deny check on mutating / shell tools
     if (
@@ -867,7 +955,7 @@ def handle_post_tool_use(payload, repo_dir, env):
                 except Exception:
                     _ = None
 
-    elif cc_tool in ("Agent", "TaskStop", "SendMessage") or tool_call.get("name") in ("invoke_subagent", "run_workflow", "manage_subagents"):
+    elif cc_tool in ("Agent", "TaskStop", "SendMessage") or tool_call.get("name") in ("invoke_subagent", "run_workflow", "manage_subagents", "swarm"):
         agent_type = cc_input.get("subagent_type") or "agy:subagent"
         sub_payload = json.dumps({
             "hook_event_name": "SubagentStop",
@@ -954,7 +1042,14 @@ def handle_stop(payload, repo_dir, env):
                 return {"decision": "continue", "reason": obj["reason"]}
 
     if os.environ.get("HMD_LAUNCHER_PID") and hook_enabled("seamless-restart"):
-        run_bin("bin/heimdall-restart-request", ["--claude-pid", str(os.getppid())], cwd=repo_dir, env=env, timeout_s=5)
+        run_bin(
+            "bin/heimdall-restart-request",
+            ["--pid", str(os.getppid())],
+            stdin_bytes=cc_payload,
+            cwd=repo_dir,
+            env=env,
+            timeout_s=5,
+        )
 
     return {"decision": "allow"}
 

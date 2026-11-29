@@ -241,41 +241,55 @@ def resolve_upstream_skill_prompt():
     return TERSE_PREFIX + "\n\n" + skill_md
 
 
-def run_claude(prompt, system, model):
-    cmd = ["claude", "-p", "--output-format", "json"]
-    if system is not None:
-        cmd += ["--system-prompt", system]
-    if model:
-        cmd += ["--model", model]
-    cmd.append(prompt)
+def run_claude(prompt, system, model, backend=None):
+    chosen = (backend or os.environ.get("HMD_EXEC_BACKEND") or "claude-code").strip()
+    if chosen in ("claude", "claude-code", ""):
+        cmd = ["claude", "-p", "--output-format", "json"]
+        if system is not None:
+            cmd += ["--system-prompt", system]
+        if model:
+            cmd += ["--model", model]
+        cmd.append(prompt)
+    else:
+        exec_bin = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hmd-exec")
+        cmd = [exec_bin, "--backend", chosen, "run", "-p", "--output-format", "json"]
+        eff_prompt = ("%s\n\n%s" % (system, prompt)) if system is not None else prompt
+        if model:
+            cmd += ["--model", model]
+        cmd.append(eff_prompt)
     try:
         out = subprocess.run(cmd, capture_output=True, text=True)
     except OSError as e:
-        raise RuntimeError("`claude` CLI not runnable -- required for refresh: %s" % e)
+        raise RuntimeError("`%s` CLI not runnable -- required for refresh: %s" % (chosen, e))
     if out.returncode != 0:
         raise RuntimeError(
-            "claude call failed (rc=%d): %s" % (out.returncode, out.stderr.strip()[:500])
+            "%s call failed (rc=%d): %s" % (chosen, out.returncode, out.stderr.strip()[:500])
         )
     try:
         obj = json.loads(out.stdout)
     except (ValueError, TypeError) as e:
-        raise RuntimeError("claude did not return valid JSON: %s: %r" % (e, out.stdout[:200]))
+        raise RuntimeError("%s did not return valid JSON: %s: %r" % (chosen, e, out.stdout[:200]))
     usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+    umeta = obj.get("usageMetadata") if isinstance(obj.get("usageMetadata"), dict) else {}
     out_tok = usage.get("output_tokens")
     if not isinstance(out_tok, int):
-        raise RuntimeError("claude json blob missing integer usage.output_tokens: %r" % (obj,))
+        out_tok = umeta.get("candidatesTokenCount")
+    if not isinstance(out_tok, int):
+        raise RuntimeError("%s json blob missing integer output_tokens: %r" % (chosen, obj,))
     return {
-        "text": obj.get("result", ""),
+        "text": obj.get("result", obj.get("response", "")),
         "output_tokens": out_tok,
-        "cost_usd": obj.get("total_cost_usd"),
+        "cost_usd": obj.get("total_cost_usd", obj.get("costUSD")),
     }
 
 
-def build_snapshot(prompts, model):
+def build_snapshot(prompts, model, backend=None):
+    chosen = (backend or os.environ.get("HMD_EXEC_BACKEND") or "claude-code").strip()
     snapshot = {
         "metadata": {
             "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "claude_cli_version": claude_version(),
+            "claude_cli_version": claude_version() if chosen in ("claude", "claude-code", "") else chosen,
+            "backend": chosen,
             "model": model or "default",
             "n_prompts": len(prompts),
             "terse_prefix": TERSE_PREFIX,
@@ -294,7 +308,7 @@ def build_snapshot(prompts, model):
         else:
             system = resolve_hmd_level_prompt(arm)
         eprint("  %s (%d prompts)..." % (arm, len(prompts)))
-        snapshot["arms"][arm] = [run_claude(p, system, model) for p in prompts]
+        snapshot["arms"][arm] = [run_claude(p, system, model, backend=chosen) for p in prompts]
     return snapshot
 
 
@@ -344,6 +358,7 @@ def cmd_refresh(argv):
     prompts_path = DEFAULT_PROMPTS
     snap_path = DEFAULT_SNAPSHOT
     model = os.environ.get(MODEL_ENV)
+    backend = os.environ.get("HMD_EXEC_BACKEND") or "claude-code"
 
     i = 0
     while i < len(argv):
@@ -361,6 +376,9 @@ def cmd_refresh(argv):
         elif a == "--model" and i + 1 < len(argv):
             i += 1
             model = argv[i]
+        elif a == "--backend" and i + 1 < len(argv):
+            i += 1
+            backend = argv[i]
         elif a in ("-h", "--help"):
             print(USAGE)
             return 0
@@ -406,7 +424,7 @@ def cmd_refresh(argv):
 
     eprint(plan)
     try:
-        snapshot = build_snapshot(prompts, model)
+        snapshot = build_snapshot(prompts, model, backend=backend)
     except RuntimeError as e:
         eprint("error: refresh aborted, existing snapshot left untouched: %s" % e)
         return 1

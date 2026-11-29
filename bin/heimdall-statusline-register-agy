@@ -13,6 +13,7 @@
 #   heimdall-statusline-register-agy [register]
 #   heimdall-statusline-register-agy status
 #   heimdall-statusline-register-agy unregister
+#   heimdall-statusline-register-agy render [--cwd DIR] [--widget] [--no-color]
 #
 # Overrides / test seams:
 #   --root <dir>              force the plugin root (else this bin's own location)
@@ -23,11 +24,21 @@ set -uo pipefail
 
 SUB="register"
 FORCE_ROOT=""
+RENDER_CWD=""
+RENDER_WIDGET=0
+RENDER_NO_COLOR=0
+RENDER_BACKEND="agy"
 while [ $# -gt 0 ]; do
   case "$1" in
-    register|status|unregister) SUB="$1" ;;
+    register|status|unregister|render) SUB="$1" ;;
     --root) shift; FORCE_ROOT="${1:-}" ;;
     --root=*) FORCE_ROOT="${1#--root=}" ;;
+    --cwd) shift; RENDER_CWD="${1:-}" ;;
+    --cwd=*) RENDER_CWD="${1#--cwd=}" ;;
+    --backend) shift; RENDER_BACKEND="${1:-agy}" ;;
+    --backend=*) RENDER_BACKEND="${1#--backend=}" ;;
+    --widget) RENDER_WIDGET=1 ;;
+    --no-color) RENDER_NO_COLOR=1 ;;
     *) : ;;
   esac
   shift
@@ -50,6 +61,47 @@ resolve_root() {
 }
 
 CFG="${HEIMDALL_AGY_CLI_CONFIG:-$HOME/.gemini/antigravity-cli/settings.json}"
+
+if [ "$SUB" = render ]; then
+  ROOT="$(resolve_root)" || ROOT=""
+  if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
+    exit 0
+  fi
+  RDIR="${RENDER_CWD:-$PWD}"
+  [ -d "$RDIR" ] || RDIR="$PWD"
+  export COLUMNS="${COLUMNS:-$(tput cols 2>/dev/null || echo 120)}"
+  MODEL_LABEL="Antigravity"
+  IS_AGY="true"
+  case "$RENDER_BACKEND" in
+    cursor|cursor-cli) MODEL_LABEL="Cursor"; IS_AGY="false" ;;
+    codex|openai)      MODEL_LABEL="Codex"; IS_AGY="false" ;;
+    grok)              MODEL_LABEL="Grok"; IS_AGY="false" ;;
+    claude|claude-code) MODEL_LABEL="Claude"; IS_AGY="false" ;;
+  esac
+  PAYLOAD="$(printf '{"cwd":"%s","antigravity":%s,"modelName":"%s","model":{"display_name":"%s"}}' \
+    "${RDIR//\"/\\\"}" "$IS_AGY" "$MODEL_LABEL" "$MODEL_LABEL")"
+  if [ "$RENDER_WIDGET" -eq 1 ] && [ -f "$ROOT/sentinels/hmd-statusline.py" ]; then
+    PY3=""
+    [ -r "$ROOT/bin/lib/hmd-python.sh" ] && . "$ROOT/bin/lib/hmd-python.sh"
+    if type hmd_python_cached >/dev/null 2>&1; then PY3="$(hmd_python_cached 2>/dev/null || true)"; fi
+    [ -n "$PY3" ] || PY3="$(command -v python3 2>/dev/null || true)"
+    COLOR_FLAG="--color"
+    if [ "$RENDER_NO_COLOR" -eq 1 ] || [ -n "${NO_COLOR:-}" ]; then COLOR_FLAG="--no-color"; fi
+    if [ -n "$PY3" ]; then
+      WOUT="$(cd "$RDIR" && printf '%s' "$PAYLOAD" | "$PY3" "$ROOT/sentinels/hmd-statusline.py" --widget "$COLOR_FLAG" --host-boundary 2>/dev/null)" || WOUT=""
+      if [ -n "$WOUT" ]; then
+        printf '%s\n' "$WOUT"
+        exit 0
+      fi
+    fi
+  fi
+  if [ "$RENDER_NO_COLOR" -eq 1 ]; then
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | TERM="" COLORTERM="" NO_COLOR=1 "$ROOT/bin/heimdall-statusline") || true
+  else
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | "$ROOT/bin/heimdall-statusline") || true
+  fi
+  exit 0
+fi
 
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped\n'; exit 0; }

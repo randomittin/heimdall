@@ -89,14 +89,86 @@ _heimdall_relaunch_quiet
 # branch can crash on this var, without changing behaviour for any path that
 # already worked.
 PERMISSION_FLAG="--dangerously-skip-permissions"
-HMD_BACKEND="${HMD_BACKEND:-claude-code}"
+_hmd_normalize_backend() {
+  case "${1:-claude-code}" in
+    claude|claude-code|"") printf 'claude-code' ;;
+    agy)                   printf 'agy' ;;
+    cursor|cursor-agent|cursor-cli) printf 'cursor-cli' ;;
+    codex|openai)          printf 'codex' ;;
+    grok)                  printf 'grok' ;;
+    *)                     printf '%s' "$1" ;;
+  esac
+}
+HMD_BACKEND="$(_hmd_normalize_backend "${HMD_BACKEND:-claude-code}")"
+_hmd_is_claude_backend() { [ "${HMD_BACKEND:-claude-code}" = "claude-code" ]; }
 _hmd_is_agy_backend() { [ "${HMD_BACKEND:-claude-code}" = "agy" ]; }
+_hmd_is_external_backend() { [ "${HMD_BACKEND:-claude-code}" != "claude-code" ]; }
 _hmd_agy_bin() { printf '%s' "${HMD_AGY_BIN:-agy}"; }
+_hmd_backend_bin() {
+  case "${1:-$HMD_BACKEND}" in
+    agy)        printf '%s' "${HMD_AGY_BIN:-agy}" ;;
+    cursor-cli)
+      if [ -n "${HMD_CURSOR_BIN:-}" ]; then printf '%s' "$HMD_CURSOR_BIN"
+      elif command -v cursor-agent >/dev/null 2>&1; then printf 'cursor-agent'
+      else printf 'agent'; fi ;;
+    codex)      printf '%s' "${HMD_CODEX_BIN:-codex}" ;;
+    grok)       printf '%s' "${HMD_GROK_BIN:-grok}" ;;
+    *)          printf '%s' "${HMD_CLAUDE_BIN:-claude}" ;;
+  esac
+}
 _hmd_agy_permission_flag() {
   case "${PERMISSION_FLAG:-}" in
     "--permission-mode auto") printf '%s' "--mode auto" ;;
     *) printf '%s' "--dangerously-skip-permissions" ;;
   esac
+}
+
+_HMD_TMUX_ORIG_RIGHT=""
+_HMD_TMUX_ORIG_INTERVAL=""
+_HMD_TMUX_HUD_ACTIVE=0
+_HMD_AGY_SIDECAR_PID=""
+
+_hmd_render_cli_hud() {
+  [ "${HEIMDALL_NO_STATUSLINE:-0}" = "1" ] && return 0
+  [ "${HEIMDALL_NO_HUD:-0}" = "1" ] && return 0
+  [ "${HMD_RELAUNCH_QUIET:-0}" = "1" ] && return 0
+  local backend="${1:-$HMD_BACKEND}" dir="${2:-$WORK_DIR}" mode="${3:-full}"
+  local renderer="$PLUGIN_DIR/bin/heimdall-statusline-register-agy"
+  [ -x "$renderer" ] || return 0
+  local -a args=(render --cwd "$dir" --backend "$backend")
+  [ "$mode" = "widget" ] && args+=(--widget)
+  local rendered
+  rendered="$("$renderer" "${args[@]}" 2>/dev/null)" || rendered=""
+  [ -n "$rendered" ] || return 0
+  printf '%s\n' "$rendered" >&2
+  return 0
+}
+
+_hmd_tmux_hud_start() {
+  [ "${HEIMDALL_NO_STATUSLINE:-0}" = "1" ] && return 0
+  [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1 || return 0
+  local renderer="$PLUGIN_DIR/bin/heimdall-statusline-register-agy"
+  [ -x "$renderer" ] || return 0
+  _HMD_TMUX_ORIG_RIGHT="$(tmux show-option -qv status-right 2>/dev/null || true)"
+  _HMD_TMUX_ORIG_INTERVAL="$(tmux show-option -qv status-interval 2>/dev/null || true)"
+  tmux set-option -q status-interval 5 >/dev/null 2>&1 || true
+  tmux set-option -q status-right "#($renderer render --cwd '$WORK_DIR' --backend '$HMD_BACKEND' --widget --no-color)" >/dev/null 2>&1 || true
+  _HMD_TMUX_HUD_ACTIVE=1
+}
+
+_hmd_tmux_hud_stop() {
+  [ "$_HMD_TMUX_HUD_ACTIVE" = "1" ] && command -v tmux >/dev/null 2>&1 || return 0
+  if [ -n "$_HMD_TMUX_ORIG_RIGHT" ]; then
+    tmux set-option -q status-right "$_HMD_TMUX_ORIG_RIGHT" >/dev/null 2>&1 || true
+  else
+    tmux set-option -qu status-right >/dev/null 2>&1 || true
+  fi
+  if [ -n "$_HMD_TMUX_ORIG_INTERVAL" ]; then
+    tmux set-option -q status-interval "$_HMD_TMUX_ORIG_INTERVAL" >/dev/null 2>&1 || true
+  else
+    tmux set-option -qu status-interval >/dev/null 2>&1 || true
+  fi
+  _HMD_TMUX_HUD_ACTIVE=0
 }
 _HMD_AGY_PLUGIN_STAGED=0
 _hmd_agy_ensure_plugin() {
@@ -152,6 +224,10 @@ if [ -r "$PLUGIN_DIR/bin/lib/hmd_supervise.sh" ]; then
   . "$PLUGIN_DIR/bin/lib/hmd_supervise.sh" 2>/dev/null || true
 fi
 declare -F hmd_supervised_claude >/dev/null 2>&1 || hmd_supervised_claude() { claude "$@"; }
+declare -F hmd_supervised_launch >/dev/null 2>&1 || hmd_supervised_launch() {
+  local _b="${1:-claude-code}" _bin="${2:-claude}"; shift 2 || true
+  "$_bin" "$@"
+}
 
 # Real-user detection (bin/lib/real-home.sh) — the fail-safe gate for the side effects
 # $HOME cannot isolate (launchctl targets the GUI session domain, not a $HOME path).
@@ -386,6 +462,9 @@ resolve_model() {
 # does not touch that guard and must not: it is surfaced in the banner below
 # so the operator is not surprised mid-task by a denied reviewer spawn.
 apply_switch_fallback_env() {
+  if _hmd_is_external_backend; then
+    return 0
+  fi
   command -v heimdall-fallback >/dev/null 2>&1 || return 0
 
   # State is DATA, read once, never re-derived: only a persisted 'switch' may
@@ -1279,12 +1358,12 @@ EOF
 # ── Ensure Claude Code (or Antigravity CLI) is installed ──
 
 ensure_claude() {
-  if _hmd_is_agy_backend; then
-    local _agy_bin; _agy_bin="$(_hmd_agy_bin)"
-    if command -v "$_agy_bin" &>/dev/null; then
+  if _hmd_is_external_backend; then
+    local _ext_bin; _ext_bin="$(_hmd_backend_bin "$HMD_BACKEND")"
+    if command -v "$_ext_bin" &>/dev/null; then
       return 0
     fi
-    echo "  Error: Antigravity CLI ('$_agy_bin') not found in PATH." >&2
+    echo "  Error: $HMD_BACKEND CLI ('$_ext_bin') not found in PATH." >&2
     exit 1
   fi
   if command -v claude &>/dev/null; then
@@ -1356,7 +1435,7 @@ except Exception:
 # Always returns 0. Emits auth telemetry: succeeded when authed, a NON-FATAL
 # auth-deferred datum when sign-in is still pending (never a token/secret value).
 ensure_auth() {
-  if _hmd_is_agy_backend; then
+  if _hmd_is_external_backend; then
     return 0
   fi
   local _auth_t0; _auth_t0="$(_tele_now_ms)"
@@ -1447,8 +1526,13 @@ first_run_setup() {
     _fr_go="$HMD_FLC_FIRST_RUN_GO"
   fi
 
-  if _hmd_is_agy_backend; then
-    _hmd_agy_ensure_plugin || true
+  if _hmd_is_external_backend; then
+    if _hmd_is_agy_backend; then
+      _hmd_agy_ensure_plugin || true
+      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
+    elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
+      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    fi
     _write_setup_marker
     _tele_install_step setup succeeded "$_setup_t0"
     _tele_install_step launch-readiness succeeded 2>/dev/null || true
@@ -1523,7 +1607,7 @@ apply_heimdall_theme() {
   export CLAUDE_CODE_NO_FLICKER=1
   export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
   local claude_cfg="$HOME/.claude.json"
-  if ! _hmd_is_agy_backend && [ -f "$claude_cfg" ] && command -v python3 &>/dev/null; then
+  if ! _hmd_is_external_backend && [ -f "$claude_cfg" ] && command -v python3 &>/dev/null; then
     python3 -I -c '
 import json, sys
 try:
@@ -3995,6 +4079,11 @@ fi
 #   $1  the temp preamble file this launch wrote
 _heimdall_launch_cleanup() {
   local rc=$?
+  _hmd_tmux_hud_stop 2>/dev/null || true
+  if [ -n "${_HMD_AGY_SIDECAR_PID:-}" ]; then
+    kill "$_HMD_AGY_SIDECAR_PID" >/dev/null 2>&1 || true
+    _HMD_AGY_SIDECAR_PID=""
+  fi
   rm -f "$1" 2>/dev/null || true
   if [ -n "$RESTORE_FILE" ] && [ -x "$SKILL_MGR" ]; then
     "$SKILL_MGR" restore "$RESTORE_FILE" 2>/dev/null || true
@@ -4012,6 +4101,100 @@ _heimdall_launch_cleanup() {
 #   HMD_SUPERVISED=1 is exported ONLY for a real terminal on stdin and stdout, and removed otherwise: the library then runs a plain `claude ...`, so -p, a pipe, a CI
 #   run and an hmd started inside someone else's supervised session (which inherits the variable) are never supervised.
 #   CLEANUP_FN names the function holding this launch's cleanup (the EXIT trap's body): exec does not run that trap, so the library runs it before the re-exec.
+# _hmd_launch_external_interactive PREAMBLE_FILE MODE CLEANUP_FN [RESUME_ARG]
+# Shared launcher for non-Claude backends (agy, cursor-cli, codex, grok) across
+# interactive and --resume paths: ensures plugin/statusline registration, renders HUD
+# visibly to stderr (+ tmux bar when present), starts agy sidecar daemon if needed,
+# and delegates to hmd_supervised_launch so update/Stop restarts work across CLIs.
+_hmd_launch_external_interactive() {
+  local preamble_file="$1" mode="$2" cleanup_fn="$3" resume_arg="${4:-}"
+  local ext_bin; ext_bin="$(_hmd_backend_bin "$HMD_BACKEND")"
+  local -a ext_args=()
+
+  if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
+    export HEIMDALL_AGY_PREAMBLE_FILE="$preamble_file"
+    if [ "${HEIMDALL_NO_AGY_SIDECAR:-0}" != "1" ] && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
+      "$PLUGIN_DIR/bin/heimdall-agy-sidecar" daemon >/dev/null 2>&1 &
+      _HMD_AGY_SIDECAR_PID=$!
+    fi
+    if [ -n "${RESTART_SID:-}" ]; then
+      ext_args+=(--conversation "$RESTART_SID")
+    elif [ "$mode" = "resume" ]; then
+      if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
+        ext_args+=(--conversation "$resume_arg")
+      else
+        ext_args+=(--continue)
+      fi
+    fi
+    ext_args+=(--agent heimdall "$(_hmd_agy_permission_flag)")
+    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    [ "$mode" = "resume" ] && ext_args+=(-i "$(cat "$preamble_file" 2>/dev/null || printf 'heimdall resumed')")
+  elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    if [ -n "${RESTART_SID:-}" ]; then
+      ext_args+=(--resume "$RESTART_SID")
+    elif [ "$mode" = "resume" ]; then
+      if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
+        ext_args+=(--resume "$resume_arg")
+      else
+        ext_args+=(--continue)
+      fi
+    fi
+    ext_args+=(--plugin-dir "$PLUGIN_DIR" --yolo)
+    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    [ "$mode" = "resume" ] && ext_args+=("$(cat "$preamble_file" 2>/dev/null || printf 'heimdall resumed')")
+  elif [ "$HMD_BACKEND" = "codex" ]; then
+    if [ -n "${RESTART_SID:-}" ]; then
+      ext_args+=(resume "$RESTART_SID")
+    elif [ "$mode" = "resume" ]; then
+      if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
+        ext_args+=(resume "$resume_arg")
+      else
+        ext_args+=(resume --last)
+      fi
+    fi
+    case "${PERMISSION_FLAG:-}" in
+      "--permission-mode auto") ext_args+=(--full-auto) ;;
+      *) ext_args+=(--dangerously-bypass-approvals-and-sandbox) ;;
+    esac
+    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ "$mode" != "resume" ] || [ -z "${RESTART_SID:-}" ]; then
+      ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
+    fi
+  elif [ "$HMD_BACKEND" = "grok" ]; then
+    if [ -n "${RESTART_SID:-}" ]; then
+      ext_args+=(--resume "$RESTART_SID")
+    elif [ "$mode" = "resume" ]; then
+      if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
+        ext_args+=(--resume "$resume_arg")
+      else
+        ext_args+=(--continue)
+      fi
+    fi
+    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+  fi
+
+  _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" || true
+  _hmd_tmux_hud_start || true
+
+  _heimdall_supervise_prepare "$cleanup_fn"
+  local ext_rc=0
+  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" "${ext_args[@]}" || ext_rc=$?
+
+  if [ -n "${_HMD_AGY_SIDECAR_PID:-}" ]; then
+    kill "$_HMD_AGY_SIDECAR_PID" >/dev/null 2>&1 || true
+    _HMD_AGY_SIDECAR_PID=""
+  fi
+  if _hmd_is_agy_backend && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
+    "$PLUGIN_DIR/bin/heimdall-agy-sidecar" sweep --repo "$WORK_DIR" >/dev/null 2>&1 || true
+  fi
+  _hmd_tmux_hud_stop || true
+  _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" widget || true
+  return "$ext_rc"
+}
+
 _heimdall_supervise_prepare() {
   # shellcheck disable=SC2034  # read by bin/lib/hmd_supervise.sh
   HMD_SUPERVISE_CLEANUP_FN="$1"
@@ -4060,7 +4243,7 @@ _heimdall_skills_activate() {
 # attach it exits with attach's status. It RETURNS 0 having attached nothing when none is running, nothing matches, or this
 # claude cannot list sessions (said in one line, with the manual command), so the caller goes on with `claude --continue`.
 _heimdall_resume_attach_bg() {
-  if _hmd_is_agy_backend; then return 0; fi
+  if _hmd_is_external_backend; then return 0; fi
   local sel="${1:-}" tool="$PLUGIN_DIR/bin/heimdall-bg-sessions" rows="" rc=0
   [ -x "$tool" ] || return 0
   if [ -n "$sel" ]; then
@@ -4110,16 +4293,16 @@ _heimdall_resume_attach_bg() {
   exit "$attach_rc"
 }
 
-# --backend <claude-code|agy>: select execution harness (env HMD_BACKEND fallback)
+# --backend <claude-code|agy|cursor-cli|codex|grok>: select execution harness (env HMD_BACKEND fallback)
 while [ $# -gt 0 ]; do
   case "$1" in
     --backend)
-      [ $# -ge 2 ] || { echo "  Error: --backend requires an argument (claude-code|agy)" >&2; exit 2; }
-      HMD_BACKEND="$2"
+      [ $# -ge 2 ] || { echo "  Error: --backend requires an argument (claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2; }
+      HMD_BACKEND="$(_hmd_normalize_backend "$2")"
       shift 2
       ;;
     --backend=*)
-      HMD_BACKEND="${1#--backend=}"
+      HMD_BACKEND="$(_hmd_normalize_backend "${1#--backend=}")"
       shift
       ;;
     *) break ;;
@@ -4128,11 +4311,11 @@ done
 export HMD_BACKEND
 case "$HMD_BACKEND" in
   claude-code) ;;
-  agy)
-    : "${HMD_EXEC_BACKEND:=agy}"
+  agy|cursor-cli|codex|grok)
+    : "${HMD_EXEC_BACKEND:=$HMD_BACKEND}"
     export HMD_EXEC_BACKEND
     ;;
-  *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy)" >&2; exit 2 ;;
+  *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2 ;;
 esac
 
 # --resume: continue the last session AND load .planning/ state
@@ -4214,18 +4397,9 @@ except: pass
   # foreground resume: the argv it execs with skips the background-session attach above, which could grab an unrelated session. Ending in `exit` inside this compound
   # command keeps the launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
-  if _hmd_is_agy_backend; then
-    _hmd_agy_ensure_plugin || true
-    _agy_bin="$(_hmd_agy_bin)"
-    _agy_perm="$(_hmd_agy_permission_flag)"
-    RESUME_TARGET=(--continue)
-    if [ -n "$RESTART_SID" ]; then
-      RESUME_TARGET=(--conversation "$RESTART_SID")
-    elif [ -n "${2:-}" ] && [ "${2:-}" != "--foreground" ] && [ "${2#-}" = "$2" ]; then
-      RESUME_TARGET=(--conversation "$2")
-    fi
-    export HEIMDALL_AGY_PREAMBLE_FILE="$RESUME_PREAMBLE_FILE"
-    "$_agy_bin" "${RESUME_TARGET[@]}" --agent heimdall "$_agy_perm" -i "$(cat "$RESUME_PREAMBLE_FILE")"
+  if _hmd_is_external_backend; then
+    ORIG_ARGV=(--backend "$HMD_BACKEND" --resume --foreground)
+    _hmd_launch_external_interactive "$RESUME_PREAMBLE_FILE" resume cleanup_resume "${2:-}"
     exit $?
   fi
   RESUME_TARGET=(--continue)
@@ -4242,12 +4416,15 @@ except: pass
   exit $?
 fi
 
-# --team N: spawn N parallel claude workers in tmux panes
+# --team N: spawn N parallel claude/backend workers in tmux panes
 if [[ "${1:-}" == "--team" ]]; then
   ensure_node_path
   ensure_claude
   first_run_setup
   ensure_auth
+  if _hmd_is_agy_backend; then
+    _hmd_agy_ensure_plugin || true
+  fi
   apply_heimdall_theme 2>/dev/null || true
   print_banner 2>/dev/null || true
 
@@ -4293,6 +4470,32 @@ if [[ "${1:-}" == "--team" ]]; then
       if [ -n "${1:-}" ]; then
         # shellcheck disable=SC2016  # the $( ) is typed into the pane's shell, not expanded here
         printf ' -i "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
+      fi
+      return 0
+    elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
+      local _cbin; _cbin="$(_hmd_backend_bin cursor-cli)"
+      printf 'cd %s && %s --plugin-dir %s --yolo' \
+        "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_cbin")" "$(shell_quote "$PLUGIN_DIR")"
+      if [ -n "${1:-}" ]; then
+        # shellcheck disable=SC2016
+        printf ' "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
+      fi
+      return 0
+    elif [ "$HMD_BACKEND" = "codex" ]; then
+      local _xbin; _xbin="$(_hmd_backend_bin codex)"
+      printf 'cd %s && %s --dangerously-bypass-approvals-and-sandbox' \
+        "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_xbin")"
+      if [ -n "${1:-}" ]; then
+        # shellcheck disable=SC2016
+        printf ' "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
+      fi
+      return 0
+    elif [ "$HMD_BACKEND" = "grok" ]; then
+      local _gbin; _gbin="$(_hmd_backend_bin grok)"
+      printf 'cd %s && %s' "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_gbin")"
+      if [ -n "${1:-}" ]; then
+        # shellcheck disable=SC2016
+        printf ' -p "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
       fi
       return 0
     fi
@@ -4346,7 +4549,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --resume [id]    Resume last session (conversation + .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --auto           Use auto-mode (safer alternative to skip-permissions)"
-  echo "  heimdall --backend <claude-code|agy>  Choose CLI backend (default: claude-code)"
+  echo "  heimdall --backend <claude-code|agy|cursor-cli|codex|grok>  Choose CLI backend (default: claude-code)"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
   echo "  heimdall agy-sidecar      Run Antigravity SessionEnd sweep & phone wake sidecar"
@@ -5176,6 +5379,24 @@ capture_and_emit_usage() {
       [ -n "$_ee" ] && set -e
       _hmd_print_json_result "$cap"
     fi
+  elif _hmd_is_external_backend; then
+    set +e
+    if [ "$HMD_BACKEND" = "cursor-cli" ] || [ "$HMD_BACKEND" = "codex" ]; then
+      if [ "$fmt" = "stream-json" ] && [ "$HMD_BACKEND" = "cursor-cli" ]; then
+        "$PLUGIN_DIR/bin/hmd-exec" --backend "$HMD_BACKEND" run --output-format stream-json "$@" \
+          | _hmd_render_stream_capture "$cap"
+        rc=${PIPESTATUS[0]}
+      else
+        "$PLUGIN_DIR/bin/hmd-exec" --backend "$HMD_BACKEND" run --output-format json "$@" > "$cap"
+        rc=$?
+        _hmd_print_json_result "$cap"
+      fi
+    else
+      "$PLUGIN_DIR/bin/hmd-exec" --backend "$HMD_BACKEND" run "$@" > "$cap"
+      rc=$?
+      _hmd_print_json_result "$cap"
+    fi
+    [ -n "$_ee" ] && set -e
   elif [ "$fmt" = "stream-json" ]; then
     # Stream NDJSON, tee to the user (rendered readably) AND capture the final
     # `result` event. set +e around the pipeline so a tee/parse hiccup never
@@ -5253,8 +5474,8 @@ except Exception:
             ev = json.loads(line)
         except Exception:
             continue
-        if isinstance(ev, dict) and ev.get("type") == "result":
-            result = ev  # keep the last result event
+        if isinstance(ev, dict) and ev.get("type") in ("result", "turn.completed"):
+            result = ev  # keep the last result/turn.completed event
 
 if not isinstance(result, dict):
     unavailable("no result object/usage found in claude structured output")
@@ -5282,7 +5503,7 @@ def i(d, k, *alts):
 inp = i(usage, "input_tokens", "inputTokens", "promptTokenCount")
 outp = i(usage, "output_tokens", "outputTokens", "candidatesTokenCount")
 cc = i(usage, "cache_creation_input_tokens", "cacheCreationInputTokens")
-cr = i(usage, "cache_read_input_tokens", "cacheReadInputTokens", "cachedContentTokenCount")
+cr = i(usage, "cache_read_input_tokens", "cacheReadInputTokens", "cachedContentTokenCount", "cached_input_tokens")
 
 cost = result.get("total_cost_usd", result.get("costUSD", None))
 if cost is not None:
@@ -6071,7 +6292,13 @@ ${USER_TASK}"
   # metering is fail-open and never alters it. NO transcript file is read.
   set +e
   if _hmd_is_agy_backend; then
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
     export HEIMDALL_AGY_PREAMBLE_FILE="$PREAMBLE_FILE"
+  elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+  fi
+  if _hmd_is_external_backend; then
+    _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" || true
   fi
   # shellcheck disable=SC2086  # PERMISSION_FLAG/MODEL_FLAG stay unquoted on purpose: empty -> no argument, "--model X" -> two
   capture_and_emit_usage "$RUN_MODEL" \
@@ -6086,6 +6313,9 @@ ${USER_TASK}"
 
   if _hmd_is_agy_backend && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
     "$PLUGIN_DIR/bin/heimdall-agy-sidecar" sweep --repo "$WORK_DIR" >/dev/null 2>&1 || true
+  fi
+  if _hmd_is_external_backend; then
+    _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" widget || true
   fi
 
   # Completion handler: emit the reuse record over the run's changed files.
@@ -6114,30 +6344,9 @@ else
   # A restart (the supervisor's re-exec of this launcher) brings the session it ended back with --resume <id>. Ending in `exit` inside this compound command keeps the
   # launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
-  if _hmd_is_agy_backend; then
-    _hmd_agy_ensure_plugin || true
-    _agy_bin="$(_hmd_agy_bin)"
-    _agy_perm="$(_hmd_agy_permission_flag)"
-    export HEIMDALL_AGY_PREAMBLE_FILE="$PREAMBLE_FILE"
-    AGY_RESUME_FLAGS=()
-    if [ -n "$RESTART_SID" ]; then AGY_RESUME_FLAGS=(--conversation "$RESTART_SID"); fi
-    _sidecar_pid=""
-    if [ "${HEIMDALL_NO_AGY_SIDECAR:-0}" != "1" ] && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
-      "$PLUGIN_DIR/bin/heimdall-agy-sidecar" daemon >/dev/null 2>&1 &
-      _sidecar_pid=$!
-    fi
-    _agy_rc=0
-    # shellcheck disable=SC2086
-    "$_agy_bin" \
-      ${AGY_RESUME_FLAGS[@]+"${AGY_RESUME_FLAGS[@]}"} \
-      --agent heimdall \
-      "$_agy_perm" \
-      $MODEL_FLAG || _agy_rc=$?
-    [ -n "$_sidecar_pid" ] && kill "$_sidecar_pid" >/dev/null 2>&1 || true
-    if [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
-      "$PLUGIN_DIR/bin/heimdall-agy-sidecar" sweep --repo "$WORK_DIR" >/dev/null 2>&1 || true
-    fi
-    exit "$_agy_rc"
+  if _hmd_is_external_backend; then
+    _hmd_launch_external_interactive "$PREAMBLE_FILE" fresh cleanup
+    exit $?
   fi
   RESUME_FLAGS=()
   if [ -n "$RESTART_SID" ]; then RESUME_FLAGS=(--resume "$RESTART_SID"); fi

@@ -312,12 +312,30 @@ _FIX_TAIL_MAX = 800
 # kept explicitly (rather than relying on HOME→~/.claude equivalence) to remove ambiguity for
 # the claude 2.1.x headless resolver. Every actual credential OTHER than the ONE claude auth
 # var (below) is still dropped.
-_FIX_ENV_BASELINE = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CLAUDE_CONFIG_DIR")
+_FIX_ENV_BASELINE = (
+    "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CLAUDE_CONFIG_DIR",
+    "HMD_EXEC_BACKEND", "HMD_AGY_BIN", "HMD_CURSOR_BIN", "HMD_CODEX_BIN", "HMD_GROK_BIN",
+    "HEIMDALL_AGY_CONFIG_ROOT", "HEIMDALL_AGY_CLI_CONFIG",
+)
 
 # the two LLM-auth vars in PREFERENCE order (OAuth subscription first, metered key second) —
 # the ONLY credential-shaped vars allowed through (the call cannot authenticate without one).
 # Mirrors cp_handlers.AUTH_ENV_ORDER.
 _FIX_AUTH_ENV_ORDER = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+_FIX_BACKEND_AUTH_ENV = {
+    "agy": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "cursor-cli": ("CURSOR_API_KEY",),
+    "codex": ("OPENAI_API_KEY",),
+    "grok": ("XAI_API_KEY", "GROK_API_KEY"),
+}
+
+_FIX_BACKEND_BIN_DEFAULTS = {
+    "agy": ("HMD_AGY_BIN", "agy"),
+    "cursor-cli": ("HMD_CURSOR_BIN", "cursor-agent"),
+    "codex": ("HMD_CODEX_BIN", "codex"),
+    "grok": ("HMD_GROK_BIN", "grok"),
+}
 
 # the non-secret headless-fix toggles the child may carry (none is a credential).
 _FIX_TOGGLE_ENV = (CLAUDE_FIX_ENABLE_ENV, CLAUDE_FIX_TIMEOUT_ENV)
@@ -328,18 +346,60 @@ _FIX_TOGGLE_ENV = (CLAUDE_FIX_ENABLE_ENV, CLAUDE_FIX_TIMEOUT_ENV)
 _FIX_SECRET_ENV = re.compile(r"TOKEN|KEY|SECRET", re.IGNORECASE)
 
 
-def _fix_child_env(source_env=None):
+def _normalize_fix_backend(name):
+    if not isinstance(name, str):
+        return "claude-code"
+    v = name.strip().lower()
+    if v in ("", "claude", "claude-code"):
+        return "claude-code"
+    if v in ("cursor", "cursor-cli", "cursor-agent"):
+        return "cursor-cli"
+    if v in ("codex", "openai"):
+        return "codex"
+    if v in ("agy", "grok"):
+        return v
+    return "claude-code"
+
+
+def _fix_backend(repo=None):
+    explicit = os.environ.get("HEIMDALL_FIX_BACKEND") or ""
+    if explicit.strip():
+        return _normalize_fix_backend(explicit)
+    # Existing callers/tests that explicitly pin HEIMDALL_CLAUDE_BIN / HMD_CLAUDE_BIN
+    # keep running the claude-code path unless HEIMDALL_FIX_BACKEND overrides it.
+    if os.environ.get(CLAUDE_BIN_ENV) or os.environ.get("HMD_CLAUDE_BIN"):
+        return "claude-code"
+    env_b = os.environ.get("HMD_EXEC_BACKEND") or os.environ.get("HMD_BACKEND") or ""
+    if env_b.strip():
+        return _normalize_fix_backend(env_b)
+    if repo:
+        settings = os.path.join(repo, ".planning", "settings.json")
+        if os.path.isfile(settings):
+            try:
+                with open(settings, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                sel = (data.get("ai_backend") or {}).get("selected")
+                if isinstance(sel, str) and sel.strip():
+                    return _normalize_fix_backend(sel)
+            except Exception:
+                _ = None
+    return "claude-code"
+
+
+def _fix_child_env(source_env=None, backend="claude-code"):
     """Build the CREDENTIAL-SCRUBBED env for the headless fix child (prompt-injection §3).
 
     The child receives ONLY: the non-secret runtime baseline (_FIX_ENV_BASELINE), the ONE
-    claude auth var (_FIX_AUTH_ENV_ORDER, OAuth preferred), and the non-secret HEIMDALL_FIX_*
-    toggles (_FIX_TOGGLE_ENV). Every other var in `source_env` — every team credential — is
-    DROPPED. An unset key is omitted (never blanked). Returns a fresh dict; never mutates
-    os.environ. `source_env` defaults to os.environ (tests inject a fixture)."""
+    auth var matching `backend` (_FIX_AUTH_ENV_ORDER for claude-code; provider key for external
+    backends), and the non-secret HEIMDALL_FIX_* toggles (_FIX_TOGGLE_ENV). Every other var
+    in `source_env` — every team credential — is DROPPED. An unset key is omitted (never
+    blanked). Returns a fresh dict; never mutates os.environ. `source_env` defaults to
+    os.environ (tests inject a fixture)."""
     src = os.environ if source_env is None else source_env
-    # select the ONE claude auth var (OAuth preferred) — the only credential-shaped var kept.
+    auth_order = _FIX_AUTH_ENV_ORDER if backend == "claude-code" else _FIX_BACKEND_AUTH_ENV.get(backend, ())
+    # select the ONE backend-appropriate auth var — the only credential-shaped var kept.
     auth = {}
-    for name in _FIX_AUTH_ENV_ORDER:
+    for name in auth_order:
         if src.get(name):
             auth = {name: src[name]}
             break
@@ -348,7 +408,7 @@ def _fix_child_env(source_env=None):
         val = src.get(key)
         if val is None:
             continue
-        # drop anything credential-shaped that is not the selected claude auth var.
+        # drop anything credential-shaped that is not the selected auth var.
         if _FIX_SECRET_ENV.search(key) and key not in auth:
             continue
         env[key] = val
@@ -688,42 +748,51 @@ def _run_claude_fix(issue, orient_result, repo):
                 are already non-secret by the gate's own design."""
     if not _claude_fix_enabled():
         return {"invoked": False, "enabled": False, "reason": "claude-fix-disabled"}
-    # resolve the intended claude binary BEFORE routing through the wrapper: this
-    # module's existing seam (HEIMDALL_CLAUDE_BIN — tests + the deployed maintainer's
-    # MAINTAINER_ENV_PASSTHROUGH both already set this) takes priority, then the
-    # wrapper's own native seam (HMD_CLAUDE_BIN) if a caller set that directly, else
-    # _claude_bin()'s own default ("claude" on PATH).
-    resolved_bin = (os.environ.get(CLAUDE_BIN_ENV) or os.environ.get("HMD_CLAUDE_BIN")
-                    or _claude_bin())
-    if shutil.which(resolved_bin) is None:
-        # checked up front: once routed through the wrapper, a missing binary is just a
-        # generic non-zero bash exit with no distinct signal, so this preserves the prior
-        # FileNotFoundError-derived shape instead of losing it inside the wrapper.
-        return {"invoked": False, "enabled": True, "reason": "claude-not-found",
-                "bin": resolved_bin}
+    backend = _fix_backend(repo)
     prompt = build_fix_prompt(issue, orient_result)
-    argv = [
-        "bash", _CLAUDE_RETRY_WRAPPER, "-p", prompt,
-        "--permission-mode", "acceptEdits",
-        "--allowedTools", _FIX_ALLOWED_TOOLS,
-        "--output-format", "text",
-    ]
-    env = _fix_child_env()  # credential-scrubbed baseline — unchanged.
-    env["HMD_CLAUDE_BIN"] = resolved_bin  # the wrapper's seam: which claude it runs.
+    if backend != "claude-code":
+        hmd_exec = os.path.join(_bindir(), "hmd-exec")
+        bin_env_var, default_bin = _FIX_BACKEND_BIN_DEFAULTS[backend]
+        resolved_ext = os.environ.get(bin_env_var) or default_bin
+        if backend == "cursor-cli" and not os.environ.get(bin_env_var) and shutil.which("cursor-agent") is None and shutil.which("agent") is not None:
+            resolved_ext = "agent"
+        if not os.path.isfile(hmd_exec) or shutil.which(resolved_ext) is None:
+            return {"invoked": False, "enabled": True, "reason": "claude-not-found",
+                    "bin": resolved_ext, "backend": backend}
+        argv = [
+            hmd_exec, "--backend", backend, "run",
+            "-p", prompt,
+            "--permission-mode", "acceptEdits",
+            "--allowedTools", _FIX_ALLOWED_TOOLS,
+            "--output-format", "text",
+        ]
+        env = _fix_child_env(backend=backend)
+        env["HMD_EXEC_BACKEND"] = backend
+        fallback_overlay, fallback_announce = None, None
+        resolved_bin = resolved_ext
+    else:
+        resolved_bin = (os.environ.get(CLAUDE_BIN_ENV) or os.environ.get("HMD_CLAUDE_BIN")
+                        or _claude_bin())
+        if shutil.which(resolved_bin) is None:
+            return {"invoked": False, "enabled": True, "reason": "claude-not-found",
+                    "bin": resolved_bin}
+        argv = [
+            "bash", _CLAUDE_RETRY_WRAPPER, "-p", prompt,
+            "--permission-mode", "acceptEdits",
+            "--allowedTools", _FIX_ALLOWED_TOOLS,
+            "--output-format", "text",
+        ]
+        env = _fix_child_env()  # credential-scrubbed baseline — unchanged.
+        env["HMD_CLAUDE_BIN"] = resolved_bin  # the wrapper's seam: which claude it runs.
 
-    # ── exhaustion fallback: the gate decides, never this function ───────────────
-    fallback_overlay, fallback_announce = _omniroute_route_overlay(repo)
-    if fallback_overlay is not None:
-        # never hand a live Claude/Anthropic credential to a third-party endpoint —
-        # credential ABSENCE is the load-bearing control this whole feature rests on
-        # (docs/analysis/2026-08-25-omniroute-credential-isolation.md), so the ONE
-        # claude auth var _fix_child_env selected is dropped before the OmniRoute
-        # vars go in, never layered alongside them.
-        for auth_key in _FIX_AUTH_ENV_ORDER:
-            env.pop(auth_key, None)
-        env.update(fallback_overlay)
-        sys.stderr.write(fallback_announce + "\n")  # loud, secret-free.
-        _record_fallback_metric(repo)  # best-effort, never --strict.
+        # ── exhaustion fallback: the gate decides, never this function ───────────────
+        fallback_overlay, fallback_announce = _omniroute_route_overlay(repo)
+        if fallback_overlay is not None:
+            for auth_key in _FIX_AUTH_ENV_ORDER:
+                env.pop(auth_key, None)
+            env.update(fallback_overlay)
+            sys.stderr.write(fallback_announce + "\n")  # loud, secret-free.
+            _record_fallback_metric(repo)  # best-effort, never --strict.
     # TIMEOUT-VS-RETRY-BUDGET (nested-timeout trap): the wrapper's own retry loop is NOT
     # bounded by this call's outer timeout below — it has its own attempts/backoff. At
     # the wrapper's BUILT-IN defaults (max=6, base=5s, cap=120s) its worst-case

@@ -58,6 +58,7 @@ ARM="both"
 MODE="dry"          # dry | live
 INTERVENTIONS=0
 MODEL=""
+BACKEND="${HMD_EXEC_BACKEND:-claude-code}"
 
 usage() { sed -n '2,38p' "$SELF"; }
 
@@ -69,6 +70,8 @@ while [ $# -gt 0 ]; do
     --live)          MODE="live"; shift ;;
     --interventions) INTERVENTIONS="${2:?--interventions needs N}"; shift 2 ;;
     --model)         MODEL="${2:?--model needs an id}"; shift 2 ;;
+    --backend)       BACKEND="${2:?--backend needs a name}"; shift 2 ;;
+    --backend=*)     BACKEND="${1#--backend=}"; shift ;;
     -h|--help)       usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
   esac
@@ -207,13 +210,21 @@ run_verify() {
 # heimdall : claude --agent heimdall --plugin-dir <dir> -p <goal-prompt> --output-format json [--model ...]
 build_arm_cmd() {
   local arm="$1" prompt="$2"
-  ARM_CMD=(claude --output-format json --permission-mode acceptEdits)
+  if [ "$BACKEND" = "claude-code" ] || [ "$BACKEND" = "claude" ]; then
+    ARM_CMD=(claude --output-format json --permission-mode acceptEdits)
+  else
+    ARM_CMD=("$BIN_DIR/hmd-exec" --backend "$BACKEND" run --output-format json --permission-mode acceptEdits)
+  fi
   [ -n "$MODEL" ] && ARM_CMD+=(--model "$MODEL")
   if [ "$arm" = "heimdall" ]; then
     local goal="/goal ${prompt} — fully implemented, all tests pass, lint clean, every line real and working
 
 ${prompt}"
-    ARM_CMD+=(--agent heimdall --plugin-dir "$PLUGIN_DIR" -p "$goal")
+    if [ "$BACKEND" = "claude-code" ] || [ "$BACKEND" = "claude" ]; then
+      ARM_CMD+=(--agent heimdall --plugin-dir "$PLUGIN_DIR" -p "$goal")
+    else
+      ARM_CMD+=(--agent heimdall -p "$goal")
+    fi
   else
     ARM_CMD+=(-p "$prompt")
   fi
@@ -232,11 +243,11 @@ run_arm_live() {
   end_ns=$(date +%s%N)
   RUN_SECONDS=$(awk "BEGIN{printf \"%.2f\", ($end_ns - $start_ns)/1000000000}")
 
-  # Parse the claude result JSON for real usage numbers.
-  if echo "$out" | jq -e '.usage' >/dev/null 2>&1; then
-    RUN_TOKENS_IN=$(echo "$out"  | jq -r '(.usage.input_tokens // 0) + (.usage.cache_read_input_tokens // 0) + (.usage.cache_creation_input_tokens // 0)')
-    RUN_TOKENS_OUT=$(echo "$out" | jq -r '.usage.output_tokens // 0')
-    RUN_COST_USD=$(echo "$out"   | jq -r '.total_cost_usd // 0')
+  # Parse structured result JSON across Claude, Cursor, Gemini/agy, and Codex schemas.
+  if echo "$out" | jq -e '.usage // .usageMetadata' >/dev/null 2>&1; then
+    RUN_TOKENS_IN=$(echo "$out"  | jq -r '(.usage.input_tokens // .usageMetadata.promptTokenCount // 0) + (.usage.cache_read_input_tokens // .usage.cached_input_tokens // .usageMetadata.cachedContentTokenCount // 0) + (.usage.cache_creation_input_tokens // 0)')
+    RUN_TOKENS_OUT=$(echo "$out" | jq -r '.usage.output_tokens // .usageMetadata.candidatesTokenCount // 0')
+    RUN_COST_USD=$(echo "$out"   | jq -r '.total_cost_usd // .costUSD // 0')
     RUN_TURNS=$(echo "$out"      | jq -r '.num_turns // 0')
     RUN_IS_ERROR=$(echo "$out"   | jq -r '.is_error // false')
   else
