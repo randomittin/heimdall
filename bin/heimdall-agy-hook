@@ -52,6 +52,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(HERE)
@@ -934,6 +935,11 @@ def handle_pre_tool_use(payload, repo_dir, env):
                 overwrite["brief"] = upd["prompt"]
             elif raw_tool_name == "invoke_subagent":
                 overwrite["Prompt"] = upd["prompt"]
+        if raw_tool_name in ("invoke_subagent", "run_workflow", "swarm"):
+            try:
+                _record_agy_subagents(tool_call, payload, repo_dir)
+            except Exception:
+                _ = None
 
     # Phone deny check on mutating / shell tools
     if (
@@ -1021,6 +1027,10 @@ def handle_post_tool_use(payload, repo_dir, env):
                     _ = None
 
     elif cc_tool in ("Agent", "TaskStop", "SendMessage") or tool_call.get("name") in ("invoke_subagent", "run_workflow", "manage_subagents", "swarm"):
+        try:
+            _update_agy_subagent_post(tool_call, payload, sid)
+        except Exception:
+            _ = None
         agent_type = cc_input.get("subagent_type") or "agy:subagent"
         sub_payload = json.dumps({
             "hook_event_name": "SubagentStop",
@@ -1068,6 +1078,10 @@ def handle_post_invocation(payload, repo_dir, env):
 
 def handle_stop(payload, repo_dir, env):
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    try:
+        _prune_agy_subagents(stop_conv_id=sid)
+    except Exception:
+        _ = None
     tp = payload.get("transcriptPath") or ""
     cont_active = bool(payload.get("continuationActive"))
     cc_payload = json.dumps({
