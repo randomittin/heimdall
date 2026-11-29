@@ -813,15 +813,77 @@ _last_record_age_at_least() {
   [ $(( NOW - ts )) -ge "$2" ]
 }
 
+_enumerate_agy_subagents() {
+  local sdir="$HMD_HOME/agy-subagents" f has_any=0
+  [ -d "$sdir" ] || return 0
+  for f in "$sdir"/*.json; do
+    [ -f "$f" ] && { has_any=1; break; }
+  done
+  [ "$has_any" = "1" ] || return 0
+  local py=""
+  py="$(command -v python3 2>/dev/null || true)"
+  [ -n "$py" ] || return 0
+  "$py" - "$sdir" "$NOW" "${HMD_AGENT_CWD:-$PWD}" <<'PY' 2>/dev/null || true
+import json, os, sys
+sdir, now, cwd = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+try:
+    cwd_real = os.path.realpath(cwd) if cwd else ""
+except Exception:
+    cwd_real = cwd or ""
+for n in sorted(os.listdir(sdir)):
+    if not n.endswith(".json"):
+        continue
+    p = os.path.join(sdir, n)
+    try:
+        with open(p, encoding="utf-8") as f:
+            r = json.load(f)
+    except Exception:
+        continue
+    if not isinstance(r, dict) or r.get("status", "active") != "active":
+        continue
+    ppid = r.get("parent_pid")
+    if isinstance(ppid, int) and not isinstance(ppid, bool) and ppid > 1:
+        try:
+            os.kill(ppid, 0)
+        except ProcessLookupError:
+            continue
+        except Exception:
+            _alive = True
+    st = r.get("started_epoch")
+    ttl = r.get("ttl_secs")
+    ttl_v = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
+    age = 0
+    if isinstance(st, (int, float)) and not isinstance(st, bool):
+        age = max(0, int(now - float(st)))
+        if age > ttl_v:
+            continue
+    repo = r.get("repo") or ""
+    if cwd_real and repo:
+        try:
+            if os.path.realpath(repo) != cwd_real:
+                continue
+        except Exception:
+            if repo != cwd_real:
+                continue
+    aid = str(r.get("id") or n[:-5]).replace("\t", " ")
+    role = str(r.get("role") or "subagent").replace("\t", " ")
+    sys.stdout.write("%s\t%d\tworking\t%s\t\n" % (aid, age, role))
+PY
+}
+
 enumerate() {
   local taskdir subdirs reaped cands sessions tsess slug
   local id tr meta mt age term state name kind nstat sess
-  local cand_rows joined j line
+  local cand_rows joined j line agy_rows
   local -a c_id=() c_tr=() c_meta=() c_mtsrc=() c_mt=() mvals=() metapaths=() trpaths=()
+  agy_rows="$(_enumerate_agy_subagents)"
   taskdir="$(resolve_taskdir)"
   subdirs="$(resolve_subagentsdirs current)"
   cands="$(_collect_candidates "$taskdir" "$subdirs")"
-  [ -n "$cands" ] || return 0          # fail-closed: no agents
+  if [ -z "$cands" ]; then
+    [ -n "$agy_rows" ] && printf '%s\n' "$agy_rows"
+    return 0
+  fi
 
   reaped="$(load_reaped)"
   if [ -n "$taskdir" ]; then
@@ -949,7 +1011,9 @@ enumerate() {
       fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$age" "$state" "$name" "$meta"
-  done <<< "$joined" | sort
+  done <<< "$joined"
+  [ -n "$agy_rows" ] && printf '%s\n' "$agy_rows"
+  } | sort
 }
 
 # Fallback classification identical in outcome to the pre-batch implementation

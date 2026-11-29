@@ -69,7 +69,14 @@ if [ "$SUB" = render ]; then
   fi
   RDIR="${RENDER_CWD:-$PWD}"
   [ -d "$RDIR" ] || RDIR="$PWD"
-  export COLUMNS="${COLUMNS:-$(tput cols 2>/dev/null || echo 120)}"
+  if [ -z "${COLUMNS:-}" ]; then
+    COLUMNS="$(stty size </dev/tty 2>/dev/null | awk '{print $2}' || true)"
+  fi
+  if [ -z "${COLUMNS:-}" ]; then
+    COLUMNS="$(tput cols </dev/tty 2>/dev/null || tput cols 2>/dev/null || echo 120)"
+  fi
+  case "$COLUMNS" in ''|*[!0-9]*|0) COLUMNS=120 ;; esac
+  export COLUMNS
   MODEL_LABEL="Antigravity"
   IS_AGY="true"
   case "$RENDER_BACKEND" in
@@ -78,7 +85,7 @@ if [ "$SUB" = render ]; then
     grok)              MODEL_LABEL="Grok"; IS_AGY="false" ;;
     claude|claude-code) MODEL_LABEL="Claude"; IS_AGY="false" ;;
   esac
-  PAYLOAD="$(printf '{"cwd":"%s","antigravity":%s,"modelName":"%s","model":{"display_name":"%s"}}' \
+  PAYLOAD="$(printf '{"cwd":"%s","antigravity":%s,"host_reserve":0,"modelName":"%s","model":{"display_name":"%s"}}' \
     "${RDIR//\"/\\\"}" "$IS_AGY" "$MODEL_LABEL" "$MODEL_LABEL")"
   if [ "$RENDER_WIDGET" -eq 1 ] && [ -f "$ROOT/sentinels/hmd-statusline.py" ]; then
     PY3=""

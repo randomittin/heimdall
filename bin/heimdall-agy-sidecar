@@ -80,8 +80,47 @@ def _run_best_effort(rel_path, args, repo_dir, timeout_s=15):
         return 1
 
 
+def _prune_agy_subagents(dead_session_id=""):
+    sdir = os.path.join(heimdall_home(), "agy-subagents")
+    if not os.path.isdir(sdir):
+        return
+    now = time.time()
+    for name in sorted(os.listdir(sdir)):
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(sdir, name)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            try:
+                os.unlink(p)
+            except OSError:
+                _ = None
+            continue
+        if not isinstance(rec, dict):
+            continue
+        ppid = rec.get("parent_pid")
+        st = rec.get("started_epoch")
+        ttl = rec.get("ttl_secs")
+        expired = isinstance(st, (int, float)) and not isinstance(st, bool) and (
+            now - float(st) > (float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0)
+        )
+        drop = (
+            (dead_session_id and rec.get("session_id") == dead_session_id)
+            or (isinstance(ppid, int) and not isinstance(ppid, bool) and ppid > 1 and not pid_alive(ppid))
+            or expired
+        )
+        if drop:
+            try:
+                os.unlink(p)
+            except OSError:
+                _ = None
+
+
 def run_session_end_sweep(repo_dir, session_id=""):
     """Execute the deterministic SessionEnd maintenance pipeline for `repo_dir`."""
+    _prune_agy_subagents(dead_session_id=session_id)
     if not os.path.isdir(repo_dir):
         return
     has_state = (
@@ -161,6 +200,7 @@ def _check_pending_wake(rec):
 
 
 def poll_once():
+    _prune_agy_subagents()
     sdir = os.path.join(heimdall_home(), "agy-sessions")
     if not os.path.isdir(sdir):
         return 0

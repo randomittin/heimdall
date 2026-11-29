@@ -343,6 +343,10 @@ def register_agy_session(repo_dir, payload, env):
 
 def handle_session_start(payload, repo_dir, env):
     register_agy_session(repo_dir, payload, env)
+    try:
+        _prune_agy_subagents()
+    except Exception:
+        _ = None
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
     messages = []
 
