@@ -236,7 +236,7 @@ def error_step(text):
 
 
 def build_agy_preamble(repo_dir, env):
-    """Build concise dynamic context for SessionStart injection when launched outside or inside `hmd`."""
+    """Build dynamic Heimdall initiation context for SessionStart (always enforces parallel worker waves)."""
     parts = []
     ext_file = env.get("HEIMDALL_AGY_PREAMBLE_FILE") or ""
     if ext_file and os.path.isfile(ext_file):
@@ -247,6 +247,33 @@ def build_agy_preamble(repo_dir, env):
                 parts.append(content)
                 return "\n\n".join(parts)
         except OSError:
+            _ = None
+
+    parts.append(
+        "\n".join([
+            f"PROJECT: {repo_dir}",
+            "Write ALL files here. Plans → docs/superpowers/plans/, specs → docs/superpowers/specs/, research → docs/analysis/. NEVER write to the heimdall plugin dir.",
+            "",
+            "DELEGATION-FIRST & ALWAYS PARALLEL WORKER WAVES:",
+            "- You are the CTO: delegate multi-part tasks via parallel worker waves BEFORE sequential exploration.",
+            "- Batch ALL independent tool calls in ONE message (`read_file`, `write_to_file`, `replace_file_content`, `run_command`, `invoke_subagent`).",
+            f"- For 2+ independent tasks: spawn concurrent `invoke_subagent` calls (pass `Workspace: \"share\"` or `\"branch\"` when workers edit files concurrently, `TypeName` = role such as `coder`, `verifier`, `reviewer`, `explorer`, `planner`, or `self`) OR run `{BIN_DIR}/decompose \"<task>\"` + `HMD_EXEC_BACKEND=agy {BIN_DIR}/session-fork wave|run <waves.json>` / `run_workflow` (max 10 parallel per wave, fresh context per wave).",
+            "- MODEL ROUTING (`invoke_subagent.Model`): `flash_lite` (lint/lookups), `flash` (coding/tests/docs/research), `pro` (adjudication ONLY: `reviewer`, `verifier`, `security-auditor`). Escalate `flash_lite` → `flash` → `pro` on failure.",
+            f"- INITIATION: inspect `heimdall-state.json`, `.planning/settings.json`, `.planning/CHECKPOINT.md`/`.planning/STATE.md`, `AGENTS.md`/`CLAUDE.md`, and run `{BIN_DIR}/discover-skills detect`.",
+            "- CODE QUALITY & GATES: Zero stubs, placeholders, TODOs, or skeletons. Verify real tests/checks after final edits before claiming done. Auto-commit atomically unless `.heimdall-no-autocommit` exists; never merge/push without explicit human approval.",
+        ])
+    )
+
+    settings_path = os.path.join(repo_dir, ".planning", "settings.json")
+    if os.path.isfile(settings_path):
+        try:
+            with open(settings_path, "r", encoding="utf-8", errors="replace") as fh:
+                sdata = json.load(fh)
+            if isinstance(sdata, dict) and sdata:
+                slim = {k: sdata[k] for k in ("parallelism", "commands", "model_routing", "governance", "avoid_dirs", "ai_backend") if k in sdata}
+                if slim:
+                    parts.append("PROJECT SETTINGS (.planning/settings.json): " + json.dumps(slim))
+        except Exception:
             _ = None
 
     _, cav_rules, _, _ = run_bin("bin/heimdall-caveman", ["rules"], cwd=repo_dir, env=env, timeout_s=5)
@@ -277,18 +304,20 @@ def register_agy_session(repo_dir, payload, env):
         "started_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     encoded = (json.dumps(record) + "\n").encode("utf-8")
+    wrote_agy = False
     if ps is not None:
         try:
             ps.write_private_file(hhome, "agy-sessions", sid + ".json", encoded)
-            return
+            wrote_agy = True
         except Exception:
-            _ = None
-    sdir = os.path.join(hhome, "agy-sessions")
-    os.makedirs(sdir, mode=0o700, exist_ok=True)
-    path = os.path.join(sdir, sid + ".json")
-    with open(path, "wb") as fh:
-        fh.write(encoded)
-    os.chmod(path, 0o600)
+            wrote_agy = False
+    if not wrote_agy:
+        sdir = os.path.join(hhome, "agy-sessions")
+        os.makedirs(sdir, mode=0o700, exist_ok=True)
+        path = os.path.join(sdir, sid + ".json")
+        with open(path, "wb") as fh:
+            fh.write(encoded)
+        os.chmod(path, 0o600)
 
     if env.get("HMD_LAUNCHER_PID"):
         ppid = os.getppid()
@@ -313,10 +342,15 @@ def register_agy_session(repo_dir, payload, env):
 
 def handle_session_start(payload, repo_dir, env):
     register_agy_session(repo_dir, payload, env)
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    messages = []
 
     # Register agy statusline cleanly (idempotent, never clobbers custom).
     if hook_enabled("session-bootstrap"):
         run_bin("bin/heimdall-statusline-register-agy", ["register"], cwd=repo_dir, env=env, timeout_s=5)
+        run_bin("bin/parallelism-tracker", ["check", "probe"], cwd=repo_dir, env=env, timeout_s=3)
+        if (payload.get("source") or "") == "startup" and not env.get("CLAUDE_CODE_CHILD_SESSION"):
+            run_bin("bin/edit-tracker", ["clear"], cwd=repo_dir, env=env, timeout_s=3)
         run_bin("bin/edit-tracker", ["init"], cwd=repo_dir, env=env, timeout_s=5)
         if not os.path.exists(os.path.join(repo_dir, "heimdall-state.json")) and not os.path.exists(
             os.path.join(repo_dir, "superx-state.json")
@@ -333,12 +367,29 @@ def handle_session_start(payload, repo_dir, env):
                         fh.write(stack_out)
                 except OSError:
                     _ = None
-        # Fire-and-forget presence / team / cleanup
-        for rel, args in (
+        if os.path.isdir(os.path.join(repo_dir, ".git")):
+            rc_r, reap_out, _, _ = run_bin("bin/heimdall-reap-idle", [], cwd=repo_dir, env=env, timeout_s=5)
+            if rc_r == 0 and reap_out:
+                reap_n = sum(1 for ln in reap_out.splitlines() if ln.startswith("[REAP"))
+                if reap_n > 0:
+                    messages.append(
+                        f"[heimdall] {reap_n} agent worktree(s) reapable — run bin/heimdall-reap-idle --apply to reclaim disk."
+                    )
+        _, adv_out, _, _ = run_bin("bin/heimdall-cleanup", ["--advise", "--quick", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=4)
+        if adv_out and adv_out.strip():
+            messages.append(adv_out.strip())
+        # Fire-and-forget presence / team / cleanup / auto-prune
+        bg_calls = [
             ("bin/heimdall-team", ["auto"]),
             ("bin/heimdall-presence", ["beat"]),
             ("bin/heimdall-autoupdate", ["check"]),
-        ):
+            ("bin/heimdall-cleanup", ["--auto", "--quick", "--repo", repo_dir]),
+        ]
+        if sid and hook_enabled("presence-keeper-start"):
+            bg_calls.append(("bin/heimdall-presence", ["keeper-start", "--session", sid]))
+        if hook_enabled("agents-auto-prune") and not env.get("CLAUDE_CODE_CHILD_SESSION"):
+            bg_calls.append(("bin/heimdall-agents-auto-prune", []))
+        for rel, args in bg_calls:
             target = os.path.join(PLUGIN_ROOT, rel)
             if os.path.isfile(target) and os.access(target, os.X_OK):
                 try:
@@ -354,7 +405,16 @@ def handle_session_start(payload, repo_dir, env):
                 except Exception:
                     _ = None
 
-    messages = []
+    if hook_enabled("presence-connect-prompt"):
+        _, out, _, _ = run_bin("bin/heimdall-presence", ["connect-prompt"], cwd=repo_dir, env=env, timeout_s=4)
+        if out.strip():
+            messages.append(out.strip())
+
+    if hook_enabled("settings-guard"):
+        _, _, sg_err, _ = run_bin("bin/heimdall-settings-guard", ["check", "--quiet", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=4)
+        if sg_err and sg_err.strip():
+            messages.append(sg_err.strip())
+
     if hook_enabled("ai-select"):
         _, out, _, _ = run_bin("bin/heimdall-ai-select", ["session-start", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
         if out.strip():
@@ -364,6 +424,11 @@ def handle_session_start(payload, repo_dir, env):
         _, out, _, _ = run_bin("bin/heimdall-resume-probe", ["run", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=8)
         if out.strip():
             messages.append("\n".join(out.strip().splitlines()[:8]))
+        open_env = dict(env)
+        open_env["HMD_AGENT_CWD"] = repo_dir
+        _, oag_out, _, _ = run_bin("bin/heimdall-agents", ["open", "--resume-hook"], cwd=repo_dir, env=open_env, timeout_s=6)
+        if oag_out and oag_out.strip():
+            messages.append("\n".join(oag_out.strip().splitlines()[:14]))
 
     if hook_enabled("maintain-resume-hint"):
         _, out, _, _ = run_bin("bin/heimdall-maintain-loop", ["resume-hint", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)

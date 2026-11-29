@@ -4293,17 +4293,30 @@ _heimdall_resume_attach_bg() {
   exit "$attach_rc"
 }
 
-# --backend <claude-code|agy|cursor-cli|codex|grok>: select execution harness (env HMD_BACKEND fallback)
+# -b|--backend <backend> / via <backend>: select execution harness (env HMD_BACKEND fallback)
 while [ $# -gt 0 ]; do
   case "$1" in
-    --backend)
-      [ $# -ge 2 ] || { echo "  Error: --backend requires an argument (claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2; }
+    -b|--backend)
+      [ $# -ge 2 ] || { echo "  Error: $1 requires an argument (claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2; }
       HMD_BACKEND="$(_hmd_normalize_backend "$2")"
       shift 2
       ;;
-    --backend=*)
-      HMD_BACKEND="$(_hmd_normalize_backend "${1#--backend=}")"
+    -b=*|--backend=*)
+      HMD_BACKEND="$(_hmd_normalize_backend "${1#*=}")"
       shift
+      ;;
+    via)
+      if [ $# -ge 2 ]; then
+        _via_norm="$(_hmd_normalize_backend "$2")"
+        case "$_via_norm" in
+          claude-code|agy|cursor-cli|codex|grok)
+            HMD_BACKEND="$_via_norm"
+            shift 2
+            continue
+            ;;
+        esac
+      fi
+      break
       ;;
     *) break ;;
   esac
@@ -4549,7 +4562,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --resume [id]    Resume last session (conversation + .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --auto           Use auto-mode (safer alternative to skip-permissions)"
-  echo "  heimdall --backend <claude-code|agy|cursor-cli|codex|grok>  Choose CLI backend (default: claude-code)"
+  echo "  heimdall -b|--backend <claude-code|agy|cursor-cli|codex|grok> [...]  Choose CLI backend (default: claude-code)"
+  echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
   echo "  heimdall agy-sidecar      Run Antigravity SessionEnd sweep & phone wake sidecar"
@@ -6007,6 +6021,62 @@ ${CAVEMAN_BLOCK}
 ---
 ${CHECKPOINT_CONTEXT}
 "
+
+if _hmd_is_agy_backend; then
+  PREAMBLE="PROJECT: $WORK_DIR
+Write ALL files here. Plans → docs/superpowers/plans/, specs → docs/superpowers/specs/, research → docs/analysis/. NEVER write to heimdall plugin dir.
+
+INPUT: Need user input? End response with literal \`?\`. No input needed? Complete task, end with statement (no \`?\`).
+
+POWERS: Autonomous execution active. Spawn parallel subagents via \`invoke_subagent\`, orchestrate waves via \`run_workflow\`, or launch worker waves via \`HMD_EXEC_BACKEND=agy $PLUGIN_DIR/bin/session-fork wave|run <waves.json>\` (max 10 parallel per wave). Read/Write/Edit/Bash freely.
+
+DELEGATION-FIRST RULE (most important rule in this entire prompt):
+When user gives a task with 2+ independent parts, your FIRST response must spawn parallel worker waves — NOT read files sequentially. Agents read their own files. You are the CTO: you delegate, you do not investigate alone. The ONLY reads you do yourself are quick lookups to identify WHICH agents to spawn (e.g. grep/find).
+
+PARALLEL WORKER WAVES ARE MANDATORY — enforced at every level:
+TOOL CALLS: If 2+ tool calls have no data dependency → send ALL in ONE turn. Batch independent reads, edits, searches, and commands together. Sequential tool calls for independent operations are NEVER acceptable.
+WORKER WAVES: 2+ independent tasks → spawn ALL parallel \`invoke_subagent\` calls in ONE message (pass \`Workspace: \"share\"\` or \`\"branch\"\` when workers edit concurrently) OR decompose into dependency waves with \`$PLUGIN_DIR/bin/decompose \"<task>\"\` and execute with \`HMD_EXEC_BACKEND=agy $PLUGIN_DIR/bin/session-fork run <waves.json>\` / \`run_workflow\`. Group dependent work into fresh-context waves, max 10 parallel per wave.
+PROJECTS: Task spans multiple repos → one worker per repo, parallel.
+LONG COMMANDS: Any command > 30s (tests, builds, CI) → run in background or async subagent; never poll in a sleep loop.
+
+MODEL ROUTING (Antigravity tiers) — when spawning subagents via \`invoke_subagent\`, select \`Model\` per task:
+- \`flash_lite\`: lint, format, rename, config, simple lookups
+- \`flash\`: default for code writing, architecture, design, docs, tests, research, DB
+- \`pro\`: adjudication ONLY — \`reviewer\`, \`verifier\`, \`security-auditor\`
+On failure → escalate: \`flash_lite\` → \`flash\` → \`pro\`. Check \`.planning/settings.json\` for overrides before spawning.
+
+INITIATION CHECKLIST: On session start, read \`heimdall-state.json\` (run \`$PLUGIN_DIR/bin/heimdall-state init\` if absent), \`.planning/settings.json\`, \`.planning/CHECKPOINT.md\`/\`.planning/STATE.md\`, \`AGENTS.md\`/\`CLAUDE.md\`, and run \`$PLUGIN_DIR/bin/discover-skills detect\`.
+
+TIMELINES: NEVER estimate work in weeks or months. Optimize for maximum parallel waves first, estimate wall-clock time after parallelization, and break plans into dependency waves.
+
+GOAL-DRIVEN EXECUTION: Track active goal via \`heimdall-state goal-set\`. Verify all acceptance criteria on disk (run real tests/checks; spawn \`verifier\`) before claiming done. Keep \`.planning/CHECKPOINT.md\` updated.
+
+AGENTS ON ANTIGRAVITY: Pass role \`TypeName\` (\`architect\`, \`planner\`, \`wave-executor\`, \`verifier\`, \`coder\`, \`design\`, \`security-auditor\`, \`database-architect\`, \`incident-responder\`, \`reviewer\`, \`test-runner\`, \`docs-writer\`, \`lint-quality\`, \`seeker\`, \`fixer\`) or \`self\` (general-purpose). Notice: \`heimdall-agy-hook\` normalizes both bare \`coder\` and \`hmd:coder\` cleanly.
+
+CAPABILITIES: \`$PLUGIN_DIR/bin/decompose\`, \`$PLUGIN_DIR/bin/session-fork\`, \`$PLUGIN_DIR/bin/shared-memory\`, \`$PLUGIN_DIR/bin/agent-pool\`, \`$PLUGIN_DIR/bin/heimdall-metric\`, \`$PLUGIN_DIR/bin/discover-skills\`.
+Magic keywords: ultrawork=max parallel waves, quick=skip planning, secure=security-first, incident=emergency, plan=plan-only, ship=end-to-end.
+
+CODE QUALITY: NEVER write stub, dummy, placeholder, mock, TODO, or skeleton code. Every line must work cleanly and completely.
+
+AUTO-COMMIT (contextual): After completing ANY task that modifies files, auto-commit atomically unless \`.heimdall-no-autocommit\` exists (conventional prefix, stage specific changed files only, never \`git add -A\`, never push/merge without human approval).
+
+${CAVEMAN_BLOCK}
+---
+${CHECKPOINT_CONTEXT}
+"
+elif _hmd_is_external_backend; then
+  PREAMBLE="PROJECT: $WORK_DIR
+Write ALL files here. Plans → docs/superpowers/plans/, specs → docs/superpowers/specs/, research → docs/analysis/. NEVER write to heimdall plugin dir.
+
+DELEGATION-FIRST & PARALLEL WORKER WAVES: Always decompose 2+ independent tasks into dependency waves (\`$PLUGIN_DIR/bin/decompose\`) and batch independent reads/writes/commands or parallel \`HMD_EXEC_BACKEND=$HMD_BACKEND $PLUGIN_DIR/bin/session-fork wave\` workers rather than working sequentially.
+INITIATION: Check \`heimdall-state.json\`, \`.planning/settings.json\`, \`.planning/CHECKPOINT.md\`/\`.planning/STATE.md\`, \`AGENTS.md\`/\`CLAUDE.md\`, and \`$PLUGIN_DIR/bin/discover-skills detect\`.
+CODE QUALITY & GATES: Zero stubs, placeholders, TODOs, or skeletons. Verify tests/checks after final edits before claiming completion. Never merge/push without explicit user action.
+
+${CAVEMAN_BLOCK}
+---
+${CHECKPOINT_CONTEXT}
+"
+fi
 
 # ── Smart model selection (runs AFTER checkpoint load) ──
 

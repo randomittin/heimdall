@@ -129,7 +129,7 @@ Usage:
   hmd-exec -h | --help
 
 Global flags (before the subcommand):
-  --backend NAME   which backend runs the task:
+  -b, --backend NAME  which backend runs the task:
                    claude-code (default) | api | agy | cursor-cli | codex | grok
                    (aliases: claude, cursor, openai; also settable via $HMD_EXEC_BACKEND)
   --role ROLE      identify this spawn's role (e.g. hmd:coder) by exporting
@@ -179,8 +179,8 @@ ROLE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --backend) BACKEND="$(normalize_backend "${2:?--backend needs a NAME}")"; shift 2 ;;
-    --backend=*) BACKEND="$(normalize_backend "${1#--backend=}")"; shift ;;
+    -b|--backend) BACKEND="$(normalize_backend "${2:?--backend needs a NAME}")"; shift 2 ;;
+    -b=*|--backend=*) BACKEND="$(normalize_backend "${1#*=}")"; shift ;;
     --strict) STRICT=1; shift ;;
     --role) ROLE="${2:?--role needs a ROLE}"; shift 2 ;;
     --role=*) ROLE="${1#--role=}"; : "${ROLE:?--role= needs a non-empty ROLE}"; shift ;;

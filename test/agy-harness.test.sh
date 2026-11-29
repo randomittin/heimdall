@@ -603,6 +603,46 @@ else
   bad "many-agents invocation failed" "SUB=$SUB_BR_OUT SWARM=$SWARM_OUT W=$(cat "$FORK_DIR/status/w1" "$FORK_DIR/status/w2" "$FORK_DIR/status/w3" 2>/dev/null || true)"
 fi
 
+# 7g. Ergonomic `hmd -b agy` & `hmd via agy` + Initiation & Parallel Worker Waves parity across surfaces
+INIT_PRE_LOG="$WORK/init-preamble-copy.txt"
+cat > "$STUBBIN/agy-init" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${HEIMDALL_AGY_PREAMBLE_FILE:-}" ] && [ -r "\${HEIMDALL_AGY_PREAMBLE_FILE:-}" ]; then
+  cp "\$HEIMDALL_AGY_PREAMBLE_FILE" "$INIT_PRE_LOG"
+fi
+echo '{"session_id":"conv-via-1","modelName":"flash","result":"VIA-OK","usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3}}'
+EOF
+chmod +x "$STUBBIN/agy-init"
+VIA_OUT="$(cd "$NOURL_REPO" && PATH="$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_AGY_BIN="$STUBBIN/agy-init" HEIMDALL_AGY_CLI_CONFIG="$AGY_CFG" \
+  HEIMDALL_AGY_CONFIG_ROOT="$WORK/fake-agy-root" \
+  "$BIN/heimdall" via agy --no-goal "ship parallel task" 2>"$WORK/via.err")"
+SH_B_OUT="$(cd "$NOURL_REPO" && PATH="$ISO_PATH" HOME="$WORK/fakehome" HEIMDALL_HOME="$TEST_HOME" \
+  HMD_AGY_BIN="$STUBBIN/agy-init" HEIMDALL_AGY_CLI_CONFIG="$AGY_CFG" \
+  HEIMDALL_AGY_CONFIG_ROOT="$WORK/fake-agy-root" \
+  "$BIN/heimdall" -b agy --no-goal "ship -b task" 2>"$WORK/shb.err")"
+HEX_B_OUT="$(PATH="$ISO_PATH" HMD_AGY_BIN="$STUBBIN/agy" STUB_AGY_ARGV="$EXEC_ARGV" \
+  "$BIN/hmd-exec" -b agy run -p "short b" 2>/dev/null)"
+mkdir -p "$SS_HUD_REPO/.planning"
+printf '{"parallelism":{"max_agents":8},"governance":"hierarchical"}\n' > "$SS_HUD_REPO/.planning/settings.json"
+STANDALONE_SS="$(printf '{"hookEventName":"SessionStart","conversationId":"conv-standalone-1","source":"startup","cwd":"%s"}\n' "$SS_HUD_REPO" \
+  | HEIMDALL_HOME="$SS_HUD_HOME" HOME="$WORK/fakehome" HEIMDALL_AGY_CLI_CONFIG="$WORK/ss-agy-cfg.json" \
+    python3 "$BIN/heimdall-agy-hook" SessionStart)"
+INIT_STAGE="$WORK/init-stage"
+python3 "$BIN/heimdall-render-agy" --repo "$REPO" --stage "$INIT_STAGE" >/dev/null
+if printf '%s' "$VIA_OUT" | grep -q 'VIA-OK' \
+   && printf '%s' "$SH_B_OUT" | grep -q 'VIA-OK' \
+   && [ "$HEX_B_OUT" = "AGY-STUB-OK" ] \
+   && grep -q 'PARALLEL WORKER WAVES ARE MANDATORY' "$INIT_PRE_LOG" \
+   && grep -q 'invoke_subagent' "$INIT_PRE_LOG" \
+   && printf '%s' "$STANDALONE_SS" | jq -e '.injectSteps[0].systemMessage.systemMessage | (contains("ALWAYS PARALLEL WORKER WAVES") and contains("session-fork") and contains("flash_lite") and contains("max_agents"))' >/dev/null 2>&1 \
+   && grep -q 'Always Parallel Worker Waves' "$INIT_STAGE/rules/AGENTS.md" \
+   && grep -q 'HEIMDALL:AGY:PARITY' "$INIT_STAGE/agents/heimdall.md"; then
+  ok "hmd via agy / hmd -b agy and all agy initiation & parallel-wave rules work across preamble, hooks, and plugin bundle"
+else
+  bad "agy invocation / initiation parity failed" "VIA=$VIA_OUT B=$SH_B_OUT HEX=$HEX_B_OUT"
+fi
+
 echo "── 8. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""
