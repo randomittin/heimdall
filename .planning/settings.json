@@ -94,7 +94,7 @@
     "/tmp/heimdall-*"
   ],
   "goal": null,
-  "auto_checkpoint_at": "2026-11-30T03:13:08Z",
+  "auto_checkpoint_at": "2026-11-30T05:41:30Z",
   "ai_backend": {
     "selected": "claude-code",
     "selected_at": "2026-08-18T07:28:54Z",

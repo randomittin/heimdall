@@ -2122,7 +2122,7 @@ _hmd_select_backend_interactive() {
     [ -n "$_ee" ] && set -e
     if [ "$_sel_rc" -ne 0 ] || [ "${HMD_SELECT_ABORTED:-0}" = "1" ]; then return 1; fi
     picked_idx="$HMD_SELECT_INDEX"
-  else
+  elif [ "$force" = "1" ]; then
     printf "\n  Choose your AI CLI backend:\n" >&2
     for ((i=0; i<${#display[@]}; i++)); do
       printf "    %d) %s\n" "$((i + 1))" "${display[$i]}" >&2
@@ -2143,6 +2143,8 @@ _hmd_select_backend_interactive() {
           if [ "${ids[$i]}" = "$norm_ans" ]; then picked_idx="$i"; fi
         done ;;
     esac
+  else
+    return 0
   fi
 
   local picked="${ids[$picked_idx]}"
@@ -2162,10 +2164,11 @@ _hmd_resolve_backend_runtime() {
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
+             && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-}" != "dumb" ] \
              && [ "${HEIMDALL_NO_INTRO:-0}" != "1" ] && [ "${HMD_RELAUNCH_QUIET:-0}" != "1" ]; then
             _hmd_select_backend_interactive 0 || true
           fi
@@ -2282,7 +2285,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-_hmd_resolve_backend_runtime "${1:-}"
+if [ "${HMD_LIB_ONLY:-0}" -eq 0 ]; then
+  _hmd_resolve_backend_runtime "${1:-}"
+fi
 
 hmd_bump_run_count || true
 hmd_skills_consent_init

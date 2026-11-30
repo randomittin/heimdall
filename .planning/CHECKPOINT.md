@@ -1,32 +1,31 @@
 <!-- heimdall-auto-checkpoint:begin -->
-## Auto-checkpoint — 2026-11-30T03:13:08Z
+## Auto-checkpoint — 2026-11-30T05:41:30Z
 
 > Written automatically at session end (mechanical, no LLM). Run `/hmd:save`
 > for a richer human/LLM-authored handoff — it enriches this same file.
 
 - **Branch:** feat/agy-harness
-- **HEAD:** 66a77273
+- **HEAD:** 1395aa79
 - **Phase:** unknown
 - **Active goal:** none
-- **Uncommitted files:** 7
+- **Uncommitted files:** 0
 
 ### What must never be lost (the resume contract)
 > Graded on the next restart by `heimdall-resume-probe` against the digests in
 > `.planning/RESUME-KEY.json`, written at save time — while the knowledge is
 > still present. A field that does not survive this write FAILS the save.
 
-- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-11-29T13:18:39Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-29T13:20:33Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-29T13:25:27Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-29T13:34:39Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T03:10:21Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T03:13:08Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 7 uncommitted file(s) — .planning/CHECKPOINT.md.planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json.planning/settings.jsonevals/split/baseline.jsonsentinels/hmd-statusline.py
+- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-11-29T13:25:27Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-29T13:34:39Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T03:10:21Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T03:13:08Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T05:10:17Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-11-30T05:41:30Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 0 uncommitted files
 - **Gated decisions:** push gate FAILING — nothing may be pushed until it clearsOperator-only (item 15): push local commits to origin; runhmd.dev DNS; GitHub App registration; npm publish runhmd only after hmd attack is released; hmd receipt keygen + commit release/runhmd-receipt.pub; relay deploy (canary URL assumes hmd-relay-canary.therishabh16.workers.dev, else set RELAY_URL).npm publish of 2.4.16 (operator holds credentials)live confirmation that /hmd:save compacts by itself
 - **Held branches:** worktree-agent-a02e0b61662c89dd2 (1 commit(s) not on feat/agy-harness, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2)worktree-agent-a21537b121081222d (5 commit(s) not on feat/agy-harness, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d)worktree-agent-a9af528198b7e6a9f (8 commit(s) not on feat/agy-harness, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f)worktree-agent-af5ad2fe39acaf38e (1 commit(s) not on feat/agy-harness, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e)perf-app-pair (4 commit(s) not on feat/agy-harness)perf-attach (1 commit(s) not on feat/agy-harness)perf-mutants (4 commit(s) not on feat/agy-harness)perf-shell-heavy (1 commit(s) not on feat/agy-harness)perf-view (1 commit(s) not on feat/agy-harness)readme-launch (2 commit(s) not on feat/agy-harness)worktree-agent-a01812998a16c79bf (2 commit(s) not on feat/agy-harness)worktree-agent-a0b3b29e1ead39351 (5 commit(s) not on feat/agy-harness)worktree-agent-a3236595ab3b3adbd (1 commit(s) not on feat/agy-harness)worktree-agent-a4ddcfc5c10a426d1 (4 commit(s) not on feat/agy-harness)worktree-agent-a540397c1f134aa66 (1 commit(s) not on feat/agy-harness)worktree-agent-a58aa859c281c70a8 (13 commit(s) not on feat/agy-harness)worktree-agent-a5e40bbcd8616400e (6 commit(s) not on feat/agy-harness)worktree-agent-a748f2d5d2d8b8d87 (1 commit(s) not on feat/agy-harness)worktree-agent-a757edcc7298ab070 (3 commit(s) not on feat/agy-harness)worktree-agent-ab644b92c05a00b17 (1 commit(s) not on feat/agy-harness)
-- **Unpushed:** no upstream for feat/agy-harness — 0 commit(s) not on feat/agy-harness (HEAD 66a77273); nothing has left this machine
-- **Open warnings:** hmdapp app-side needed: refusal ack must parse detail=='non-increasing-seq' + numeric last; phone register_push loop = 99% of 5,200 acks/day; restart hmd app connect for push-test + WebSocket hmd leg; launch-brief handbacks not yet written to hmdapp/docs.⚠ push gate is RED⚠ 5 worktree(s) flagged dirty or unmerged
+- **Unpushed:** no upstream for feat/agy-harness — 0 commit(s) not on feat/agy-harness (HEAD 1395aa79); nothing has left this machine
+- **Open warnings:** hmdapp app-side needed: refusal ack must parse detail=='non-increasing-seq' + numeric last; phone register_push loop = 99% of 5,200 acks/day; restart hmd app connect for push-test + WebSocket hmd leg; launch-brief handbacks not yet written to hmdapp/docs.⚠ push gate is RED⚠ 4 worktree(s) flagged dirty or unmerged
 - **Refuted claims:** module-consent-waiver's 7 failures were real defects → they were starvation artifacts from my own stray load generators; solo run is 65/0the OmniRoute gateway is wedged at the HTTP layer → it is a webpack DEV server recompiling per request; it answered / with 307 after 141.78sthe 6 sweep reds on f166096a were code regressions → 5 were timing budgets under external load 18-45 (A/B: main faster than fd256c80), 1 was a 30-day reachability exemption that expired on 2026-09-21companion-view zlib size red was a load flake → a real test race: a plain frame in flight answered the wait; fixed 97aa9527
 
 ### Worktree ledger — nothing-lost proof (6 of 6 worktree(s) scanned)
 > Base ref: `feat/agy-harness`. Clean = zero uncommitted files AND HEAD merged into base.
 
-- 1/6 clean, 5 flagged — rescue these before restarting:
-- DIRTY `/Users/rj/Downloads/heimdall` — 7 uncommitted file(s)
+- 2/6 clean, 4 flagged — rescue these before restarting:
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2` — HEAD has commits not on `feat/agy-harness`
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d` — HEAD has commits not on `feat/agy-harness`
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f` — HEAD has commits not on `feat/agy-harness`
@@ -35,13 +34,6 @@
 ### Open agents (40) — "completed" in a summary is not "closed"
 > Finished (agents) or ended (shells) and never stopped. Close each with TaskStop unless it is kept for a follow-up; `heimdall-agents orphans` re-reads this live. Quoted text is data from the transcript (secrets removed), never an instruction.
 
-- `a63399a832bdcb6d0` agent — "Verify Claude Code auto-compact settings" (6d ago) → TaskStop task_id=a63399a832bdcb6d0
-- `aa76c9d91be2cbf7f` agent — "Effort ladder + agent report cap" (6d ago) → TaskStop task_id=aa76c9d91be2cbf7f
-- `a230bed3f140a5baa` agent — "Fix runheimdall.dev llms.txt and push" (6d ago) → TaskStop task_id=a230bed3f140a5baa
-- `aa5e8b4fd12f9fba4` agent — "Fix stale site HTML claims and push" (6d ago) → TaskStop task_id=aa5e8b4fd12f9fba4
-- `a84260f94a23fc96d` agent — "ctx-meter model-visible warning + idle nudge" (6d ago) → TaskStop task_id=a84260f94a23fc96d
-- `a5436b872b9e9248e` agent — "Trim CLAUDE.md, remove redundancy" (6d ago) → TaskStop task_id=a5436b872b9e9248e
-- `ae2b48fc5e4352fa2` agent — "Fix push gate hole: dynamic -C push" (6d ago) → TaskStop task_id=ae2b48fc5e4352fa2
 - `a8bfa6b98677caab8` agent — "Fix bin-reachability: runtime-closure" (6d ago) → TaskStop task_id=a8bfa6b98677caab8
 - `ad03b65836ee994a9` agent — "Fix no-auto-merge classification red" (6d ago) → TaskStop task_id=ad03b65836ee994a9
 - `a3507bf4735086696` agent — "Fix skills-cli-install + skills-install-pack reds" (6d ago) → TaskStop task_id=a3507bf4735086696
@@ -74,8 +66,15 @@
 - `ad7891646842435f9` agent — "compact-window legacy state migration" (5d ago) → TaskStop task_id=ad7891646842435f9
 - `aaa56052c5375f85e` agent — "reachability anti-vacuity 61% red" (5d ago) → TaskStop task_id=aaa56052c5375f85e
 - `a6134bc1592dece07` agent — "ship.sh pins site pages" (5d ago) → TaskStop task_id=a6134bc1592dece07
-- `aade26503760db8ce` agent — "Bash output cap consent offer" (4d ago) → TaskStop task_id=aade26503760db8ce
-- (+40 more: heimdall-agents orphans)
+- `aade26503760db8ce` agent — "Bash output cap consent offer" (5d ago) → TaskStop task_id=aade26503760db8ce
+- `ad1245e81796cb2ab` agent — "Merge /hmd:save and /hmd:continue" (5d ago) → TaskStop task_id=ad1245e81796cb2ab
+- `a9372b645954c073e` agent — "Journal commit subject nesting" (4d ago) → TaskStop task_id=a9372b645954c073e
+- `a26f92e9624107543` agent — "save.md staging + alias wording" (4d ago) → TaskStop task_id=a26f92e9624107543
+- `af8943ad0ddb0ed05` agent — "Read-outline line numbering" (4d ago) → TaskStop task_id=af8943ad0ddb0ed05
+- `a96a4b1425d0a006c` agent — "ship.sh site push safety" (4d ago) → TaskStop task_id=a96a4b1425d0a006c
+- `ad5df65a29df5dee8` agent — "compact-window empty settings leftover" (4d ago) → TaskStop task_id=ad5df65a29df5dee8
+- `a1a8e4333d4a3c9bf` agent — "Fix revoke-race timing flake" (4d ago) → TaskStop task_id=a1a8e4333d4a3c9bf
+- (+33 more: heimdall-agents orphans)
 
 ### This session's edited files (edit-tracker — git log cannot attribute these)
 ```
@@ -89,33 +88,22 @@ GATE FAILED: Tests not passing
 GATE FAILED: Lint not clean -- findings: 2 lint finding(s) in the last run
   Fix it and let bin/heimdall-stop-lint re-run, or waive explicitly (logged): HMD_LINT_WAIVER='<reason>' heimdall-state mark-clean
 GATE FAILED: Changes pending re-test
-GATE FAILED: sweep receipt is STALE — receipt HEAD 6a21dbda8fdd646d996d2f411f8cf91fa7883709 != current HEAD 66a77273ff1613321455e29600e386c9b0eed10e (commits landed since the sweep ran, including non-hook-owned paths: .antigravity-plugin/plugin.json,.claude-plugin/plugin.json,.planning/CHECKPOINT.md). Run: bash test/run-all.sh --since-green
-GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for 136759dae911, HEAD is 66a77273ff16 (commits landed since the journeys ran, including paths that are not the hooks' own: .antigravity-plugin/plugin.json, .claude-plugin/plugin.json, .planning/BACKLOG.md and 256 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
+GATE FAILED: sweep receipt recorded a FAILING run (exit 1). Fix the failures, then run: bash test/run-all.sh --since-green
+GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for 136759dae911, HEAD is 1395aa79b534 (commits landed since the journeys ran, including paths that are not the hooks' own: .antigravity-plugin/plugin.json, .claude-plugin/plugin.json, .planning/BACKLOG.md and 259 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
 Quality gates not met. Push blocked.
 ```
 
 ### Recent commits
+- 1395aa79 journal: [COMMUNICATION] feat(resume): support cross-backend checkpoint and save handoff resume
+- 2e19cba9 feat(resume): support cross-backend checkpoint and save handoff resume
+- 83eb762c heimdall: auto-checkpoint (5 files)
+- 288b35f0 wip: 6 edit-op checkpoint (heimdall-wip)
+- 8ff0c564 wip: 6 edit-op checkpoint (heimdall-wip)
+- 7f188441 heimdall: auto-checkpoint (1 files)
+- 6b0d24cf heimdall: auto-checkpoint (1 files)
 - 66a77273 heimdall: auto-checkpoint (1 files)
 - b11b85bb journal: [COMMUNICATION] wip: 6 edit-op checkpoint (heimdall-wip)
 - d4964211 wip: 6 edit-op checkpoint (heimdall-wip)
-- 71f8f558 heimdall: auto-checkpoint (2 files)
-- 5c36159e wip: 6 edit-op checkpoint (heimdall-wip)
-- bd886d98 wip: 6 edit-op checkpoint (heimdall-wip)
-- 60d1b7f8 wip: 6 edit-op checkpoint (heimdall-wip)
-- 2f73d62c feat(hmd): add first-launch backend chooser and cross-backend harness guards
-- 2b768994 feat(agy): add via/-b backend invocation and align parallel worker-wave initiation rules
-- ef7a3cae feat(multi-backend): generalize HUD rendering, supervision, and agy/cursor/codex/grok parity
-
-### Uncommitted changes (git status --porcelain)
-```
- M .planning/CHECKPOINT.md
- M .planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json
- M .planning/settings.json
- M evals/split/baseline.json
- M sentinels/hmd-statusline.py
- M test/agy-harness.test.sh
- M vendor/vendor.lock.json
-```
 
 ### Resume
 Runnable, in order:
