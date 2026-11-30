@@ -39,6 +39,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/hmd-agy-harness.XXXXXX")"
 cleanup() { rm -rf "$WORK" 2>/dev/null || true; }
 trap cleanup EXIT
 
+unset HEIMDALL_AGY_PREAMBLE_FILE HMD_LAUNCHER_PID HMD_SUPERVISED HMD_SUPERVISED_BACKEND HMD_RUN_ID 2>/dev/null || true
 export HOME="$WORK/home"
 export HEIMDALL_HOME="$WORK/hmd-home"
 export HEIMDALL_NO_TEAM_AUTOSHARE=1
@@ -744,7 +745,57 @@ else
   bad "external caveman / post-run stub gate failed" "STUB=$STUB_RC CLEAN=$CLEAN_RC GROK=$(head -n 3 "$STUB_REPO/grok-received.txt" 2>/dev/null || true)"
 fi
 
-echo "── 8. Hermetic guard: real user configs untouched ────────────────────────────"
+echo "── 8. Statusline formatting, live agy subagents & hmdapp session code wiring ──"
+SL_WS="$WORK/sl-agy-ws"; SL_HD="$WORK/sl-agy-home"; SL_HH="$WORK/sl-agy-hmd"; SL_TMP="$WORK/sl-agy-tmp"
+mkdir -p "$SL_WS/.heimdall/app" "$SL_HD/.heimdall" "$SL_HH" "$SL_TMP"
+printf '{"handle":"rj","seed":"rj","created":0}\n' > "$SL_WS/.heimdall/identity.json"
+printf '{"verdict":"pass","passed":3,"total":3}\n' > "$SL_WS/.heimdall/statusline.json"
+printf '[{"handle":"nadia","haid":"haid:nadia","verdict":"working","age_seconds":2},{"handle":"arjun","haid":"haid:arjun","verdict":"watching","age_seconds":3}]\n' > "$SL_WS/.heimdall/.roster-cache.json"
+: > "$SL_WS/.heimdall/.beat-stamp"
+: > "$SL_WS/.heimdall/.wall-cache.json.lock"
+chmod 700 "$SL_WS/.heimdall/app" "$SL_HH"
+
+SL_SESS="agy-sl-sess-1"
+# SessionStart triggers pair-window cleanly (records session under .heimdall/app/sessions/)
+HOME="$SL_HD" HEIMDALL_HOME="$SL_HH" HMD_PAIR_WINDOW=0 HEIMDALL_NO_STATUSLINE=1 HMD_LAUNCHER_PID="$$" \
+  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"$SL_SESS\",\"cwd\":\"$SL_WS\",\"source\":\"startup\"}" >/dev/null 2>&1 || true
+sleep 0.3
+if [ -f "$SL_WS/.heimdall/app/sessions/${SL_SESS}.json" ]; then
+  ok "agy SessionStart invokes hmd app pair-window and records session"
+else
+  bad "agy SessionStart did not record app session file"
+fi
+
+# Spawn 2 live agy subagents (passing HMD_LAUNCHER_PID=$$ so no dying subshell hides parent liveness)
+HMD_TEST_ENV=(env HOME="$SL_HD" HEIMDALL_HOME="$SL_HH" HMD_AGENT_CWD="$SL_WS" HMD_AGENT_LIVE_SLUGS="" HMD_STATUSLINE_TMP="$SL_TMP" HMD_MIN_FREE_PCT=0 HMD_LAUNCHER_PID="$$" COLUMNS=120 TERM=xterm-256color COLORTERM=truecolor HEIMDALL_CP_URL="http://127.0.0.1:1")
+"${HMD_TEST_ENV[@]}" "$BIN/heimdall-agy-hook" PreToolUse <<<'{"conversationId":"conv-sl","cwd":"'"$SL_WS"'","toolCall":{"id":"call_s1","name":"invoke_subagent","args":{"TypeName":"coder","Role":"Backend","Model":"flash","Prompt":"Build real module cleanly"}}}' >/dev/null
+"${HMD_TEST_ENV[@]}" "$BIN/heimdall-agy-hook" PreToolUse <<<'{"conversationId":"conv-sl","cwd":"'"$SL_WS"'","toolCall":{"id":"call_s2","name":"invoke_subagent","args":{"TypeName":"reviewer","Role":"Reviewer","Model":"pro","Prompt":"Review code carefully"}}}' >/dev/null
+"${HMD_TEST_ENV[@]}" "$BIN/heimdall-agy-hook" PostToolUse <<<'{"conversationId":"conv-sl","cwd":"'"$SL_WS"'","toolCall":{"id":"call_s2","name":"invoke_subagent","args":{"TypeName":"reviewer"}},"toolResponse":"conversationId: 22222222-3333-4444-5555-666666666666"}' >/dev/null
+AGY_CNT="$("${HMD_TEST_ENV[@]}" "$BIN/heimdall-agents" count)"
+AGY_HUD="$("${HMD_TEST_ENV[@]}" python3 "$REPO/sentinels/hmd-statusline.py" --color --host-boundary <<<"{\"cwd\":\"$SL_WS\",\"antigravity\":true,\"modelName\":\"Antigravity\",\"duration_ms\":95000}")"
+AGY_MONO="$("${HMD_TEST_ENV[@]}" python3 "$REPO/sentinels/hmd-statusline.py" --no-color --host-boundary <<<"{\"cwd\":\"$SL_WS\",\"antigravity\":true,\"modelName\":\"Antigravity\"}")"
+AGY_ROW2_STRIP="$(printf '%s\n' "$AGY_HUD" | sed -n '2p' | python3 -c 'import sys,re; print(re.sub(r"\033\[[0-9;]*m","",sys.stdin.read()))')"
+if [ "$AGY_CNT" = "2" ] && printf '%s' "$AGY_HUD" | grep -q 'swarm 2' && printf '%s' "$AGY_HUD" | grep -q '\[flash\]' && printf '%s' "$AGY_HUD" | grep -q '1m35s'; then
+  ok "live agy subagents visible in heimdall-agents count (2) and statusline swarm/duration"
+else
+  bad "agy live subagent / duration statusline visibility failed" "CNT=$AGY_CNT HUD=$AGY_HUD"
+fi
+if printf '%s' "$AGY_ROW2_STRIP" | grep -q 'CTX unavailable' && printf '%s' "$AGY_ROW2_STRIP" | grep -q '▄▄▄▄' && printf '%s' "$AGY_MONO" | grep -q '|o    o|'; then
+  ok "Row 2 CTX unavailable preserves team wall strips and mono mode shows ASCII owl sigil"
+else
+  bad "Row 2 CTX unavailable or mono sigil formatting regression" "R2=$AGY_ROW2_STRIP"
+fi
+"${HMD_TEST_ENV[@]}" "$BIN/heimdall-agy-hook" Stop <<<'{"conversationId":"22222222-3333-4444-5555-666666666666","cwd":"'"$SL_WS"'"}' >/dev/null
+AGY_CNT_AFTER="$("${HMD_TEST_ENV[@]}" "$BIN/heimdall-agents" count)"
+"${HMD_TEST_ENV[@]}" "$BIN/heimdall-agy-hook" PostToolUse <<<'{"conversationId":"conv-sl","cwd":"'"$SL_WS"'","toolCall":{"id":"call_k","name":"manage_subagents","args":{"Action":"kill_all"}}}' >/dev/null
+AGY_CNT_ZERO="$("${HMD_TEST_ENV[@]}" "$BIN/heimdall-agents" count)"
+if [ "$AGY_CNT_AFTER" = "1" ] && [ "$AGY_CNT_ZERO" = "0" ]; then
+  ok "child Stop and manage_subagents kill_all cleanly retire agy subagent entries"
+else
+  bad "agy subagent retirement counts wrong" "AFTER=$AGY_CNT_AFTER ZERO=$AGY_CNT_ZERO"
+fi
+
+echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""
 [ -f "$REAL_AGY_CFG" ] && REAL_AGY_AFTER="$(sha256_of "$REAL_AGY_CFG")"

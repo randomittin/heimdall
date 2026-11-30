@@ -31,7 +31,7 @@
     {"path": "hooks/statusline.sh", "group": "statusline-runtime", "sha256": "64aa180bf93607eff944414e4ca74bfc5a2053a106c3ed05de1160649c49b4df", "bytes": 1172, "exec": true},
     {"path": "hooks/subagent-statusline.sh", "group": "statusline-runtime", "sha256": "6a6ba094e507f67db160ce84cb6c689344bfbc9f377fee1b40300ae20e75bfe7", "bytes": 1603, "exec": true},
     {"path": "sentinels/hmd-sigil.py", "group": "statusline-runtime", "sha256": "0e48fcffd860f9cbd1058e557005259cda721c7afb3c963f8ed9832a413630a0", "bytes": 1646, "exec": true},
-    {"path": "sentinels/hmd-statusline.py", "group": "statusline-runtime", "sha256": "883106a59e5cde2e292dd4a3c26f9457d86a3945902ebde3127857ec641c64df", "bytes": 141316, "exec": true},
+    {"path": "sentinels/hmd-statusline.py", "group": "statusline-runtime", "sha256": "831c3dd9dfb4525d02f53ab9b5a733bf24685de29963552891ba3872e07aaa9d", "bytes": 147723, "exec": true},
     {"path": "sentinels/hmd-subagent-statusline.sh", "group": "statusline-runtime", "sha256": "497ba191ff989ea65bec558d62c12b060cd7a373addb3e7f671d669a39896a1e", "bytes": 2782, "exec": true},
     {"path": "sentinels/hmd_gauge.py", "group": "statusline-runtime", "sha256": "818f864fbb1d38d0adce5f669800afa6504ea477876ba94ac70249aa56b03037", "bytes": 18662, "exec": false},
     {"path": "sentinels/hmd_layout.py", "group": "statusline-runtime", "sha256": "5dff84767ed518a2bcfdf620ab691c60421a2e208367218e246547004b23aaeb", "bytes": 19329, "exec": false},

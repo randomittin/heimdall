@@ -183,10 +183,8 @@ def _sigil_rows(seed, eye):
     hmd_sigil.py is byte-untouched). The layout emits max(sigil_height, content_height)
     rows, so the full 4-row sigil shows: content rows 1–3 beside sigil rows 1–3, and
     sigil row 4 sits beside a BLANK content row padded to COLUMNS."""
-    if CAPS.unicode == TC.ASCII:
+    if CAPS.unicode == TC.ASCII or CAPS.color == TC.MONO:
         rows = list(ASCII_SIGIL)
-    elif CAPS.color == TC.MONO:
-        rows = ["        "] * 4
     elif CAPS.unicode == TC.FULL:
         try:
             rows = cached_sigil(seed, "M", CAPS, eye)
@@ -286,6 +284,18 @@ def _render_width_chars(data):
     return None
 
 
+def _is_agy_host(data):
+    """Detect Antigravity / external non-CC hosts that do not clip 4 right cells."""
+    if not (HOST_BOUNDARY and isinstance(data, dict)):
+        return False
+    if data.get("host_reserve") == 0 or data.get("antigravity") is True:
+        return True
+    if '"antigravity"' in _STDIN_RAW or '"conversationId"' in _STDIN_RAW:
+        return True
+    mn = data.get("modelName")
+    return isinstance(mn, str) and bool(mn.strip())
+
+
 def resolve_cols(data=None):
     """The width the whole layout is clamped to. Resolution order is LOAD-BEARING:
 
@@ -328,6 +338,9 @@ def resolve_cols(data=None):
         # 0 unless the caller set the override (an empty value counts as unset, as it did in
         # the shell); a set-but-garbage override still degrades to the default inside
         # _region_reserve().
+        reserve = _region_reserve() if os.environ.get("HMD_STATUSLINE_RESERVE") else 0
+    elif _is_agy_host(data):
+        env = os.environ.get("COLUMNS")
         reserve = _region_reserve() if os.environ.get("HMD_STATUSLINE_RESERVE") else 0
     else:
         env = os.environ.get("COLUMNS")
@@ -804,7 +817,7 @@ def _agent_pool_file():
     if not os.path.exists(new) and os.path.exists(legacy): return legacy
     return new
 
-def active_swarm_agents():
+def _pool_swarm_agents():
     """Live roster from agent-pool: status=='active' agents whose PID is still alive."""
     try:
         with open(_agent_pool_file()) as f:
@@ -830,6 +843,91 @@ def active_swarm_agents():
                     "started_at": info.get("started_at") or ""})
     out.sort(key=lambda a: (a["started_at"], a["id"]))
     return out, mx
+
+
+def _agy_subagents_dir():
+    home = os.environ.get("HEIMDALL_HOME") or os.path.join(_home(), ".heimdall")
+    return os.path.join(home, "agy-subagents")
+
+
+def active_agy_subagents(cwd=None):
+    """Live in-process subagents recorded by bin/heimdall-agy-hook (parent PID + TTL checked)."""
+    d = _agy_subagents_dir()
+    try:
+        names = os.listdir(d)
+    except Exception:
+        return []
+    now = float(os.environ.get("HMD_NOW") or time.time())
+    cwd_real = ""
+    if cwd:
+        try:
+            cwd_real = os.path.realpath(cwd)
+        except Exception:
+            cwd_real = str(cwd)
+    out = []
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        p = os.path.join(d, n)
+        try:
+            with open(p, encoding="utf-8") as f:
+                rec = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(rec, dict) or rec.get("status", "active") != "active":
+            continue
+        ppid = rec.get("parent_pid")
+        if isinstance(ppid, int) and not isinstance(ppid, bool) and ppid > 1:
+            try:
+                os.kill(ppid, 0)
+            except ProcessLookupError:
+                continue
+            except Exception:
+                _alive = True
+        started_ep = rec.get("started_epoch")
+        ttl = rec.get("ttl_secs")
+        if isinstance(started_ep, (int, float)) and not isinstance(started_ep, bool):
+            ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
+            if now - float(started_ep) > ttl_val:
+                continue
+        rec_repo = rec.get("repo") or ""
+        if cwd_real and rec_repo:
+            try:
+                if os.path.realpath(rec_repo) != cwd_real:
+                    continue
+            except Exception:
+                if rec_repo != cwd_real:
+                    continue
+        role = str(rec.get("role") or rec.get("display_role") or "subagent").strip() or "subagent"
+        model = str(rec.get("model") or "").strip()
+        if model.lower() == "inherit":
+            model = ""
+        out.append({
+            "id": str(rec.get("id") or n[:-5]),
+            "role": role,
+            "model": model,
+            "surface": str(rec.get("description") or rec.get("surface") or "").strip(),
+            "started_at": str(rec.get("started_at") or ""),
+            "started_epoch": float(started_ep) if isinstance(started_ep, (int, float)) else 0.0,
+            "source": "agy",
+        })
+    out.sort(key=lambda a: (a["started_epoch"], a["started_at"], a["id"]))
+    return out
+
+
+def active_swarm_agents(cwd=None):
+    """Live roster combining agent-pool active PIDs and live agy subagents."""
+    pool_agents, mx = _pool_swarm_agents()
+    agy_agents = active_agy_subagents(cwd)
+    if not agy_agents:
+        return pool_agents, mx
+    seen = {a["id"] for a in pool_agents}
+    merged = list(pool_agents)
+    for a in agy_agents:
+        if a["id"] not in seen:
+            merged.append(a)
+            seen.add(a["id"])
+    return merged, mx
 
 def _agent_tiers_cache_path(cwd): return os.path.join(cwd, ".heimdall", ".agent-tiers-cache.json")
 
@@ -907,13 +1005,17 @@ def _role_tier_key(role):
     if r.lower().startswith("hmd:"): r = r[4:]
     return r.strip().lower()
 
-def _tier_tag(role, tier_map):
+def _tier_tag(role, tier_map, override_model=""):
     """' [tier]' for a swarm row, plus an explicitly-unapplied routing-override
     note when one exists for that agent's class — never rendered as though it
-    were the tier actually running. '' when no cached tier data matches this
-    role (cold cache, unknown role, or the row's own declared_tier is empty)."""
-    if not tier_map: return ""
-    info = tier_map.get(_role_tier_key(role))
+    were the tier actually running. Uses explicit spawn-time override_model when set."""
+    info = tier_map.get(_role_tier_key(role)) if tier_map else None
+    if override_model:
+        tag = f" {DIM}[{override_model}]{X}"
+        ov = info.get("override") if isinstance(info, dict) else None
+        if isinstance(ov, dict) and ov.get("model"):
+            tag += f"{FAINT}→{X}{AM}{ov['model']}(unapplied){X}"
+        return tag
     if not info: return ""
     tier = info.get("declared_tier") or info.get("model")
     if not tier: return ""
@@ -1021,16 +1123,38 @@ def _swarm_glyph(seed, rgb=None):
     try: return SIG.glyph(seed, eye_override=rgb)
     except Exception: return f"{DIM}◉{X}"
 
-def swarm_block(cwd):
+def _hmd_live_subagents_env():
+    try:
+        n = int((os.environ.get("HMD_LIVE_SUBAGENTS") or "").strip())
+        return n if n > 0 else 0
+    except Exception:
+        return 0
+
+
+def swarm_block(cwd, preloaded_agy=None):
     """Build the SWARM block rows (header + one aligned row per live agent), or
-    None when 1-or-fewer agents are active (→ the normal HUD is untouched). Each
-    row is spectacle + receipt: mini-sigil · role · gate glyph · current file ·
-    cached model tier (+ an explicitly-unapplied routing-override note, if one
-    exists for that agent's class). The tier lookup is CACHE-ONLY and its
-    refresh is kicked off (detached, throttled) only from here — a solo-agent
-    render never reaches this line, so it never stats or forks for tier data."""
-    agents, mx = active_swarm_agents()
-    if len(agents) < 2: return None
+    None when 1-or-fewer pool agents and 0 agy subagents are active (→ the normal HUD
+    is untouched). Each row is spectacle + receipt: mini-sigil · role · gate glyph ·
+    current file · model/tier. Solo pool-agent still skips tier_map refresh."""
+    pool_agents, mx = _pool_swarm_agents()
+    agy_agents = active_agy_subagents(cwd) if preloaded_agy is None else list(preloaded_agy)
+    seen = {a["id"] for a in pool_agents}
+    agents = list(pool_agents)
+    for a in agy_agents:
+        if a["id"] not in seen:
+            agents.append(a)
+            seen.add(a["id"])
+    if len(agents) < 2 and not agy_agents:
+        return None
+    if len(agents) == 1 and len(agy_agents) == 1:
+        a = agy_agents[0]
+        rgb, col, glyph, word = _swarm_v("working")
+        g = _swarm_glyph(a["id"], rgb)
+        surf = f" {FAINT}·{X} {DIM}{a['surface']}{X}" if a.get("surface") else ""
+        m = str(a.get("model") or "").strip()
+        mseg = f" {DIM}[{m}]{X}" if m else ""
+        header = f"{FAINT}── swarm 1 active ──{X}"
+        return [header, f"{g} {DIM}{a['role'][:13]}{X} {col}{BOLD}{glyph} {word}{X}{surf}{mseg}"]
     gate = swarm_shared("swarm-gate"); files = swarm_shared("swarm-file")
     claims = swarm_claims(cwd)
     tier_map = agent_tier_map(cwd)
@@ -1041,7 +1165,7 @@ def swarm_block(cwd):
         v = _norm_verdict(_lookup(gate, aid) or "working")
         cl = _lookup(claims, aid) or {}
         surface = (cl.get("surface") or cl.get("task")
-                   or _lookup(files, aid) or "")
+                   or _lookup(files, aid) or a.get("surface") or "")
         entries.append((a, v, surface))
     role_w = min(13, max(len(a["role"]) for a, _, _ in entries))
     word_w = max(len(_swarm_v(v)[3]) for _, v, _ in entries)
@@ -1052,7 +1176,7 @@ def swarm_block(cwd):
         role = a["role"][:role_w].ljust(role_w)
         verdict = f"{col}{BOLD}{glyph} {word.ljust(word_w)}{X}"
         surf = f" {FAINT}·{X} {DIM}{surface}{X}" if surface else ""
-        tier_seg = _tier_tag(a["role"], tier_map)
+        tier_seg = _tier_tag(a["role"], tier_map, override_model=a.get("model") or "")
         if v == "deny":  # the screenshot moment — bracket it red so the block reads
             rows.append(f"{RD}▕{X}{g} {DIM}{role}{X} {verdict}{surf}{tier_seg}{RD}▏{X}")
         else:
@@ -2196,7 +2320,8 @@ def panel_floor(tier, data, now, gates, session_id, dur_ms):
     200-col terminal left the panel 36c — less than the 44c its own bars need — so Row4
     self-downgraded to plain text on the widest terminal in the room. The panel is the
     fixed-cost anchor; the wall is the elastic one, and it folds whole members into `+N`."""
-    want = max(_gauge_max_for(tier),
+    row2_need = vis(_ctx_unavailable_label()) if (HOST_BOUNDARY and _CTX_UNAVAILABLE) else _gauge_max_for(tier)
+    want = max(row2_need,
                vis(micro_row(data, now, _bar_w_for(tier), session_id, dur_ms, avail=None)))
     if tier == "full":
         want = max(want, vis(gate_labels(gates, None, colored=True)))
@@ -2305,15 +2430,18 @@ def _fallback(cols):
 # ── host boundary, part 2 + 3: the Cursor label and the CTX-honesty row ───────────────────
 # (part 1, the width, is resolve_cols above.) Same logic, same precedence, same degrade-to-
 # uncorrected-on-any-fault behaviour as the python launches bin/heimdall-statusline used to make.
+def _ctx_unavailable_label():
+    """Styled Row-2 replacement when host context_window.used_percentage is unavailable."""
+    return f"{FAINT}– CTX unavailable{X}"
+
+
 def _apply_host_boundary(data):
-    """Host-boundary mode, on a parsed payload dict. Mutates `data` (the Cursor label) and sets
-    _CTX_UNAVAILABLE (read by _write). Never raises."""
+    """Host-boundary mode, on a parsed payload dict. Mutates `data` (the host label) and sets
+    _CTX_UNAVAILABLE (handled by main / _write). Never raises."""
     global _CTX_UNAVAILABLE
-    # Cursor label. sentinels' own model fallback is the literal "Claude" — right for Claude Code,
-    # wrong for a Cursor payload that omits model.display_name. transcript_path/autorun are
-    # Cursor-exclusive keys, probed as RAW SUBSTRINGS exactly as the shell did (a false positive
-    # only matters when display_name is also blank, and then the label is the same answer it
-    # always gave). A populated display_name is never touched.
+    # Cursor / Antigravity label. sentinels' own model fallback is "Claude" — wrong when
+    # a Cursor or Antigravity payload omits model.display_name. A populated display_name
+    # is never touched.
     if '"transcript_path"' in _STDIN_RAW or '"autorun"' in _STDIN_RAW:
         try:
             m = data.get("model")
@@ -2323,7 +2451,7 @@ def _apply_host_boundary(data):
                 m["display_name"] = "Cursor"
                 data["model"] = m
         except Exception:
-            m = data.get("model")   # preserve existing payload label on unexpected shape   # a payload this strange keeps whatever label it already had
+            m = data.get("model")   # preserve existing payload label on unexpected shape
     elif (
         '"agent_state"' in _STDIN_RAW
         or '"antigravity"' in _STDIN_RAW
@@ -2340,6 +2468,15 @@ def _apply_host_boundary(data):
                 data["model"] = m
         except Exception:
             m = data.get("model")   # preserve existing payload label on unexpected shape
+    # Normalize duration_ms (Antigravity / non-CC hosts) into cost.total_duration_ms when absent.
+    dur_top = data.get("duration_ms")
+    if isinstance(dur_top, (int, float)) and not isinstance(dur_top, bool) and dur_top >= 0:
+        cobj = data.get("cost")
+        if not isinstance(cobj, dict):
+            cobj = {}
+        if cobj.get("total_duration_ms") is None:
+            cobj["total_duration_ms"] = dur_top
+            data["cost"] = cobj
     # CTX honesty. render_gauge() coerces a missing used_percentage to 0.0 (no "unavailable"
     # branch), so a null/absent reading would render "CTX 0%". The payload alone says whether the
     # signal was genuinely absent — never for a real reading, including a genuine 0.
@@ -2545,7 +2682,19 @@ def main():
         if counts[1]:
             cparts.append(f"{GOLDC}~{counts[1]}{X}")
         cseg = " " + " ".join(cparts)
+    agy_live = active_agy_subagents(cwd)
     right1 = daemon_rail(verdict)
+    ghost1 = ""
+    if agy_live:
+        ghost1 = subagent_ghost(agy_live)
+    else:
+        live_n = _hmd_live_subagents_env()
+        if live_n > 0:
+            ghost1 = f"{FAINT}⋯ {live_n} agent{'s' if live_n != 1 else ''}{X}"
+    if ghost1:
+        cand_r1 = f"{ghost1}{SEP}{right1}"
+        if content_budget - vis(cand_r1) - 1 >= 48:
+            right1 = cand_r1
     if tier == "narrow":
         dots = team_dots(roster)                         # §7 narrow: inline `● ● ●`
         if dots:
@@ -2573,11 +2722,19 @@ def main():
                       code=session_code if offered else None, paired=paired,
                       hint=PAIR_HINT if session_code and not offered and not paired else None)
 
-    # ── Row2 — the context gauge (CTX%·↓tokens on the fill, $cost on the track end) ──
+    # ── Row2 — the context gauge (or honest `– CTX unavailable` under --host-boundary) ──
     # narrow → bar-only (labels off). render_gauge splices the labels inside the bar's cell
     # array, preserving each cell's bg ramp, and gates them by bar width internally.
-    gauge = GAUGE.render_gauge(gauge_w, pct, tin, cost, CAPS, base_hue=sig_hue,
-                               labels=(tier != "narrow"))
+    global _CTX_UNAVAILABLE
+    ctx_unavail_row2 = bool(HOST_BOUNDARY and _CTX_UNAVAILABLE)
+    if ctx_unavail_row2:
+        gauge = _ctx_unavailable_label()
+        row2_nat_w = vis(gauge)
+        _CTX_UNAVAILABLE = False
+    else:
+        gauge = GAUGE.render_gauge(gauge_w, pct, tin, cost, CAPS, base_hue=sig_hue,
+                                   labels=(tier != "narrow"))
+        row2_nat_w = gauge_w
 
     # ── Row3 — the gate labels `✓ <id> <detail> · …` (ledger missing → `– gates offline`) ──
     row3_zone = gate_labels(gates, content_budget, colored=True)
@@ -2591,7 +2748,7 @@ def main():
     if team_w > 0:
         nat1 = vis(left1) + (1 + vis(right1) if right1 else 0)
         col1_w = min(content_budget,
-                     max(nat1, gauge_w, vis(row3_zone), vis(row4_zone)))
+                     max(nat1, row2_nat_w, vis(row3_zone), vis(row4_zone)))
         col1_w = max(1, col1_w)
         # FLUSH RIGHT: every cell col1 did not need becomes GUTTER, so the wall lands hard
         # against the right edge instead of trailing off into filler blanks. The slack has to
@@ -2653,11 +2810,9 @@ def main():
         content_rows.append(offer)
 
     # ── the parallel-agent SWARM block (bottom rows) — spectacle + per-agent receipt.
-    # Rendered ONLY when >1 REAL live agent is in agent-pool; 1-or-fewer → swarm is None
-    # and the composite is byte-for-byte unchanged (the density goldens stay exact). Each
-    # row rides its own line under the CONTENT column via compose_with_sigil's blank-sigil
-    # prefix (same mechanism as the update note), hard-clamped to the content width below.
-    swarm = swarm_block(cwd)
+    # Rendered when >1 live pool agent OR >=1 live agy subagent is active; 0/1 pool-only
+    # -> swarm is None and the composite is byte-for-byte unchanged (density goldens exact).
+    swarm = swarm_block(cwd, preloaded_agy=agy_live)
     if swarm:
         content_rows.extend(swarm)
 

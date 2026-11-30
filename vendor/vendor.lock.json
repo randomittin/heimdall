@@ -34,9 +34,9 @@
     {
       "name": "hmd-statusline",
       "repo": "git@github.com:randomittin/hmd-statusline.git",
-      "tag": "v1.0.0",
-      "commit": "f1786a50849984d145c0fe02ee5f15705c75dc92",
-      "tree_sha256": "35344e5b82dddb7984700950c396e14a0461f27366ceb9197e6229b543590fdb",
+      "tag": "v1.0.1",
+      "commit": "481422b925b463f215a89fe089816456f795aa56",
+      "tree_sha256": "750b50734f9058f9471c47120287607663e4f7cfd0473c762e57a3e57dc3f7cb",
       "paths": [
         "bin/heimdall-sigil",
         "bin/heimdall-sigil-png",
