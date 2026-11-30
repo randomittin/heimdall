@@ -795,6 +795,118 @@ else
   bad "agy subagent retirement counts wrong" "AFTER=$AGY_CNT_AFTER ZERO=$AGY_CNT_ZERO"
 fi
 
+echo "── 8b. Cross-backend save / auto-checkpoint resume ─────────────────────────────"
+CB_ROOT="$(mktemp -d)"
+CB_HOME="$CB_ROOT/home"
+CB_HH="$CB_ROOT/hmd_home"
+CB_WS="$CB_ROOT/repo"
+CB_STUB="$CB_ROOT/stubs"
+CB_CLOG="$CB_ROOT/claude.log"
+CB_ALOG="$CB_ROOT/agy.log"
+mkdir -p "$CB_HOME" "$CB_HH" "$CB_WS/.planning" "$CB_STUB"
+touch "$CB_HH/setup-done"
+git -C "$CB_WS" init -q
+git -C "$CB_WS" config user.email "cb@test.local"
+git -C "$CB_WS" config user.name "CB Test"
+printf 'hello\n' > "$CB_WS/README.md"
+git -C "$CB_WS" add README.md
+git -C "$CB_WS" commit -qm "init" --no-verify
+
+cat > "$CB_STUB/claude" <<'EOF'
+#!/bin/sh
+{ printf 'ARGV:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "${CB_CLOG:-/dev/null}"
+for a in "$@"; do
+  if [ -n "${prev_is_prompt_file:-}" ] && [ -f "$a" ]; then
+    cp "$a" "${CB_CLOG}.preamble"
+    prev_is_prompt_file=""
+  elif [ "$a" = "--append-system-prompt-file" ]; then
+    prev_is_prompt_file=1
+  fi
+done
+case "$1" in agents) printf '[]\n'; exit 0 ;; esac
+exit 0
+EOF
+cat > "$CB_STUB/agy" <<'EOF'
+#!/bin/sh
+{ printf 'ARGV:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "${CB_ALOG:-/dev/null}"
+[ -n "${HEIMDALL_AGY_PREAMBLE_FILE:-}" ] && [ -f "${HEIMDALL_AGY_PREAMBLE_FILE}" ] && cp "${HEIMDALL_AGY_PREAMBLE_FILE}" "${CB_ALOG}.preamble"
+exit 0
+EOF
+chmod +x "$CB_STUB/claude" "$CB_STUB/agy"
+
+# Case A: /hmd:save in Claude Code -> resume via `hmd via agy --resume`
+(
+  cd "$CB_WS" && \
+  env HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" CLAUDE_CODE_SESSION_ID="cc-save-1" HMD_BACKEND="claude-code" \
+    "$BIN/heimdall-continue" write --repo "$CB_WS" --no-compact >/dev/null 2>&1 <<'NOTE'
+goal: ship cross-backend resume
+next: verify agy picks up Claude CONTINUE.md and CHECKPOINT.md without --continue
+decision: store backend ownership under HEIMDALL_HOME/handoff
+NOTE
+)
+: > "$CB_ALOG"; rm -f "${CB_ALOG}.preamble"
+(
+  cd "$CB_WS" && \
+  env -i PATH="$CB_STUB:$PATH" HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" TERM=dumb \
+    HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
+    HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
+    HMD_SKIP_CREDS=1 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" \
+    CB_CLOG="$CB_CLOG" CB_ALOG="$CB_ALOG" \
+    "$BIN/heimdall" via agy --resume >/dev/null 2>&1 || true
+)
+if [ -s "$CB_ALOG" ] && ! grep -q '\[--continue\]' "$CB_ALOG" && [ -f "${CB_ALOG}.preamble" ] \
+   && grep -q 'verify agy picks up Claude CONTINUE.md' "${CB_ALOG}.preamble" \
+   && grep -q 'CROSS-BACKEND HANDOFF: Previous claude-code' "${CB_ALOG}.preamble" \
+   && grep -q '/goal ship cross-backend resume' "${CB_ALOG}.preamble"; then
+  ok "Claude /hmd:save resumes cleanly in hmd via agy --resume without --continue, carrying CONTINUE.md + CHECKPOINT.md + /goal"
+else
+  bad "Claude -> agy cross-backend resume failed" "ALOG=$(cat "$CB_ALOG" 2>/dev/null) PRE=$(head -c 200 "${CB_ALOG}.preamble" 2>/dev/null)"
+fi
+
+# Case B: auto-checkpoint in agy -> resume via `hmd --resume` on Claude Code (no Claude transcript on disk)
+(
+  cd "$CB_WS" && \
+  env HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" ANTIGRAVITY_CONVERSATION_ID="agy-ckpt-2" HMD_BACKEND="agy" \
+    "$BIN/heimdall-checkpoint" write "$CB_WS" >/dev/null 2>&1
+)
+: > "$CB_CLOG"; rm -f "${CB_CLOG}.preamble"
+(
+  cd "$CB_WS" && \
+  env -i PATH="$CB_STUB:$PATH" HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" TERM=dumb \
+    ANTHROPIC_API_KEY="sk-ant-cb-test" HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 \
+    HEIMDALL_NO_REUSE_METRIC=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
+    HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" CB_CLOG="$CB_CLOG" CB_ALOG="$CB_ALOG" \
+    "$BIN/heimdall" --resume >/dev/null 2>&1 || true
+)
+if [ -s "$CB_CLOG" ] && ! grep -q '\[--continue\]' "$CB_CLOG" && [ -f "${CB_CLOG}.preamble" ] \
+   && grep -q 'CROSS-BACKEND HANDOFF: Previous agy' "${CB_CLOG}.preamble" \
+   && grep -q 'CHECKPOINT.md' "${CB_CLOG}.preamble"; then
+  ok "agy auto-checkpoint resumes cleanly in hmd --resume (Claude Code) without crashing on --continue"
+else
+  bad "agy -> Claude cross-backend resume failed" "CLOG=$(cat "$CB_CLOG" 2>/dev/null) PRE=$(head -c 200 "${CB_CLOG}.preamble" 2>/dev/null)"
+fi
+
+# Case C: agy SessionStart direct hook consumes unconsumed Claude /hmd:save handoff once
+(
+  cd "$CB_WS" && \
+  env HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" CLAUDE_CODE_SESSION_ID="cc-save-2" HMD_BACKEND="claude-code" \
+    "$BIN/heimdall-continue" write --repo "$CB_WS" --no-compact >/dev/null 2>&1 <<'NOTE'
+goal: direct agy hook handoff
+next: check SessionStart injects CONTINUE.md across backends once
+NOTE
+)
+HOOK_SS_OUT="$(HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
+  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"agy-direct-3\",\"cwd\":\"$CB_WS\",\"source\":\"startup\"}" 2>/dev/null || true)"
+HOOK_SS_SECOND="$(HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
+  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"agy-direct-3b\",\"cwd\":\"$CB_WS\",\"source\":\"startup\"}" 2>/dev/null || true)"
+if printf '%s' "$HOOK_SS_OUT" | grep -q 'check SessionStart injects CONTINUE.md across backends once' \
+   && ! printf '%s' "$HOOK_SS_SECOND" | grep -q 'check SessionStart injects CONTINUE.md across backends once'; then
+  ok "native agy SessionStart injects unconsumed cross-backend CONTINUE.md once"
+else
+  bad "native agy SessionStart cross-backend handoff failed"
+fi
+rm -rf "$CB_ROOT"
+
 echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""

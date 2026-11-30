@@ -471,10 +471,22 @@ def handle_session_start(payload, repo_dir, env):
             messages.append(out.strip())
 
     if hook_enabled("continue-inject"):
+        handoff_source = "compact"
+        if os.path.isfile(os.path.join(LIB_DIR, "hmd_session_handoff.py")):
+            import hmd_session_handoff as handoff
+
+            qinfo = handoff.query(repo_dir, "agy")
+            if qinfo.get("cross_backend"):
+                handoff_source = "handoff"
         _, out, _, _ = run_bin(
-            "bin/heimdall-continue", ["inject", "--repo", repo_dir, "--source", "compact"], cwd=repo_dir, env=env, timeout_s=5
+            "bin/heimdall-continue", ["inject", "--repo", repo_dir, "--source", handoff_source], cwd=repo_dir, env=env, timeout_s=5
         )
         messages.extend(extract_additional_context(out))
+
+    if os.path.isfile(os.path.join(LIB_DIR, "hmd_session_handoff.py")):
+        import hmd_session_handoff as handoff
+
+        handoff.record(repo_dir, backend="agy", session_id=session_id, kind="session", env=env)
 
     if hook_enabled("volatile-repo-guard"):
         _, _, err, _ = run_bin("bin/heimdall-volatile-repo-guard", ["check", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)

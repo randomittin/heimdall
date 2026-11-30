@@ -4429,7 +4429,8 @@ _hmd_consume_continue_handoff() {
 try:
   d=json.loads(sys.stdin.read())
   sys.stdout.write(d.get("hookSpecificOutput",{}).get("additionalContext",""))
-except Exception: pass' <<< "$raw" 2>/dev/null || true
+except (ValueError, KeyError, TypeError, AttributeError):
+  sys.exit(0)' <<< "$raw" 2>/dev/null || true
 }
 
 # _hmd_launch_external_interactive PREAMBLE_FILE MODE CLEANUP_FN [RESUME_ARG] [USE_NATIVE]
@@ -6812,6 +6813,7 @@ else
   # A restart (the supervisor's re-exec of this launcher) brings the session it ended back with --resume <id>. Ending in `exit` inside this compound command keeps the
   # launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
+  _hmd_handoff_record "session"
   if _hmd_is_external_backend; then
     _hmd_launch_external_interactive "$PREAMBLE_FILE" fresh cleanup
     exit $?

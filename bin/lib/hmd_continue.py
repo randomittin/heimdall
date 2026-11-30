@@ -87,7 +87,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hmd_nofollow_write as nf  # noqa: E402  (the no-follow walk every read and write below the repository goes through)
 import hmd_relay_approval as approval  # noqa: E402  (where HEIMDALL_HOME is, what is inside a git work tree, and the vetted reader of a record in the operator's home: one definition, shared with the relay-approval and pair-optin stores)
-import hmd_session_handoff as handoff  # noqa: E402  (tracks which backend created the latest save/checkpoint so cross-backend resume knows)
 
 private = approval.PRIVATE  # hmd_private_state: the no-follow, 0600-in-0700 writer the record goes through
 

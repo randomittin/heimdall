@@ -170,7 +170,7 @@ def claude_transcript_exists(root):
                     if not ent.name.startswith(".") and ent.name.endswith(".jsonl") and ent.is_file():
                         return True
     except OSError:
-        pass
+        return False
     return False
 
 
