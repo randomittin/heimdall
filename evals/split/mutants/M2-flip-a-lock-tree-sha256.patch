@@ -6,15 +6,15 @@
 # It applies to the pinned bytes only: when a pin moves, make the same edit in a copy of the tree and keep `git diff` (a patch that no longer applies fails the suite, it never counts as a kill).
 
 diff --git a/vendor/vendor.lock.json b/vendor/vendor.lock.json
-index dbb22c1..5b79c69 100644
+index 3a0db76..20244f6 100644
 --- a/vendor/vendor.lock.json
 +++ b/vendor/vendor.lock.json
 @@ -36,7 +36,7 @@
        "repo": "git@github.com:randomittin/hmd-statusline.git",
-       "tag": "v1.0.0",
-       "commit": "f1786a50849984d145c0fe02ee5f15705c75dc92",
--      "tree_sha256": "35344e5b82dddb7984700950c396e14a0461f27366ceb9197e6229b543590fdb",
-+      "tree_sha256": "35344e5b82dddb7984700950d396e14a0461f27366ceb9197e6229b543590fdb",
+       "tag": "v1.0.1",
+       "commit": "481422b925b463f215a89fe089816456f795aa56",
+-      "tree_sha256": "750b50734f9058f9471c47120287607663e4f7cfd0473c762e57a3e57dc3f7cb",
++      "tree_sha256": "750b50734f9058f9471c4712d287607663e4f7cfd0473c762e57a3e57dc3f7cb",
        "paths": [
          "bin/heimdall-sigil",
          "bin/heimdall-sigil-png",

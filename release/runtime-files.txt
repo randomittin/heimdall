@@ -396,6 +396,7 @@ bin/lib/hmd-adjudication-set.sh
 bin/lib/hmd-claude-mem-scrub.sh
 bin/lib/hmd-claude-retry.sh
 bin/lib/hmd-gate-endpoint.sh
+bin/lib/hmd-harness-guards.sh
 bin/lib/hmd-headroom-chain.sh
 bin/lib/hmd-python.sh
 bin/lib/hmd-route-claude
@@ -427,6 +428,7 @@ bin/lib/hmd_repo_checks.py
 bin/lib/hmd_repo_receipt.py
 bin/lib/hmd_restart_gate.py
 bin/lib/hmd_session_code.py
+bin/lib/hmd_session_handoff.py
 bin/lib/hmd_session_login.py
 bin/lib/hmd_session_resolve.py
 bin/lib/hmd_supervise.sh
