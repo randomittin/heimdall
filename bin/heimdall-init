@@ -63,9 +63,9 @@ FORCE=""
 AGENTS_ONLY=""
 NO_CURSOR_STATUSLINE=""
 NO_AGY_STATUSLINE=""
+# shellcheck disable=SC2034  # FORCE is retained with --force for caller compatibility
 while [ $# -gt 0 ]; do
   case "$1" in
-    # shellcheck disable=SC2034
     --force) FORCE=1; shift ;;
     --agents-only) AGENTS_ONLY=1; shift ;;
     --no-cursor-statusline) NO_CURSOR_STATUSLINE=1; shift ;;

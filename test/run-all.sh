@@ -742,7 +742,7 @@ CACHED=(); _CACHE_NEWRUN=(); UNSOUND=(); FULL_EQ=false; n_cached=0; CACHED_ASSER
 _sha256_file() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk 'NR == 1 { print $1 }'; }
 # _cache_plan -- fills CACHED, narrows RUN/TO_RUN to the suites that must launch and returns 0; returns 1 with CACHE_WHY when the cache cannot be used (RUN is untouched then)
 _cache_plan() {
-  local engine="$REPO/bin/heimdall-suite-closure" lib="$REPO/bin/lib/suite-cache.sh" dirty s name csha now seed err hit budget dur ap verdict i
+  local engine="$REPO/bin/heimdall-suite-closure" lib="$REPO/bin/lib/suite-cache.sh" dirty s name csha now seed err hit budget dur _ap verdict i
   if [ "$SWEEP_KIND" != full ]; then CACHE_WHY="a ${SWEEP_KIND} sweep runs exactly the suites it selected"; return 1; fi
   if [ ! -x "$engine" ] || [ ! -r "$lib" ]; then CACHE_WHY="bin/heimdall-suite-closure or bin/lib/suite-cache.sh is missing in this repo"; return 1; fi
   command -v jq >/dev/null 2>&1 || { CACHE_WHY="jq is not installed"; return 1; }
