@@ -1016,7 +1016,7 @@ _record_handoff() { # <project_dir> <branch>
   py="${HMD_PYTHON:-}"
   [ -n "$py" ] || py="$(command -v python3 || command -v python || true)"
   [ -n "$py" ] || return 0
-  "$py" -I "$lib/hmd_session_handoff.py" record --repo "$project_dir" --kind "auto-checkpoint" --branch "$branch" >/dev/null 2>&1 || true
+  "$py" -I -B "$lib/hmd_session_handoff.py" record --repo "$project_dir" --kind "auto-checkpoint" --branch "$branch" >/dev/null 2>&1 || true
 }
 
 _write_key() { # <project_dir> <ts>
