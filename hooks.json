@@ -22,7 +22,7 @@
           {
             "type": "command",
             "command": "python3 ./bin/heimdall-agy-hook PreToolUse",
-            "timeout": 15
+            "timeout": 120
           }
         ]
       }

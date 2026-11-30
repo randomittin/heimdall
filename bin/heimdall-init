@@ -65,6 +65,7 @@ NO_CURSOR_STATUSLINE=""
 NO_AGY_STATUSLINE=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    # shellcheck disable=SC2034
     --force) FORCE=1; shift ;;
     --agents-only) AGENTS_ONLY=1; shift ;;
     --no-cursor-statusline) NO_CURSOR_STATUSLINE=1; shift ;;
