@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+"""hmd_agy_context.py -- Load checkpoints, Claude conventions, memory, and prior sessions for agy.
+
+Shared context/history collector reused by both `bin/heimdall-agy-hook` (standalone
+Antigravity `SessionStart` hooks) and `bin/heimdall` (`hmd via agy`, `--resume`),
+so agy receives the project/checkpoint/memory/history continuity Claude Code gets.
+
+Python 3.7+, stdlib only. Secret-scrubbed and symlink-safe.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+try:
+    import hmd_session_resolve as sr  # noqa: E402
+except Exception:
+    sr = None
+
+DEFAULT_MAX_BYTES = 16384
+
+_SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED-PRIVATE-KEY]"),
+    (re.compile(r"sk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_\-]{20,}"), "[REDACTED-ANTHROPIC-KEY]"),
+    (re.compile(r"sk-ant-[A-Za-z0-9_\-]{28,}"), "[REDACTED-ANTHROPIC-KEY]"),
+    (re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}"), "[REDACTED-OPENAI-KEY]"),
+    (re.compile(r"\bsk-[A-Za-z0-9]{32,}"), "[REDACTED-API-KEY]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}"), "[REDACTED-GH-TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{60,}"), "[REDACTED-GH-PAT]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED-AWS-KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), "[REDACTED-GOOGLE-KEY]"),
+    (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{20,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"(?im)\b([A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*)\s*([:=])\s*(['\"]?)([^\s'\"`]{12,})\3"
+        ),
+        r"\1\2[REDACTED]",
+    ),
+)
+
+
+def redact_secrets(text):
+    """Mask credential shapes before injecting context."""
+    if not text:
+        return ""
+    out = text
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def _safe_join_nofollow(root, rel_path):
+    """Return safe joined path within realpath(root) if every component is non-symlink, else None."""
+    if not root or not rel_path:
+        return None
+    real_root = os.path.realpath(root)
+    if not os.path.isdir(real_root):
+        return None
+    cur = real_root
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        return None
+    for idx, part in enumerate(parts):
+        if part == "..":
+            return None
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return None
+        if idx < len(parts) - 1 and not os.path.isdir(cur):
+            return None
+    if not os.path.isfile(cur):
+        return None
+    if os.path.realpath(cur) != os.path.abspath(cur) and not os.path.realpath(cur).startswith(real_root + os.sep):
+        return None
+    return cur
+
+
+def _safe_read_rel(root, rel_path, max_bytes=32768):
+    path = _safe_join_nofollow(root, rel_path)
+    if not path:
+        return ""
+    return _read_regular_file(path, max_bytes=max_bytes)
+
+
+def _read_regular_file(path, max_bytes=32768):
+    """Read a regular non-symlink file capped at max_bytes."""
+    if not path or os.path.islink(path) or not os.path.isfile(path):
+        return ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+    try:
+        data = os.read(fd, max_bytes)
+    except OSError:
+        return ""
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return redact_secrets(data.decode("utf-8", "replace"))
+
+
+def _clip(text, max_chars, suffix="\n...(truncated; read file directly for full content)"):
+    text = (text or "").strip()
+    if len(text) <= max_chars:
+        return text
+    cut = max(100, max_chars - len(suffix))
+    return text[:cut].rstrip() + suffix
+
+
+def _read_goal(repo_dir):
+    for rel in (".planning/settings.json", "heimdall-state.json", "superx-state.json"):
+        raw = _safe_read_rel(repo_dir, rel, max_bytes=65536)
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            goal = data.get("goal")
+            if isinstance(goal, dict):
+                cond = goal.get("condition")
+                if isinstance(cond, str) and cond.strip():
+                    return cond.strip()
+    return ""
+
+
+def _summarize_auto_checkpoint(block):
+    """Keep high-signal auto-checkpoint fields and drop verbose Open agents / long gate dumps."""
+    lines = block.splitlines()
+    out = []
+    skip_section = None
+    in_gate_code = False
+    open_agents_kept = 0
+    uncommitted_kept = 0
+    for raw in lines:
+        s = raw.strip()
+        if s in ("<!-- heimdall-auto-checkpoint:begin -->", "<!-- heimdall-auto-checkpoint:end -->"):
+            continue
+        if s.startswith("### "):
+            skip_section = None
+            in_gate_code = False
+            if s.startswith("### Open agents"):
+                skip_section = "open_agents"
+                out.append(raw)
+                continue
+            if s.startswith("### Gate state"):
+                skip_section = "gate_state"
+                out.append(raw)
+                continue
+            if s.startswith("### Uncommitted changes"):
+                skip_section = "uncommitted"
+                out.append(raw)
+                continue
+            out.append(raw)
+            continue
+        if skip_section == "open_agents":
+            if s.startswith("- "):
+                if open_agents_kept < 3:
+                    out.append(raw)
+                open_agents_kept += 1
+            elif s.startswith(">"):
+                out.append(raw)
+            continue
+        if skip_section == "gate_state":
+            if s.startswith("```"):
+                in_gate_code = not in_gate_code
+                continue
+            if s.startswith("GATE FAILED:") or s.startswith("Quality gates"):
+                out.append("- " + s)
+            continue
+        if skip_section == "uncommitted":
+            if s.startswith("```"):
+                continue
+            if s:
+                if uncommitted_kept < 12:
+                    out.append(raw)
+                uncommitted_kept += 1
+            continue
+        out.append(raw)
+    if open_agents_kept > 3:
+        out.append(f"- ... (+{open_agents_kept - 3} more open agents in CHECKPOINT.md)")
+    if uncommitted_kept > 12:
+        out.append(f"... (+{uncommitted_kept - 12} more uncommitted paths in CHECKPOINT.md)")
+    return "\n".join(ln for ln in out if ln is not None).strip()
+
+
+def format_checkpoint(repo_dir):
+    """Return smart CHECKPOINT.md summary preserving both auto-checkpoint contract & human body."""
+    raw = _safe_read_rel(repo_dir, ".planning/CHECKPOINT.md", max_bytes=65536)
+    if not raw.strip():
+        return ""
+    begin_tag = "<!-- heimdall-auto-checkpoint:begin -->"
+    end_tag = "<!-- heimdall-auto-checkpoint:end -->"
+    if begin_tag in raw and end_tag in raw:
+        _, _, rest = raw.partition(begin_tag)
+        auto_part, _, human_part = rest.partition(end_tag)
+        auto_summary = _clip(_summarize_auto_checkpoint(auto_part), 2600)
+        human_body = _clip(human_part.strip(), 3800)
+        chunks = []
+        if auto_summary:
+            chunks.append(auto_summary)
+        if human_body:
+            chunks.append("--- HUMAN CHECKPOINT DETAILS (.planning/CHECKPOINT.md) ---\n" + human_body)
+        return "\n\n".join(chunks)
+    return _clip(raw, 4800)
+
+
+def format_state(repo_dir):
+    """Return .planning/STATE.md + legacy CONTEXT.md when present."""
+    parts = []
+    state_raw = _safe_read_rel(repo_dir, ".planning/STATE.md", max_bytes=32768)
+    if state_raw.strip():
+        parts.append("--- PRIOR STATE (.planning/STATE.md) ---\n" + _clip(state_raw, 2600))
+    ctx_raw = _safe_read_rel(repo_dir, ".planning/CONTEXT.md", max_bytes=16384)
+    if ctx_raw.strip():
+        parts.append("--- PROJECT CONTEXT (.planning/CONTEXT.md) ---\n" + _clip(ctx_raw, 1200))
+    return "\n\n".join(parts)
+
+
+def format_claude_docs(repo_dir, env=None):
+    """Load repo CLAUDE.md, .claude/rules/*.md, and user ~/.claude/CLAUDE.md."""
+    env = env or os.environ
+    chunks = []
+    for rel in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"):
+        txt = _safe_read_rel(repo_dir, rel, max_bytes=16384)
+        if txt.strip():
+            chunks.append(f"[{rel}]\n" + _clip(txt, 2400))
+
+    rules_dir = os.path.join(os.path.realpath(repo_dir), ".claude", "rules")
+    if os.path.isdir(rules_dir) and not os.path.islink(rules_dir):
+        try:
+            rule_files = sorted(
+                fn for fn in os.listdir(rules_dir) if fn.endswith(".md") and not fn.startswith(".")
+            )
+        except OSError:
+            rule_files = []
+        rule_texts = []
+        for fn in rule_files[:6]:
+            rtxt = _safe_read_rel(repo_dir, f".claude/rules/{fn}", max_bytes=8192)
+            if rtxt.strip():
+                rule_texts.append(f"[.claude/rules/{fn}]\n" + _clip(rtxt, 800))
+        if rule_texts:
+            chunks.append(_clip("\n\n".join(rule_texts), 1600))
+
+    if env.get("HMD_SKIP_USER_CLAUDE_MD") != "1":
+        home = env.get("CLAUDE_CONFIG_DIR") or os.path.join(
+            env.get("HOME") or os.path.expanduser("~"), ".claude"
+        )
+        user_claude = os.path.join(home, "CLAUDE.md")
+        utxt = _read_regular_file(user_claude, max_bytes=8192)
+        if utxt.strip():
+            chunks.append("[~/.claude/CLAUDE.md]\n" + _clip(utxt, 900))
+
+    if not chunks:
+        return ""
+    return "--- CLAUDE PROJECT RULES & CONVENTIONS ---\n" + "\n\n".join(chunks)
+
+
+def _claude_project_dirs(repo_dir, env=None):
+    env = env or os.environ
+    saved = {}
+    keys = ("HOME", "CLAUDE_CONFIG_DIR", "HMD_AGENT_PROJECTS_DIR")
+    for k in keys:
+        saved[k] = os.environ.get(k)
+        if k in env:
+            os.environ[k] = env[k]
+    try:
+        if sr is not None:
+            return [d for d in sr.project_dirs(repo_dir) if os.path.isdir(d) and not os.path.islink(d)]
+        home = env.get("CLAUDE_CONFIG_DIR") or os.path.join(
+            env.get("HOME") or os.path.expanduser("~"), ".claude"
+        )
+        pbase = env.get("HMD_AGENT_PROJECTS_DIR") or os.path.join(home, "projects")
+        out = []
+        for root_cand in (repo_dir, os.path.realpath(repo_dir)):
+            slug = re.sub(r"[^A-Za-z0-9]", "-", root_cand)
+            d = os.path.join(pbase, slug)
+            if d not in out and os.path.isdir(d) and not os.path.islink(d):
+                out.append(d)
+        return out
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def format_memory(repo_dir, env=None):
+    """Load Claude project auto-memory and repo .claude/agent-memory/*/MEMORY.md."""
+    chunks = []
+    # 1. User/project Claude memory (~/.claude/projects/<slug>/memory/)
+    for pdir in _claude_project_dirs(repo_dir, env):
+        mdir = os.path.join(pdir, "memory")
+        if not os.path.isdir(mdir) or os.path.islink(mdir):
+            continue
+        mem_index = os.path.join(mdir, "MEMORY.md")
+        idx_txt = _read_regular_file(mem_index, max_bytes=16384)
+        if idx_txt.strip():
+            chunks.append(f"[Claude project memory index: {mem_index}]\n" + _clip(idx_txt, 1400))
+        try:
+            others = sorted(
+                (os.path.join(mdir, fn) for fn in os.listdir(mdir) if fn.endswith(".md") and fn != "MEMORY.md" and not fn.startswith(".")),
+                key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
+                reverse=True,
+            )
+        except OSError:
+            others = []
+        if others:
+            listed = [os.path.basename(p) for p in others[:12]]
+            chunks.append(f"[Claude project memory topic files in {mdir}]: " + ", ".join(listed))
+            for top in others[:2]:
+                ttxt = _read_regular_file(top, max_bytes=4096)
+                if ttxt.strip():
+                    chunks.append(f"[{os.path.basename(top)}]\n" + _clip(ttxt, 600))
+        break
+
+    # 2. Repo .claude/agent-memory/*/MEMORY.md
+    am_base = os.path.join(os.path.realpath(repo_dir), ".claude", "agent-memory")
+    if os.path.isdir(am_base) and not os.path.islink(am_base):
+        try:
+            agents = sorted(
+                d for d in os.listdir(am_base)
+                if not d.startswith(".") and os.path.isdir(os.path.join(am_base, d)) and not os.path.islink(os.path.join(am_base, d))
+            )
+        except OSError:
+            agents = []
+        for ag in agents[:6]:
+            rel_mem = f".claude/agent-memory/{ag}/MEMORY.md"
+            mtxt = _safe_read_rel(repo_dir, rel_mem, max_bytes=16384)
+            ag_dir = os.path.join(am_base, ag)
+            try:
+                extras = sorted(
+                    fn for fn in os.listdir(ag_dir)
+                    if fn.endswith(".md") and fn != "MEMORY.md" and not fn.startswith(".")
+                    and os.path.isfile(os.path.join(ag_dir, fn))
+                )
+            except OSError:
+                extras = []
+            if mtxt.strip():
+                line = f"[{rel_mem}]\n" + _clip(mtxt, 1400)
+                if extras:
+                    line += f"\n(More topic files under .claude/agent-memory/{ag}/: " + ", ".join(extras[:10]) + ")"
+                chunks.append(line)
+            elif extras:
+                chunks.append(f"[.claude/agent-memory/{ag}/ topic files]: " + ", ".join(extras[:10]))
+
+    if not chunks:
+        return ""
+    return "--- CLAUDE PERSISTENT MEMORY ---\n" + _clip("\n\n".join(chunks), 3800)
+
+
+def _extract_jsonl_text(msg_obj):
+    if not isinstance(msg_obj, dict):
+        return ""
+    content = msg_obj.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return " ".join(parts)
+    return ""
+
+
+def _summarize_claude_jsonl(path):
+    """Fast O(head + tail) summary of one Claude session JSONL (safe for >300 MB files)."""
+    try:
+        st = os.stat(path)
+        size = st.st_size
+        mtime = st.st_mtime
+    except OSError:
+        return None
+    if size <= 0:
+        return None
+
+    head_lines = []
+    tail_lines = []
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            head_lines = fh.read(16384).decode("utf-8", "replace").splitlines()
+            if size > 16384:
+                fh.seek(max(0, size - 196608))
+                raw_tail = fh.read().decode("utf-8", "replace").splitlines()
+                tail_lines = raw_tail[1:] if size > 196608 and len(raw_tail) > 1 else raw_tail
+            else:
+                tail_lines = head_lines
+    except OSError:
+        return None
+
+    entrypoint = ""
+    branch = ""
+    first_prompt = ""
+    for ln in head_lines:
+        if not ln.startswith("{"):
+            continue
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if not entrypoint and isinstance(obj.get("entrypoint"), str):
+            entrypoint = obj["entrypoint"]
+        if not branch and isinstance(obj.get("gitBranch"), str):
+            branch = obj["gitBranch"]
+        if not first_prompt and obj.get("type") == "user" and not obj.get("isMeta"):
+            txt = _extract_jsonl_text(obj.get("message")).strip()
+            if txt and not txt.startswith("<"):
+                first_prompt = re.sub(r"\s+", " ", txt)[:140]
+
+    last_prompt = ""
+    compact_summary = ""
+    recent_users = []
+    for ln in tail_lines:
+        if not ln.startswith("{"):
+            continue
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if isinstance(obj.get("gitBranch"), str) and obj["gitBranch"]:
+            branch = obj["gitBranch"]
+        t = obj.get("type")
+        if t == "last-prompt" and isinstance(obj.get("lastPrompt"), str) and obj["lastPrompt"].strip():
+            last_prompt = re.sub(r"\s+", " ", obj["lastPrompt"].strip())[:160]
+        if t == "summary" and isinstance(obj.get("summary"), str) and obj["summary"].strip():
+            compact_summary = re.sub(r"\s+", " ", obj["summary"].strip())[:180]
+        elif obj.get("isCompactSummary"):
+            ctext = _extract_jsonl_text(obj.get("message")).strip()
+            if ctext:
+                compact_summary = re.sub(r"\s+", " ", ctext)[:180]
+        if t == "user" and not obj.get("isMeta"):
+            utxt = _extract_jsonl_text(obj.get("message")).strip()
+            if utxt and not utxt.startswith("<") and not obj.get("isCompactSummary"):
+                clean_u = re.sub(r"\s+", " ", utxt)[:140]
+                if not recent_users or recent_users[-1] != clean_u:
+                    recent_users.append(clean_u)
+
+    topic = last_prompt or (recent_users[-1] if recent_users else first_prompt)
+    return {
+        "id": os.path.basename(path)[:-6],
+        "path": path,
+        "size": size,
+        "mtime": mtime,
+        "entrypoint": entrypoint,
+        "branch": branch,
+        "topic": redact_secrets(topic),
+        "compact_summary": redact_secrets(compact_summary),
+        "first_prompt": redact_secrets(first_prompt),
+        "is_sdk": entrypoint.startswith("sdk"),
+    }
+
+
+def _heimdall_home(env=None):
+    env = env or os.environ
+    override = env.get("HEIMDALL_HOME") or ""
+    if override and os.path.isabs(override):
+        return override
+    return os.path.join(env.get("HOME") or os.path.expanduser("~"), ".heimdall")
+
+
+def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
+    """List recent older Claude Code transcripts and prior agy sessions for this repo."""
+    env = env or os.environ
+    sections = []
+
+    # 1. Claude Code sessions under ~/.claude/projects/<slug>/*.jsonl
+    seen = set()
+    candidates = []
+    for pdir in _claude_project_dirs(repo_dir, env):
+        try:
+            with os.scandir(pdir) as it:
+                for ent in it:
+                    if (
+                        ent.name.startswith(".")
+                        or ent.name.startswith("agent-")
+                        or not ent.name.endswith(".jsonl")
+                        or not ent.is_file(follow_symlinks=False)
+                    ):
+                        continue
+                    if ent.path in seen:
+                        continue
+                    seen.add(ent.path)
+                    try:
+                        candidates.append((ent.stat(follow_symlinks=False).st_mtime, ent.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    parsed = []
+    for _, path in candidates[:18]:
+        info = _summarize_claude_jsonl(path)
+        if info:
+            parsed.append(info)
+    # Show interactive CLI sessions first, then newest remaining sessions.
+    interactive = [s for s in parsed if not s["is_sdk"]]
+    headless = [s for s in parsed if s["is_sdk"]]
+    ordered = interactive[:5] + headless[: max(0, 6 - len(interactive[:5]))]
+    if ordered:
+        lines = []
+        for s in ordered:
+            ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(s["mtime"]))
+            sz_mb = s["size"] / (1024 * 1024)
+            sz_lbl = f"{sz_mb:.1f}MB" if sz_mb >= 1.0 else f"{max(1, s['size'] // 1024)}KB"
+            kind = "headless" if s["is_sdk"] else "interactive"
+            br = f" branch={s['branch']}" if s["branch"] else ""
+            line = f"- Claude {s['id'][:8]} ({ts_str}, {kind}, {sz_lbl}{br})"
+            if s["topic"]:
+                line += f" | last: {s['topic']}"
+            if s["compact_summary"]:
+                line += f" | summary: {s['compact_summary']}"
+            line += f" [{s['path']}]"
+            lines.append(line)
+        sections.append("--- OLDER CLAUDE SESSIONS (read .jsonl tail only if deeper detail is needed) ---\n" + "\n".join(lines))
+
+    # 2. Prior agy sessions for this repo under $HEIMDALL_HOME/agy-sessions/
+    hhome = _heimdall_home(env)
+    real_root = os.path.realpath(repo_dir)
+    agy_dir = os.path.join(hhome, "agy-sessions")
+    if os.path.isdir(agy_dir) and not os.path.islink(agy_dir):
+        prior_agy = []
+        for fn in glob.glob(os.path.join(agy_dir, "*.json")):
+            raw = _read_regular_file(fn, max_bytes=4096)
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            sid = str(rec.get("conversation_id") or "")
+            if not sid or sid == exclude_session_id:
+                continue
+            rpath = rec.get("repo") or ""
+            if rpath and os.path.realpath(rpath) != real_root:
+                continue
+            prior_agy.append((str(rec.get("started_at") or ""), sid, rec.get("transcript_path") or ""))
+        prior_agy.sort(reverse=True)
+        if prior_agy:
+            alines = []
+            for started, sid, tp in prior_agy[:4]:
+                tp_note = f" [{tp}]" if tp else ""
+                alines.append(f"- agy {sid[:12]} (started {started or '?'}){tp_note}")
+            sections.append("--- PRIOR AGY SESSIONS ---\n" + "\n".join(alines))
+
+    return "\n\n".join(sections)
+
+
+def format_journal_and_notes(repo_dir):
+    """Load latest journal entries, recent resume notes, and comprehend orientation cache."""
+    chunks = []
+    real_root = os.path.realpath(repo_dir)
+
+    jdir = os.path.join(real_root, ".planning", "journal")
+    if os.path.isdir(jdir) and not os.path.islink(jdir):
+        try:
+            jfiles = sorted(
+                (fn for fn in os.listdir(jdir) if fn.endswith(".md") and not fn.startswith(".")),
+                reverse=True,
+            )
+        except OSError:
+            jfiles = []
+        jblocks = []
+        for fn in jfiles[:2]:
+            txt = _safe_read_rel(repo_dir, f".planning/journal/{fn}", max_bytes=16384)
+            if txt.strip():
+                tail = "\n".join(txt.strip().splitlines()[-16:])
+                jblocks.append(f"[.planning/journal/{fn} (tail)]\n" + _clip(tail, 800))
+        if jblocks:
+            chunks.append("--- RECENT JOURNAL ENTRIES ---\n" + "\n\n".join(jblocks))
+
+    notes_raw = _safe_read_rel(repo_dir, ".heimdall/resume-notes.ndjson", max_bytes=32768)
+    if notes_raw.strip():
+        note_lines = [ln.strip() for ln in notes_raw.splitlines() if ln.strip()][-6:]
+        formatted = []
+        for ln in note_lines:
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            txt = str(obj.get("text") or "").strip()
+            cat = str(obj.get("category") or "note")
+            utc = str(obj.get("utc") or "")
+            if txt and not txt.startswith("compaction ("):
+                formatted.append(f"- [{cat} {utc}] {txt[:220]}")
+        if formatted:
+            chunks.append("--- RESUME NOTES (.heimdall/resume-notes.ndjson) ---\n" + "\n".join(formatted[-5:]))
+
+    return "\n\n".join(chunks)
+
+
+def render_context(
+    repo_dir,
+    env=None,
+    max_bytes=DEFAULT_MAX_BYTES,
+    include_goal=True,
+    include_checkpoint=True,
+    include_external=True,
+    exclude_session_id="",
+):
+    """Build capped, prioritized resume + Claude context block for agy/external backends."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return ""
+    env = env or os.environ
+
+    ordered_sections = []
+    if include_goal:
+        goal = _read_goal(repo_dir)
+        if goal:
+            ordered_sections.append(
+                f"RESTORE GOAL: /goal {redact_secrets(goal)}\nContinue toward this goal from the checkpoint and prior history below."
+            )
+    if include_checkpoint:
+        ckpt = format_checkpoint(repo_dir)
+        if ckpt:
+            ordered_sections.append(ckpt)
+        state = format_state(repo_dir)
+        if state:
+            ordered_sections.append(state)
+    if include_external:
+        mem = format_memory(repo_dir, env=env)
+        if mem:
+            ordered_sections.append(mem)
+        docs = format_claude_docs(repo_dir, env=env)
+        if docs:
+            ordered_sections.append(docs)
+        sess = format_older_sessions(repo_dir, env=env, exclude_session_id=exclude_session_id)
+        if sess:
+            ordered_sections.append(sess)
+        jnl = format_journal_and_notes(repo_dir)
+        if jnl:
+            ordered_sections.append(jnl)
+
+    if not ordered_sections:
+        return ""
+
+    header = "[CLAUDE & PROJECT RESUME CONTEXT]"
+    out_parts = [header]
+    used = len(header.encode("utf-8"))
+    for sec in ordered_sections:
+        sec_clean = sec.strip()
+        if not sec_clean:
+            continue
+        sep_cost = 2
+        b = len(sec_clean.encode("utf-8")) + sep_cost
+        if used + b <= max_bytes:
+            out_parts.append(sec_clean)
+            used += b
+        else:
+            remain = max_bytes - used - sep_cost
+            if remain >= 300:
+                out_parts.append(_clip(sec_clean, remain))
+            break
+    if len(out_parts) <= 1:
+        return ""
+    return "\n\n".join(out_parts)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="hmd_agy_context", description="Render Claude & checkpoint resume context for agy")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p.add_argument("--no-goal", action="store_true")
+    p.add_argument("--no-checkpoint", action="store_true")
+    p.add_argument("--no-external", action="store_true")
+    p.add_argument("--exclude-session", default="")
+    args = p.parse_args(argv)
+    txt = render_context(
+        args.repo,
+        max_bytes=max(512, args.max_bytes),
+        include_goal=not args.no_goal,
+        include_checkpoint=not args.no_checkpoint,
+        include_external=not args.no_external,
+        exclude_session_id=args.exclude_session,
+    )
+    if txt:
+        sys.stdout.write(txt + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

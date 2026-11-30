@@ -174,6 +174,19 @@ def claude_transcript_exists(root):
     return False
 
 
+def _has_unconsumed_continue(root):
+    """True when .planning/CONTINUE.md exists as a regular file with an empty consumed_ts=."""
+    path = os.path.join(root, ".planning", "CONTINUE.md")
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline(512).strip()
+    except OSError:
+        return False
+    return bool(re.fullmatch(r"<!-- hmd-continue:v1 id=[0-9a-f]{8} written_ts=[0-9]{1,12} consumed_ts= -->", first))
+
+
 def query(root, target_backend):
     """Describe resume ownership for `root` when resuming/starting with `target_backend`."""
     target = normalize_backend(target_backend) or "claude-code"
@@ -183,7 +196,16 @@ def query(root, target_backend):
     last_kind = str((rec or {}).get("kind") or "")
     last_ts = int((rec or {}).get("ts") or 0)
     last_sid = str((rec or {}).get("session_id") or "")
-    has_claude = claude_transcript_exists(real_root) if target == "claude-code" and real_root else False
+    has_claude = claude_transcript_exists(real_root) if real_root else False
+
+    if not last_backend and target != "claude-code" and real_root and os.path.isdir(real_root):
+        has_claude_dir = os.path.isdir(os.path.join(real_root, ".claude")) or os.path.isfile(
+            os.path.join(real_root, "CLAUDE.md")
+        )
+        if has_claude or has_claude_dir or _has_unconsumed_continue(real_root):
+            last_backend = "claude-code"
+            if not last_kind:
+                last_kind = "session"
 
     cross_backend = bool(last_backend and last_backend != target)
     use_native_continue = not cross_backend
