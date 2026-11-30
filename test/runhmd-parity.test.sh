@@ -234,7 +234,7 @@ compare_line() {  # <name> <fixed substring identifying the line in runheimdall.
   a="$(normalize < "$OLD_JS" | grep -F -- "$needle" | head -1)"
   if [ -z "$a" ]; then
     bad "PIN LOGIC DRIFT: '$name' not found in runheimdall.js (looked for: $needle)"
-  elif normalize < "$HMD_JS" | grep -Fxq -- "$a"; then
+  elif normalize < "$HMD_JS" | grep -Fx -- "$a" >/dev/null; then
     ok "$name is identical in both wrappers"
   else
     bad "PIN LOGIC DRIFT: '$name' differs — runheimdall.js has: $a"

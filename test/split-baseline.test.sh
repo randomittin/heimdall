@@ -95,10 +95,10 @@ jqok "skills: the 17 files the plan measured and hmd-skills v1.0.1 left alone to
   '[.paths[]|select(.group=="skills" and (.path|test("^skills/stacks/[a-z-]+/PACK\\.md$")|not))|.bytes]|add==111955'
 jqok "skills: the four stack packs hmd-skills v1.0.1 rewrote total 62765 bytes (51336 in the plan's tree), the skills group 174720" \
   '([.paths[]|select(.path|test("^skills/stacks/[a-z-]+/PACK\\.md$"))|.bytes]|add)==62765 and ([.paths[]|select(.group=="skills")|.bytes]|add)==174720'
-jqok "hooks 2775, the five bin files 63077, the seven measured sentinels 323741 bytes (plan 1b)" \
+jqok "hooks 2775, the five bin files 63077, the seven measured sentinels 330148 bytes (plan 1b 323741 + hmd-statusline v1.0.1)" \
   '([.paths[]|select(.path|startswith("hooks/"))|.bytes]|add)==2775
    and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("bin/")))|.bytes]|add)==63077
-   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("sentinels/")) and (.path|test("hmd_(layout|termcaps|ledger|wall)")|not))|.bytes]|add)==323741'
+   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("sentinels/")) and (.path|test("hmd_(layout|termcaps|ledger|wall)")|not))|.bytes]|add)==330148'
 jqok "a host-call row for each of the 36 suites, and no other" \
   '([.paths[]|select(.group=="statusline-tests")|.path]|sort)==(.host_calls|keys|sort)'
 if jq -e --rawfile gone "$WORK/gone.list" '[.paths[].path] as $p | .host_calls as $h | ($gone | split("\n") | map(select(length > 0))) as $g

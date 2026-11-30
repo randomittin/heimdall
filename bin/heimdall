@@ -4913,7 +4913,7 @@ if [[ "${1:-}" == "--team" ]]; then
         printf ' -i "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
       fi
       return 0
-    elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
+    elif [ "${HMD_BACKEND:-claude-code}" = "cursor-cli" ]; then
       local _cbin; _cbin="$(_hmd_backend_bin cursor-cli)"
       printf 'cd %s && %s --plugin-dir %s --yolo' \
         "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_cbin")" "$(shell_quote "$PLUGIN_DIR")"
@@ -4922,7 +4922,7 @@ if [[ "${1:-}" == "--team" ]]; then
         printf ' "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
       fi
       return 0
-    elif [ "$HMD_BACKEND" = "codex" ]; then
+    elif [ "${HMD_BACKEND:-claude-code}" = "codex" ]; then
       local _xbin; _xbin="$(_hmd_backend_bin codex)"
       printf 'cd %s && %s --dangerously-bypass-approvals-and-sandbox' \
         "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_xbin")"
@@ -4931,7 +4931,7 @@ if [[ "${1:-}" == "--team" ]]; then
         printf ' "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
       fi
       return 0
-    elif [ "$HMD_BACKEND" = "grok" ]; then
+    elif [ "${HMD_BACKEND:-claude-code}" = "grok" ]; then
       local _gbin; _gbin="$(_hmd_backend_bin grok)"
       printf 'cd %s && %s' "$(shell_quote "$WORK_DIR")" "$(shell_quote "$_gbin")"
       if [ -n "${1:-}" ]; then

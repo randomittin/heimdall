@@ -432,6 +432,17 @@
       ]
     },
     {
+      "id": "hmd-commands",
+      "kind": "bundled",
+      "ref": "skills/hmd-commands",
+      "install": false,
+      "tier": "bundled",
+      "why": "Index and dispatcher for /hmd:* workflow commands across backends; ships in-tree with hmd and is never installed",
+      "legacy": [
+        {"mechanism": "skills/", "path": "skills/hmd-commands/SKILL.md"}
+      ]
+    },
+    {
       "id": "designmatch",
       "kind": "bundled",
       "ref": "skills/designmatch",
