@@ -901,21 +901,138 @@ fi
   env HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" CLAUDE_CODE_SESSION_ID="cc-save-2" HMD_BACKEND="claude-code" \
     "$BIN/heimdall-continue" write --repo "$CB_WS" --no-compact >/dev/null 2>&1 <<'NOTE'
 goal: direct agy hook handoff
-next: check SessionStart injects CONTINUE.md across backends once
+next: check SessionStart injects CONTINUE.md across backends
+decision: agy-session-once-marker-77
 NOTE
 )
 HOOK_SS_OUT="$(HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
   "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"agy-direct-3\",\"cwd\":\"$CB_WS\",\"source\":\"startup\"}" 2>/dev/null || true)"
 HOOK_SS_SECOND="$(HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
   "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"agy-direct-3b\",\"cwd\":\"$CB_WS\",\"source\":\"startup\"}" 2>/dev/null || true)"
-if printf '%s' "$HOOK_SS_OUT" | grep -q 'check SessionStart injects CONTINUE.md across backends once' \
-   && ! printf '%s' "$HOOK_SS_SECOND" | grep -q 'check SessionStart injects CONTINUE.md across backends once'; then
-  ok "native agy SessionStart injects unconsumed cross-backend CONTINUE.md once"
+if printf '%s' "$HOOK_SS_OUT" | grep -q 'agy-session-once-marker-77' \
+   && ! printf '%s' "$HOOK_SS_SECOND" | grep -q 'agy-session-once-marker-77' \
+   && printf '%s' "$HOOK_SS_SECOND" | grep -q 'check SessionStart injects CONTINUE.md across backends'; then
+  ok "native agy SessionStart injects unconsumed cross-backend CONTINUE.md once while keeping CHECKPOINT"
 else
   bad "native agy SessionStart cross-backend handoff failed"
 fi
-sleep 0.2
-rm -rf "$CB_ROOT" 2>/dev/null || true
+
+echo "── 8c. Legacy Claude context, older sessions, memory, & stale CONTINUE.md ──"
+LG_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hmd-legacy-ctx.XXXXXX")"
+LG_HOME="$LG_ROOT/home"
+LG_HH="$LG_ROOT/hhome"
+LG_WS="$LG_ROOT/fret-like"
+LG_SLUG="$(python3 -c 'import os,re,sys; print(re.sub(r"[^A-Za-z0-9]","-",os.path.realpath(sys.argv[1])))' "$LG_WS" 2>/dev/null || true)"
+mkdir -p "$LG_HOME" "$LG_HH" "$LG_WS/.planning/journal" "$LG_WS/.claude/rules" "$LG_WS/.claude/agent-memory/hmd-heimdall"
+[ -n "$LG_SLUG" ] || LG_SLUG="$(printf '%s' "$LG_WS" | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$LG_HOME/.claude/projects/$LG_SLUG/memory"
+touch "$LG_HH/setup-done"
+git -C "$LG_WS" init -q
+git -C "$LG_WS" config user.email "lg@test.local"
+git -C "$LG_WS" config user.name "LG Test"
+printf 'base\n' > "$LG_WS/README.md"
+git -C "$LG_WS" add README.md
+git -C "$LG_WS" commit -qm "init" --no-verify
+
+# Legacy repo written by Claude (no handoff/<hash>.json yet!):
+# 1) Long >100-line CHECKPOINT.md with human TL;DR / Resume Instructions below auto-checkpoint
+{
+  printf '<!-- heimdall-auto-checkpoint:begin -->\n'
+  printf '## Auto-checkpoint\n- **Branch:** master\n### Open agents (5)\n'
+  for n in 1 2 3 4 5; do printf '%s\n' "- \`agent-$n\` agent — \"task $n\""; done
+  for n in $(seq 1 95); do printf '%s\n' "# filler-line-$n"; done
+  printf '<!-- heimdall-auto-checkpoint:end -->\n\n'
+  printf '# Checkpoint\n## TL;DR\nLEGACY-CKPT-TLDR-91\n## Resume Instructions\nLEGACY-RESUME-INSTR-92\n'
+} > "$LG_WS/.planning/CHECKPOINT.md"
+printf '# State\nLEGACY-STATE-WAVE3-93\n' > "$LG_WS/.planning/STATE.md"
+printf '{"goal":{"condition":"LEGACY-GOAL-SHIP-94"}}\n' > "$LG_WS/.planning/settings.json"
+printf '# Repo Claude Rules\nNEVER-USE-PEBBLE-95\nAPI_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF\n' > "$LG_WS/CLAUDE.md"
+printf 'RULE-IOS-LOCK-96\n' > "$LG_WS/.claude/rules/ios.md"
+printf -- '- [Publishing] bundle club.fret.app MEMORY-AGENT-97\n' > "$LG_WS/.claude/agent-memory/hmd-heimdall/MEMORY.md"
+printf -- '- User proj memory MEMORY-PROJ-98\n' > "$LG_HOME/.claude/projects/$LG_SLUG/memory/MEMORY.md"
+printf '# Journal 2026-11-27\nLEGACY-JOURNAL-99\n' > "$LG_WS/.planning/journal/2026-11-27.md"
+printf '{"type":"user","entrypoint":"cli","gitBranch":"lane/v163","message":{"role":"user","content":"LEGACY-SESSION-PROMPT-100"}}\n{"type":"last-prompt","lastPrompt":"LEGACY-LAST-PROMPT-101"}\n' \
+  > "$LG_HOME/.claude/projects/$LG_SLUG/6d117238-87af-479a-8028-245c26e2495f.jsonl"
+# Symlink escape inside .claude/rules must never be read
+ln -s /etc/hosts "$LG_WS/.claude/rules/escape.md"
+
+# Unconsumed proven CONTINUE.md from 3 days ago (259200s old > 30m compact window)
+OLD_TS=$(( $(date +%s) - 259200 ))
+(
+  cd "$LG_WS" && \
+  env HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" CLAUDE_CODE_SESSION_ID="cc-old-1" HMD_BACKEND="claude-code" \
+    "$BIN/heimdall-continue" write --repo "$LG_WS" --no-compact >/dev/null 2>&1 <<'NOTE'
+goal: LEGACY-GOAL-SHIP-94
+next: STALE-CONTINUE-NEXT-102
+decision: STALE-CONTINUE-DECISION-103
+NOTE
+)
+# Age CONTINUE.md + provenance record back 3 days without touching CHECKPOINT.md edits above
+# (first restore our >100-line CHECKPOINT.md after heimdall-continue write rewrote it)
+python3 - "$LG_WS" "$LG_HH" "$OLD_TS" <<'PY'
+import hashlib, json, os, re, sys
+root, hhome, old_ts = os.path.realpath(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+cpath = os.path.join(root, ".planning", "CONTINUE.md")
+txt = open(cpath, "r", encoding="utf-8").read()
+m = re.search(r"id=([0-9a-f]{8})", txt)
+hid = m.group(1) if m else "deadbeef"
+txt = re.sub(r"written_ts=[0-9]+", f"written_ts={old_ts}", txt, count=1)
+open(cpath, "w", encoding="utf-8").write(txt)
+rname = hashlib.sha256(os.fsencode(root)).hexdigest()[:16] + ".json"
+rpath = os.path.join(hhome, "continue", rname)
+rec = json.load(open(rpath, "r", encoding="utf-8"))
+rec["written_ts"] = old_ts
+open(rpath, "w", encoding="utf-8").write(json.dumps(rec, sort_keys=True))
+# Also clear handoff/<hash>.json to simulate an older Claude repo before handoff ledger existed
+hpath = os.path.join(hhome, "handoff", rname)
+if os.path.exists(hpath):
+    os.unlink(hpath)
+PY
+{
+  printf '<!-- heimdall-auto-checkpoint:begin -->\n'
+  printf '## Auto-checkpoint\n- **Branch:** master\n'
+  for n in $(seq 1 95); do printf '%s\n' "# filler-line-$n"; done
+  printf '<!-- heimdall-auto-checkpoint:end -->\n\n'
+  printf '# Checkpoint\n## TL;DR\nLEGACY-CKPT-TLDR-91\n## Resume Instructions\nLEGACY-RESUME-INSTR-92\n'
+} > "$LG_WS/.planning/CHECKPOINT.md"
+
+# Compact injection still refuses 3-day-old CONTINUE.md, while handoff injects it
+OLD_COMPACT_OUT="$(HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" "$BIN/heimdall-continue" inject --repo "$LG_WS" --source compact 2>/dev/null || true)"
+LG_SS_OUT="$(HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
+  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"agy-legacy-1\",\"cwd\":\"$LG_WS\",\"source\":\"startup\"}" 2>/dev/null || true)"
+: > "$CB_ALOG"; rm -f "${CB_ALOG}.preamble"
+(
+  cd "$LG_WS" && \
+  env -i PATH="$CB_STUB:$PATH" HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" TERM=dumb \
+    HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
+    HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
+    HMD_SKIP_CREDS=1 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" \
+    CB_ALOG="$CB_ALOG" "$BIN/heimdall" via agy --resume >/dev/null 2>&1 || true
+)
+
+if [ -z "$OLD_COMPACT_OUT" ] \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-CKPT-TLDR-91' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-RESUME-INSTR-92' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-STATE-WAVE3-93' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-GOAL-SHIP-94' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'NEVER-USE-PEBBLE-95' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'RULE-IOS-LOCK-96' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'MEMORY-AGENT-97' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'MEMORY-PROJ-98' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-JOURNAL-99' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'LEGACY-LAST-PROMPT-101' \
+   && printf '%s' "$LG_SS_OUT" | grep -q 'STALE-CONTINUE-DECISION-103' \
+   && ! printf '%s' "$LG_SS_OUT" | grep -q 'ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF' \
+   && ! printf '%s' "$LG_SS_OUT" | grep -q '127.0.0.1' \
+   && [ -f "${CB_ALOG}.preamble" ] \
+   && grep -q 'LEGACY-RESUME-INSTR-92' "${CB_ALOG}.preamble" \
+   && grep -q 'LEGACY-LAST-PROMPT-101' "${CB_ALOG}.preamble" \
+   && grep -q 'NEVER-USE-PEBBLE-95' "${CB_ALOG}.preamble"; then
+  ok "agy loads long checkpoints, STATE.md, CLAUDE.md, rules, Claude memory, older sessions, journal, /goal, and stale unconsumed CONTINUE.md (secret-redacted + symlink-safe)"
+else
+  bad "legacy Claude/checkpoint context loading failed in agy" "COMPACT=$OLD_COMPACT_OUT HAS_P=$(test -f "${CB_ALOG}.preamble" && echo yes || echo no)"
+fi
+rm -rf "$LG_ROOT" "$CB_ROOT" 2>/dev/null || true
 
 echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""

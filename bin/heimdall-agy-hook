@@ -49,7 +49,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -582,7 +581,6 @@ def _is_new_user_turn(payload):
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "default")
     inv = payload.get("invocationNum")
     digest = hashlib.sha256(user_input.encode("utf-8", "replace")).hexdigest()
-    state_val = "%s:%s" % (digest, inv if isinstance(inv, int) else "")
     hhome = heimdall_home()
     turns_dir = os.path.join(hhome, "agy-turns")
     os.makedirs(turns_dir, mode=0o700, exist_ok=True)
@@ -595,7 +593,7 @@ def _is_new_user_turn(payload):
         prev_digest = ""
     try:
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(digest + ":" + str(inv or ""))
+            fh.write("%s:%s" % (digest, inv if isinstance(inv, int) else ""))
     except OSError:
         _ = None
     return digest != prev_digest
