@@ -4466,7 +4466,7 @@ _hmd_launch_external_interactive() {
       fi
     fi
     ext_args+=(--agent heimdall "$(_hmd_agy_permission_flag)")
-    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     [ "$mode" = "resume" ] && ext_args+=(-i "$(cat "$preamble_file" 2>/dev/null || printf 'heimdall resumed')")
   elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
     [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
@@ -4480,7 +4480,7 @@ _hmd_launch_external_interactive() {
       fi
     fi
     ext_args+=(--plugin-dir "$PLUGIN_DIR" --yolo)
-    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     export HMD_PREAMBLE_FILE="$preamble_file"
     if [ -r "$preamble_file" ]; then
       ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
