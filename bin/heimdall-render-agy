@@ -287,6 +287,36 @@ def _convert_agent_body_for_agy(text, agent_name=""):
     return text
 
 
+def _convert_command_to_agy_skill(text, stem):
+    """Convert commands/<stem>.md into an Antigravity plugin skill (exposed as /hmd:<stem>)."""
+    meta = parse_frontmatter(text)
+    body = text
+    if text.startswith("---"):
+        lines = text.splitlines(keepends=True)
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                body = "".join(lines[idx + 1 :]).lstrip("\r\n")
+                break
+
+    desc = meta.get("description") or f"Heimdall /{stem} workflow"
+    hint = meta.get("argument-hint", "").strip()
+    fm_lines = [
+        "---",
+        f"name: {stem}",
+        f"description: {json.dumps(desc)}",
+    ]
+    if str(meta.get("disable-model-invocation", "")).strip().lower() == "true":
+        fm_lines.append("disable-model-invocation: true")
+    fm_lines.append("---")
+
+    body = body.replace("${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}", "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}}")
+    body = body.replace("${CLAUDE_PLUGIN_ROOT}", "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}}")
+    body = re.sub(r"\$ARGUMENTS\b", f"(arguments supplied after /hmd:{stem})", body)
+    if hint and f"/hmd:{stem}" not in body[:200]:
+        body = f"<!-- argument-hint: {hint} -->\n\n" + body
+    return "\n".join(fm_lines) + "\n\n" + body
+
+
 def _copy_tree_no_symlinks(src, dst):
     """Copy `src` to `dst` dereferencing symlinks and skipping caches so `agy plugin install` sees zero external symlinks."""
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store", ".git", "node_modules")
