@@ -28,6 +28,7 @@
 # Pure functions + injected clocks (no wall-clock flake, no network, no real control plane).
 # Exit 0 = every proof holds.
 set -u
+case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 WALL="$ROOT/sentinels/hmd_wall.py"

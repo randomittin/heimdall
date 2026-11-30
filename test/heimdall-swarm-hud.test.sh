@@ -16,6 +16,7 @@
 # under it, and HEIMDALL_PLANNING_DIR isolates the claim ledger. Real bins only —
 # no agent is fabricated.
 set -u
+case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

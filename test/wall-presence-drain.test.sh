@@ -18,6 +18,7 @@
 # the real team_columns() rather than inspecting internals, so any future refactor
 # that reintroduces the collapse fails here regardless of how it is written.
 set -uo pipefail
+case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
