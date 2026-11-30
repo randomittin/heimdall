@@ -1,21 +1,21 @@
 {
-  "digest": "416717cc7279b0514707440a098239992eb39a4146db3978dc13fc0c35e1ee34",
+  "digest": "12e9532581c942717e43a195e92ec56154d37ca225458defba17e7b9370ffdd3",
   "info": {
     "git_trees": {
       "agents": "c38b8a6e3cb3c115de2a1688ffd5b41dc7d74e2a",
       "commands": "f29bde334b77a54be1337f9dd95418cd3c94e2ca",
-      "hooks": "d1cc7c08520ffe47a26ee81b01c65a9f08a54208",
+      "hooks": "0cb93af805a485184abbd502b1d352687c81eb8e",
       "settings.json": "a801e6987fbbc30fb191d45da20e52b211cf767f",
-      "skills": "08948eb622334057b5d11e9393d21255656207de"
+      "skills": "bf8d45951f3dbab918d89b8fed3ede98cdf18f64"
     },
-    "recorded_utc": "2026-11-26T18:58:38Z",
+    "recorded_utc": "2026-11-30T06:12:20Z",
     "summary": {
       "agents": 17,
-      "bytes": 660385,
+      "bytes": 668473,
       "commands": 20,
       "hooks_run": 17,
       "hooks_skipped": 9,
-      "skill_files": 37
+      "skill_files": 38
     },
     "tool": "bin/lib/lean_context_parity.py"
   },
@@ -450,6 +450,14 @@
       "skills/heimdall/references/use-case-tests.md": {
         "bytes": 7770,
         "sha256": "1a9312b9ed8ca3c469fcfc445ab58a77d13e6d65f8bb80b4fb1cf0d32264da2c"
+      },
+      "skills/hmd-commands/SKILL.md": {
+        "bytes": 8088,
+        "frontmatter": {
+          "bytes": 315,
+          "sha256": "9e94e9216aec7a8445ef2e0751308930895c8ca03e27a68e4ddc1ba4390b5933"
+        },
+        "sha256": "80b4155acc2b59d0eb7c5b4718f6fafcb65800b237364bd2c8dd535972ee798f"
       },
       "skills/mac-deep-clean/SKILL.md": {
         "bytes": 10855,
