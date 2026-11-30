@@ -2168,7 +2168,7 @@ _hmd_resolve_backend_runtime() {
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
-             && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-}" != "dumb" ] \
+             && { { [ -t 0 ] && [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; } || [ "${HMD_SELECT_FORCE_TTY:-0}" = "1" ]; } \
              && [ "${HEIMDALL_NO_INTRO:-0}" != "1" ] && [ "${HMD_RELAUNCH_QUIET:-0}" != "1" ]; then
             _hmd_select_backend_interactive 0 || true
           fi
