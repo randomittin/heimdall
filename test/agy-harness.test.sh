@@ -835,6 +835,7 @@ EOF
 chmod +x "$CB_STUB/claude" "$CB_STUB/agy"
 
 # Case A: /hmd:save in Claude Code -> resume via `hmd via agy --resume`
+printf '{"goal":{"condition":"ship cross-backend resume"}}\n' > "$CB_WS/.planning/settings.json"
 (
   cd "$CB_WS" && \
   env HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" CLAUDE_CODE_SESSION_ID="cc-save-1" HMD_BACKEND="claude-code" \
@@ -905,7 +906,8 @@ if printf '%s' "$HOOK_SS_OUT" | grep -q 'check SessionStart injects CONTINUE.md 
 else
   bad "native agy SessionStart cross-backend handoff failed"
 fi
-rm -rf "$CB_ROOT"
+sleep 0.2
+rm -rf "$CB_ROOT" 2>/dev/null || true
 
 echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""

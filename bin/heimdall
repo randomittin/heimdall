@@ -4661,6 +4661,62 @@ case "$HMD_BACKEND" in
   *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok)" >&2; exit 2 ;;
 esac
 
+load_checkpoint_context() {
+  CHECKPOINT_CONTEXT=""
+  if [ "${SKIP_CHECKPOINT:-false}" = true ]; then
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;255;200;80m▸ Checkpoint skipped\033[0m (--skip-checkpoint)\n"
+    return 0
+  fi
+  local cp="$WORK_DIR/.planning/CHECKPOINT.md"
+  local state="$WORK_DIR/.planning/STATE.md"
+  local settings="$WORK_DIR/.planning/settings.json"
+
+  # Load project settings (commands, parallelism, model routing, preferences)
+  if [ -f "$settings" ]; then
+    CHECKPOINT_CONTEXT="
+--- PROJECT SETTINGS (from .planning/settings.json) ---
+$(cat "$settings")
+--- END SETTINGS ---
+Use these settings: test/lint/build commands, parallelism config, model overrides, directories to avoid. Do NOT rediscover — they are already known.
+"
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;78;204;163m▸ Project settings loaded\033[0m\n"
+  fi
+
+  # Load checkpoint handoff note
+  if [ -f "$cp" ]; then
+    CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+--- LAST CHECKPOINT (from previous session) ---
+$(head -100 "$cp")
+--- END CHECKPOINT ---
+Read .planning/CHECKPOINT.md for full context. Resume from where it says.
+"
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Checkpoint loaded\033[0m — resuming from last session\n"
+  elif [ -f "$state" ]; then
+    local phase
+    # `|| true`: a STATE.md with no current_phase line makes grep exit 1; under set -e/pipefail that must not abort the launch.
+    phase=$(grep -m1 "^current_phase:" "$state" 2>/dev/null | sed 's/current_phase: *//') || true
+    if [ -n "$phase" ] && [ "$phase" != "0" ]; then
+      CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+--- PRIOR STATE ---
+Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
+--- END STATE ---
+"
+      [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;100;100;120m▸ State loaded\033[0m — phase: %s\n" "$phase"
+    fi
+  fi
+
+  # Backward compat: load CONTEXT.md if it exists (merged into CHECKPOINT.md in newer saves)
+  local ctx="$WORK_DIR/.planning/CONTEXT.md"
+  if [ -f "$ctx" ]; then
+    CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+--- PROJECT CONTEXT (from .planning/CONTEXT.md) ---
+$(head -50 "$ctx")
+--- END CONTEXT ---
+"
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
+  fi
+}
+
 # --resume: continue the last session AND load .planning/ state
 if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   ensure_node_path
@@ -5359,62 +5415,6 @@ PYEOF
 }
 
 # ── Load last checkpoint (mechanical — always injected) ──
-
-load_checkpoint_context() {
-  CHECKPOINT_CONTEXT=""
-  if [ "$SKIP_CHECKPOINT" = true ]; then
-    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;255;200;80m▸ Checkpoint skipped\033[0m (--skip-checkpoint)\n"
-    return 0
-  fi
-  local cp="$WORK_DIR/.planning/CHECKPOINT.md"
-  local state="$WORK_DIR/.planning/STATE.md"
-  local settings="$WORK_DIR/.planning/settings.json"
-
-  # Load project settings (commands, parallelism, model routing, preferences)
-  if [ -f "$settings" ]; then
-    CHECKPOINT_CONTEXT="
---- PROJECT SETTINGS (from .planning/settings.json) ---
-$(cat "$settings")
---- END SETTINGS ---
-Use these settings: test/lint/build commands, parallelism config, model overrides, directories to avoid. Do NOT rediscover — they are already known.
-"
-    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;78;204;163m▸ Project settings loaded\033[0m\n"
-  fi
-
-  # Load checkpoint handoff note
-  if [ -f "$cp" ]; then
-    CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
---- LAST CHECKPOINT (from previous session) ---
-$(head -100 "$cp")
---- END CHECKPOINT ---
-Read .planning/CHECKPOINT.md for full context. Resume from where it says.
-"
-    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Checkpoint loaded\033[0m — resuming from last session\n"
-  elif [ -f "$state" ]; then
-    local phase
-    # `|| true`: a STATE.md with no current_phase line makes grep exit 1; under set -e/pipefail that must not abort the launch.
-    phase=$(grep -m1 "^current_phase:" "$state" 2>/dev/null | sed 's/current_phase: *//') || true
-    if [ -n "$phase" ] && [ "$phase" != "0" ]; then
-      CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
---- PRIOR STATE ---
-Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
---- END STATE ---
-"
-      [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;100;100;120m▸ State loaded\033[0m — phase: %s\n" "$phase"
-    fi
-  fi
-
-  # Backward compat: load CONTEXT.md if it exists (merged into CHECKPOINT.md in newer saves)
-  local ctx="$WORK_DIR/.planning/CONTEXT.md"
-  if [ -f "$ctx" ]; then
-    CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
---- PROJECT CONTEXT (from .planning/CONTEXT.md) ---
-$(head -50 "$ctx")
---- END CONTEXT ---
-"
-    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
-  fi
-}
 
 # ── Pre-install plugins based on prompt + project files ──
 
