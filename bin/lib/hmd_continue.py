@@ -485,6 +485,7 @@ def cmd_write(args):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     put_file(root, marker(hid, now, "") + "\n" + render_note(note, fields, facts, problems, stamp, window))
     holds = [why for why in (keep_record(root, hid, now), tracked_reason(root)) if why]  # what `inject` will ask: both are checked, so both are reported
+    handoff.record(root, kind="save")
     say("[heimdall-continue] handoff written: %s/%s/%s (id %s)" % (root, REL, NAME, hid))
     if problems:
         warn("[heimdall-continue] WARNING - checkpoint not fully saved: %s. The handoff has the note but no resume-contract snapshot; run heimdall-checkpoint write too."
