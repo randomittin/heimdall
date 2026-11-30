@@ -400,6 +400,7 @@ bin/lib/hmd-harness-guards.sh
 bin/lib/hmd-headroom-chain.sh
 bin/lib/hmd-python.sh
 bin/lib/hmd-route-claude
+bin/lib/hmd_agy_context.py
 bin/lib/hmd_api_backend.py
 bin/lib/hmd_app_code.py
 bin/lib/hmd_ci_guard.py

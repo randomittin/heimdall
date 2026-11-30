@@ -98,6 +98,7 @@ GIT_BUDGET_S = 5  # how long `git ls-files` may take before the handoff is refus
 LINE_CAP = 1500  # chars of the pasted line, "/compact " included
 INJECT_CAP = 9000  # chars of additionalContext (the harness caps hook context at 10000)
 DEFAULT_WINDOW_MIN = 30
+DEFAULT_HANDOFF_WINDOW_HOURS = 336  # 14 days for cross-backend / session resume (--source handoff)
 CW_NAME = "heimdall-compact-window"  # the tool that arms Claude Code's own auto-compact (a sibling of this launcher's bin directory)
 CW_BUDGET_S = 30  # `on --compact-now` may ask the session's binary for its version (10 s) and start the expiry timer
 UNTIL_RE = re.compile(r"\bor at \d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})Z \((\d+) s\)")  # the end of the arming as `on --compact-now` prints it: "... or at 2026-11-26T18:32:20Z (300 s); by hand: ..."
@@ -577,13 +578,23 @@ def cmd_inject(args):
         warn("[heimdall-continue] %s/%s has no handoff marker line: ignored" % (REL, NAME))
         return OK
     hid, written, consumed = found.group(1), int(found.group(2)), found.group(3)
-    now = int(time.time())
-    window = window_minutes()
-    if consumed or window == 0 or written > now + SKEW_S or now - written > window * 60:
-        return OK
     cli_source = args.source or ""
     effective_source = cli_source or payload_source()
     if cli_source != "handoff" and effective_source != "compact":
+        return OK
+    now = int(time.time())
+    window = window_minutes()
+    max_age_s = window * 60
+    if cli_source == "handoff" and window > 0 and "HMD_CONTINUE_WINDOW_MIN" not in os.environ:
+        raw_h = os.environ.get("HMD_HANDOFF_WINDOW_HOURS", "").strip()
+        try:
+            hours = int(raw_h) if raw_h else DEFAULT_HANDOFF_WINDOW_HOURS
+        except ValueError:
+            hours = DEFAULT_HANDOFF_WINDOW_HOURS
+        if hours <= 0:
+            return OK
+        max_age_s = max(max_age_s, hours * 3600)
+    if consumed or window == 0 or written > now + SKEW_S or now - written > max_age_s:
         return OK
     why = unproven(root, hid, written)
     if why is not None:

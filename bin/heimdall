@@ -4687,20 +4687,38 @@ Use these settings: test/lint/build commands, parallelism config, model override
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;78;204;163m▸ Project settings loaded\033[0m\n"
   fi
 
-  # Load checkpoint handoff note
+  # Load checkpoint handoff note (preserving human TL;DR / Resume Instructions below auto-checkpoint)
+  local _agy_ctx_mod="$PLUGIN_DIR/bin/lib/hmd_agy_context.py"
   if [ -f "$cp" ]; then
+    local _cp_body=""
+    if [ -f "$_agy_ctx_mod" ] && command -v python3 >/dev/null 2>&1; then
+      _cp_body="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hmd_agy_context as c; sys.stdout.write(c.format_checkpoint(sys.argv[2]))' "$PLUGIN_DIR/bin/lib" "$WORK_DIR" 2>/dev/null || true)"
+    fi
+    [ -n "$_cp_body" ] || _cp_body="$(head -100 "$cp")"
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 --- LAST CHECKPOINT (from previous session) ---
-$(head -100 "$cp")
+$_cp_body
 --- END CHECKPOINT ---
 Read .planning/CHECKPOINT.md for full context. Resume from where it says.
 "
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Checkpoint loaded\033[0m — resuming from last session\n"
-  elif [ -f "$state" ]; then
-    local phase
+  fi
+
+  if [ -f "$state" ]; then
+    local phase _state_body=""
     # `|| true`: a STATE.md with no current_phase line makes grep exit 1; under set -e/pipefail that must not abort the launch.
     phase=$(grep -m1 "^current_phase:" "$state" 2>/dev/null | sed 's/current_phase: *//') || true
-    if [ -n "$phase" ] && [ "$phase" != "0" ]; then
+    if [ -f "$_agy_ctx_mod" ] && command -v python3 >/dev/null 2>&1; then
+      _state_body="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hmd_agy_context as c; sys.stdout.write(c.format_state(sys.argv[2]))' "$PLUGIN_DIR/bin/lib" "$WORK_DIR" 2>/dev/null || true)"
+    fi
+    if [ -n "$_state_body" ]; then
+      CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+$_state_body
+"
+      if [ ! -f "$cp" ]; then
+        [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;100;100;120m▸ State loaded\033[0m%s\n" "${phase:+ — phase: $phase}"
+      fi
+    elif [ ! -f "$cp" ] && [ -n "$phase" ] && [ "$phase" != "0" ]; then
       CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 --- PRIOR STATE ---
 Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
@@ -4719,6 +4737,18 @@ $(head -50 "$ctx")
 --- END CONTEXT ---
 "
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
+  fi
+
+  # Non-Claude backends (agy, cursor-cli, codex, grok) do not natively read CLAUDE.md,
+  # .claude/rules/, Claude memory, or ~/.claude/projects/<slug>/*.jsonl transcripts.
+  if _hmd_is_external_backend && [ -f "$_agy_ctx_mod" ] && command -v python3 >/dev/null 2>&1; then
+    local _ext_ctx=""
+    _ext_ctx="$(python3 -I "$_agy_ctx_mod" --repo "$WORK_DIR" --no-goal --no-checkpoint --max-bytes 12288 2>/dev/null || true)"
+    if [ -n "$_ext_ctx" ]; then
+      CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+$_ext_ctx
+"
+    fi
   fi
 }
 

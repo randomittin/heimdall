@@ -236,7 +236,23 @@ def error_step(text):
     return {"errorMessage": {"userMessage": text}}
 
 
-def build_agy_preamble(repo_dir, env):
+def _collect_agy_context(repo_dir, env, include_goal=True, include_checkpoint=True, include_external=True, exclude_sid=""):
+    try:
+        import hmd_agy_context as agy_ctx
+
+        return agy_ctx.render_context(
+            repo_dir,
+            env=env,
+            include_goal=include_goal,
+            include_checkpoint=include_checkpoint,
+            include_external=include_external,
+            exclude_session_id=exclude_sid,
+        )
+    except Exception:
+        return ""
+
+
+def build_agy_preamble(repo_dir, env, sid=""):
     """Build dynamic Heimdall initiation context for SessionStart (always enforces parallel worker waves)."""
     parts = []
     ext_file = env.get("HEIMDALL_AGY_PREAMBLE_FILE") or ""
@@ -246,6 +262,12 @@ def build_agy_preamble(repo_dir, env):
                 content = fh.read().strip()
             if content:
                 parts.append(content)
+                if "[CLAUDE & PROJECT RESUME CONTEXT]" not in content:
+                    ext_ctx = _collect_agy_context(
+                        repo_dir, env, include_goal=False, include_checkpoint=False, include_external=True, exclude_sid=sid
+                    )
+                    if ext_ctx:
+                        parts.append(ext_ctx)
                 return "\n\n".join(parts)
         except OSError:
             _ = None
@@ -281,12 +303,18 @@ def build_agy_preamble(repo_dir, env):
     if cav_rules and cav_rules.strip():
         parts.append(cav_rules.strip())
 
-    ckpt = os.path.join(repo_dir, ".planning", "CHECKPOINT.md")
-    state = os.path.join(repo_dir, ".planning", "STATE.md")
-    if os.path.isfile(ckpt):
-        parts.append("[heimdall] Checkpoint found — read .planning/CHECKPOINT.md to resume.")
-    elif os.path.isfile(state):
-        parts.append("[heimdall] State found — read .planning/STATE.md for prior context.")
+    resume_ctx = _collect_agy_context(
+        repo_dir, env, include_goal=True, include_checkpoint=True, include_external=True, exclude_sid=sid
+    )
+    if resume_ctx:
+        parts.append(resume_ctx)
+    else:
+        ckpt = os.path.join(repo_dir, ".planning", "CHECKPOINT.md")
+        state = os.path.join(repo_dir, ".planning", "STATE.md")
+        if os.path.isfile(ckpt):
+            parts.append("[heimdall] Checkpoint found — read .planning/CHECKPOINT.md to resume.")
+        elif os.path.isfile(state):
+            parts.append("[heimdall] State found — read .planning/STATE.md for prior context.")
     return "\n\n".join(parts)
 
 
@@ -472,11 +500,16 @@ def handle_session_start(payload, repo_dir, env):
 
     if hook_enabled("continue-inject"):
         handoff_source = "compact"
+        sess_src = (payload.get("source") or "startup") if isinstance(payload, dict) else "startup"
         if os.path.isfile(os.path.join(LIB_DIR, "hmd_session_handoff.py")):
             import hmd_session_handoff as handoff
 
             qinfo = handoff.query(repo_dir, "agy")
-            if qinfo.get("cross_backend"):
+            if (
+                qinfo.get("cross_backend")
+                or (qinfo.get("from_backend") == "agy" and qinfo.get("from_kind") == "save")
+                or (not qinfo.get("from_backend") and sess_src in ("startup", "resume", ""))
+            ):
                 handoff_source = "handoff"
         _, out, _, _ = run_bin(
             "bin/heimdall-continue", ["inject", "--repo", repo_dir, "--source", handoff_source], cwd=repo_dir, env=env, timeout_s=5
@@ -506,7 +539,7 @@ def handle_session_start(payload, repo_dir, env):
             timeout_s=5,
         )
 
-    preamble = build_agy_preamble(repo_dir, env)
+    preamble = build_agy_preamble(repo_dir, env, sid=sid)
     if preamble:
         messages.append(preamble)
 
