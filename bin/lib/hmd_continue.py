@@ -579,13 +579,16 @@ def cmd_inject(args):
     window = window_minutes()
     if consumed or window == 0 or written > now + SKEW_S or now - written > window * 60:
         return OK
-    if (args.source or payload_source()) != "compact":
+    cli_source = args.source or ""
+    effective_source = cli_source or payload_source()
+    if cli_source != "handoff" and effective_source != "compact":
         return OK
     why = unproven(root, hid, written)
     if why is not None:
         warn("[heimdall-continue] %s/%s not injected: %s" % (REL, NAME, why))
         return OK
-    parts = ["[heimdall] /hmd:save handoff (written %s ago), re-injected once because this session was just compacted:" % ago(max(0, now - written)),
+    header_why = "re-injected once on session resume:" if cli_source == "handoff" else "re-injected once because this session was just compacted:"
+    parts = ["[heimdall] /hmd:save handoff (written %s ago), %s" % (ago(max(0, now - written)), header_why),
              scrub(body).strip("\n")]
     context = "\n\n".join(parts)
     if len(context) > INJECT_CAP:

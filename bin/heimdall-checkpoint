@@ -999,6 +999,20 @@ _stamp_incomplete() { # <block> -> stamped block on stdout
 #
 # One answer per line, deliberately: the probe reads it with sed and needs no jq.
 # ---------------------------------------------------------------------------
+_record_handoff() { # <project_dir> <branch>
+  local project_dir="$1" branch="$2"
+  local self bindir lib py
+  self="$0"
+  command -v readlink >/dev/null 2>&1 && self="$(readlink -f "$0" 2>/dev/null || readlink "$0" 2>/dev/null || echo "$0")"
+  bindir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)"
+  lib="$bindir/lib"
+  [ -f "$lib/hmd_session_handoff.py" ] || return 0
+  py="${HMD_PYTHON:-}"
+  [ -n "$py" ] || py="$(command -v python3 || command -v python || true)"
+  [ -n "$py" ] || return 0
+  "$py" -I "$lib/hmd_session_handoff.py" record --repo "$project_dir" --kind "auto-checkpoint" --branch "$branch" >/dev/null 2>&1 || true
+}
+
 _write_key() { # <project_dir> <ts>
   local project_dir="$1" ts="$2"
   local tmp id label layer live dig len notes ncount first now put_rc
@@ -1200,6 +1214,7 @@ cmd_write() {
   fi
 
   _update_settings "$project_dir" "$FT_GOAL" "$FT_PHASE" "$ts"
+  _record_handoff "$project_dir" "${FT_BRANCH:-}"
 
   # Publish the shareable team checkpoint (P4) — consent-gated + non-fatal, inside publish().
   _publish_shared "$project_dir" "$FT_PHASE" "$FT_GOAL"

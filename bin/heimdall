@@ -4403,13 +4403,42 @@ _heimdall_launch_cleanup() {
 #   HMD_SUPERVISED=1 is exported ONLY for a real terminal on stdin and stdout, and removed otherwise: the library then runs a plain `claude ...`, so -p, a pipe, a CI
 #   run and an hmd started inside someone else's supervised session (which inherits the variable) are never supervised.
 #   CLEANUP_FN names the function holding this launch's cleanup (the EXIT trap's body): exec does not run that trap, so the library runs it before the re-exec.
-# _hmd_launch_external_interactive PREAMBLE_FILE MODE CLEANUP_FN [RESUME_ARG]
+_hmd_handoff_query() {
+  HMD_HANDOFF_CROSS=0
+  HMD_HANDOFF_FROM=""
+  HMD_HANDOFF_KIND=""
+  HMD_HANDOFF_USE_NATIVE=1
+  local mod="$PLUGIN_DIR/bin/lib/hmd_session_handoff.py" out=""
+  [ -f "$mod" ] && command -v python3 >/dev/null 2>&1 || return 0
+  out="$(python3 -I "$mod" query --repo "$WORK_DIR" --target "$HMD_BACKEND" --sh 2>/dev/null || true)"
+  [ -n "$out" ] && eval "$out"
+}
+
+_hmd_handoff_record() {
+  local kind="${1:-session}" mod="$PLUGIN_DIR/bin/lib/hmd_session_handoff.py"
+  [ -f "$mod" ] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I "$mod" record --repo "$WORK_DIR" --backend "$HMD_BACKEND" --kind "$kind" >/dev/null 2>&1 || true
+}
+
+_hmd_consume_continue_handoff() {
+  local tool="$PLUGIN_DIR/bin/heimdall-continue" raw=""
+  [ -x "$tool" ] && command -v python3 >/dev/null 2>&1 || return 0
+  raw="$("$tool" inject --repo "$WORK_DIR" --source handoff </dev/null 2>/dev/null || true)"
+  [ -n "$raw" ] || return 0
+  python3 -I -c 'import json,sys
+try:
+  d=json.loads(sys.stdin.read())
+  sys.stdout.write(d.get("hookSpecificOutput",{}).get("additionalContext",""))
+except Exception: pass' <<< "$raw" 2>/dev/null || true
+}
+
+# _hmd_launch_external_interactive PREAMBLE_FILE MODE CLEANUP_FN [RESUME_ARG] [USE_NATIVE]
 # Shared launcher for non-Claude backends (agy, cursor-cli, codex, grok) across
 # interactive and --resume paths: ensures plugin/statusline registration, renders HUD
 # visibly to stderr (+ tmux bar when present), starts agy sidecar daemon if needed,
 # and delegates to hmd_supervised_launch so update/Stop restarts work across CLIs.
 _hmd_launch_external_interactive() {
-  local preamble_file="$1" mode="$2" cleanup_fn="$3" resume_arg="${4:-}"
+  local preamble_file="$1" mode="$2" cleanup_fn="$3" resume_arg="${4:-}" use_native="${5:-1}"
   local ext_bin; ext_bin="$(_hmd_backend_bin "$HMD_BACKEND")"
   local -a ext_args=()
 
@@ -4426,7 +4455,7 @@ _hmd_launch_external_interactive() {
     elif [ "$mode" = "resume" ]; then
       if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
         ext_args+=(--conversation "$resume_arg")
-      else
+      elif [ "$use_native" = "1" ]; then
         ext_args+=(--continue)
       fi
     fi
@@ -4440,7 +4469,7 @@ _hmd_launch_external_interactive() {
     elif [ "$mode" = "resume" ]; then
       if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
         ext_args+=(--resume "$resume_arg")
-      else
+      elif [ "$use_native" = "1" ]; then
         ext_args+=(--continue)
       fi
     fi
@@ -4456,7 +4485,7 @@ _hmd_launch_external_interactive() {
     elif [ "$mode" = "resume" ]; then
       if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
         ext_args+=(resume "$resume_arg")
-      else
+      elif [ "$use_native" = "1" ]; then
         ext_args+=(resume --last)
       fi
     fi
@@ -4476,11 +4505,14 @@ _hmd_launch_external_interactive() {
     elif [ "$mode" = "resume" ]; then
       if [ -n "$resume_arg" ] && [ "$resume_arg" != "--foreground" ] && [ "${resume_arg#-}" = "$resume_arg" ]; then
         ext_args+=(--resume "$resume_arg")
-      else
+      elif [ "$use_native" = "1" ]; then
         ext_args+=(--continue)
       fi
     fi
     [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ "$mode" = "resume" ] && [ "$use_native" != "1" ] && [ -r "$preamble_file" ]; then
+      ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
+    fi
   fi
 
   local _ext_base="" _ext_pre_dirty=""
@@ -4631,19 +4663,28 @@ esac
 # --resume: continue the last session AND load .planning/ state
 if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   ensure_node_path
-  ensure_claude
+  if ! _hmd_is_external_backend; then
+    ensure_claude
+  fi
   first_run_setup
-  ensure_auth
+  if ! _hmd_is_external_backend; then
+    ensure_auth
+  fi
   apply_heimdall_theme 2>/dev/null || true
   print_banner 2>/dev/null || true
 
+  _hmd_handoff_query
+
   # A conversation running in the background cannot be resumed by `claude --continue` (it refuses): re-attach it instead.
   # `hmd --resume ID|NAME` picks the session; `hmd --resume --foreground` skips this and resumes in the foreground as before.
-  case "${2:-}" in
-    --foreground) ;;
-    -*) _heimdall_resume_attach_bg "" ;;
-    *) _heimdall_resume_attach_bg "${2:-}" ;;
-  esac
+  # Cross-backend resumes do not attach an older native background thread.
+  if [ "${HMD_HANDOFF_USE_NATIVE:-1}" = "1" ]; then
+    case "${2:-}" in
+      --foreground) ;;
+      -*) _heimdall_resume_attach_bg "" ;;
+      *) _heimdall_resume_attach_bg "${2:-}" ;;
+    esac
+  fi
 
   # Check for resumable state
   if [ -f "$WORK_DIR/.planning/STATE.md" ]; then
@@ -4652,6 +4693,14 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   if [ -f "$WORK_DIR/heimdall-state.json" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ heimdall state loaded"
   fi
+  if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Cross-backend resume:\033[0m %s (%s) → %s\n" "${HMD_HANDOFF_FROM:-previous}" "${HMD_HANDOFF_KIND:-checkpoint}" "$HMD_BACKEND"
+  fi
+
+  SKIP_CHECKPOINT=false
+  CHECKPOINT_CONTEXT=""
+  load_checkpoint_context
+  HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
 
   # Restore active goal from state or checkpoint
   GOAL_CONDITION=""
@@ -4679,13 +4728,28 @@ except: pass
 ' "$WORK_DIR/.planning/settings.json" 2>/dev/null)
   fi
 
-  # Write preamble for resume
+  # Write preamble for resume (including cross-backend handoff + CONTINUE.md + CHECKPOINT.md + goal)
   RESUME_PREAMBLE_FILE=$(mktemp /tmp/heimdall-resume-XXXXXX)
+  {
+    echo "heimdall resumed."
+    if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
+      printf "\nCROSS-BACKEND HANDOFF: Previous %s (%s) saved state; now continuing on %s.\n" "${HMD_HANDOFF_FROM:-previous}" "${HMD_HANDOFF_KIND:-checkpoint}" "$HMD_BACKEND"
+    fi
+    if [ -n "$GOAL_CONDITION" ]; then
+      printf "\nRESTORE GOAL: A goal was active in the previous session. Restore it immediately:\n/goal %s\n\nThen continue working from the checkpoint and handoff below.\n" "$GOAL_CONDITION"
+    fi
+    if [ -n "$HANDOFF_CONTINUE_CTX" ]; then
+      printf "\n%s\n" "$HANDOFF_CONTINUE_CTX"
+    fi
+    if [ -n "$CHECKPOINT_CONTEXT" ]; then
+      printf "\n%s\n" "$CHECKPOINT_CONTEXT"
+    fi
+  } > "$RESUME_PREAMBLE_FILE"
   if [ -n "$GOAL_CONDITION" ]; then
-    printf "heimdall resumed.\n\nRESTORE GOAL: A goal was active in the previous session. Restore it immediately:\n/goal %s\n\nThen read .planning/CHECKPOINT.md and continue working." "$GOAL_CONDITION" > "$RESUME_PREAMBLE_FILE"
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;224;86;160m▸ Goal restored\033[0m\n"
-  else
-    echo "${PREAMBLE:-heimdall resumed}" > "$RESUME_PREAMBLE_FILE"
+  fi
+  if [ -n "$HANDOFF_CONTINUE_CTX" ]; then
+    [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;78;204;163m▸ /hmd:save handoff loaded (.planning/CONTINUE.md)\033[0m\n"
   fi
 
   # Activate project-aware skills (sets SKILL_MGR / RESTORE_FILE for the EXIT trap below)
@@ -4707,13 +4771,18 @@ except: pass
   # foreground resume: the argv it execs with skips the background-session attach above, which could grab an unrelated session. Ending in `exit` inside this compound
   # command keeps the launcher from reading the rest of its own file, which an update may have rewritten.
   _heimdall_restart_sid
+  _hmd_handoff_record "session"
   if _hmd_is_external_backend; then
     ORIG_ARGV=(--backend "$HMD_BACKEND" --resume --foreground)
-    _hmd_launch_external_interactive "$RESUME_PREAMBLE_FILE" resume cleanup_resume "${2:-}"
+    _hmd_launch_external_interactive "$RESUME_PREAMBLE_FILE" resume cleanup_resume "${2:-}" "${HMD_HANDOFF_USE_NATIVE:-1}"
     exit $?
   fi
   RESUME_TARGET=(--continue)
-  if [ -n "$RESTART_SID" ]; then RESUME_TARGET=(--resume "$RESTART_SID"); fi
+  if [ -n "$RESTART_SID" ]; then
+    RESUME_TARGET=(--resume "$RESTART_SID")
+  elif [ "${HMD_HANDOFF_USE_NATIVE:-1}" != "1" ]; then
+    RESUME_TARGET=("Continue from the resumed cross-backend checkpoint and handoff context in the system prompt.")
+  fi
   # shellcheck disable=SC2034  # read by bin/lib/hmd_supervise.sh
   ORIG_ARGV=(--resume --foreground)
   _heimdall_supervise_prepare cleanup_resume
@@ -6162,6 +6231,17 @@ PYEOF
 }
 hmd_skills_nudge
 load_checkpoint_context
+if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
+  _hmd_handoff_query
+  if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
+    HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+    CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+CROSS-BACKEND HANDOFF: Previous session/checkpoint came from ${HMD_HANDOFF_FROM:-previous} (${HMD_HANDOFF_KIND:-checkpoint}); continuing on ${HMD_BACKEND}.${HANDOFF_CONTINUE_CTX:+
+
+$HANDOFF_CONTINUE_CTX}
+"
+  fi
+fi
 
 # ── F1 resolution order, phases 2–4: RESUME → PERSONA-CHECK → ONBOARD-IF-COLD ──
 # These run AFTER setup (auth+companion+skills) so the ORDERING CONTRACT holds:
