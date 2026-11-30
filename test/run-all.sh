@@ -1083,6 +1083,13 @@ echo "python3 pin: $HMD_PY_PIN_NOTE"
 # tests the Keychain path sets HMD_SESSION_LOGIN_STORE itself.
 export HMD_SESSION_LOGIN_STORE="${HMD_SESSION_LOGIN_STORE:-file}"
 echo "session-login store: $HMD_SESSION_LOGIN_STORE"
+# Scrub active host-session backend vars when run-all.sh is launched from inside
+# agy / codex / cursor-cli / grok or a supervised hmd shell so suites test default
+# behavior cleanly unless the suite itself sets those variables.
+unset HMD_BACKEND HMD_EXEC_BACKEND HMD_SUPERVISED HMD_SUPERVISED_BACKEND \
+  HMD_LAUNCHER_PID HMD_LAUNCHER_START_HMD HMD_RESTART_DIR HMD_RESTART_TTY \
+  ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_TRAJECTORY_ID \
+  HEIMDALL_AGY_PREAMBLE_FILE 2>/dev/null || true
 
 # ── REPO INTEGRITY, BEFORE SIDE (guarantee #8 above) ────────────────────────────────────
 # Snapshot the tree now, before suite #0 has even started. The AFTER side, and the full

@@ -94,6 +94,12 @@ checkpoint-share
 registry-hygiene
 delivery-audit
 unconnected
+backend
+select-backend
+agy-hook
+agy-render
+agy-sidecar
+agy-statusline
 wrap
 unwrap
 restart

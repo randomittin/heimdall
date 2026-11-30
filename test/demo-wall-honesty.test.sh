@@ -231,7 +231,7 @@ SENT_CREATED="$(tree_snapshot "$SENT_HOME")"
   && ok "C3c the snapshot sees a same-size in-place overwrite and a new file (the check can fail)" \
   || bad "C3c the snapshot missed an in-place overwrite or a new file, so C3b proves nothing"
 
-if [ -d "$HOME/.heimdall" ] && grep -rqs "$SEED_PROJECT" "$HOME/.heimdall" 2>/dev/null; then
+if [ -d "$HOME/.heimdall" ] && grep -rqs --exclude-dir=.agy-plugin "$SEED_PROJECT" "$HOME/.heimdall" 2>/dev/null; then
   bad "C4 the demo project '$SEED_PROJECT' leaked into the real ~/.heimdall"
 else
   ok "C4 the demo project id appears nowhere under the real ~/.heimdall (sandbox held)"

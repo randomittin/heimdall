@@ -4863,7 +4863,7 @@ if [[ "${1:-}" == "--team" ]]; then
   ensure_claude
   first_run_setup
   ensure_auth
-  if _hmd_is_agy_backend; then
+  if [ "${HMD_BACKEND:-claude-code}" = "agy" ]; then
     _hmd_agy_ensure_plugin || true
   fi
   apply_heimdall_theme 2>/dev/null || true
@@ -4902,7 +4902,7 @@ if [[ "${1:-}" == "--team" ]]; then
   # team_launch_line [TASK_FILE] -- the line a pane types: cd to the working directory and start claude there. The
   # lead's line also reads its task from TASK_FILE ($( ): bash, zsh, dash, fish >= 3.4).
   team_launch_line() {
-    if _hmd_is_agy_backend; then
+    if [ "${HMD_BACKEND:-claude-code}" = "agy" ]; then
       local _agy_bin _agy_perm
       _agy_bin="$(_hmd_agy_bin)"
       _agy_perm="$(_hmd_agy_permission_flag)"

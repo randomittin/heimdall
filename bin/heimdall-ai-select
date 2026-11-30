@@ -199,18 +199,9 @@ persist_selection() {
 cmd_current() {
   local dir="${1:-.}"
   local f="$dir/.planning/settings.json"
-  local sel="none"
-  if [ -f "$f" ]; then
-    sel="$(jq -r '.ai_backend.selected // "none"' "$f" 2>/dev/null || echo "none")"
-    [ -n "$sel" ] || sel="none"
-  fi
-  if [ "$sel" = "none" ]; then
-    local gf; gf="$(_hmd_ai_global_file)"
-    if [ -r "$gf" ]; then
-      local gsel; gsel="$(head -n1 "$gf" 2>/dev/null | tr -d '[:space:]')"
-      [ -n "$gsel" ] && sel="$gsel"
-    fi
-  fi
+  if [ ! -f "$f" ]; then echo "none"; return 0; fi
+  local sel
+  sel="$(jq -r '.ai_backend.selected // "none"' "$f" 2>/dev/null || echo "none")"
   printf '%s\n' "$sel"
 }
 
