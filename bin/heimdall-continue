@@ -11,4 +11,4 @@ while [ -h "$SELF" ]; do
   SELF="$(readlink "$SELF")"
   case "$SELF" in /*) ;; *) SELF="$_dir/$SELF" ;; esac
 done
-exec python3 -I -S "$(cd "$(dirname "$SELF")" && pwd)/lib/hmd_continue.py" "$@"
+exec python3 -I -S -B "$(cd "$(dirname "$SELF")" && pwd)/lib/hmd_continue.py" "$@"
