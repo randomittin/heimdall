@@ -87,7 +87,7 @@ main() {
     || skip "no update is pending, or it could not be read"
 
   [ -L "$dir" ] && skip "HMD_RESTART_DIR is a symlink"
-  [ -d "$dir" ] || mkdir -p -m 700 "$dir" 2>/dev/null
+  [ -d "$dir" ] || { mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null; }
   { [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; } || skip "HMD_RESTART_DIR is not a directory of this user"
   tmp="$(mktemp "$dir/.req.XXXXXX" 2>/dev/null)" || skip "cannot create a file in HMD_RESTART_DIR"
   jq -n --arg sid "$sid" --argjson pid "$claude_pid" --argjson pending "$pending" \

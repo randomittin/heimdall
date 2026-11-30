@@ -61,8 +61,8 @@ probe_auth() {
     out="$("$bin" "$subcmd" 2>/dev/null || true)"
   fi
   case "$out" in
-    *"Logged in"*|*"logged in"*) echo "logged_in" ;;
     *"Not logged in"*|*"not logged in"*) echo "not_logged_in" ;;
+    *"Logged in"*|*"logged in"*) echo "logged_in" ;;
     *) echo "unknown" ;;
   esac
 }

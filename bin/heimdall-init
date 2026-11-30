@@ -58,6 +58,7 @@ BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 
 usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 
+# shellcheck disable=SC2034  # Accepted CLI flag for backwards compatibility
 FORCE=""
 AGENTS_ONLY=""
 NO_CURSOR_STATUSLINE=""

@@ -393,7 +393,7 @@ hmd_supervised_launch() {
     if [ "$resume_attempt" = 1 ] && [ "$rc" -ne 0 ] && [ "$level" != fresh ] && [ $((SECONDS - _HMD_SV_STARTED)) -le "$_HMD_SV_FAIL_S" ]; then
       _hmd_sv_tty_restore
       if [ "$level" = resume ]; then
-        level=continue
+        level="continue"
         _hmd_sv_retarget continue
         printf '[heimdall] resume failed (exit %s); continuing the last conversation\n' "$rc"
       else

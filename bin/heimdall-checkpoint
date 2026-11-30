@@ -700,11 +700,17 @@ _derive_refuted() {
 # Run all six into RC_VAL_<id>. Must run in the PARENT shell.
 _derive_contract() {
   local project_dir="$1"
+  # shellcheck disable=SC2034  # Read dynamically via indirect expansion in bin/lib/resume-contract.sh
   RC_VAL_in_progress="$(_derive_in_progress "$project_dir")"
+  # shellcheck disable=SC2034
   RC_VAL_gated_decisions="$(_derive_gated "$project_dir")"
+  # shellcheck disable=SC2034
   RC_VAL_held_branches="$(_derive_held "$project_dir")"
+  # shellcheck disable=SC2034
   RC_VAL_unpushed="$(_derive_unpushed "$project_dir")"
+  # shellcheck disable=SC2034
   RC_VAL_open_warnings="$(_derive_warnings "$project_dir")"
+  # shellcheck disable=SC2034
   RC_VAL_refuted_claims="$(_derive_refuted "$project_dir")"
 }
 
