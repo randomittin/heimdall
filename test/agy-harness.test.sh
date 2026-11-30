@@ -609,7 +609,7 @@ if printf '%s' "$SUB_BR_OUT" | jq -e '.decision == "allow" and (.overwrite.Promp
    && [ "$(cat "$FORK_DIR/status/w3" 2>/dev/null)" = "done" ]; then
   ok "many-agents invocation (invoke_subagent worktree, swarm shards, 3-way session-fork) works on agy"
 else
-  bad "many-agents invocation failed" "SUB=$SUB_BR_OUT SWARM=$SWARM_OUT W=$(cat "$FORK_DIR/status/w1" "$FORK_DIR/status/w2" "$FORK_DIR/status/w3" 2>/dev/null || true)"
+  bad "many-agents invocation failed" "SUB=$SUB_BR_OUT SWARM=$SWARM_OUT FORK=$FORK_OUT W=$(cat "$FORK_DIR/status/w1" "$FORK_DIR/status/w2" "$FORK_DIR/status/w3" 2>/dev/null || true)"
 fi
 
 # 7g. Ergonomic `hmd -b agy` & `hmd via agy` + Initiation & Parallel Worker Waves parity across surfaces
@@ -728,7 +728,7 @@ if [ "$(cat "$CHOOSER_HOME/ai-backend" 2>/dev/null)" = "codex" ] \
    && [ -f "$FL_HOME/ai-backend" ] && printf '%s' "$FL_OUT" | grep -q 'First-launch setup'; then
   ok "first-launch interactive chooser & hmd backend select persist choice cleanly"
 else
-  bad "first-launch chooser failed" "CH=$(cat "$CHOOSER_HOME/ai-backend" 2>/dev/null) FL=$(cat "$FL_HOME/ai-backend" 2>/dev/null)"
+  bad "first-launch chooser failed" "CH=$(cat "$CHOOSER_HOME/ai-backend" 2>/dev/null) CH_OUT=$CHOOSER_OUT FL=$(cat "$FL_HOME/ai-backend" 2>/dev/null)"
 fi
 
 if printf '%s' "$ACT_CAV" | grep -q 'ultra' \

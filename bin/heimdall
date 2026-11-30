@@ -4499,7 +4499,7 @@ _hmd_launch_external_interactive() {
       "--permission-mode auto") ext_args+=(--full-auto) ;;
       *) ext_args+=(--dangerously-bypass-approvals-and-sandbox) ;;
     esac
-    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     export HMD_PREAMBLE_FILE="$preamble_file"
     if [ "$mode" != "resume" ] || [ -z "${RESTART_SID:-}" ]; then
       ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
@@ -4515,7 +4515,7 @@ _hmd_launch_external_interactive() {
         ext_args+=(--continue)
       fi
     fi
-    [ -n "${MODEL_FLAG:-}" ] && ext_args+=($MODEL_FLAG)
+    if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     if [ "$mode" = "resume" ] && [ "$use_native" != "1" ] && [ -r "$preamble_file" ]; then
       ext_args+=("$(cat "$preamble_file" 2>/dev/null || true)")
     fi
@@ -5430,6 +5430,7 @@ preinstall_plugins() {
   # consent model (consent auto) goes straight on, so its `claude` calls are the legacy ones; any other answer installs nothing
   # and the gate records a `suggested` row. The WHY and BASIS variables are local to this call: the install helper's lock row reads
   # them, nothing outlives it. The trigger is named (prompt-keyword, project-file below), not quoted: the lock never holds prompt text.
+  # shellcheck disable=SC2034  # Scope-guarded locals read/written by skills_consent and install-receipt helpers
   local HMD_INSTALL_WHY_RULE=prompt-keyword HMD_INSTALL_WHY_EVIDENCE="" HMD_SKILLS_CONSENT_BASIS=""
   prompt_lower=$(echo "$*" | tr '[:upper:]' '[:lower:]')
   installed=$(claude plugins list 2>/dev/null || echo "")
@@ -5497,6 +5498,7 @@ discover_skills() {
   local prompt_lower skills_dir registry
   # Consent (3.x M1, T5.1): every clone below asks hmd_skills_consent <name> discover_skills first (see preinstall_plugins). The loops read
   # their list on fd 3, so the gate's menu, when a person is at a terminal, still reads the launcher's own stdin.
+  # shellcheck disable=SC2034  # Scope-guarded locals read/written by skills_consent and install-receipt helpers
   local HMD_INSTALL_WHY_RULE=prompt-keyword HMD_INSTALL_WHY_EVIDENCE="" HMD_SKILLS_CONSENT_BASIS=""
   prompt_lower=$(echo "$*" | tr '[:upper:]' '[:lower:]')
   skills_dir="$HOME/.claude/skills"
