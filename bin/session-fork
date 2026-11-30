@@ -131,7 +131,8 @@ Task: $prompt"
 cmd_single() {
   local prompt="$*"
   [ -z "$prompt" ] && { echo "Usage: session-fork single <prompt>"; return 1; }
-  local task_id="single-$$-$(date +%s)"
+  local task_id
+  task_id="single-$$-$(date +%s)"
   fork_one "$task_id" "$prompt"
   wait
   if [ -f "$RESULTS_DIR/outputs/${task_id}.txt" ]; then

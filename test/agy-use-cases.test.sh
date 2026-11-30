@@ -10,7 +10,6 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$HERE/.." && pwd)"
 # shellcheck source=use-cases/lib.sh
 . "$HERE/use-cases/lib.sh"
 

@@ -783,7 +783,7 @@ _cache_plan() {
     awk -v d="$CACHE_DIR" '{ print d "/" $0 ".json" }' "$CACHE_TMP/hits.txt" \
       | xargs jq -r '[.suite, (.duration_s | floor | tostring), (.assertions_passed | tostring)] | @tsv' > "$CACHE_TMP/hitfacts.tsv" 2>/dev/null || : > "$CACHE_TMP/hitfacts.tsv"
     : > "$CACHE_TMP/hits2.txt"
-    while IFS="$TAB" read -r name dur ap; do
+    while IFS="$TAB" read -r name dur _ap; do
       budget="$(suite_timeout "$REPO/test/$name")"
       if [ "$dur" -gt "$budget" ] 2>/dev/null; then
         printf '%s\t%s\n' "$name" "recorded ${dur}s is over the budget of ${budget}s" >> "$CACHE_TMP/reasons.txt"; printf '%s\n' "$name" >> "$CACHE_TMP/miss.txt"

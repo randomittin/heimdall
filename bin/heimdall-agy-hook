@@ -915,7 +915,8 @@ def check_stubs(cc_tool, cc_input):
 
 
 def _run_cc_pretool_gate(rel_path, cc_payload, repo_dir, env, fail_closed=False):
-    rc, out, err, status = run_bin(rel_path, stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=30)
+    gate_timeout = 110 if rel_path == "bin/heimdall-precheck-bash" else 30
+    rc, out, err, status = run_bin(rel_path, stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=gate_timeout)
     if status == "missing":
         sys.stderr.write("heimdall-agy-hook: %s not found\n" % rel_path)
         if fail_closed:

@@ -91,7 +91,7 @@ def render_hooks_json():
                         {
                             "type": "command",
                             "command": f"{hook_cmd} PreToolUse",
-                            "timeout": 15,
+                            "timeout": 120,
                         }
                     ],
                 }
