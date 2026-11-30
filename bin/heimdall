@@ -193,7 +193,7 @@ _hmd_agy_ensure_plugin() {
   local cur_ver="" want_ver=""
   [ -f "$PLUGIN_DIR/VERSION" ] && want_ver="$(cat "$PLUGIN_DIR/VERSION" 2>/dev/null || true)"
   [ -f "$stamp" ] && cur_ver="$(cat "$stamp" 2>/dev/null || true)"
-  if [ ! -f "$stage_dir/hooks.json" ] || [ ! -d "$stage_dir/agents" ] || [ "$cur_ver" != "$want_ver" ]; then
+  if [ ! -f "$stage_dir/hooks.json" ] || [ ! -d "$stage_dir/agents" ] || [ ! -f "$stage_dir/skills/save/SKILL.md" ] || [ "$cur_ver" != "$want_ver" ]; then
     "$render" --repo "$PLUGIN_DIR" --stage "$stage_dir" >/dev/null 2>&1 || return 0
     printf '%s\n' "$want_ver" > "$stamp" 2>/dev/null || true
   fi

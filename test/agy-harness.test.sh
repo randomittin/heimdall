@@ -127,6 +127,14 @@ if command -v agy >/dev/null 2>&1; then
 else
   ok "agy binary absent on PATH; skipped live agy plugin validate"
 fi
+if [ -f "$STAGE_DIR/skills/save/SKILL.md" ] && [ -f "$STAGE_DIR/skills/status/SKILL.md" ] \
+   && [ -f "$STAGE_DIR/skills/switch-ai/SKILL.md" ] && grep -q '^name: save$' "$STAGE_DIR/skills/save/SKILL.md" \
+   && [ -f "$STAGE_DIR/skills/designmatch/SKILL.md" ] \
+   && ! grep -q '^argument-hint:' "$STAGE_DIR/skills/save/SKILL.md"; then
+  ok "staged agy bundle exposes commands/*.md directly as /hmd:<cmd> skills (save, status, switch-ai) without colliding with designmatch"
+else
+  bad "staged agy command skill rendering failed"
+fi
 
 echo "── 2. Hook adapter across all 6 events ───────────────────────────────────────"
 TEST_REPO="$WORK/proj"

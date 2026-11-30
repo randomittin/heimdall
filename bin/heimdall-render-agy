@@ -381,6 +381,25 @@ def stage_plugin_bundle(repo_dir, stage_dir):
             if os.path.isdir(s):
                 _copy_tree_no_symlinks(s, d)
 
+    # Stage each commands/<stem>.md as skills/<stem>/SKILL.md so `agy` exposes `/hmd:<stem>` directly.
+    if os.path.isdir(src_cmds):
+        for name in sorted(os.listdir(src_cmds)):
+            if not name.endswith(".md"):
+                continue
+            stem = name[:-3]
+            if stem == "hmd-commands":
+                continue
+            skill_dir = os.path.join(stage_dir, "skills", stem)
+            skill_md = os.path.join(skill_dir, "SKILL.md")
+            if os.path.exists(skill_md):
+                # Preserve existing repo skill (e.g. skills/designmatch/SKILL.md) on name match.
+                continue
+            with open(os.path.join(src_cmds, name), "r", encoding="utf-8") as fh:
+                cmd_text = fh.read()
+            os.makedirs(skill_dir, exist_ok=True)
+            with open(skill_md, "w", encoding="utf-8") as fh:
+                fh.write(_convert_command_to_agy_skill(cmd_text, stem))
+
     # Stage all agents/*.md with Antigravity-compatible YAML frontmatter.
     src_agents = os.path.join(repo_dir, "agents")
     if os.path.isdir(src_agents):
