@@ -962,6 +962,23 @@ def _write_agy_subagent_record(rec):
     os.replace(tmp, target)
 
 
+def _agy_host_pid(sess_id):
+    if sess_id:
+        sp = os.path.join(heimdall_home(), "agy-sessions", sess_id + ".json")
+        try:
+            with open(sp, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+            pp = rec.get("ppid") if isinstance(rec, dict) else None
+            if isinstance(pp, int) and not isinstance(pp, bool) and _pid_alive(pp):
+                return pp
+        except Exception:
+            _ = None
+    lpid = os.environ.get("HMD_LAUNCHER_PID") or ""
+    if lpid.isdigit() and int(lpid) > 1 and _pid_alive(int(lpid)):
+        return int(lpid)
+    return os.getppid()
+
+
 def _record_agy_subagents(tool_call, payload, repo_dir):
     _prune_agy_subagents()
     name = (tool_call.get("name") or "").strip()
@@ -971,6 +988,7 @@ def _record_agy_subagents(tool_call, payload, repo_dir):
     raw_call_id = str(tool_call.get("id") or "agy-%d-%d" % (os.getpid(), int(time.time() * 1000)))
     call_id = safe_id(raw_call_id, "agy-%d" % os.getpid())
     sess_id = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+    host_pid = _agy_host_pid(sess_id)
     try:
         ttl_s = int(os.environ.get("HMD_AGY_SUBAGENT_TTL") or "900")
     except Exception:
@@ -987,7 +1005,7 @@ def _record_agy_subagents(tool_call, payload, repo_dir):
             "tool_call_id": call_id,
             "kind": name,
             "session_id": sess_id,
-            "parent_pid": os.getppid(),
+            "parent_pid": host_pid,
             "role": (role or "subagent").strip()[:32],
             "description": (desc or "").strip()[:64],
             "model": (model or "").strip()[:32],
