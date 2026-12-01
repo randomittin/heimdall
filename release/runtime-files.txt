@@ -245,6 +245,7 @@ bin/heimdall-stamp
 bin/heimdall-state
 bin/heimdall-status-json
 bin/heimdall-statusline
+bin/heimdall-statusline-agy
 bin/heimdall-statusline-register
 bin/heimdall-statusline-register-agy
 bin/heimdall-statusline-register-cursor

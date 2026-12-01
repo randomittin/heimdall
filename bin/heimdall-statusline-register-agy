@@ -206,7 +206,7 @@ PY
   exit 0
 fi
 
-STATE="$(HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
+STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 target = os.environ["HMD_SL_TARGET"]

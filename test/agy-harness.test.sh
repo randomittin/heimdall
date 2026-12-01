@@ -1079,7 +1079,7 @@ fi
 LIST_OUT="$(cd "$LG_WS" && env -i PATH="$CB_STUB:$PATH" HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" TERM=dumb \
   HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
   HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" "$BIN/heimdall" via agy --resume --list 2>/dev/null || true)"
-CLAUDE_SID_PREFIX="$(python3 -I -B "$BIN/lib/hmd_agy_context.py" --list-sessions --repo "$LG_WS" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"][:8] if d else "")' 2>/dev/null || true)"
+CLAUDE_SID_PREFIX="$(HOME="$LG_HOME" python3 -I -B "$BIN/lib/hmd_agy_context.py" --list-sessions --repo "$LG_WS" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"][:8] if d else "")' 2>/dev/null || true)"
 : > "$CB_ALOG"; rm -f "${CB_ALOG}.preamble"
 (
   cd "$LG_WS" && \
@@ -1102,13 +1102,13 @@ fi
 # Statusline normalizes agy .quota (remaining_percentage + RFC3339Nano reset_time) & unexpired rate-limits fallback -> 5h gauge
 SL_RL="$LG_ROOT/rate-limits.json"
 SL_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796119440 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796119440 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
 SL_Q2="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796123040 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796123040 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
 SL_EXP="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796199000 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
-if printf '%s' "$SL_Q1" | grep -q '5h 28% ·3h' \
-   && printf '%s' "$SL_Q2" | grep -q '5h 28% ·2h' \
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796199000 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
+if printf '%s' "$SL_Q1" | grep -qE '5h 28% [·.]3h' \
+   && printf '%s' "$SL_Q2" | grep -qE '5h 28% [·.]2h' \
    && ! printf '%s' "$SL_EXP" | grep -q '5h '; then
   ok "statusline normalizes agy quota RFC3339Nano -> 5h gauge, reuses unexpired persisted 5h, and hides expired 5h"
 else
