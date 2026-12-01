@@ -68,11 +68,12 @@ except Exception:
     ps = None
 
 
-def heimdall_home():
-    override = os.environ.get("HEIMDALL_HOME") or ""
+def heimdall_home(env=None):
+    src = env if env is not None else os.environ
+    override = src.get("HEIMDALL_HOME") or ""
     if override and os.path.isabs(override):
         return override
-    home = os.environ.get("HOME") or os.path.expanduser("~")
+    home = src.get("HOME") or os.path.expanduser("~")
     return os.path.join(home, ".heimdall")
 
 
@@ -80,6 +81,40 @@ def safe_id(val, default="default"):
     if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", val):
         return val
     return default
+
+
+def _context_marker_path(env, sid):
+    """Return marker file path for tracking SessionStart/PreInvocation context injection."""
+    if not isinstance(sid, str) or not sid:
+        return ""
+    clean = safe_id(sid, default="")
+    if not clean or clean in (".", ".."):
+        return ""
+    return os.path.join(heimdall_home(env), "agy-context-injected", clean)
+
+
+def _has_context_injected(env, sid):
+    """Return True if Heimdall preamble has already been injected for sid."""
+    path = _context_marker_path(env, sid)
+    if not path:
+        return False
+    try:
+        return os.path.isfile(path)
+    except OSError:
+        return False
+
+
+def _mark_context_injected(env, sid):
+    """Record that Heimdall preamble was injected for sid (fail-safe)."""
+    path = _context_marker_path(env, sid)
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(str(int(time.time())) + "\n")
+    except OSError:
+        _ = None
 
 
 def read_stdin_json():
