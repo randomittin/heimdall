@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# heimdall-statusline-agy — Antigravity statusLine wrapper over bin/heimdall-statusline.
+#
+# Normalizes Antigravity `.quota` payloads (used_percentage / remaining_percentage +
+# RFC3339Nano reset_time) and fresh unexpired `five_hour` entries in
+# `~/.heimdall/rate-limits.json` into `rate_limits.five_hour` before delegating to
+# the vendor-locked `bin/heimdall-statusline`, keeping `sentinels/hmd-statusline.py`
+# byte-identical to `vendor/hmd-statusline`.
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BASE="$HERE/heimdall-statusline"
+[ -x "$BASE" ] || { printf '[ heimdall ]\n'; exit 0; }
+
+BLOB=""
+EMPTY_PIPE=0
+if [ -t 0 ]; then
+  BLOB="{}"
+else
+  BLOB="$(cat 2>/dev/null || true)"
+  [ -n "$BLOB" ] || EMPTY_PIPE=1
+fi
+
+if [ "$EMPTY_PIPE" -eq 1 ]; then
+  exec "$BASE" "$@" </dev/null
+fi
+
+RL_FILE="${HEIMDALL_RATE_LIMIT_STATE:-${HOME:-/nonexistent}/.heimdall/rate-limits.json}"
+if [[ "$BLOB" == *'"quota"'* ]] || { [[ "$BLOB" != *'"rate_limits"'* ]] && [ -s "$RL_FILE" ]; }; then
+  PY3=""
+  # shellcheck source=lib/hmd-python.sh
+  [ -r "$HERE/lib/hmd-python.sh" ] && . "$HERE/lib/hmd-python.sh"
+  if type hmd_python_cached >/dev/null 2>&1; then
+    PY3="$(hmd_python_cached 2>/dev/null || true)"
+  fi
+  [ -n "$PY3" ] || PY3="$(command -v python3 2>/dev/null || true)"
+  if [ -n "$PY3" ]; then
+    NORM_BLOB="$(printf '%s' "$BLOB" | "$PY3" -I -B -c '
+import datetime, json, os, re, sys, time
+
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    sys.stdout.write(raw); sys.exit(0)
+if not isinstance(data, dict):
+    sys.stdout.write(raw); sys.exit(0)
+
+now = float(os.environ.get("HMD_NOW") or time.time())
+
+def parse_reset(val):
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 1e9:
+        return float(val)
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        s = re.sub(r"\.(\d{6})\d*", r".\1", s)
+        try:
+            return datetime.datetime.fromisoformat(s).timestamp()
+        except Exception:
+            return None
+    return None
+
+def bucket_to_window(b):
+    if not isinstance(b, dict):
+        return None
+    used = b.get("used_percentage")
+    if not isinstance(used, (int, float)) or isinstance(used, bool):
+        rem = b.get("remaining_percentage")
+        if isinstance(rem, (int, float)) and not isinstance(rem, bool):
+            used = max(0.0, min(100.0, 100.0 - float(rem)))
+        else:
+            return None
+    else:
+        used = max(0.0, min(100.0, float(used)))
+    win = {"used_percentage": used}
+    rt = parse_reset(b.get("reset_time") if "reset_time" in b else b.get("resets_at"))
+    if rt is not None and rt > now:
+        win["resets_at"] = rt
+    return win
+
+rl = data.get("rate_limits")
+if not isinstance(rl, dict):
+    rl = {}
+
+if not isinstance(rl.get("five_hour"), dict) and isinstance(data.get("quota"), dict):
+    q = data["quota"]
+    cands = []
+    direct = bucket_to_window(q)
+    if direct is not None:
+        cands.append(("quota", direct))
+    model_id = ""
+    if isinstance(data.get("model"), dict):
+        model_id = str(data["model"].get("id") or data["model"].get("display_name") or "").lower()
+    if not model_id and isinstance(data.get("modelName"), str):
+        model_id = data["modelName"].lower()
+    for container_key in (None, "buckets", "quota_buckets"):
+        src = q if container_key is None else q.get(container_key)
+        if isinstance(src, dict):
+            for k, v in src.items():
+                w = bucket_to_window(v)
+                if w is not None:
+                    cands.append((str(k), w))
+        elif isinstance(src, list):
+            for idx, v in enumerate(src):
+                if isinstance(v, dict):
+                    w = bucket_to_window(v)
+                    if w is not None:
+                        cands.append((str(v.get("name") or v.get("bucket_id") or idx), w))
+    if cands:
+        def score(pair):
+            name, w = pair
+            nl = name.lower()
+            is_5h = 1 if ("five" in nl or "5h" in nl or "session" in nl) else 0
+            is_model = 1 if (model_id and (model_id in nl or nl in model_id)) else 0
+            within_5h = 1 if (isinstance(w.get("resets_at"), (int, float)) and 0 < (w["resets_at"] - now) <= 5 * 3600) else 0
+            return (is_5h, is_model, within_5h, w["used_percentage"])
+        _, best = max(cands, key=score)
+        rl = dict(rl)
+        rl["five_hour"] = best
+        data["rate_limits"] = rl
+
+if not isinstance(rl.get("five_hour"), dict):
+    rl_path = os.environ.get("HEIMDALL_RATE_LIMIT_STATE") or os.path.expanduser("~/.heimdall/rate-limits.json")
+    try:
+        with open(rl_path, "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if isinstance(saved, dict):
+            fh_saved = saved.get("five_hour")
+            if isinstance(fh_saved, dict):
+                ra = fh_saved.get("resets_at")
+                up = fh_saved.get("used_percentage")
+                if isinstance(up, (int, float)) and not isinstance(up, bool) and isinstance(ra, (int, float)) and ra > now:
+                    rl = dict(rl)
+                    rl["five_hour"] = {"used_percentage": float(up), "resets_at": float(ra)}
+                    sd_saved = saved.get("seven_day")
+                    if "seven_day" not in rl and isinstance(sd_saved, dict) and isinstance(sd_saved.get("used_percentage"), (int, float)):
+                        sd_copy = {"used_percentage": float(sd_saved["used_percentage"])}
+                        if isinstance(sd_saved.get("resets_at"), (int, float)) and sd_saved["resets_at"] > now:
+                            sd_copy["resets_at"] = float(sd_saved["resets_at"])
+                        rl["seven_day"] = sd_copy
+                    data["rate_limits"] = rl
+    except Exception:
+        _ = None
+
+sys.stdout.write(json.dumps(data, separators=(",", ":")))
+' 2>/dev/null || true)"
+    [ -n "$NORM_BLOB" ] && BLOB="$NORM_BLOB"
+  fi
+fi
+
+exec "$BASE" "$@" <<<"$BLOB"

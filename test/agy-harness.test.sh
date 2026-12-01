@@ -129,11 +129,40 @@ else
 fi
 if [ -f "$STAGE_DIR/skills/save/SKILL.md" ] && [ -f "$STAGE_DIR/skills/status/SKILL.md" ] \
    && [ -f "$STAGE_DIR/skills/switch-ai/SKILL.md" ] && grep -q '^name: save$' "$STAGE_DIR/skills/save/SKILL.md" \
+   && [ -f "$STAGE_DIR/skills/resume/SKILL.md" ] && grep -q '^name: resume$' "$STAGE_DIR/skills/resume/SKILL.md" \
    && [ -f "$STAGE_DIR/skills/designmatch/SKILL.md" ] \
    && ! grep -q '^argument-hint:' "$STAGE_DIR/skills/save/SKILL.md"; then
-  ok "staged agy bundle exposes commands/*.md directly as /hmd:<cmd> skills (save, status, switch-ai) without colliding with designmatch"
+  ok "staged agy bundle exposes commands/*.md + /hmd:resume directly as /hmd:<cmd> skills without colliding with designmatch"
 else
   bad "staged agy command skill rendering failed"
+fi
+
+if python3 - "$STAGE_DIR/agents" "$REPO/hooks.json" <<'PY'
+import glob, json, os, sys
+valid = {
+    "read_file", "edit_file", "write_file", "run_command", "manage_task",
+    "search_web", "send_message", "schedule", "invoke_subagent",
+    "define_subagent", "manage_subagents", "ask_question", "generate_image",
+    "finish", "call_mcp_tool", "list_resources", "read_resource",
+}
+forbidden = {"Agent", "SendMessage", "TaskStop", "Read", "Write", "Edit", "Bash", "Grep", "Glob", "Skill", "TodoWrite"}
+files = sorted(glob.glob(os.path.join(sys.argv[1], "*.md")))
+assert len(files) >= 17, f"expected >=17 agents, got {len(files)}"
+for p in files:
+    txt = open(p, encoding="utf-8").read()
+    tlines = [ln for ln in txt.splitlines() if ln.startswith("tools:")]
+    assert len(tlines) == 1, f"missing tools line in {p}"
+    arr = json.loads(tlines[0].split(":", 1)[1].strip())
+    assert arr and all(t in valid for t in arr), f"invalid tools in {p}: {arr}"
+    assert not (forbidden & set(arr)), f"unmapped Claude tool in {p}: {arr}"
+h = json.load(open(sys.argv[2], encoding="utf-8"))["heimdall"]
+assert int(h["SessionStart"][0]["timeout"]) >= 60, h["SessionStart"]
+assert int(h["PreInvocation"][0]["timeout"]) >= 30, h["PreInvocation"]
+PY
+then
+  ok "all staged agy agents use valid native Antigravity tools and SessionStart/PreInvocation timeouts are >=60s/30s"
+else
+  bad "staged agy agent tool mapping or hook timeout validation failed"
 fi
 
 echo "── 2. Hook adapter across all 6 events ───────────────────────────────────────"
@@ -1032,6 +1061,60 @@ if [ -z "$OLD_COMPACT_OUT" ] \
 else
   bad "legacy Claude/checkpoint context loading failed in agy" "COMPACT=$OLD_COMPACT_OUT HAS_P=$(test -f "${CB_ALOG}.preamble" && echo yes || echo no)"
 fi
+
+# Resumed conversation where SessionStart never ran injects context once on PreInvocation
+RES_PI_1="$(HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
+  "$BIN/heimdall-agy-hook" PreInvocation <<<"{\"conversationId\":\"agy-resumed-no-ss\",\"cwd\":\"$LG_WS\",\"invocationNum\":1,\"lastUserInput\":\"understand project context\"}" 2>/dev/null || true)"
+RES_PI_2="$(HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_NO_STATUSLINE=1 HMD_PAIR_WINDOW=0 \
+  "$BIN/heimdall-agy-hook" PreInvocation <<<"{\"conversationId\":\"agy-resumed-no-ss\",\"cwd\":\"$LG_WS\",\"invocationNum\":2,\"lastUserInput\":\"follow up question\"}" 2>/dev/null || true)"
+if printf '%s' "$RES_PI_1" | grep -q 'LEGACY-LAST-PROMPT-101' \
+   && printf '%s' "$RES_PI_1" | grep -q 'LEGACY-RESUME-INSTR-92' \
+   && ! printf '%s' "$RES_PI_2" | grep -q 'LEGACY-LAST-PROMPT-101'; then
+  ok "PreInvocation fallback injects project + older Claude context once when resuming a session without SessionStart"
+else
+  bad "PreInvocation fallback for resumed agy sessions failed" "PI1_HAS=$(printf '%s' "$RES_PI_1" | grep -c LEGACY-LAST-PROMPT-101 || true) PI2_HAS=$(printf '%s' "$RES_PI_2" | grep -c LEGACY-LAST-PROMPT-101 || true)"
+fi
+
+# --resume --list & targeting an older Claude session ID by prefix for agy
+LIST_OUT="$(cd "$LG_WS" && env -i PATH="$CB_STUB:$PATH" HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" TERM=dumb \
+  HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
+  HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" "$BIN/heimdall" via agy --resume --list 2>/dev/null || true)"
+CLAUDE_SID_PREFIX="$(python3 -I -B "$BIN/lib/hmd_agy_context.py" --list-sessions --repo "$LG_WS" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"][:8] if d else "")' 2>/dev/null || true)"
+: > "$CB_ALOG"; rm -f "${CB_ALOG}.preamble"
+(
+  cd "$LG_WS" && \
+  env -i PATH="$CB_STUB:$PATH" HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" TERM=dumb \
+    HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
+    HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
+    HMD_SKIP_CREDS=1 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" \
+    CB_ALOG="$CB_ALOG" "$BIN/heimdall" via agy --resume "${CLAUDE_SID_PREFIX}" >/dev/null 2>&1 || true
+)
+if printf '%s' "$LIST_OUT" | grep -q "${CLAUDE_SID_PREFIX:-__missing__}" \
+   && printf '%s' "$LIST_OUT" | grep -q 'LEGACY-LAST-PROMPT-101' \
+   && [ -s "$CB_ALOG" ] && ! grep -q '\[--conversation\]' "$CB_ALOG" && ! grep -q '\[--continue\]' "$CB_ALOG" \
+   && ! grep -q 'LEGACY-RESUME-INSTR-92' "$CB_ALOG" \
+   && [ -f "${CB_ALOG}.preamble" ] && grep -q 'CLAUDE SESSION RESUME:' "${CB_ALOG}.preamble"; then
+  ok "hmd via agy --resume --list and --resume <claude-id> resolve older Claude sessions cleanly without raw preamble in -i"
+else
+  bad "Claude session listing/targeting in hmd --resume failed" "PRE=$CLAUDE_SID_PREFIX LIST=$LIST_OUT ALOG=$(cat "$CB_ALOG" 2>/dev/null)"
+fi
+
+# Statusline normalizes agy .quota (remaining_percentage + RFC3339Nano reset_time) & unexpired rate-limits fallback -> 5h gauge
+SL_RL="$LG_ROOT/rate-limits.json"
+SL_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS" \
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796119440 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
+SL_Q2="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796123040 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
+SL_EXP="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
+  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796199000 COLUMNS=120 "$BIN/heimdall-statusline" --no-color 2>/dev/null || true)"
+if printf '%s' "$SL_Q1" | grep -q '5h 28% ·3h' \
+   && printf '%s' "$SL_Q2" | grep -q '5h 28% ·2h' \
+   && ! printf '%s' "$SL_EXP" | grep -q '5h '; then
+  ok "statusline normalizes agy quota RFC3339Nano -> 5h gauge, reuses unexpired persisted 5h, and hides expired 5h"
+else
+  bad "agy statusline 5h limit normalization failed" "Q1=$SL_Q1 | Q2=$SL_Q2 | EXP=$SL_EXP"
+fi
+
 rm -rf "$LG_ROOT" "$CB_ROOT" 2>/dev/null || true
 
 echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"

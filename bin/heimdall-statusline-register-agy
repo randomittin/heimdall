@@ -102,10 +102,12 @@ if [ "$SUB" = render ]; then
       fi
     fi
   fi
+  SL_BIN="$ROOT/bin/heimdall-statusline-agy"
+  [ -x "$SL_BIN" ] || SL_BIN="$ROOT/bin/heimdall-statusline"
   if [ "$RENDER_NO_COLOR" -eq 1 ]; then
-    (cd "$RDIR" && printf '%s' "$PAYLOAD" | TERM="" COLORTERM="" NO_COLOR=1 "$ROOT/bin/heimdall-statusline") || true
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | TERM="" COLORTERM="" NO_COLOR=1 "$SL_BIN") || true
   else
-    (cd "$RDIR" && printf '%s' "$PAYLOAD" | "$ROOT/bin/heimdall-statusline") || true
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | "$SL_BIN") || true
   fi
   exit 0
 fi
@@ -176,12 +178,14 @@ opted_out && { printf 'skipped\n'; exit 0; }
 command -v python3 >/dev/null 2>&1 || { printf 'skipped\n'; exit 0; }
 
 ROOT="$(resolve_root)"
+TARGET_BIN="$ROOT/bin/heimdall-statusline-agy"
+[ -x "$TARGET_BIN" ] || TARGET_BIN="$ROOT/bin/heimdall-statusline"
 if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
   printf 'skipped\n'; exit 0
 fi
 
 if [ "$SUB" = status ]; then
-  HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped\n'
+  HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped\n'
 import json, os
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
