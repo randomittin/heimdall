@@ -1,9 +1,17 @@
-# State — 2026-11-26
+# State — 2026-12-01
 
-- **Phase:** idle — 2.4.16 released (GitHub ccb9d1b1, site e3ed900); npm pending operator.
-- **Done:** 2.4.14 (save absorbs continue; compact-window --bash-cap; ship.sh pins site), 2.4.15 (ship fetch guard, relay-client shutdown join + ghost fix 522e3019, journal prefix, read-dedup outline), 2.4.16 (/hmd:save auto-compacts via project .claude/settings.local.json trigger; sweep reds fixed eb4ca8de, 97aa9527).
-- **In progress:** none.
-- **Next:** operator npm publish 2.4.16; operator live /hmd:save auto-compact test; backlog (compact-now expiry check on UserPromptSubmit/Stop MEDIUM; 2.4.15 LOWs).
-- **Blockers:** disk ~10.1% free = at hook floor; sweeps need inline HMD_MIN_FREE_PCT=8.
-- **Decisions:** compact-now arms project settings.local.json only (review HIGH), consent per repo; release path = one review, cached sweep, --failed after red.
-- **Key files:** bin/heimdall-compact-window, bin/lib/hmd_continue.py, commands/save.md, hooks/hooks.json, release/ship.sh, test/lib/view_scenarios.py.
+- **Phase:** idle — `v2.4.18` released (`e551509e`, GitHub tag `v2.4.18`, site `561d298`); follow-up `agy` fixes committed locally (`e9caa0f8`), awaiting sweep + push/release.
+- **Done:**
+  - Older Claude session/checkpoint/memory context loader (`hmd_agy_context.py`) + merged `feat/agy-harness` → `main` + pushed (`d8123e17`).
+  - `dashboards-e2e` PTY hang fix (`fba22260`: skip backend chooser on `app|dash|ui`), green sweep (`e0b2d098`, `560/560` pass, `24514` assertions, `36` cached), and `v2.4.18` release (`e551509e`, GitHub Release + `heimdall-site` `561d298`, `--no-npm`).
+  - Antigravity executor + `/resume` + 5h statusline fixes (`e9caa0f8`): mapped Claude tool names to valid `oneharness` tools in `bin/heimdall-render-agy`, raised `SessionStart`/`PreInvocation` timeouts (`60s`/`30s`), added `PreInvocation` context fallback + `--list-sessions`/`--session` + `/hmd:resume` skill, and added vendor-safe `bin/heimdall-statusline-agy` normalizing `agy` `.quota` (and unexpired `rate-limits.json`) → `5h`.
+- **In progress:** none (tree clean on `main`, `~/.heimdall/.agy-plugin` re-staged).
+- **What's next:**
+  - Operator runs `agy` in `~/Downloads/fret` (`hmd via agy`) to verify live tool execution, `/hmd:resume`, `PreInvocation` fallback, and `5h` statusline.
+  - Operator runs `./release/ship.sh --npm-only` for `v2.4.18` (or runs `bash test/run-all.sh --failed --jobs 3 --timeout 300` then `./release/ship.sh` to cut `v2.4.19` with `e9caa0f8`).
+- **Blockers:** none locally; interactive TTY needed for WebAuthn npm publish; `agy` native TUI `/resume` modal reads only internal protobuf conversation DBs (cross-session Claude loading uses `/hmd:resume`, `hmd via agy --resume --list|<id>`, and `PreInvocation` fallback).
+- **Decisions made:**
+  - Map `agents/*.md` `tools:` inside `bin/heimdall-render-agy` instead of mutating Claude `agents/*.md` sources.
+  - Wrap `bin/heimdall-statusline` externally via `bin/heimdall-statusline-agy` instead of editing `bin/heimdall-statusline` or `sentinels/hmd-statusline.py`, preserving 37-file `vendor/hmd-statusline@v1.0.1` parity.
+  - Stage `/hmd:resume` skill in `bin/heimdall-render-agy` `stage_plugin_bundle` to avoid breaking `test/lean-context-parity.test.sh`'s committed baseline.
+- **Key files changed:** `bin/heimdall-render-agy`, `hooks.json`, `bin/heimdall-agy-hook`, `bin/lib/hmd_agy_context.py`, `bin/heimdall`, `bin/heimdall-statusline-agy`, `bin/heimdall-statusline-register-agy`, `release/runtime-files.txt`, `test/agy-harness.test.sh`, `test/run-all.sh`.

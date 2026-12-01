@@ -1,24 +1,24 @@
 <!-- heimdall-auto-checkpoint:begin -->
-## Auto-checkpoint — 2026-12-01T10:54:39Z
+## Auto-checkpoint — 2026-12-01T11:35:16Z
 
 > Written automatically at session end (mechanical, no LLM). Run `/hmd:save`
 > for a richer human/LLM-authored handoff — it enriches this same file.
 
 - **Branch:** main
-- **HEAD:** 9004c311
+- **HEAD:** 8ba4f77f
 - **Phase:** unknown
 - **Active goal:** none
-- **Uncommitted files:** 2
+- **Uncommitted files:** 4
 
 ### What must never be lost (the resume contract)
 > Graded on the next restart by `heimdall-resume-probe` against the digests in
 > `.planning/RESUME-KEY.json`, written at save time — while the knowledge is
 > still present. A field that does not survive this write FAILS the save.
 
-- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-12-01T10:07:40Z session 66713172-d05e-4f11-b04a-3e2ac1dc697c — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:07:40Z session bac8720c-790d-45de-9a0f-f7d15558096f — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:09:10Z session bac8720c-790d-45de-9a0f-f7d15558096f — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:13:18Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:18:52Z session e8fc9c74-50e9-4d01-bdd0-b4b488a73fb4 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:54:39Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 2 uncommitted file(s) — bin/heimdallbin/lib/hmd_agy_context.py
-- **Gated decisions:** push gate FAILING — nothing may be pushed until it clearsOperator-only (item 15): push local commits to origin; runhmd.dev DNS; GitHub App registration; npm publish runhmd only after hmd attack is released; hmd receipt keygen + commit release/runhmd-receipt.pub; relay deploy (canary URL assumes hmd-relay-canary.therishabh16.workers.dev, else set RELAY_URL).npm publish of 2.4.16 (operator holds credentials)live confirmation that /hmd:save compacts by itself
+- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-12-01T10:09:10Z session bac8720c-790d-45de-9a0f-f7d15558096f — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:13:18Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:18:52Z session e8fc9c74-50e9-4d01-bdd0-b4b488a73fb4 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T10:54:39Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-01T11:11:37Z session ee18b81e-dd38-4162-b404-b12b5145b7d9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentnext: Verify hmd via agy in ~/Downloads/fret (/hmd:resume, PreInvocation fallback, 5h statusline), run bash test/run-all.sh --failed --jobs 3 --timeout 300 if shipping e9caa0f8, and run ./release/ship.sh --npm-only in an interactive TTY · in flight: 4 uncommitted file(s) — .planning/CHECKPOINT.md.planning/STATE.md.planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json.planning/settings.json
+- **Gated decisions:** push gate FAILING — nothing may be pushed until it clearsOperator-only (item 15): push local commits to origin; runhmd.dev DNS; GitHub App registration; npm publish runhmd only after hmd attack is released; hmd receipt keygen + commit release/runhmd-receipt.pub; relay deploy (canary URL assumes hmd-relay-canary.therishabh16.workers.dev, else set RELAY_URL).npm publish of 2.4.16 (operator holds credentials)live confirmation that /hmd:save compacts by itselfInteractive TTY WebAuthn passkey npm publish (./release/ship.sh --npm-only) waits on operatorUploading main branch updates (e9caa0f8 + checkpoint) and running fresh incremental full sweep await operator approval
 - **Held branches:** worktree-agent-a02e0b61662c89dd2 (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2)worktree-agent-a21537b121081222d (5 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d)worktree-agent-a9af528198b7e6a9f (8 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f)worktree-agent-af5ad2fe39acaf38e (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e)perf-app-pair (4 commit(s) not on main)perf-attach (1 commit(s) not on main)perf-mutants (4 commit(s) not on main)perf-shell-heavy (1 commit(s) not on main)perf-view (1 commit(s) not on main)readme-launch (2 commit(s) not on main)worktree-agent-a01812998a16c79bf (2 commit(s) not on main)worktree-agent-a0b3b29e1ead39351 (5 commit(s) not on main)worktree-agent-a3236595ab3b3adbd (1 commit(s) not on main)worktree-agent-a4ddcfc5c10a426d1 (4 commit(s) not on main)worktree-agent-a540397c1f134aa66 (1 commit(s) not on main)worktree-agent-a58aa859c281c70a8 (13 commit(s) not on main)worktree-agent-a5e40bbcd8616400e (6 commit(s) not on main)worktree-agent-a748f2d5d2d8b8d87 (1 commit(s) not on main)worktree-agent-a757edcc7298ab070 (3 commit(s) not on main)worktree-agent-ab644b92c05a00b17 (1 commit(s) not on main)
-- **Unpushed:** 7 commit(s) unpushed on main (HEAD 9004c311, upstream origin/main)
+- **Unpushed:** 12 commit(s) unpushed on main (HEAD 8ba4f77f, upstream origin/main)
 - **Open warnings:** hmdapp app-side needed: refusal ack must parse detail=='non-increasing-seq' + numeric last; phone register_push loop = 99% of 5,200 acks/day; restart hmd app connect for push-test + WebSocket hmd leg; launch-brief handbacks not yet written to hmdapp/docs.⚠ push gate is RED⚠ 5 worktree(s) flagged dirty or unmerged
 - **Refuted claims:** module-consent-waiver's 7 failures were real defects → they were starvation artifacts from my own stray load generators; solo run is 65/0the OmniRoute gateway is wedged at the HTTP layer → it is a webpack DEV server recompiling per request; it answered / with 307 after 141.78sthe 6 sweep reds on f166096a were code regressions → 5 were timing budgets under external load 18-45 (A/B: main faster than fd256c80), 1 was a 30-day reachability exemption that expired on 2026-09-21companion-view zlib size red was a load flake → a real test race: a plain frame in flight answered the wait; fixed 97aa9527
 
@@ -26,7 +26,7 @@
 > Base ref: `main`. Clean = zero uncommitted files AND HEAD merged into base.
 
 - 1/6 clean, 5 flagged — rescue these before restarting:
-- DIRTY `/Users/rj/Downloads/heimdall` — 2 uncommitted file(s)
+- DIRTY `/Users/rj/Downloads/heimdall` — 4 uncommitted file(s)
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2` — HEAD has commits not on `main`
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d` — HEAD has commits not on `main`
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f` — HEAD has commits not on `main`
@@ -79,11 +79,8 @@
 
 ### This session's edited files (edit-tracker — git log cannot attribute these)
 ```
-[heimdall] edit tracker: 4 files, 13 operations
-  /Users/rj/Downloads/heimdall/bin/heimdall-render-agy (3x) [ok]
-  /Users/rj/Downloads/heimdall/bin/lib/hmd_agy_context.py (3x) [ok]
-  /Users/rj/Downloads/heimdall/bin/heimdall-agy-hook (3x) [ok]
-  /Users/rj/Downloads/heimdall/bin/heimdall (4x) [ok]
+[heimdall] edit tracker: 1 files, 1 operations
+  /Users/rj/Downloads/heimdall/.planning/CHECKPOINT.md (1x) [ok]
 ```
 
 ### Gate state (push-gate verdict — FAILING)
@@ -91,27 +88,29 @@
 ```
 GATE FAILED: Tests not passing
 GATE FAILED: Changes pending re-test
-GATE FAILED: sweep receipt is STALE — receipt HEAD e0b2d098b4b544ed033130bc1d78ef3a7a3b1dae != current HEAD 9004c3117e066ac04737e28d1d8b365627ceff5d (commits landed since the sweep ran, including non-hook-owned paths: .antigravity-plugin/plugin.json,.claude-plugin/plugin.json,.planning/CHECKPOINT.md). Run: bash test/run-all.sh --since-green
-GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for d8123e174f28, HEAD is 9004c3117e06 (commits landed since the journeys ran, including paths that are not the hooks' own: .antigravity-plugin/plugin.json, .claude-plugin/plugin.json, .planning/CHECKPOINT.md and 15 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
+GATE FAILED: sweep receipt is STALE — receipt HEAD e0b2d098b4b544ed033130bc1d78ef3a7a3b1dae != current HEAD 8ba4f77f7da781257ed9aadc72ec6d3ac5f312ff (commits landed since the sweep ran, including non-hook-owned paths: .antigravity-plugin/plugin.json,.claude-plugin/plugin.json,.planning/CHECKPOINT.md). Run: bash test/run-all.sh --since-green
+GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for d8123e174f28, HEAD is 8ba4f77f7da7 (commits landed since the journeys ran, including paths that are not the hooks' own: .antigravity-plugin/plugin.json, .claude-plugin/plugin.json, .planning/CHECKPOINT.md and 19 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
 Quality gates not met. Push blocked.
 ```
 
 ### Recent commits
+- 8ba4f77f journal: [COMMUNICATION] fix(agy): map agent tools, inject resume/Claude context, and show 5h statusline limits
+- e9caa0f8 fix(agy): map agent tools, inject resume/Claude context, and show 5h statusline limits
+- 173f4baf wip: 6 edit-op checkpoint (heimdall-wip)
+- a04f62af wip: 6 edit-op checkpoint (heimdall-wip)
+- 3dba85e9 heimdall: auto-checkpoint (2 files)
 - 9004c311 wip: 6 edit-op checkpoint (heimdall-wip)
 - 3ca6a956 heimdall: auto-checkpoint (1 files)
 - cb68d48e heimdall: auto-checkpoint (1 files)
 - f48e387c heimdall: auto-checkpoint (1 files)
 - e6f24444 heimdall: auto-checkpoint (1 files)
-- 7f9e7c61 heimdall: auto-checkpoint (2 files)
-- 9e337524 wip: 6 edit-op checkpoint (heimdall-wip)
-- e551509e chore(release): v2.4.18
-- e0b2d098 journal: [COMMUNICATION] fix(cli): skip backend chooser prompt for app/dash/ui subcommands
-- fba22260 fix(cli): skip backend chooser prompt for app/dash/ui subcommands
 
 ### Uncommitted changes (git status --porcelain)
 ```
- M bin/heimdall
- M bin/lib/hmd_agy_context.py
+ M .planning/CHECKPOINT.md
+ M .planning/STATE.md
+ M .planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json
+ M .planning/settings.json
 ```
 
 ### Resume
@@ -124,36 +123,30 @@ git -C "/Users/rj/Downloads/heimdall" status --porcelain      # confirm nothing 
 Then `heimdall` to resume. If a goal is set above, restore it with `/goal <condition>`.
 <!-- heimdall-auto-checkpoint:end -->
 ## Completed (this session)
-- [x] 2.4.14 — /hmd:save absorbs /hmd:continue (alias); compact-window --bash-cap; ship.sh commits+pushes site pins
-- [x] 2.4.15 — ship.sh fetch + foreign-commit refusal; relay-client shutdown join (c7eaea83) + ghost record fix (522e3019); journal prefix strip; read-dedup outline
-- [x] 2.4.16 — ccb9d1b1, GitHub release 07:42Z, site e3ed900: /hmd:save arms auto-compact (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1 in project .claude/settings.local.json; released by PreCompact/SessionStart/300 s timer/off). Sweep reds fixed: eb4ca8de (reason cap 200→800, G9 18 hooks), 97aa9527 (companion-view zlib wait race)
-- [x] Checkpoint 31dd7a81
+- [x] `fba22260` — Skip interactive backend chooser for `app|dash|ui` subcommands (fixes `dashboards-e2e` PTY hang under `run-all.sh`)
+- [x] `e0b2d098` — Full-equivalent green sweep (`560 pass, 0 fail`, `24514` assertions, `36` cached) recorded in `.heimdall/receipts/last-full-green.json`
+- [x] `e551509e` — Shipped `v2.4.18` (`release/ship.sh --no-npm`): tag `v2.4.18`, GitHub Release + minisig/manifest, `heimdall-site` `561d298` (`6/6` checks green)
+- [x] `e9caa0f8` (`8ba4f77f`) — Fixed `agy` `unknown component: tool "Agent"...` crash via `bin/heimdall-render-agy` tool mapping + `SessionStart`/`PreInvocation` timeouts (`60s`/`30s`); added `PreInvocation` un-injected resume fallback, `hmd_agy_context.py --list-sessions|--session`, `hmd --resume --list|<claude-id>`, staged `/hmd:resume` skill; added `bin/heimdall-statusline-agy` mapping `agy` `.quota` & unexpired `rate-limits.json` to `5h` without breaking `vendor/hmd-statusline@v1.0.1`. All 6 targeted suites passed (`agy-harness` 48/0, `vendor-parity` 32/0, `rate-limit-persist` 8/0, `statusline-parity` 12/0, `lean-runtime-closure` 28/0, `bin-reachability-gate` 81/0) and live `agy --agent heimdall -p` passed (`OK`).
 
 ## In Progress
-- none. Tree clean, no agents running.
+- none. `main` is ahead of `origin/main` with `e9caa0f8` / `8ba4f77f`; `~/.heimdall/.agy-plugin` is staged and registered (`bin/heimdall-statusline-agy`).
 
 ## Not Started (in order)
-1. Operator: `npm login && release/ship.sh --npm-only` for 2.4.16.
-2. Operator: run /hmd:save in a fresh session (2.4.16 plugin) → confirm it compacts by itself and handoff re-injects. This session ran the pre-2.4.16 save.md text.
-3. Backlog MEDIUM: compact-now expiry check on UserPromptSubmit/Stop hooks (review of 2.4.16); MEDIUM: say in save.md step 7 when another session's SessionStart released the arming.
-4. Backlog 2.4.15 LOWs (.planning/BACKLOG.md), 3.x M1 skill registry, 2.5.0 relay capabilities.
+1. Live test in `~/Downloads/fret`: restart `agy` (`hmd via agy`), verify `/hmd:resume`, `PreInvocation` context on resumed threads, and `5h` statusline readout.
+2. Run full-equivalent sweep on `main` (`bash test/run-all.sh --failed --jobs 3 --timeout 300`) when ready to push/ship `e9caa0f8`, then `./release/ship.sh --no-npm` + operator `./release/ship.sh --npm-only` (if publishing `v2.4.18` npm before next release or `v2.4.19`).
 
 ## Resume Instructions
-Ask operator for the /hmd:save live result; if it did not compact, read the printed reason and fix in bin/heimdall-compact-window. Else take Not Started #3 as one hmd:coder (own suite once: bash test/heimdall-compact-window.test.sh). No full run yet for new work; recommend it before the merge. Disk at floor: free space before any sweep, or run with inline HMD_MIN_FREE_PCT=8.
+Ask operator whether they verified `hmd via agy` in `~/Downloads/fret` (`--agent heimdall`, `/hmd:resume`, and `5h` statusline limit) and whether they want the incremental full sweep (`bash test/run-all.sh --failed --jobs 3 --timeout 300`) recommended before pushing `main` / cutting the next release. Remember: no full run has graded `e9caa0f8` yet (recommend it before merge/release), and npm publish requires operator TTY (`./release/ship.sh --npm-only`).
 
 ## Key Context
-- Release convergence (enforced): one review/release, only BLOCKER/HIGH block, MEDIUM/LOW→backlog, one sweep last, `--failed` after red. Never chain an agent per finding.
-- Security-bot findings on own commits: triage same way.
-- Agents routinely hit 50-turn limit: resume via SendMessage, never respawn; cap scope ~1 finding/agent.
-- npm: operator runs `npm login && release/ship.sh --npm-only`; agent never publishes npm. ship.sh --no-npm is agent-run with operator go.
-- Judge fence: reviewer via `HMD_JUDGMENT=1 bin/lib/hmd-route-claude -p --model opus --allowedTools ... < prompt`.
-- Tests must never write real ~/.heimdall (run-all guards it: REAL HOME WRITTEN → red).
-- Never kill hmd relay/ui by name; never touch Keychain/login store; never edit hmdapp code.
-- Literal push-command text in any Bash command trips the push gate; reword heredocs.
-- Do not clear fret, ~/.gradle, ~/Library/Caches; claude versions in use (ps) stay.
+- Release convergence: one sweep last before release, `--failed` after red; operator runs `--npm-only` interactively (WebAuthn passkey).
+- Do NOT edit `bin/heimdall-statusline` or `sentinels/hmd-statusline.py` (vendor-locked to `v1.0.1` via `vendor.lock.json`); `agy`-specific statusline normalization lives in `bin/heimdall-statusline-agy`.
+- Do NOT add tracked files to `commands/` without updating the `test/lean-context-parity.test.sh` baseline; `agy`-only `/hmd:resume` skill is staged in `bin/heimdall-render-agy`.
+- Native `agy` TUI `/resume` reads only internal protobuf DBs (`conversation_summaries.db`/`conversations/*.db`); cross-session Claude loading works via `/hmd:resume`, `hmd via agy --resume --list|<id>`, and `PreInvocation` injection on resumed `agy` conversations.
+- Tests must never write real `~/.heimdall` (`REAL HOME WRITTEN` guard in `run-all.sh`); never delete `~/Downloads/fret` or `~/.claude/projects`.
 
 ## Project Settings
-- Parallelism: max 10, disjoint files per agent; sonnet coders, opus judges.
-- Test: `bash test/run-all.sh --jobs 3 --timeout 400` (cached; `--cold` for x.y.0); one suite: `bash test/<name>.test.sh`.
-- Release: `release/ship.sh --no-npm` then operator `--npm-only`; site checks `bin/heimdall-repo-checks run --repo ../heimdall-site`.
-- Avoid: .claude/worktrees, /tmp/heimdall-*, routine scratchpad, ~/.gradle, ~/Library/Caches.
+- Parallelism: max 10, disjoint files per agent; `flash`/`sonnet` coders, `pro`/`opus` judges (note `flash` hit 429 quota earlier today; escalate cleanly).
+- Test: `bash test/run-all.sh --failed --jobs 3 --timeout 300` (sweep); one suite: `bash test/<name>.test.sh`.
+- Release: `release/ship.sh --no-npm` then operator `./release/ship.sh --npm-only`; site checks `bin/heimdall-repo-checks run --repo ../heimdall-site`.
+- Avoid: `.claude/worktrees`, `/tmp/heimdall-*`, `~/.gradle`, `~/Library/Caches`.
