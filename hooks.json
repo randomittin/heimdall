@@ -5,14 +5,14 @@
       {
         "type": "command",
         "command": "python3 ./bin/heimdall-agy-hook SessionStart",
-        "timeout": 15
+        "timeout": 60
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "command": "python3 ./bin/heimdall-agy-hook PreInvocation",
-        "timeout": 10
+        "timeout": 30
       }
     ],
     "PreToolUse": [
