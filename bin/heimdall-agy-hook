@@ -700,6 +700,13 @@ def handle_pre_invocation(payload, repo_dir, env):
             msg = err.strip() or "BIFRÖST — Heimdall blocked a credential paste. Nothing was sent."
             return {"injectSteps": [error_step(msg)], "terminationBehavior": "terminate"}
 
+        # Fallback preamble injection when SessionStart did not run for this conversation.
+        if sid and not _has_context_injected(env, sid):
+            preamble = build_agy_preamble(repo_dir, env, sid=sid)
+            if preamble:
+                steps.append(system_step(preamble))
+                _mark_context_injected(env, sid)
+
         # 2. Prompt-level advisory / context hooks
         if hook_enabled("parallel-gate"):
             _, out, _, _ = run_bin("bin/parallel-gate", stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=5)
