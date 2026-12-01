@@ -90,14 +90,33 @@ def _safe_read_rel(root, rel_path, max_bytes=32768):
     return _read_regular_file(path, max_bytes=max_bytes)
 
 
-def _read_regular_file(path, max_bytes=32768):
-    """Read a regular non-symlink file capped at max_bytes."""
+def _safe_open(path):
+    """Open a regular non-symlink file with O_NOFOLLOW + fstat S_ISREG check, else None."""
     if not path or os.path.islink(path) or not os.path.isfile(path):
-        return ""
+        return None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return None
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            return None
+        return None
+    return fd
+
+
+def _read_regular_file(path, max_bytes=32768):
+    """Read a regular non-symlink file capped at max_bytes."""
+    fd = _safe_open(path)
+    if fd is None:
         return ""
     try:
         data = os.read(fd, max_bytes)
@@ -107,7 +126,7 @@ def _read_regular_file(path, max_bytes=32768):
         try:
             os.close(fd)
         except OSError:
-            pass
+            _ = None
     return redact_secrets(data.decode("utf-8", "replace"))
 
 
