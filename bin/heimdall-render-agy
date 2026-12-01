@@ -74,14 +74,14 @@ def render_hooks_json():
                 {
                     "type": "command",
                     "command": f"{hook_cmd} SessionStart",
-                    "timeout": 15,
+                    "timeout": 60,
                 }
             ],
             "PreInvocation": [
                 {
                     "type": "command",
                     "command": f"{hook_cmd} PreInvocation",
-                    "timeout": 10,
+                    "timeout": 30,
                 }
             ],
             "PreToolUse": [
@@ -228,10 +228,68 @@ def desired_files(repo_dir):
     }
 
 
+_CLAUDE_TO_AGY_TOOLS = {
+    "Read": ("read_file",),
+    "Glob": ("read_file",),
+    "Grep": ("read_file",),
+    "Edit": ("edit_file",),
+    "MultiEdit": ("edit_file",),
+    "Write": ("write_file",),
+    "Bash": ("run_command", "manage_task"),
+    "WebSearch": ("search_web",),
+    "WebFetch": ("search_web",),
+    "Agent": ("invoke_subagent", "define_subagent", "manage_subagents"),
+    "Task": ("invoke_subagent", "define_subagent", "manage_subagents"),
+    "SendMessage": ("send_message",),
+    "TaskStop": ("manage_task", "manage_subagents"),
+    "AskUserQuestion": ("ask_question",),
+}
+
+_AGY_VALID_TOOLS = frozenset({
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "send_message",
+    "schedule",
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "ask_question",
+    "generate_image",
+    "finish",
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource",
+})
+
+
+def _map_tools_for_agy(raw_items):
+    """Translate Claude Code tool names to Antigravity's native oneharness tool registry."""
+    mapped = []
+    seen = set()
+    for item in raw_items:
+        tok = str(item or "").strip().strip('"').strip("'")
+        if not tok:
+            continue
+        targets = _CLAUDE_TO_AGY_TOOLS.get(tok)
+        if targets is None:
+            targets = (tok,) if tok in _AGY_VALID_TOOLS else ()
+        for t in targets:
+            if t not in seen:
+                seen.add(t)
+                mapped.append(t)
+    if not mapped:
+        mapped.append("read_file")
+    return mapped
+
+
 def _convert_agent_frontmatter_for_agy(text):
     """Convert Claude Code agent frontmatter to strict YAML accepted by `agy`.
 
-    - `tools: Read, Write, Edit` -> `tools: ["Read", "Write", "Edit"]`
+    - Map Claude tool names (`Read, Write, Agent, ...`) to native `agy` registry tools
     - `tier_reason: unquoted: text` -> `tier_reason: "unquoted: text"`
     """
     if not text.startswith("---"):
@@ -254,10 +312,18 @@ def _convert_agent_frontmatter_for_agy(text):
     for line in lines[1:end_idx]:
         stripped = line.rstrip("\r\n")
         eol = line[len(stripped):]
-        if re.match(r"^tools:\s*[^\[\s].*$", stripped):
+        if re.match(r"^tools:\s*\[.*\]\s*$", stripped):
+            raw_val = stripped.split(":", 1)[1].strip()
+            try:
+                parsed = json.loads(raw_val)
+                items = parsed if isinstance(parsed, list) else []
+            except Exception:
+                items = [t for t in raw_val.strip("[]").split(",")]
+            out.append("tools: " + json.dumps(_map_tools_for_agy(items)) + eol)
+        elif re.match(r"^tools:\s*[^\[\s].*$", stripped):
             raw_tools = stripped.split(":", 1)[1].strip()
             items = [t.strip().strip('"').strip("'") for t in raw_tools.split(",") if t.strip()]
-            out.append("tools: " + json.dumps(items) + eol)
+            out.append("tools: " + json.dumps(_map_tools_for_agy(items)) + eol)
         elif re.match(r"^model:\s*\S+.*$", stripped):
             val = stripped.split(":", 1)[1].strip().strip('"').strip("'")
             mapped = model_map.get(val, val)
