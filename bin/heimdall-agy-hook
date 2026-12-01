@@ -576,6 +576,7 @@ def handle_session_start(payload, repo_dir, env):
     preamble = build_agy_preamble(repo_dir, env, sid=sid)
     if preamble:
         messages.append(preamble)
+        _mark_context_injected(env, sid)
 
     if env.get("HEIMDALL_NO_STATUSLINE") != "1":
         rc, full_hud, _, _ = run_bin(
