@@ -466,6 +466,35 @@ def stage_plugin_bundle(repo_dir, stage_dir):
             with open(skill_md, "w", encoding="utf-8") as fh:
                 fh.write(_convert_command_to_agy_skill(cmd_text, stem))
 
+    # Stage /hmd:resume skill for agy so users can inspect/resume older Claude Code sessions too.
+    resume_skill_dir = os.path.join(stage_dir, "skills", "resume")
+    resume_skill_md = os.path.join(resume_skill_dir, "SKILL.md")
+    if not os.path.exists(resume_skill_md):
+        os.makedirs(resume_skill_dir, exist_ok=True)
+        with open(resume_skill_md, "w", encoding="utf-8") as fh:
+            fh.write(
+                "---\n"
+                "name: resume\n"
+                "description: Show and load context from older Claude Code sessions, checkpoints, CONTINUE.md, and Antigravity conversations for the current workspace.\n"
+                "---\n\n"
+                "# /hmd:resume — Load Older Claude & Project Context\n\n"
+                "When invoked inside an Antigravity (`agy`) session (for example when `/resume` only showed `agy` conversations):\n\n"
+                "1. List available older Claude Code sessions and recent `agy` conversations for this workspace using `run_command`:\n"
+                "   ```bash\n"
+                "   PLUGIN_ROOT=\"${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin\"\n"
+                "   [ -f \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" ] || PLUGIN_ROOT=\"${CLAUDE_PLUGIN_ROOT:-.}\"\n"
+                "   python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --list-sessions --repo .\n"
+                "   agy conversations list --limit 10 2>/dev/null || true\n"
+                "   ```\n"
+                "2. Load the full combined project + older Claude Code session context (or a specific `<session-id>` requested by the user):\n"
+                "   ```bash\n"
+                "   python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --repo .\n"
+                "   # Or for a specific older Claude session ID/prefix:\n"
+                "   # python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --repo . --session <id>\n"
+                "   ```\n"
+                "3. Summarize the active goal, recent checkpoint (`CONTINUE.md` / `CHECKPOINT.md` / `STATE.md`), older Claude Code sessions, and latest changes concisely, then continue from where the prior session stopped.\n"
+            )
+
     # Stage all agents/*.md with Antigravity-compatible YAML frontmatter.
     src_agents = os.path.join(repo_dir, "agents")
     if os.path.isdir(src_agents):
