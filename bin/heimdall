@@ -2164,7 +2164,7 @@ _hmd_resolve_backend_runtime() {
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
