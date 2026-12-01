@@ -397,36 +397,32 @@ def _extract_jsonl_text(msg_obj):
     return ""
 
 
-def _summarize_claude_jsonl(path):
-    """Fast O(head + tail) summary of one Claude session JSONL (safe for >300 MB files)."""
-    try:
-        st = os.stat(path)
-        size = st.st_size
-        mtime = st.st_mtime
-    except OSError:
-        return None
-    if size <= 0:
-        return None
-
-    head_lines = []
-    tail_lines = []
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
+def _read_jsonl_head_tail(path, head_bytes=16384, tail_bytes=196608):
+    """Safely read head and tail lines of a non-symlink regular JSONL file."""
+    fd = _safe_open(path)
+    if fd is None:
         return None
     try:
         with os.fdopen(fd, "rb") as fh:
-            head_lines = fh.read(16384).decode("utf-8", "replace").splitlines()
-            if size > 16384:
-                fh.seek(max(0, size - 196608))
+            st = os.fstat(fh.fileno())
+            size = st.st_size
+            mtime = st.st_mtime
+            if size <= 0:
+                return None
+            head_lines = fh.read(head_bytes).decode("utf-8", "replace").splitlines()
+            if size > head_bytes:
+                fh.seek(max(0, size - tail_bytes))
                 raw_tail = fh.read().decode("utf-8", "replace").splitlines()
-                tail_lines = raw_tail[1:] if size > 196608 and len(raw_tail) > 1 else raw_tail
+                tail_lines = raw_tail[1:] if size > tail_bytes and len(raw_tail) > 1 else raw_tail
             else:
                 tail_lines = head_lines
     except OSError:
         return None
+    return size, mtime, head_lines, tail_lines
 
+
+def _parse_jsonl_head_tail(head_lines, tail_lines, collect_exchanges=False):
+    """Extract metadata and optional recent non-meta user/assistant exchanges from JSONL lines."""
     entrypoint = ""
     branch = ""
     first_prompt = ""
@@ -443,7 +439,7 @@ def _summarize_claude_jsonl(path):
             entrypoint = obj["entrypoint"]
         if not branch and isinstance(obj.get("gitBranch"), str):
             branch = obj["gitBranch"]
-        if not first_prompt and obj.get("type") == "user" and not obj.get("isMeta"):
+        if not first_prompt and obj.get("type") == "user" and not obj.get("isMeta") and not obj.get("isCompactSummary"):
             txt = _extract_jsonl_text(obj.get("message")).strip()
             if txt and not txt.startswith("<"):
                 first_prompt = re.sub(r"\s+", " ", txt)[:140]
@@ -451,6 +447,7 @@ def _summarize_claude_jsonl(path):
     last_prompt = ""
     compact_summary = ""
     recent_users = []
+    exchanges = []
     for ln in tail_lines:
         if not ln.startswith("{"):
             continue
@@ -471,25 +468,54 @@ def _summarize_claude_jsonl(path):
             ctext = _extract_jsonl_text(obj.get("message")).strip()
             if ctext:
                 compact_summary = re.sub(r"\s+", " ", ctext)[:180]
-        if t == "user" and not obj.get("isMeta"):
+        if t == "user" and not obj.get("isMeta") and not obj.get("isCompactSummary"):
             utxt = _extract_jsonl_text(obj.get("message")).strip()
-            if utxt and not utxt.startswith("<") and not obj.get("isCompactSummary"):
-                clean_u = re.sub(r"\s+", " ", utxt)[:140]
+            if utxt and not utxt.startswith("<"):
+                clean_space = re.sub(r"\s+", " ", utxt)
+                clean_u = clean_space[:140]
                 if not recent_users or recent_users[-1] != clean_u:
                     recent_users.append(clean_u)
+                if collect_exchanges:
+                    ex_u = clean_space[:900]
+                    if not exchanges or exchanges[-1] != ("User", ex_u):
+                        exchanges.append(("User", ex_u))
+        elif collect_exchanges and t == "assistant" and not obj.get("isMeta") and not obj.get("isCompactSummary"):
+            atxt = _extract_jsonl_text(obj.get("message")).strip()
+            if atxt:
+                ex_a = re.sub(r"\s+", " ", atxt)[:1200]
+                if not exchanges or exchanges[-1] != ("Assistant", ex_a):
+                    exchanges.append(("Assistant", ex_a))
 
-    topic = last_prompt or (recent_users[-1] if recent_users else first_prompt)
+    return {
+        "entrypoint": entrypoint,
+        "branch": branch,
+        "first_prompt": first_prompt,
+        "last_prompt": last_prompt,
+        "compact_summary": compact_summary,
+        "recent_users": recent_users,
+        "exchanges": exchanges,
+    }
+
+
+def _summarize_claude_jsonl(path):
+    """Fast O(head + tail) summary of one Claude session JSONL (safe for >300 MB files)."""
+    read_res = _read_jsonl_head_tail(path, head_bytes=16384, tail_bytes=196608)
+    if read_res is None:
+        return None
+    size, mtime, head_lines, tail_lines = read_res
+    parsed = _parse_jsonl_head_tail(head_lines, tail_lines, collect_exchanges=False)
+    topic = parsed["last_prompt"] or (parsed["recent_users"][-1] if parsed["recent_users"] else parsed["first_prompt"])
     return {
         "id": os.path.basename(path)[:-6],
         "path": path,
         "size": size,
         "mtime": mtime,
-        "entrypoint": entrypoint,
-        "branch": branch,
+        "entrypoint": parsed["entrypoint"],
+        "branch": parsed["branch"],
         "topic": redact_secrets(topic),
-        "compact_summary": redact_secrets(compact_summary),
-        "first_prompt": redact_secrets(first_prompt),
-        "is_sdk": entrypoint.startswith("sdk"),
+        "compact_summary": redact_secrets(parsed["compact_summary"]),
+        "first_prompt": redact_secrets(parsed["first_prompt"]),
+        "is_sdk": parsed["entrypoint"].startswith("sdk"),
     }
 
 
@@ -501,12 +527,13 @@ def _heimdall_home(env=None):
     return os.path.join(env.get("HOME") or os.path.expanduser("~"), ".heimdall")
 
 
-def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
-    """List recent older Claude Code transcripts and prior agy sessions for this repo."""
-    env = env or os.environ
-    sections = []
+def _format_size_label(size_bytes):
+    sz_mb = size_bytes / (1024 * 1024)
+    return f"{sz_mb:.1f}MB" if sz_mb >= 1.0 else f"{max(1, size_bytes // 1024)}KB"
 
-    # 1. Claude Code sessions under ~/.claude/projects/<slug>/*.jsonl
+
+def _discover_claude_session_paths(repo_dir, env=None):
+    """Return non-symlink top-level Claude Code .jsonl session paths sorted newest first."""
     seen = set()
     candidates = []
     for pdir in _claude_project_dirs(repo_dir, env):
@@ -529,13 +556,140 @@ def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
                         continue
         except OSError:
             continue
-
     candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return [path for _, path in candidates]
+
+
+def list_sessions(repo_dir, env=None, limit=15):
+    """Discover and summarize Claude Code .jsonl sessions for repo_dir, sorted newest first."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return []
+    cap = 15 if limit is None else max(0, int(limit))
+    if cap == 0:
+        return []
     parsed = []
-    for _, path in candidates[:18]:
+    for path in _discover_claude_session_paths(repo_dir, env=env):
         info = _summarize_claude_jsonl(path)
         if info:
             parsed.append(info)
+            if len(parsed) >= cap:
+                break
+    return parsed
+
+
+def format_session_list(repo_dir, env=None, limit=15):
+    """Return a concise readable list of older Claude sessions for repo_dir, or ''."""
+    sessions = list_sessions(repo_dir, env=env, limit=limit)
+    if not sessions:
+        return ""
+    lines = []
+    for s in sessions:
+        ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(s["mtime"]))
+        sz_lbl = _format_size_label(s["size"])
+        kind = "headless" if s["is_sdk"] else "interactive"
+        br = f" branch={s['branch']}" if s["branch"] else ""
+        line = f"- {s['id']} ({ts_str}, {kind}, {sz_lbl}{br})"
+        if s["first_prompt"] and s["first_prompt"] != s["topic"]:
+            line += f" | first: {s['first_prompt']}"
+        if s["topic"]:
+            line += f" | last: {s['topic']}"
+        if s["compact_summary"]:
+            line += f" | summary: {s['compact_summary']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _resolve_claude_session_path(repo_dir, session_ref, env=None):
+    """Resolve an exact Claude session ID or unique prefix (len >= 4) to (sid, path)."""
+    if not isinstance(session_ref, str):
+        return None, None
+    ref = session_ref.strip()
+    if not ref or ref in (".", "..") or "/" in ref or "\\" in ref or not re.fullmatch(r"[A-Za-z0-9._-]+", ref):
+        return None, None
+    matches = []
+    for path in _discover_claude_session_paths(repo_dir, env=env):
+        sid = os.path.basename(path)[:-6]
+        if sid == ref:
+            return sid, path
+        if len(ref) >= 4 and sid.startswith(ref):
+            matches.append((sid, path))
+    if len(matches) == 1:
+        return matches[0]
+    return None, None
+
+
+def _cap_utf8(text, max_bytes):
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix = "\n...(truncated)"
+    sb = suffix.encode("utf-8")
+    if max_bytes <= len(sb):
+        return raw[:max(0, max_bytes)].decode("utf-8", "ignore")
+    return raw[: max_bytes - len(sb)].decode("utf-8", "ignore").rstrip() + suffix
+
+
+def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
+    """Render a secret-scrubbed resume detail block for a matched Claude session ID or prefix."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return ""
+    sid, path = _resolve_claude_session_path(repo_dir, session_ref, env=env)
+    if not path:
+        return ""
+    read_res = _read_jsonl_head_tail(path, head_bytes=32768, tail_bytes=262144)
+    if read_res is None:
+        return ""
+    size, mtime, head_lines, tail_lines = read_res
+    parsed = _parse_jsonl_head_tail(head_lines, tail_lines, collect_exchanges=True)
+
+    ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(mtime))
+    sz_lbl = _format_size_label(size)
+    kind = "headless" if parsed["entrypoint"].startswith("sdk") else "interactive"
+    br = f", branch={parsed['branch']}" if parsed["branch"] else ""
+    lines = [
+        f"[CLAUDE SESSION RESUME: {sid}]",
+        f"Session: {sid} ({ts_str}, {kind}, {sz_lbl}{br})",
+        f"Transcript: {path}",
+    ]
+    if parsed["first_prompt"]:
+        lines.append(f"First prompt: {redact_secrets(parsed['first_prompt'])}")
+    if parsed["last_prompt"]:
+        lines.append(f"Last prompt: {redact_secrets(parsed['last_prompt'])}")
+    if parsed["compact_summary"]:
+        lines.append(f"Compact summary: {redact_secrets(parsed['compact_summary'])}")
+
+    base = redact_secrets("\n".join(lines))
+    cap = max(256, int(max_bytes))
+    exchanges = parsed["exchanges"]
+    if exchanges:
+        ex_header = "--- RECENT EXCHANGES ---"
+        base_cost = len((base + "\n\n" + ex_header).encode("utf-8"))
+        selected = []
+        used = base_cost
+        for role, txt in reversed(exchanges[-24:]):
+            entry = redact_secrets(f"{role}: {txt}")
+            cost = len(("\n" + entry).encode("utf-8"))
+            if used + cost <= cap:
+                selected.append(entry)
+                used += cost
+            elif not selected and cap > base_cost + 32:
+                avail = cap - base_cost - 4
+                selected.append(_cap_utf8(entry, avail))
+                break
+            else:
+                break
+        if selected:
+            base = base + "\n\n" + ex_header + "\n" + "\n".join(reversed(selected))
+    return _cap_utf8(base, cap)
+
+
+def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
+    """List recent older Claude Code transcripts and prior agy sessions for this repo."""
+    env = env or os.environ
+    sections = []
+
+    # 1. Claude Code sessions under ~/.claude/projects/<slug>/*.jsonl
+    parsed = list_sessions(repo_dir, env=env, limit=18)
     # Show interactive CLI sessions first, then newest remaining sessions.
     interactive = [s for s in parsed if not s["is_sdk"]]
     headless = [s for s in parsed if s["is_sdk"]]
@@ -544,8 +698,7 @@ def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
         lines = []
         for s in ordered:
             ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(s["mtime"]))
-            sz_mb = s["size"] / (1024 * 1024)
-            sz_lbl = f"{sz_mb:.1f}MB" if sz_mb >= 1.0 else f"{max(1, s['size'] // 1024)}KB"
+            sz_lbl = _format_size_label(s["size"])
             kind = "headless" if s["is_sdk"] else "interactive"
             br = f" branch={s['branch']}" if s["branch"] else ""
             line = f"- Claude {s['id'][:8]} ({ts_str}, {kind}, {sz_lbl}{br})"
@@ -711,7 +864,25 @@ def main(argv=None):
     p.add_argument("--no-checkpoint", action="store_true")
     p.add_argument("--no-external", action="store_true")
     p.add_argument("--exclude-session", default="")
+    p.add_argument("--list-sessions", action="store_true", help="List older Claude Code sessions for the workspace")
+    p.add_argument("--session", default="", help="Render detailed context for a Claude session ID or prefix")
+    p.add_argument("--limit", type=int, default=15, help="Max sessions for --list-sessions")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON for --list-sessions")
     args = p.parse_args(argv)
+    if args.list_sessions:
+        if args.as_json:
+            sys.stdout.write(json.dumps(list_sessions(args.repo, limit=args.limit), indent=2) + "\n")
+        else:
+            txt = format_session_list(args.repo, limit=args.limit)
+            if txt:
+                sys.stdout.write(txt + "\n")
+        return 0
+    if args.session:
+        txt = format_session_detail(args.repo, args.session, max_bytes=max(512, args.max_bytes))
+        if txt:
+            sys.stdout.write(txt + "\n")
+            return 0
+        return 1
     txt = render_context(
         args.repo,
         max_bytes=max(512, args.max_bytes),
