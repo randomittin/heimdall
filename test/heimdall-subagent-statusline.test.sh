@@ -18,7 +18,6 @@
 #   5. every emitted line is valid JSON.
 #   6. columns default: absent columns → default 80 (no crash, row still fits).
 set -u
-case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

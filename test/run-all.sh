@@ -1090,6 +1090,7 @@ unset HMD_BACKEND HMD_EXEC_BACKEND HMD_SUPERVISED HMD_SUPERVISED_BACKEND \
   HMD_LAUNCHER_PID HMD_LAUNCHER_START_HMD HMD_RESTART_DIR HMD_RESTART_TTY \
   ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_TRAJECTORY_ID \
   HEIMDALL_AGY_PREAMBLE_FILE 2>/dev/null || true
+case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 
 # ── REPO INTEGRITY, BEFORE SIDE (guarantee #8 above) ────────────────────────────────────
 # Snapshot the tree now, before suite #0 has even started. The AFTER side, and the full
