@@ -684,14 +684,27 @@ cmd_report() {
 }
 
 _agy_interrupted_json() {
-  local repo="$1" session="${2:-}"
+  local repo="$1" session="${2:-}" mode="${3:-all}"
   local hmd_home="${HEIMDALL_HOME:-${HOME:-}/.heimdall}"
   local sdir="$hmd_home/agy-subagents"
   [ -d "$sdir" ] && [ -n "$AR_PY" ] || { echo '[]'; return 0; }
-  "$AR_PY" - "$sdir" "$repo" "$session" <<'PY' 2>/dev/null || echo '[]'
+  "$AR_PY" - "$sdir" "$repo" "$session" "$mode" <<'PY' 2>/dev/null || echo '[]'
 import json, os, sys
-sdir, repo, session = sys.argv[1], sys.argv[2], sys.argv[3]
+sdir, repo, session, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 ACTIVE = {"active", "running", "interrupted", "interrupted_quota", "interrupted_error"}
+INTERRUPTED = {"interrupted", "interrupted_quota", "interrupted_error"}
+
+def _pid_alive(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
 try:
     repo_real = os.path.realpath(repo)
 except Exception:
@@ -722,6 +735,11 @@ for fn in sorted(os.listdir(sdir)):
     st = str(rec.get("status") or "active")
     if st not in ACTIVE:
         continue
+    if mode == "interrupted_only" and st not in INTERRUPTED:
+        ppid = rec.get("parent_pid")
+        # Live active/running agents under a live parent PID are currently running, not interrupted.
+        if not (isinstance(ppid, int) and not isinstance(ppid, bool) and ppid > 1 and not _pid_alive(ppid)):
+            continue
     if session and rec.get("session_id") != session:
         continue
     rec_out = dict(rec)
@@ -999,7 +1017,7 @@ cmd_resume_hint() {
   local rows n agy_rows n_agy total
   rows="$(_interrupted_json "$repo" "$DEFAULT_STATES")"
   n="$(printf '%s' "$rows" | jq 'length' 2>/dev/null)"; [ -n "$n" ] || n=0
-  agy_rows="$(_agy_interrupted_json "$repo" "")"
+  agy_rows="$(_agy_interrupted_json "$repo" "" "interrupted_only")"
   n_agy="$(printf '%s' "$agy_rows" | jq 'length' 2>/dev/null)"; [ -n "$n_agy" ] || n_agy=0
   total=$((n + n_agy))
   [ "$total" -gt 0 ] || return 0

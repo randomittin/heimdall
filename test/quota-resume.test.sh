@@ -481,8 +481,8 @@ jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-1", subagent_conversation_id:"conv-s
 jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-done", subagent_conversation_id:"conv-sub-done", role:"coder", description:"done", session_id:"sess-agy-1", repo:$repo, status:"completed"}' > "$HH_AGY/agy-subagents/sub-done.json"
 jq -n '{id:"sub-other", subagent_conversation_id:"conv-other", role:"coder", description:"other", session_id:"sess-other", repo:"/tmp/nonexistent-other-repo", status:"active"}' > "$HH_AGY/agy-subagents/sub-other.json"
 
-rec_agy="$(HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" \
-  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2" --session "sess-agy-1" --backend "agy" 2>&1)"; rc=$?
+HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" \
+  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2" --session "sess-agy-1" --backend "agy" >/dev/null 2>&1; rc=$?
 state_agy="$REPO_AGY/.planning/QUOTA-STOP.json"
 EXPECTED_AGY_RESET=$((NOW_2A + 9840))
 ptr_count="$(ls -1 "$HH_AGY/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"
@@ -505,8 +505,8 @@ dir_mode="$("$PY_BIN" -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys
 jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-2", subagent_conversation_id:"conv-sub-2", role:"reviewer", description:"task 2", session_id:"sess-agy-1", repo:$repo, status:"interrupted"}' > "$HH_AGY/agy-subagents/sub-2.json"
 NOW_IDEMP=$((NOW_2A + 20))
 AGY_MSG_2_DRIFT="RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 2h44m."
-rec_idemp="$(HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_IDEMP" \
-  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2_DRIFT" --session "sess-agy-overwrite" --backend "agy" 2>&1)"; rc=$?
+HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_IDEMP" \
+  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2_DRIFT" --session "sess-agy-overwrite" --backend "agy" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] \
   && [ "$(jq -r '.session_id' "$state_agy")" = "sess-agy-1" ] \
   && [ "$(jq -r '.stopped_epoch' "$state_agy")" = "$NOW_2A" ] \
@@ -562,10 +562,15 @@ hint_aw="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
   || bad "resume-hint auto_woken — got: $hint_aw"
 
 HEIMDALL_HOME="$HH_AGY" "$CLI" clear --repo "$REPO_AGY" >/dev/null
+hint_aw_after_clear="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
+[ "$(jq -r '.status' "$state_agy")" = "cleared" ] && ! printf '%s' "$hint_aw_after_clear" | grep -qiE "QUOTA|auto-woken" \
+  && ok "clear marks auto_woken record cleared and suppresses quota resume-hint" \
+  || bad "clear after auto_woken — hint=$hint_aw_after_clear"
+rm -f "$HH_AGY/agy-subagents/"*.json
 hint_aw_cleared="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
-[ "$(jq -r '.status' "$state_agy")" = "cleared" ] && [ -z "$hint_aw_cleared" ] \
-  && ok "clear marks auto_woken record cleared and resume-hint goes silent" \
-  || bad "clear after auto_woken — hint=$hint_aw_cleared"
+[ -z "$hint_aw_cleared" ] \
+  && ok "resume-hint goes completely silent once cleared and interrupted subagents are closed" \
+  || bad "resume-hint not silent after clearing subagents — hint=$hint_aw_cleared"
 
 # clear also removes quota-waits pointer on a waiting record
 ptr_rl_before="$(ls -1 "$HH_RL/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"

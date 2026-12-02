@@ -484,14 +484,14 @@ PY
 
 cmd_claim_wake() {
   [ -n "$QS_PY" ] || { printf '{"should_wake":false,"reason":"no_python"}\n'; return 0; }
-  local repo="" now="" grace="10" max_wait="21600" as_json=1
+  local repo="" now="" grace="10" max_wait="21600"
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) repo="$2"; shift 2 ;;
       --now) now="$2"; shift 2 ;;
       --grace) grace="$2"; shift 2 ;;
       --max-wait) max_wait="$2"; shift 2 ;;
-      --json) as_json=1; shift ;;
+      --json) shift ;;
       *) echo "[heimdall-quota-resume] unknown arg: $1" >&2; return 64 ;;
     esac
   done
