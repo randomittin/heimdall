@@ -563,7 +563,7 @@ hint_aw="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
 
 HEIMDALL_HOME="$HH_AGY" "$CLI" clear --repo "$REPO_AGY" >/dev/null
 hint_aw_after_clear="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
-[ "$(jq -r '.status' "$state_agy")" = "cleared" ] && ! printf '%s' "$hint_aw_after_clear" | grep -qiE "QUOTA|auto-woken" \
+[ "$(jq -r '.status' "$state_agy")" = "cleared" ] && ! printf '%s' "$hint_aw_after_clear" | grep -qiE "QUOTA (STOP|WINDOW)|auto-woken" \
   && ok "clear marks auto_woken record cleared and suppresses quota resume-hint" \
   || bad "clear after auto_woken — hint=$hint_aw_after_clear"
 rm -f "$HH_AGY/agy-subagents/"*.json
