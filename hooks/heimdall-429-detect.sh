@@ -206,6 +206,10 @@ fi
 HOOKS_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 PLUGIN_DIR="$(cd "$HOOKS_DIR/.." && pwd)"
 MARK_BIN="${HMD_429_MARK_BIN:-$PLUGIN_DIR/bin/heimdall-429-mark}"
+WATCHDOG_BIN="${HMD_WATCHDOG_BIN:-$PLUGIN_DIR/bin/heimdall-agent-watchdog}"
+QUOTA_RESUME_BIN="${HMD_QUOTA_RESUME_BIN:-$PLUGIN_DIR/bin/heimdall-quota-resume}"
+QUOTA_STOP_PY="${HMD_QUOTA_STOP_PY:-$PLUGIN_DIR/bin/lib/quota_stop.py}"
+PROSE_PY_BIN="$(command -v python3 2>/dev/null || true)"
 
 REPO="${CLAUDE_PROJECT_DIR:-.}"
 while [ $# -gt 0 ]; do
@@ -239,12 +243,14 @@ safe_event="$(printf '%s' "$event_name" | tr -c 'A-Za-z0-9_-' '-' | tr '[:upper:
 [ -n "$safe_event" ] || safe_event="hook"
 _trace_event_name="\"$safe_event\""
 
-# Prefer SubagentStop's own field name; fall back to Stop's (and Antigravity's
-# camelCase `transcriptPath`) -- the same dual-field fallback claim-check uses.
-transcript_path="$(printf '%s' "$input" | jq -r '.agent_transcript_path // empty' 2>/dev/null || true)"
+# Extract session/backend hints and transcript path (Stop/SubagentStop, Claude/agy).
+agent_tp="$(printf '%s' "$input" | jq -r '.agent_transcript_path // empty' 2>/dev/null || true)"
+transcript_path="$agent_tp"
 if [ -z "$transcript_path" ]; then
   transcript_path="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null || true)"
 fi
+session_id="$(printf '%s' "$input" | jq -r '.session_id // .conversationId // .conversation_id // empty' 2>/dev/null || true)"
+has_agy_keys="$(printf '%s' "$input" | jq -r 'if ((.conversationId // .transcriptPath // .hookEventName // "") != "") then "1" else "0" end' 2>/dev/null || echo 0)"
 # MEASURED 2026-09-02: SubagentStop does NOT fire when a subagent dies from
 # a 429. Three real 429 deaths this session; .planning/metrics.jsonl (written
 # by the SubagentStop metric handler) shows ZERO subagentstop rows at any of
@@ -384,93 +390,103 @@ tail_bytes="${HMD_429_DETECT_TRANSCRIPT_TAIL_BYTES:-262144}"
 case "$tail_bytes" in ''|*[!0-9]*) tail_bytes=262144 ;; esac
 
 _trace_tier1_examined=1
+match_ts=""
+matched_text=""
 # Bounded-tail read, structural-only match, recency-bounded. try/catch
 # discards any single malformed line without aborting the whole scan.
-match_ts="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
-  | jq -R -r --argjson window "$window_secs" '
+_t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
+  | jq -R -c --argjson window "$window_secs" '
       try (
         (. | fromjson) as $r
         | select(
             ($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
-            or (($r.error?.code? // $r.statusCode? // $r.apiErrorStatus? // 0) == 429)
-            or (($r.error?.status? // "") == "RESOURCE_EXHAUSTED")
+            or (($r.error? | type) == "object" and (($r.error.code? // 0) == 429 or ($r.error.status? // "") == "RESOURCE_EXHAUSTED"))
+            or (($r.statusCode? // $r.apiErrorStatus? // 0) == 429)
+            or (($r.error? | type) == "string" and ($r.error | test("RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|\\b429\\b"; "i")))
           )
-        | ($r.timestamp // $r.ts // empty) as $ts
-        | select($ts != "")
-        | ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $ts_epoch
+        | ($r.timestamp // $r.ts // $r.created_at // empty) as $ts
+        | select($ts != "" and $ts != null)
+        | (if ($ts | type) == "number" then (if $ts > 1e12 then ($ts / 1000) else $ts end) else ($ts | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) end) as $ts_epoch
         | (now - $ts_epoch) as $age
         | select($age >= 0 and $age <= $window)
-        | $ts
+        | {
+            ts: ($ts | tostring),
+            text: (
+              if ($r.error? | type) == "string" then
+                ([$r.error, (if ($r.message? | type) == "string" then $r.message else empty end)] | join(" "))
+              elif ($r.error? | type) == "object" then
+                ($r.error.message? // $r.message? // ($r | tojson))
+              else
+                ($r.message? // ($r | tojson))
+              end
+            )
+          }
       ) catch empty
     ' 2>/dev/null | tail -1 || true)"
+if [ -n "$_t1_match" ]; then
+  match_ts="$(printf '%s' "$_t1_match" | jq -r '.ts // empty' 2>/dev/null || true)"
+  matched_text="$(printf '%s' "$_t1_match" | jq -r '.text // empty' 2>/dev/null || true)"
+fi
+
 # Primary path found nothing -- try the bounded sibling set (Stop path only).
 if [ -z "$match_ts" ] && [ -n "$sibling_paths" ]; then
   for _sp in $sibling_paths; do
     _trace_tier2_examined=$((_trace_tier2_examined + 1))
     [ -f "$_sp" ] && [ -r "$_sp" ] || continue
-    match_ts="$(tail -c "$tail_bytes" "$_sp" 2>/dev/null \
-      | jq -R -r --argjson window "$window_secs" '
+    _t2_match="$(tail -c "$tail_bytes" "$_sp" 2>/dev/null \
+      | jq -R -c --argjson window "$window_secs" '
           try (
             (. | fromjson) as $r
             | select($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
-            | ($r.timestamp // empty) as $ts
-            | select($ts != "")
-            | ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $ts_epoch
+            | ($r.timestamp // $r.ts // $r.created_at // empty) as $ts
+            | select($ts != "" and $ts != null)
+            | (if ($ts | type) == "number" then (if $ts > 1e12 then ($ts / 1000) else $ts end) else ($ts | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) end) as $ts_epoch
             | (now - $ts_epoch) as $age
             | select($age >= 0 and $age <= $window)
-            | $ts
+            | {
+                ts: ($ts | tostring),
+                text: (
+                  if ($r.error? | type) == "string" then
+                    ([$r.error, (if ($r.message? | type) == "string" then $r.message else empty end)] | join(" "))
+                  elif ($r.error? | type) == "object" then
+                    ($r.error.message? // $r.message? // ($r | tojson))
+                  else
+                    ($r.message? // ($r | tojson))
+                  end
+                )
+              }
           ) catch empty
         ' 2>/dev/null | tail -1 || true)"
+    if [ -n "$_t2_match" ]; then
+      match_ts="$(printf '%s' "$_t2_match" | jq -r '.ts // empty' 2>/dev/null || true)"
+      matched_text="$(printf '%s' "$_t2_match" | jq -r '.text // empty' 2>/dev/null || true)"
+    fi
     if [ -n "$match_ts" ]; then safe_event="${safe_event}-sibling"; break; fi
   done
 fi
 
 # Tier 3 (2026-09-06): the FINAL fallback -- scan for PROSE, never
-# structural, evidence of a 429. See the TIER 3 header comment above for why
-# this exists. Gated to the Stop path only (agent_transcript_path absent) --
-# a SubagentStop's own transcript is the DYING agent's, which cannot
-# structurally contain a task-notification about itself. Only runs at all
-# when Tier 1 and Tier 2 found nothing ($match_ts still empty) -- this is
-# strictly a last resort, never a parallel check.
-#
-# The raw (still JSON-encoded) line text is piped into quota_stop.py as-is:
-# neither ANCHOR_RE nor RESET_RE need to span a JSON-escaped character, so
-# this needs no per-field extraction and matches exactly how the
-# 180-occurrence count above was itself confirmed (a literal grep against
-# the raw transcript file).
-#
-# RECENCY IS EVERYTHING with 180 accumulated historical occurrences already
-# sitting in a real transcript: each CANDIDATE LINE's OWN `timestamp` is
-# checked against the identical jq age computation used twice above --
-# never the hook's firing time alone, and never a bare substring match. A
-# match without a fresh timestamp on that exact line never marks. Candidates
-# are prefiltered by a cheap case-insensitive grep (never the actual
-# classification decision -- that is quota_stop.py's job alone) and capped
-# at HMD_429_DETECT_MAX_PROSE_LINES (default 20, newest last) so a long
-# history of stale hits can never turn into an unbounded number of python
-# invocations. Fails open exactly like everything else here: no python3, no
-# readable quota_stop.py, or any parse error yields no marker.
-if [ -z "$match_ts" ] && [ -z "$(printf '%s' "$input" | jq -r '.agent_transcript_path // empty' 2>/dev/null || true)" ]; then
-  QUOTA_STOP_PY="${HMD_QUOTA_STOP_PY:-$PLUGIN_DIR/bin/lib/quota_stop.py}"
-  PROSE_PY_BIN="$(command -v python3 2>/dev/null || true)"
+# structural, evidence of a 429.
+if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
   _prose_max="${HMD_429_DETECT_MAX_PROSE_LINES:-20}"
   case "$_prose_max" in ''|*[!0-9]*) _prose_max=20 ;; esac
   if [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
     _prose_candidates="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
-      | grep -a -i -F 'hit your' 2>/dev/null | tail -n "$_prose_max" || true)"
+      | grep -a -i -F -e 'hit your' -e 'RESOURCE_EXHAUSTED' -e 'exhausted your capacity' -e 'quota reached' -e 'quota will reset' 2>/dev/null | tail -n "$_prose_max" || true)"
     if [ -n "$_prose_candidates" ]; then
+      _prose_marked=0
       while IFS= read -r _prose_line; do
         [ -n "$_prose_line" ] || continue
         _trace_tier3_examined=$((_trace_tier3_examined + 1))
         _prose_ts="$(printf '%s' "$_prose_line" | jq -R -r --argjson window "$window_secs" '
             try (
               (. | fromjson) as $r
-              | ($r.timestamp // empty) as $ts
-              | select($ts != "")
-              | ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $ts_epoch
+              | ($r.timestamp // $r.ts // $r.created_at // empty) as $ts
+              | select($ts != "" and $ts != null)
+              | (if ($ts | type) == "number" then (if $ts > 1e12 then ($ts / 1000) else $ts end) else ($ts | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) end) as $ts_epoch
               | (now - $ts_epoch) as $age
               | select($age >= 0 and $age <= $window)
-              | $ts
+              | ($ts | tostring)
             ) catch empty
           ' 2>/dev/null || true)"
         [ -n "$_prose_ts" ] || continue
@@ -478,7 +494,11 @@ if [ -z "$match_ts" ] && [ -z "$(printf '%s' "$input" | jq -r '.agent_transcript
           | jq -r '.class // empty' 2>/dev/null || true)"
         if [ "$_prose_class" = "quota" ]; then
           match_ts="$_prose_ts"
-          safe_event="${safe_event}-prose"
+          matched_text="$_prose_line"
+          if [ "$_prose_marked" = "0" ]; then
+            safe_event="${safe_event}-prose"
+            _prose_marked=1
+          fi
         fi
       done <<< "$_prose_candidates"
     fi
@@ -490,4 +510,73 @@ fi
 _trace_outcome="marked"
 _trace_detail="$safe_event-transcript-429"
 "$MARK_BIN" mark --reason "$safe_event-transcript-429" >/dev/null 2>&1 || true
+
+# Best-effort post-match hooks (strictly fail-open).
+_is_subagent=0
+case "$safe_event" in
+  subagentstop*) _is_subagent=1 ;;
+  stop*) _is_subagent=0 ;;
+  *) [ -n "$agent_tp" ] && _is_subagent=1 ;;
+esac
+
+if [ "$_is_subagent" = "1" ]; then
+  if [ -x "$WATCHDOG_BIN" ]; then
+    printf '%s' "$input" | "$WATCHDOG_BIN" stop-hook --repo "$REPO" >/dev/null 2>&1 || true
+  fi
+elif [ "${HMD_AUTO_CONTINUE_RECORD:-1}" != "0" ] && [ -x "$QUOTA_RESUME_BIN" ] && [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
+  _min_wait="${HMD_QUOTA_MIN_RECORD_WAIT_S:-15}"
+  case "$_min_wait" in ''|*[!0-9]*) _min_wait=15 ;; esac
+
+  _now_args=()
+  [ -n "${HEIMDALL_QUOTA_NOW_EPOCH:-}" ] && _now_args=(--now "$HEIMDALL_QUOTA_NOW_EPOCH")
+
+  _backend="${HMD_BACKEND:-}"
+  if [ -z "$_backend" ]; then
+    if [ "$has_agy_keys" = "1" ] || printf '%s' "$matched_text" | grep -qiE 'RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|quota will reset'; then
+      _backend="agy"
+    else
+      _backend="claude"
+    fi
+  fi
+
+  _rec_args=(record --repo "$REPO")
+  [ -n "$session_id" ] && _rec_args+=(--session "$session_id")
+  [ -n "$_backend" ] && _rec_args+=(--backend "$_backend")
+
+  _det_json=""
+  _det_cls=""
+  _det_resets_in="null"
+  if [ -n "$matched_text" ]; then
+    _det_json="$(printf '%s' "$matched_text" | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" detect ${_now_args[@]+"${_now_args[@]}"} 2>/dev/null || true)"
+    _det_cls="$(printf '%s' "$_det_json" | jq -r '.class // empty' 2>/dev/null || true)"
+    _det_resets_in="$(printf '%s' "$_det_json" | jq -r '.resets_in_secs // "null"' 2>/dev/null || echo null)"
+  fi
+
+  if [ "$_det_cls" = "quota" ]; then
+    _qualifies=0
+    if [ "$_det_resets_in" = "null" ] || [ -z "$_det_resets_in" ]; then
+      _qualifies=1
+    else
+      case "$_det_resets_in" in
+        *[!0-9]*|'') _qualifies=0 ;;
+        *) [ "$_det_resets_in" -ge "$_min_wait" ] && _qualifies=1 ;;
+      esac
+    fi
+    if [ "$_qualifies" = "1" ]; then
+      "$QUOTA_RESUME_BIN" "${_rec_args[@]}" --text "$matched_text" >/dev/null 2>&1 || true
+    fi
+  else
+    _rl_file="${HEIMDALL_RATE_LIMIT_STATE:-${HEIMDALL_HOME:-$HOME/.heimdall}/rate-limits.json}"
+    if [ -f "$_rl_file" ]; then
+      _rl_json="$("$PROSE_PY_BIN" "$QUOTA_STOP_PY" rate-limits --file "$_rl_file" ${_now_args[@]+"${_now_args[@]}"} 2>/dev/null || true)"
+      _rl_cls="$(printf '%s' "$_rl_json" | jq -r '.class // empty' 2>/dev/null || true)"
+      _rl_in="$(printf '%s' "$_rl_json" | jq -r '.resets_in_secs // "0"' 2>/dev/null || echo 0)"
+      case "$_rl_in" in ''|*[!0-9]*) _rl_in=0 ;; esac
+      if [ "$_rl_cls" = "quota" ] && [ "$_rl_in" -ge "$_min_wait" ]; then
+        "$QUOTA_RESUME_BIN" "${_rec_args[@]}" --from-rate-limits "$_rl_file" </dev/null >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+fi
+
 exit 0

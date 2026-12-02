@@ -624,6 +624,157 @@ for EVENT in UserPromptSubmit PreToolUse PostToolUse SessionStart SessionEnd; do
   fi
 done
 
+# --- 27-33: Antigravity shapes + automatic Stop recording + SubagentStop watchdog ---
+AGY_PROJ="$SANDBOX/agy-project"
+mkdir -p "$AGY_PROJ"
+git -C "$AGY_PROJ" init -q -b main >/dev/null 2>&1
+git -C "$AGY_PROJ" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+cp "$REPO/bin/heimdall-quota-resume" "$PLUGIN/bin/heimdall-quota-resume"
+chmod +x "$PLUGIN/bin/heimdall-quota-resume"
+
+# 27. agy created_at + string ERROR_MESSAGE -> marks AND writes QUOTA-STOP.json
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+AGY_HOME="$SANDBOX/agy-home-27"
+AGY_ERR_TR="$TRANSCRIPTS/agy-error-msg.jsonl"
+jq -nc --arg ts "$FRESH_429_TS" \
+  '{type:"ERROR_MESSAGE", created_at:$ts, error:"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h44m."}' > "$AGY_ERR_TR"
+PAYLOAD=$(jq -cn --arg tp "$AGY_ERR_TR" '{hookEventName:"Stop", conversationId:"conv-agy-27", transcriptPath:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER"
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>"$SANDBOX/stderr-27.log"
+)
+if marker_exists && [ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ] \
+   && [ "$(jq -r '.status' "$AGY_PROJ/.planning/QUOTA-STOP.json")" = "waiting" ] \
+   && [ "$(jq -r '.reset_local' "$AGY_PROJ/.planning/QUOTA-STOP.json")" = "in 2h44m" ] \
+   && [ "$(jq -r '.session_id' "$AGY_PROJ/.planning/QUOTA-STOP.json")" = "conv-agy-27" ]; then
+  ok "agy created_at + string ERROR_MESSAGE marks 429 and auto-records QUOTA-STOP.json"
+else
+  bad "agy ERROR_MESSAGE auto-record failed — marker=$(marker_exists && echo yes || echo no) state=$(cat "$AGY_PROJ/.planning/QUOTA-STOP.json" 2>/dev/null)"
+fi
+
+# 28. Short duration (< HMD_QUOTA_MIN_RECORD_WAIT_S=15) marks 429 but does NOT record QUOTA-STOP.json
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+AGY_SHORT_TR="$TRANSCRIPTS/agy-short-msg.jsonl"
+jq -nc --arg ts "$FRESH_429_TS" \
+  '{type:"ERROR_MESSAGE", created_at:$ts, error:"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 5s."}' > "$AGY_SHORT_TR"
+PAYLOAD=$(jq -cn --arg tp "$AGY_SHORT_TR" '{hookEventName:"Stop", conversationId:"conv-agy-28", transcriptPath:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER"
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+)
+if marker_exists && [ ! -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ]; then
+  ok "short duration (5s < 15s min) marks 429 without recording QUOTA-STOP.json"
+else
+  bad "short duration guard failed — marker=$(marker_exists && echo yes || echo no) state_exists=$([ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ] && echo yes || echo no)"
+fi
+
+# 29. Stop structural 429 without duration + rate-limits.json fallback -> auto-records QUOTA-STOP.json
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+RL_HOME="$SANDBOX/agy-home-29"
+mkdir -p "$RL_HOME"
+NOW_29="$(python3 -c 'import time; print(int(time.time()))')"
+jq -n --argjson ra "$((NOW_29 + 1800))" --argjson obs "$NOW_29" \
+  '{observed_at:$obs, five_hour:{used_percentage:99.8, resets_at:$ra}}' > "$RL_HOME/rate-limits.json"
+AGY_NODUR_TR="$TRANSCRIPTS/agy-nodur.jsonl"
+jq -nc --arg ts "$FRESH_429_TS" \
+  '{created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"quota exceeded"}}' > "$AGY_NODUR_TR"
+PAYLOAD=$(jq -cn --arg tp "$AGY_NODUR_TR" '{hookEventName:"Stop", conversationId:"conv-agy-29", transcriptPath:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$RL_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_29"
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+)
+if marker_exists && [ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ] \
+   && [ "$(jq -r '.reset_epoch' "$AGY_PROJ/.planning/QUOTA-STOP.json")" = "$((NOW_29 + 1800))" ] \
+   && [ "$(jq -r '.session_id' "$AGY_PROJ/.planning/QUOTA-STOP.json")" = "conv-agy-29" ]; then
+  ok "Stop structural 429 without duration falls back to rate-limits.json and records QUOTA-STOP.json"
+else
+  bad "Stop rate-limits fallback failed — marker=$(marker_exists && echo yes || echo no) state=$(cat "$AGY_PROJ/.planning/QUOTA-STOP.json" 2>/dev/null)"
+fi
+
+# 30. HMD_AUTO_CONTINUE_RECORD=0 suppresses QUOTA-STOP.json while keeping marker
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+PAYLOAD=$(jq -cn --arg tp "$AGY_ERR_TR" '{hookEventName:"Stop", conversationId:"conv-agy-30", transcriptPath:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER" HMD_AUTO_CONTINUE_RECORD=0
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+)
+if marker_exists && [ ! -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ]; then
+  ok "HMD_AUTO_CONTINUE_RECORD=0 suppresses QUOTA-STOP.json recording while keeping marker"
+else
+  bad "HMD_AUTO_CONTINUE_RECORD=0 guard failed"
+fi
+
+# 31. Tier 3 prose scan with created_at and 'exhausted your capacity' -> marks and records
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+AGY_PROSE_TR="$TRANSCRIPTS/agy-prose.jsonl"
+jq -nc --arg ts "$PROSE_FRESH_TS" \
+  '{type:"assistant", created_at:$ts, content:"You have exhausted your capacity on this model. Resets in 2h44m."}' > "$AGY_PROSE_TR"
+PAYLOAD=$(jq -cn --arg tp "$AGY_PROSE_TR" '{hook_event_name:"Stop", session_id:"sess-prose-31", transcript_path:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER"
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+)
+if marker_exists && [ "$(marker_reason)" = "stop-prose-transcript-429" ] \
+   && [ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ]; then
+  ok "Tier 3 prose scan supports created_at + 'exhausted your capacity' and records QUOTA-STOP.json"
+else
+  bad "Tier 3 agy prose failed — reason=$(marker_reason) state_exists=$([ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ] && echo yes || echo no)"
+fi
+
+# 32. SubagentStop with fresh 429 invokes HMD_WATCHDOG_BIN stop-hook --repo <repo> with original stdin
+reset_marker
+FAKE_WD="$SANDBOX/fake-watchdog.sh"
+WD_ARGS="$SANDBOX/wd-args.txt"
+WD_STDIN="$SANDBOX/wd-stdin.json"
+rm -f "$WD_ARGS" "$WD_STDIN"
+cat > "$FAKE_WD" <<WDEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$WD_ARGS"
+cat > "$WD_STDIN"
+exit 0
+WDEOF
+chmod +x "$FAKE_WD"
+PAYLOAD=$(jq -cn --arg tp "$FRESH_429_TRANSCRIPT" '{hook_event_name:"SubagentStop", agent_transcript_path:$tp, last_assistant_message:"DONE"}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER" HMD_WATCHDOG_BIN="$FAKE_WD"
+  printf '%s' "$PAYLOAD" | bash "$SUBAGENTSTOP_CMD_FILE" >/dev/null 2>&1
+)
+if marker_exists && [ -f "$WD_ARGS" ] && grep -q "^stop-hook --repo " "$WD_ARGS" \
+   && [ "$(jq -r '.agent_transcript_path' "$WD_STDIN" 2>/dev/null)" = "$FRESH_429_TRANSCRIPT" ]; then
+  ok "SubagentStop invokes HMD_WATCHDOG_BIN stop-hook with original stdin payload"
+else
+  bad "SubagentStop watchdog invocation failed — args=$(cat "$WD_ARGS" 2>/dev/null) stdin=$(cat "$WD_STDIN" 2>/dev/null)"
+fi
+
+# 33. Stale agy created_at ERROR_MESSAGE -> no marker, no QUOTA-STOP.json
+reset_marker
+rm -rf "$AGY_PROJ/.planning"
+AGY_STALE_TR="$TRANSCRIPTS/agy-stale.jsonl"
+jq -nc --arg ts "$STALE_429_TS" \
+  '{type:"ERROR_MESSAGE", created_at:$ts, error:"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h44m."}' > "$AGY_STALE_TR"
+PAYLOAD=$(jq -cn --arg tp "$AGY_STALE_TR" '{hookEventName:"Stop", conversationId:"conv-agy-33", transcriptPath:$tp}')
+(
+  cd "$SANDBOX" || exit 1
+  export HEIMDALL_HOME="$AGY_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER"
+  printf '%s' "$PAYLOAD" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+)
+if ! marker_exists && [ ! -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ]; then
+  ok "stale agy created_at ERROR_MESSAGE writes no marker and no QUOTA-STOP.json"
+else
+  bad "stale agy ERROR_MESSAGE leaked — marker=$(marker_exists && echo yes || echo no)"
+fi
+
 echo "--------------------------------------------------------------------"
 echo ""
 echo "RESULT: $PASS passed, $FAIL failed"

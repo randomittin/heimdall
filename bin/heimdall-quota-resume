@@ -164,13 +164,26 @@ cmd_classify() {
 
 cmd_record() {
   [ -n "$QS_PY" ] || { echo "[heimdall-quota-resume] no python3/python on PATH — cannot classify, refusing to record" >&2; return 2; }
-  local repo="" text="" text_set=0 file="" transcript=""
+  local repo="" text="" text_set=0 file="" transcript="" session_id="" backend="" from_rate_limits=0 rate_limits_path=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) repo="$2"; shift 2 ;;
       --text) text="$2"; text_set=1; shift 2 ;;
       --file) file="$2"; shift 2 ;;
       --transcript) transcript="$2"; shift 2 ;;
+      --session) session_id="$2"; shift 2 ;;
+      --backend) backend="$2"; shift 2 ;;
+      --from-rate-limits)
+        from_rate_limits=1
+        if [ $# -ge 2 ]; then
+          case "${2:-}" in
+            ""|-*) shift ;;
+            *) rate_limits_path="$2"; shift 2 ;;
+          esac
+        else
+          shift
+        fi
+        ;;
       *) echo "[heimdall-quota-resume] unknown arg: $1" >&2; return 64 ;;
     esac
   done
@@ -182,26 +195,42 @@ cmd_record() {
   elif [ -n "$file" ]; then
     text="$(cat "$file" 2>/dev/null)"
   elif [ -n "$transcript" ]; then
-    # Best-effort JSONL scan: each line is one JSON record, so a plain grep for
-    # the anchor phrase finds it inside an escaped string field without a full
-    # JSON parse. Takes the LAST match (most recent). No match -> empty text
-    # -> classifies "unknown" below -> record refuses. Fails closed, not open.
-    text="$(grep -E 'hit your [a-zA-Z0-9 -]{0,24}limit' "$transcript" 2>/dev/null | tail -1)"
+    # Best-effort JSONL scan: takes the LAST match (most recent). No match ->
+    # empty text -> classifies "unknown" below -> record refuses.
+    text="$(grep -E 'hit your [a-zA-Z0-9 -]{0,24}limit|RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|quota will reset' "$transcript" 2>/dev/null | tail -1)"
+  elif [ "$from_rate_limits" = 1 ] && [ -t 0 ]; then
+    text=""
   else
     text="$(cat)"
   fi
 
-  local now skew detect_out detect_rc
+  local now skew detect_out="" detect_rc=1 cls=""
   now="$(_qs_now_epoch)"
   skew="$(_qs_skew)"
-  detect_out="$(printf '%s' "$text" | "$QS_PY" "$QS_LIB_DIR/quota_stop.py" detect --now "$now" --skew "$skew")"
-  detect_rc=$?
+  if [ -n "$text" ]; then
+    detect_out="$(printf '%s' "$text" | "$QS_PY" "$QS_LIB_DIR/quota_stop.py" detect --now "$now" --skew "$skew" 2>/dev/null || true)"
+    detect_rc=$?
+    cls="$(printf '%s' "$detect_out" | jq -r '.class // empty' 2>/dev/null || true)"
+  fi
+
+  if [ "$cls" != "quota" ] && [ "$from_rate_limits" = 1 ]; then
+    local rl_file="${rate_limits_path:-${HEIMDALL_RATE_LIMIT_STATE:-${HEIMDALL_HOME:-$HOME/.heimdall}/rate-limits.json}}"
+    if [ -f "$rl_file" ]; then
+      detect_out="$("$QS_PY" "$QS_LIB_DIR/quota_stop.py" rate-limits --file "$rl_file" --now "$now" 2>/dev/null || true)"
+      detect_rc=$?
+      cls="$(printf '%s' "$detect_out" | jq -r '.class // empty' 2>/dev/null || true)"
+      if [ "$cls" = "quota" ] && [ -z "$text" ]; then
+        text="rate-limits: five_hour quota exhausted"
+      fi
+    fi
+  fi
+
   if [ -z "$detect_out" ]; then
     echo "[heimdall-quota-resume] classifier produced no output (detect_rc=$detect_rc) — refusing to record" >&2
     return 1
   fi
 
-  local cls anchor resetclause
+  local anchor resetclause
   cls="$(printf '%s' "$detect_out" | jq -r '.class' 2>/dev/null)"
   if [ "$cls" != "quota" ]; then
     anchor="$(printf '%s' "$detect_out" | jq -r '.anchor_matched' 2>/dev/null)"
@@ -210,89 +239,240 @@ cmd_record() {
     return 1
   fi
 
-  # Scan git state FIRST, before anything else touches the worktree — this
-  # must reflect exactly what the dying agent left behind, not any side
-  # effect of this tool's own best-effort calls below (heimdall-checkpoint
-  # write creates/updates .planning/CHECKPOINT.md; scanning after that would
-  # misreport our own output as the agent's uncommitted work).
+  # Scan git state FIRST, before anything else touches the worktree.
   _qs_scan_git "$repo"
 
-  # Best-effort: refresh the mechanical checkpoint too. Reused, not
-  # duplicated — bin/heimdall-checkpoint already captures goal/phase/gate
-  # state/worktree ledger; this tool only adds the quota-specific fields
-  # (reset time, raw detection text) that heimdall-checkpoint has no concept of.
+  # Best-effort: refresh the mechanical checkpoint and preserve dirty subagent worktrees.
   if [ -x "$QS_BIN_DIR/heimdall-checkpoint" ]; then
     "$QS_BIN_DIR/heimdall-checkpoint" write "$repo" >/dev/null 2>&1 || true
   fi
+  local wd_bin="${HMD_WATCHDOG_BIN:-$QS_BIN_DIR/heimdall-agent-watchdog}"
+  if [ -x "$wd_bin" ]; then
+    "$wd_bin" run --repo "$repo" --json >/dev/null 2>&1 || true
+  fi
 
-  local planning state ts_iso
+  local agent_resume_bin="${HMD_AGENT_RESUME_BIN:-$QS_BIN_DIR/heimdall-agent-resume}"
+  local agent_resume_json="[]"
+  if [ -x "$agent_resume_bin" ]; then
+    agent_resume_json="$("$agent_resume_bin" report --json --repo "$repo" 2>/dev/null || echo '[]')"
+    printf '%s' "$agent_resume_json" | jq -e . >/dev/null 2>&1 || agent_resume_json="[]"
+  fi
+
+  local planning state lock_file ts_iso raw_trunc files_json hmd_home_global
   planning="$repo/.planning"
   mkdir -p "$planning" 2>/dev/null || { echo "[heimdall-quota-resume] cannot create $planning" >&2; return 1; }
   state="$planning/QUOTA-STOP.json"
+  lock_file="$planning/QUOTA-STOP.lock"
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
-
-  local reset_local reset_tz resolved reset_epoch reset_iso rolled resolve_err raw_trunc files_json
-  reset_local="$(printf '%s' "$detect_out" | jq -r '.reset_local')"
-  reset_tz="$(printf '%s' "$detect_out" | jq -r '.reset_tz')"
-  resolved="$(printf '%s' "$detect_out" | jq -r '.resolved')"
-  reset_epoch="$(printf '%s' "$detect_out" | jq -r '.reset_epoch')"
-  reset_iso="$(printf '%s' "$detect_out" | jq -r '.reset_iso')"
-  rolled="$(printf '%s' "$detect_out" | jq -r '.rolled_to_tomorrow')"
-  resolve_err="$(printf '%s' "$detect_out" | jq -r '.error')"
   raw_trunc="$(printf '%s' "$text" | cut -c1-500)"
   files_json="$(printf '%s\n' "$QS_UNCOMMITTED_FILES" | jq -R -s 'split("\n") | map(select(length>0))' 2>/dev/null)"
   [ -n "$files_json" ] || files_json="[]"
+  hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
-  jq -n \
-    --arg schema "hmd-quota-stop@1" \
-    --arg detected_at "$ts_iso" \
-    --argjson detected_epoch "$now" \
-    --arg raw_text "$raw_trunc" \
-    --arg reset_local "$reset_local" \
-    --arg reset_tz "$reset_tz" \
-    --argjson resolved "${resolved:-false}" \
-    --arg reset_epoch_s "$reset_epoch" \
-    --arg reset_iso_s "$reset_iso" \
-    --arg rolled_s "$rolled" \
-    --arg resolve_error_s "$resolve_err" \
-    --arg repo "$repo" \
-    --argjson worktree_ephemeral "${QS_EPHEMERAL:-false}" \
-    --arg branch "$QS_BRANCH" \
-    --arg head_sha "$QS_HEAD" \
-    --arg base_branch "$QS_BASE" \
-    --arg merge_base "$QS_MERGE_BASE" \
-    --argjson commits_ahead "${QS_AHEAD:-0}" \
-    --argjson uncommitted_count "${QS_UNCOMMITTED_COUNT:-0}" \
-    --argjson uncommitted_files "$files_json" \
-    '{
-      schema: $schema,
-      detected_at: $detected_at,
-      detected_epoch: $detected_epoch,
-      raw_text: $raw_text,
-      reset_local: $reset_local,
-      reset_tz: $reset_tz,
-      resolved: $resolved,
-      reset_epoch: (if $reset_epoch_s == "null" or $reset_epoch_s == "" then null else ($reset_epoch_s | tonumber) end),
-      reset_iso: (if $reset_iso_s == "null" then null else $reset_iso_s end),
-      rolled_to_tomorrow: (if $rolled_s == "true" then true elif $rolled_s == "false" then false else null end),
-      resolve_error: (if $resolve_error_s == "null" then null else $resolve_error_s end),
-      repo: $repo,
-      worktree_ephemeral: $worktree_ephemeral,
-      branch: $branch,
-      head_sha: $head_sha,
-      base_branch: $base_branch,
-      merge_base: $merge_base,
-      commits_ahead_of_main: $commits_ahead,
-      uncommitted_count: $uncommitted_count,
-      uncommitted_files: $uncommitted_files,
-      status: "waiting"
-    }' > "$state.tmp" && mv "$state.tmp" "$state" || { rm -f "$state.tmp" 2>/dev/null; echo "[heimdall-quota-resume] failed to write $state" >&2; return 1; }
+  local write_ok=0
+  "$QS_PY" - "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
+    "$detect_out" "${QS_EPHEMERAL:-false}" "$QS_BRANCH" "$QS_HEAD" "$QS_BASE" \
+    "$QS_MERGE_BASE" "${QS_AHEAD:-0}" "${QS_UNCOMMITTED_COUNT:-0}" "$files_json" \
+    "$session_id" "$backend" "$agent_resume_json" "$hmd_home_global" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+import sys
 
-  local home ndjson
+(
+    state_path, lock_path, repo, ts_iso, now_s, raw_text,
+    detect_json_s, ephemeral_s, branch, head_sha, base_branch,
+    merge_base, ahead_s, uncommitted_s, files_json_s,
+    session_id, backend, agent_resume_s, hmd_home_global,
+) = sys.argv[1:20]
+
+detect = json.loads(detect_json_s)
+files = json.loads(files_json_s)
+agent_resume = json.loads(agent_resume_s) if agent_resume_s else []
+if not isinstance(agent_resume, list):
+    agent_resume = []
+
+now_i = int(float(now_s))
+repo_real = os.path.realpath(repo)
+
+def _compact_subagent_from_resume(row):
+    if not isinstance(row, dict) or not row.get("id"):
+        return None
+    entry = {
+        "id": str(row.get("id")),
+        "status": row.get("state") or "interrupted",
+        "source": "claude",
+    }
+    if row.get("agent_type"):
+        entry["role"] = row["agent_type"]
+    if row.get("description"):
+        entry["description"] = row["description"]
+    if row.get("worktree_path"):
+        entry["worktree_path"] = row["worktree_path"]
+    if row.get("worktree_branch"):
+        entry["worktree_branch"] = row["worktree_branch"]
+    return entry
+
+subagents_map = {}
+for row in agent_resume:
+    item = _compact_subagent_from_resume(row)
+    if item:
+        subagents_map[item["id"]] = item
+
+agy_sub_dir = os.path.join(hmd_home_global, "agy-subagents")
+if os.path.isdir(agy_sub_dir):
+    for fname in sorted(os.listdir(agy_sub_dir)):
+        if not fname.endswith(".json"):
+            continue
+        p = os.path.join(agy_sub_dir, fname)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rec_repo = rec.get("repo") or ""
+        if not rec_repo:
+            continue
+        try:
+            if os.path.realpath(rec_repo) != repo_real:
+                continue
+        except Exception:
+            continue
+        st = str(rec.get("status") or "").lower()
+        if not (st in ("active", "running") or st.startswith("interrupted")):
+            continue
+        sid = str(rec.get("id") or fname[:-5])
+        item = {
+            "id": sid,
+            "status": rec.get("status") or "active",
+            "source": "agy",
+        }
+        if rec.get("subagent_conversation_id"):
+            item["conversation_id"] = rec["subagent_conversation_id"]
+        if rec.get("role"):
+            item["role"] = rec["role"]
+        if rec.get("description"):
+            item["description"] = rec["description"]
+        if rec.get("session_id"):
+            item["session_id"] = rec["session_id"]
+        if rec.get("worktree_path"):
+            item["worktree_path"] = rec["worktree_path"]
+        subagents_map[sid] = item
+
+new_rec = {
+    "schema": "hmd-quota-stop@1",
+    "detected_at": ts_iso,
+    "detected_epoch": now_i,
+    "stopped_epoch": now_i,
+    "raw_text": raw_text,
+    "reset_local": detect.get("reset_local"),
+    "reset_tz": detect.get("reset_tz"),
+    "resolved": bool(detect.get("resolved", False)),
+    "reset_epoch": detect.get("reset_epoch"),
+    "reset_iso": detect.get("reset_iso"),
+    "rolled_to_tomorrow": detect.get("rolled_to_tomorrow"),
+    "resets_in_secs": detect.get("resets_in_secs"),
+    "resolve_error": detect.get("error"),
+    "repo": repo,
+    "worktree_ephemeral": (ephemeral_s == "true"),
+    "branch": branch,
+    "head_sha": head_sha,
+    "base_branch": base_branch,
+    "merge_base": merge_base,
+    "commits_ahead_of_main": int(ahead_s or 0),
+    "uncommitted_count": int(uncommitted_s or 0),
+    "uncommitted_files": files,
+    "session_id": session_id or None,
+    "backend": backend or None,
+    "subagents": list(subagents_map.values()),
+    "status": "waiting",
+}
+
+with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+    existing = None
+    if os.path.isfile(state_path):
+        try:
+            with open(state_path, "r", encoding="utf-8") as fh:
+                existing = json.load(fh)
+        except Exception:
+            existing = None
+
+    if (
+        isinstance(existing, dict)
+        and existing.get("status") == "waiting"
+        and existing.get("reset_epoch") is not None
+        and new_rec.get("reset_epoch") is not None
+        and abs(int(existing["reset_epoch"]) - int(new_rec["reset_epoch"])) <= 60
+    ):
+        merged_subs = {}
+        for s in (existing.get("subagents") or []):
+            if isinstance(s, dict) and s.get("id"):
+                merged_subs[str(s["id"])] = s
+        for k, v in subagents_map.items():
+            merged_subs[k] = v
+
+        new_rec["detected_at"] = existing.get("detected_at") or new_rec["detected_at"]
+        new_rec["detected_epoch"] = existing.get("detected_epoch") if existing.get("detected_epoch") is not None else new_rec["detected_epoch"]
+        new_rec["stopped_epoch"] = existing.get("stopped_epoch") if existing.get("stopped_epoch") is not None else new_rec["detected_epoch"]
+        new_rec["reset_epoch"] = existing.get("reset_epoch")
+        new_rec["reset_iso"] = existing.get("reset_iso")
+        new_rec["reset_local"] = existing.get("reset_local")
+        new_rec["reset_tz"] = existing.get("reset_tz")
+        new_rec["resets_in_secs"] = existing.get("resets_in_secs")
+        new_rec["session_id"] = existing.get("session_id") or new_rec["session_id"]
+        new_rec["backend"] = existing.get("backend") or new_rec["backend"]
+        new_rec["updated_at"] = ts_iso
+        new_rec["subagents"] = list(merged_subs.values())
+
+    tmp_path = "%s.%d.tmp" % (state_path, os.getpid())
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(new_rec, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp_path, state_path)
+
+    # Write compact quota-waits pointer (0600 in 0700 dir)
+    waits_dir = os.path.join(hmd_home_global, "quota-waits")
+    os.makedirs(waits_dir, mode=0o700, exist_ok=True)
+    os.chmod(waits_dir, 0o700)
+    prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+    ptr_path = os.path.join(waits_dir, prefix + ".json")
+    ptr_tmp = os.path.join(waits_dir, ".%s.%d.tmp" % (prefix, os.getpid()))
+    ptr_doc = {
+        "repo": repo_real,
+        "state_file": state_path,
+        "status": new_rec["status"],
+        "reset_epoch": new_rec["reset_epoch"],
+        "stopped_epoch": new_rec["stopped_epoch"],
+        "session_id": new_rec["session_id"],
+        "backend": new_rec["backend"],
+        "updated_at": ts_iso,
+    }
+    fd = os.open(ptr_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (json.dumps(ptr_doc, sort_keys=True) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(ptr_tmp, 0o600)
+    os.replace(ptr_tmp, ptr_path)
+PY
+  write_ok=$?
+  [ "$write_ok" = 0 ] || { echo "[heimdall-quota-resume] failed to write $state" >&2; return 1; }
+
+  local home ndjson reset_local reset_tz resolved reset_iso resolve_err
   home="$(rc_home "$repo")"
   mkdir -p "$home" 2>/dev/null || true
   ndjson="$home/quota-stop.ndjson"
   jq -c '.' "$state" >> "$ndjson" 2>/dev/null || true
+
+  reset_local="$(jq -r '.reset_local' "$state" 2>/dev/null)"
+  reset_tz="$(jq -r '.reset_tz' "$state" 2>/dev/null)"
+  resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
+  reset_iso="$(jq -r '.reset_iso' "$state" 2>/dev/null)"
+  resolve_err="$(jq -r '.resolve_error' "$state" 2>/dev/null)"
 
   if [ "$resolved" = "true" ]; then
     echo "[heimdall-quota-resume] recorded quota stop on branch '$QS_BRANCH' — resets $reset_local ($reset_tz) [$reset_iso]; state at $state"
@@ -300,6 +480,153 @@ cmd_record() {
     echo "[heimdall-quota-resume] recorded quota stop on branch '$QS_BRANCH' — reset time COULD NOT BE RESOLVED ($resolve_err); state at $state. resume-hint will surface this every session until 'clear' is run." >&2
   fi
   return 0
+}
+
+cmd_claim_wake() {
+  [ -n "$QS_PY" ] || { printf '{"should_wake":false,"reason":"no_python"}\n'; return 0; }
+  local repo="" now="" grace="10" max_wait="21600" as_json=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      --now) now="$2"; shift 2 ;;
+      --grace) grace="$2"; shift 2 ;;
+      --max-wait) max_wait="$2"; shift 2 ;;
+      --json) as_json=1; shift ;;
+      *) echo "[heimdall-quota-resume] unknown arg: $1" >&2; return 64 ;;
+    esac
+  done
+  [ -n "$repo" ] || repo="$PWD"
+  repo="$(cd "$repo" 2>/dev/null && pwd)" || { printf '{"should_wake":false,"reason":"no_such_repo"}\n'; return 0; }
+  [ -n "$now" ] || now="$(_qs_now_epoch)"
+
+  local planning state lock_file ts_iso hmd_home_global wd_bin
+  planning="$repo/.planning"
+  state="$planning/QUOTA-STOP.json"
+  lock_file="$planning/QUOTA-STOP.lock"
+  if [ ! -f "$state" ]; then
+    printf '{"should_wake":false,"reason":"no_record"}\n'
+    return 0
+  fi
+
+  ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
+  hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
+  wd_bin="${HMD_WATCHDOG_BIN:-$QS_BIN_DIR/heimdall-agent-watchdog}"
+
+  "$QS_PY" - "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$wd_bin" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+state_path, lock_path, repo, now_s, grace_s, max_wait_s, ts_iso, hmd_home_global, wd_bin = sys.argv[1:10]
+now_i = int(float(now_s))
+grace_i = int(grace_s)
+max_wait_i = int(max_wait_s)
+repo_real = os.path.realpath(repo)
+
+def _emit(obj):
+    sys.stdout.write(json.dumps(obj, sort_keys=True) + "\n")
+
+os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+    if not os.path.isfile(state_path):
+        _emit({"should_wake": False, "reason": "no_record"})
+        sys.exit(0)
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except Exception:
+        _emit({"should_wake": False, "reason": "corrupt_record"})
+        sys.exit(0)
+    if not isinstance(rec, dict):
+        _emit({"should_wake": False, "reason": "corrupt_record"})
+        sys.exit(0)
+
+    st = rec.get("status")
+    if st != "waiting":
+        reason = "already_claimed" if st == "auto_woken" else ("status_" + str(st or "unknown"))
+        _emit({"should_wake": False, "reason": reason, "status": st})
+        sys.exit(0)
+
+    reset_ep = rec.get("reset_epoch")
+    if not rec.get("resolved") or reset_ep is None:
+        _emit({"should_wake": False, "reason": "unresolved"})
+        sys.exit(0)
+
+    reset_i = int(reset_ep)
+    stopped_raw = rec.get("stopped_epoch")
+    if stopped_raw is None:
+        stopped_raw = rec.get("detected_epoch")
+    if max_wait_i > 0 and stopped_raw is not None:
+        wait_total = reset_i - int(stopped_raw)
+        if wait_total > max_wait_i:
+            _emit({
+                "should_wake": False,
+                "reason": "exceeds_max_wait",
+                "reset_epoch": reset_i,
+                "stopped_epoch": int(stopped_raw),
+                "max_wait": max_wait_i,
+            })
+            sys.exit(0)
+
+    ready_at = reset_i + grace_i
+    if now_i < ready_at:
+        _emit({
+            "should_wake": False,
+            "reason": "not_ready",
+            "now_epoch": now_i,
+            "reset_epoch": reset_i,
+            "wait_secs": ready_at - now_i,
+        })
+        sys.exit(0)
+
+    if wd_bin and os.path.isfile(wd_bin) and os.access(wd_bin, os.X_OK):
+        try:
+            subprocess.run(
+                [wd_bin, "run", "--repo", repo, "--json"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+        except Exception:
+            _ = None
+
+    rec["status"] = "auto_woken"
+    rec["auto_woken_at"] = ts_iso
+    rec["auto_woken_epoch"] = now_i
+
+    tmp_path = "%s.%d.tmp" % (state_path, os.getpid())
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp_path, state_path)
+
+    prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+    ptr_path = os.path.join(hmd_home_global, "quota-waits", prefix + ".json")
+    try:
+        if os.path.exists(ptr_path):
+            os.unlink(ptr_path)
+    except OSError:
+        _ = None
+
+    _emit({
+        "should_wake": True,
+        "repo": repo_real,
+        "session_id": rec.get("session_id"),
+        "backend": rec.get("backend"),
+        "branch": rec.get("branch"),
+        "head_sha": rec.get("head_sha"),
+        "reset_epoch": reset_i,
+        "stopped_epoch": int(stopped_raw) if stopped_raw is not None else None,
+        "subagents": rec.get("subagents") or [],
+        "status": "auto_woken",
+        "auto_woken_at": ts_iso,
+    })
+PY
 }
 
 cmd_status() {
@@ -326,6 +653,11 @@ cmd_status() {
   if [ "$status" = "cleared" ]; then
     branch="$(jq -r '.branch' "$state" 2>/dev/null)"
     echo "[heimdall-quota-resume] no active quota stop (last one on branch '$branch' was cleared at $(jq -r '.cleared_at // "unknown"' "$state" 2>/dev/null))"
+    return 0
+  fi
+  if [ "$status" = "auto_woken" ]; then
+    branch="$(jq -r '.branch' "$state" 2>/dev/null)"
+    echo "[heimdall-quota-resume] AUTO-WOKEN — quota window opened and wake was claimed at $(jq -r '.auto_woken_at // "unknown"' "$state" 2>/dev/null) on branch '$branch'. Resume: cd $repo && git status"
     return 0
   fi
 
@@ -390,7 +722,7 @@ cmd_resume_hint() {
 
   local status
   status="$(jq -r '.status' "$state" 2>/dev/null)"
-  [ "$status" = "waiting" ] || return 0
+  [ "$status" = "waiting" ] || [ "$status" = "auto_woken" ] || return 0
 
   local resolved reset_epoch reset_local reset_tz branch base_branch head_sha uncommitted ahead worktree_ephemeral now
   resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
@@ -405,6 +737,14 @@ cmd_resume_hint() {
   worktree_ephemeral="$(jq -r '.worktree_ephemeral' "$state" 2>/dev/null)"
   now="$(_qs_now_epoch)"
 
+  local where=""
+  [ "$worktree_ephemeral" = "true" ] && where=" (ephemeral worktree)"
+
+  if [ "$status" = "auto_woken" ]; then
+    echo "[heimdall] QUOTA AUTO-WOKEN — stopped on branch '$branch' at $head_sha$where (reset was $reset_local $reset_tz): $ahead commit(s) not on $base_branch, $uncommitted file(s) uncommitted. Resume: cd \"$repo\" && git status --porcelain. Then: heimdall-quota-resume clear --repo \"$repo\" once you've picked it back up."
+    return 0
+  fi
+
   if [ "$resolved" != "true" ] || [ "$reset_epoch" = "null" ] || [ -z "$reset_epoch" ]; then
     echo "[heimdall] QUOTA STOP recorded on branch '$branch' but its reset time could not be parsed ($(jq -r '.resolve_error // "no detail"' "$state" 2>/dev/null)) — resume-hint cannot compute readiness automatically. Check manually: heimdall-quota-resume status --repo \"$repo\"; then heimdall-quota-resume clear --repo \"$repo\" once resolved."
     return 0
@@ -412,8 +752,6 @@ cmd_resume_hint() {
 
   [ "$now" -ge "$reset_epoch" ] 2>/dev/null || return 0
 
-  local where=""
-  [ "$worktree_ephemeral" = "true" ] && where=" (ephemeral worktree)"
   echo "[heimdall] QUOTA WINDOW SHOULD BE OPEN — stopped on branch '$branch' at $head_sha$where, reset was due $reset_local ($reset_tz): $ahead commit(s) not on $base_branch, $uncommitted file(s) uncommitted. Resume: cd \"$repo\" && git status --porcelain. Then: heimdall-quota-resume clear --repo \"$repo\" once you've picked it back up."
   return 0
 }
@@ -428,6 +766,18 @@ cmd_clear() {
   done
   [ -n "$repo" ] || repo="$PWD"
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "[heimdall-quota-resume] no such repo dir" >&2; return 64; }
+
+  local hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
+  if [ -n "$QS_PY" ]; then
+    "$QS_PY" - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
+import hashlib, os, sys
+repo_real = os.path.realpath(sys.argv[1])
+prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+ptr = os.path.join(sys.argv[2], "quota-waits", prefix + ".json")
+if os.path.exists(ptr):
+    os.unlink(ptr)
+PY
+  fi
 
   local state="$repo/.planning/QUOTA-STOP.json"
   [ -f "$state" ] || { echo "[heimdall-quota-resume] no record to clear for $repo"; return 0; }
@@ -444,6 +794,7 @@ cmd_clear() {
 case "${1:-help}" in
   classify)     shift; cmd_classify "$@" ;;
   record)       shift; cmd_record "$@" ;;
+  claim-wake)   shift; cmd_claim_wake "$@" ;;
   status)       shift; cmd_status "$@" ;;
   resume-hint)  shift; cmd_resume_hint "$@" ;;
   clear)        shift; cmd_clear "$@" ;;

@@ -32,6 +32,7 @@ command -v jq >/dev/null 2>&1 || { echo "FATAL: jq required"; exit 1; }
 
 WORK="$(mktemp -d -t "quota-resume-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+export HOME="$WORK"
 
 # Ground truth epoch for a wall-clock local time, computed directly via
 # datetime+zoneinfo (NOT via quota_stop.py's resolve_reset_epoch) — an
@@ -352,6 +353,227 @@ else
     && ok "wired SessionStart command, executed verbatim, surfaces the ready hint" \
     || bad "wired command produced no quota hint — got: $wire_out"
 fi
+
+echo "== section 9: duration resets (Antigravity / Gemini) =="
+
+AGY_MSG_1="RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please try again later. Resets in 165h37m40s."
+AGY_MSG_2="RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 2h44m."
+AGY_MSG_3="Your quota will reset after 1h20m5s"
+AGY_MSG_ZERO="RESOURCE_EXHAUSTED (code 429): quota reached. Resets in 0s."
+
+out="$(printf '%s' "$AGY_MSG_1" | "$PY_BIN" "$LIB" detect --now "$NOW_2A")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resolved')" = "true" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_local')" = "in 165h37m40s" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_tz')" = "UTC" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.rolled_to_tomorrow')" = "false" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resets_in_secs')" = "596260" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_epoch')" = "$((NOW_2A + 596260))" ] \
+  && ok "duration reset 165h37m40s classifies quota and resolves epoch" \
+  || bad "duration reset 165h37m40s — rc=$rc out=$out"
+
+out="$(printf '%s' "$AGY_MSG_2" | "$PY_BIN" "$LIB" detect --now "$NOW_2A")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_local')" = "in 2h44m" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resets_in_secs')" = "9840" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_epoch')" = "$((NOW_2A + 9840))" ] \
+  && ok "duration reset 2h44m classifies quota and resolves epoch" \
+  || bad "duration reset 2h44m — rc=$rc out=$out"
+
+out="$(printf '%s' "$AGY_MSG_3" | "$PY_BIN" "$LIB" detect --now "$NOW_2A")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_local')" = "in 1h20m5s" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resets_in_secs')" = "4805" ] \
+  && ok "duration reset 'quota will reset after 1h20m5s' classifies quota" \
+  || bad "duration reset 1h20m5s — rc=$rc out=$out"
+
+out="$(printf '%s' "$AGY_MSG_ZERO" | "$PY_BIN" "$LIB" detect --now "$NOW_2A")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resets_in_secs')" = "0" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_epoch')" = "$NOW_2A" ] \
+  && ok "duration reset 0s classifies quota with resets_in_secs=0" \
+  || bad "duration reset 0s — rc=$rc out=$out"
+
+# FALSIFIERS for duration reset: both anchor AND non-empty duration required
+out="$(printf '%s' "RESOURCE_EXHAUSTED (code 429): Individual quota reached." | "$PY_BIN" "$LIB" classify)"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.anchor_matched')" = "true" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_clause_matched')" = "false" ] \
+  && ok "FALSIFIER: agy anchor without duration -> unknown" \
+  || bad "FALSIFIER agy anchor-only — rc=$rc out=$out"
+
+out="$(printf '%s' "Background cache sync resets in 2h44m." | "$PY_BIN" "$LIB" classify)"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.anchor_matched')" = "false" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_clause_matched')" = "true" ] \
+  && ok "FALSIFIER: duration clause without quota anchor -> unknown" \
+  || bad "FALSIFIER duration-only — rc=$rc out=$out"
+
+out="$(printf '%s' "RESOURCE_EXHAUSTED: retry after 30 seconds" | "$PY_BIN" "$LIB" classify)"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && ok "FALSIFIER: generic 'retry after 30 seconds' even with RESOURCE_EXHAUSTED -> unknown" \
+  || bad "FALSIFIER retry-after-30s — rc=$rc out=$out"
+
+out="$(printf '%s' "RESOURCE_EXHAUSTED: quota reached. Resets in ." | "$PY_BIN" "$LIB" classify)"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_clause_matched')" = "false" ] \
+  && ok "FALSIFIER: empty duration after 'Resets in' -> unknown" \
+  || bad "FALSIFIER empty-duration — rc=$rc out=$out"
+
+echo "== section 10: rate-limits fallback =="
+
+RL_FILE="$WORK/rate-limits.json"
+RL_RESET=$((NOW_2A + 600))
+jq -n --argjson ra "$RL_RESET" --argjson obs "$NOW_2A" \
+  '{observed_at:$obs, five_hour:{used_percentage:99.5, resets_at:$ra}}' > "$RL_FILE"
+
+out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_FILE" --now "$NOW_2A")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.resolved')" = "true" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.reset_epoch')" = "$RL_RESET" ] \
+  && ok "rate-limits: five_hour >= 99.0 and resets_at > now -> quota, resolved" \
+  || bad "rate-limits valid — rc=$rc out=$out"
+
+RL_LOW="$WORK/rate-limits-low.json"
+jq -n --argjson ra "$RL_RESET" --argjson obs "$NOW_2A" \
+  '{observed_at:$obs, five_hour:{used_percentage:98.9, resets_at:$ra}}' > "$RL_LOW"
+out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_LOW" --now "$NOW_2A")"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && ok "rate-limits: used_percentage < 99.0 -> unknown" \
+  || bad "rate-limits low — rc=$rc out=$out"
+
+out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_FILE" --now "$((RL_RESET + 1))")"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && ok "rate-limits: expired resets_at <= now -> unknown" \
+  || bad "rate-limits expired — rc=$rc out=$out"
+
+REPO_RL="$WORK/repo-rl"
+mkdir -p "$REPO_RL"
+git -C "$REPO_RL" init -q -b main >/dev/null 2>&1
+git -C "$REPO_RL" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+HH_RL="$WORK/.heimdall-home-rl"
+rec_rl="$(HEIMDALL_HOME="$HH_RL" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" \
+  "$CLI" record --repo "$REPO_RL" --from-rate-limits "$RL_FILE" --session "sess-rl-1" --backend "agy" < /dev/null 2>&1)"; rc=$?
+state_rl="$REPO_RL/.planning/QUOTA-STOP.json"
+[ "$rc" = 0 ] && [ -f "$state_rl" ] \
+  && [ "$(jq -r '.reset_epoch' "$state_rl")" = "$RL_RESET" ] \
+  && [ "$(jq -r '.session_id' "$state_rl")" = "sess-rl-1" ] \
+  && [ "$(jq -r '.backend' "$state_rl")" = "agy" ] \
+  && [ "$(jq -r '.stopped_epoch' "$state_rl")" = "$NOW_2A" ] \
+  && ok "record --from-rate-limits writes QUOTA-STOP.json with session_id/backend/stopped_epoch" \
+  || bad "record --from-rate-limits — rc=$rc out=$rec_rl state=$(cat "$state_rl" 2>/dev/null)"
+
+echo "== section 11: subagent snapshot, idempotency, quota-waits pointer, claim-wake, clear =="
+
+REPO_AGY="$WORK/repo-agy"
+mkdir -p "$REPO_AGY"
+git -C "$REPO_AGY" init -q -b main >/dev/null 2>&1
+git -C "$REPO_AGY" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$REPO_AGY" checkout -q -b feat/agy-quota
+printf 'work\n' > "$REPO_AGY/work.txt"
+git -C "$REPO_AGY" add work.txt
+git -C "$REPO_AGY" -c user.email=t@t -c user.name=t commit -q -m "feat work"
+
+HH_AGY="$WORK/.heimdall-home-agy"
+mkdir -p "$HH_AGY/agy-subagents"
+REPO_AGY_REAL="$("$PY_BIN" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$REPO_AGY")"
+jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-1", subagent_conversation_id:"conv-sub-1", role:"coder", description:"task 1", session_id:"sess-agy-1", repo:$repo, status:"active"}' > "$HH_AGY/agy-subagents/sub-1.json"
+jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-done", subagent_conversation_id:"conv-sub-done", role:"coder", description:"done", session_id:"sess-agy-1", repo:$repo, status:"completed"}' > "$HH_AGY/agy-subagents/sub-done.json"
+jq -n '{id:"sub-other", subagent_conversation_id:"conv-other", role:"coder", description:"other", session_id:"sess-other", repo:"/tmp/nonexistent-other-repo", status:"active"}' > "$HH_AGY/agy-subagents/sub-other.json"
+
+rec_agy="$(HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" \
+  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2" --session "sess-agy-1" --backend "agy" 2>&1)"; rc=$?
+state_agy="$REPO_AGY/.planning/QUOTA-STOP.json"
+EXPECTED_AGY_RESET=$((NOW_2A + 9840))
+ptr_count="$(ls -1 "$HH_AGY/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+ptr_file="$(ls -1 "$HH_AGY/quota-waits"/*.json 2>/dev/null | head -1 || true)"
+ptr_mode="$("$PY_BIN" -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$ptr_file" 2>/dev/null || true)"
+dir_mode="$("$PY_BIN" -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$HH_AGY/quota-waits" 2>/dev/null || true)"
+
+[ "$rc" = 0 ] && [ -f "$state_agy" ] \
+  && [ "$(jq -r '.session_id' "$state_agy")" = "sess-agy-1" ] \
+  && [ "$(jq -r '.backend' "$state_agy")" = "agy" ] \
+  && [ "$(jq -r '.stopped_epoch' "$state_agy")" = "$NOW_2A" ] \
+  && [ "$(jq -r '.reset_epoch' "$state_agy")" = "$EXPECTED_AGY_RESET" ] \
+  && [ "$(jq -r '.subagents | length' "$state_agy")" = "1" ] \
+  && [ "$(jq -r '.subagents[0].id' "$state_agy")" = "sub-1" ] \
+  && [ "$ptr_count" = "1" ] && [ "$ptr_mode" = "0o600" ] && [ "$dir_mode" = "0o700" ] \
+  && ok "record captures matching active agy subagent, session/backend, and 0600 quota-waits pointer in 0700 dir" \
+  || bad "record agy subagent/pointer — rc=$rc ptr_count=$ptr_count ptr_mode=$ptr_mode dir_mode=$dir_mode state=$(cat "$state_agy" 2>/dev/null)"
+
+# Idempotency: re-record within 60s of original reset_epoch with a new subagent and different --session
+jq -n --arg repo "$REPO_AGY_REAL" '{id:"sub-2", subagent_conversation_id:"conv-sub-2", role:"reviewer", description:"task 2", session_id:"sess-agy-1", repo:$repo, status:"interrupted"}' > "$HH_AGY/agy-subagents/sub-2.json"
+NOW_IDEMP=$((NOW_2A + 20))
+AGY_MSG_2_DRIFT="RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 2h44m."
+rec_idemp="$(HEIMDALL_HOME="$HH_AGY" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_IDEMP" \
+  "$CLI" record --repo "$REPO_AGY" --text "$AGY_MSG_2_DRIFT" --session "sess-agy-overwrite" --backend "agy" 2>&1)"; rc=$?
+[ "$rc" = 0 ] \
+  && [ "$(jq -r '.session_id' "$state_agy")" = "sess-agy-1" ] \
+  && [ "$(jq -r '.stopped_epoch' "$state_agy")" = "$NOW_2A" ] \
+  && [ "$(jq -r '.updated_at != null' "$state_agy")" = "true" ] \
+  && [ "$(jq -r '.subagents | length' "$state_agy")" = "2" ] \
+  && ok "record idempotency preserves original session_id + stopped_epoch, sets updated_at, and merges subagents" \
+  || bad "record idempotency — rc=$rc state=$(cat "$state_agy" 2>/dev/null)"
+
+# claim-wake: before reset + grace -> not_ready
+cw_early="$(HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$((EXPECTED_AGY_RESET + 5))" --grace 10 --json)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$cw_early" | jq -r '.should_wake')" = "false" ] \
+  && [ "$(printf '%s' "$cw_early" | jq -r '.reason')" = "not_ready" ] \
+  && [ "$(jq -r '.status' "$state_agy")" = "waiting" ] \
+  && ok "claim-wake before reset+grace returns should_wake=false (not_ready)" \
+  || bad "claim-wake early — rc=$rc out=$cw_early"
+
+# claim-wake: max_wait guard
+cw_max="$(HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$((EXPECTED_AGY_RESET + 20))" --grace 10 --max-wait 100 --json)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$cw_max" | jq -r '.should_wake')" = "false" ] \
+  && [ "$(printf '%s' "$cw_max" | jq -r '.reason')" = "exceeds_max_wait" ] \
+  && [ "$(jq -r '.status' "$state_agy")" = "waiting" ] \
+  && ok "claim-wake enforces max-wait guard (exceeds_max_wait)" \
+  || bad "claim-wake max-wait — rc=$rc out=$cw_max"
+
+# claim-wake: atomic concurrency check (two parallel callers -> exactly one wins)
+CW_OUT1="$WORK/cw1.json"
+CW_OUT2="$WORK/cw2.json"
+HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$((EXPECTED_AGY_RESET + 20))" --grace 10 --max-wait 21600 --json > "$CW_OUT1" &
+PID1=$!
+HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$((EXPECTED_AGY_RESET + 20))" --grace 10 --max-wait 21600 --json > "$CW_OUT2" &
+PID2=$!
+wait "$PID1" "$PID2"
+W1="$(jq -r '.should_wake' "$CW_OUT1" 2>/dev/null)"
+W2="$(jq -r '.should_wake' "$CW_OUT2" 2>/dev/null)"
+WIN_JSON=""
+if [ "$W1" = "true" ] && [ "$W2" = "false" ]; then WIN_JSON="$(cat "$CW_OUT1")"; fi
+if [ "$W2" = "true" ] && [ "$W1" = "false" ]; then WIN_JSON="$(cat "$CW_OUT2")"; fi
+ptr_after_cw="$(ls -1 "$HH_AGY/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+
+[ -n "$WIN_JSON" ] \
+  && [ "$(printf '%s' "$WIN_JSON" | jq -r '.session_id')" = "sess-agy-1" ] \
+  && [ "$(printf '%s' "$WIN_JSON" | jq -r '.backend')" = "agy" ] \
+  && [ "$(printf '%s' "$WIN_JSON" | jq -r '.subagents | length')" = "2" ] \
+  && [ "$(jq -r '.status' "$state_agy")" = "auto_woken" ] \
+  && [ "$ptr_after_cw" = "0" ] \
+  && ok "claim-wake atomically transitions waiting -> auto_woken once under concurrent calls and removes pointer" \
+  || bad "claim-wake atomic — w1=$W1 w2=$W2 ptr=$ptr_after_cw state=$(cat "$state_agy" 2>/dev/null)"
+
+# resume-hint while auto_woken surfaces clearly; silent after clear
+hint_aw="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
+[ -n "$hint_aw" ] && printf '%s' "$hint_aw" | grep -qi "auto-woken" \
+  && ok "resume-hint surfaces auto_woken state clearly" \
+  || bad "resume-hint auto_woken — got: $hint_aw"
+
+HEIMDALL_HOME="$HH_AGY" "$CLI" clear --repo "$REPO_AGY" >/dev/null
+hint_aw_cleared="$(HEIMDALL_HOME="$HH_AGY" "$CLI" resume-hint --repo "$REPO_AGY")"
+[ "$(jq -r '.status' "$state_agy")" = "cleared" ] && [ -z "$hint_aw_cleared" ] \
+  && ok "clear marks auto_woken record cleared and resume-hint goes silent" \
+  || bad "clear after auto_woken — hint=$hint_aw_cleared"
+
+# clear also removes quota-waits pointer on a waiting record
+ptr_rl_before="$(ls -1 "$HH_RL/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+HEIMDALL_HOME="$HH_RL" "$CLI" clear --repo "$REPO_RL" >/dev/null
+ptr_rl_after="$(ls -1 "$HH_RL/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+[ "$ptr_rl_before" = "1" ] && [ "$ptr_rl_after" = "0" ] \
+  && ok "clear removes quota-waits pointer cleanly" \
+  || bad "clear pointer cleanup — before=$ptr_rl_before after=$ptr_rl_after"
 
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
