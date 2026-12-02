@@ -43,9 +43,9 @@ git -C "$R1" add src/app.py
 git -C "$R1" commit -qm "init" --no-verify
 
 # Test SessionStart stores validated tmux_pane & tmux_socket
-SS_PANE_OUT="$(TMUX_PANE="%42" TMUX="/tmp/tmux-1000/default,1234,0" \
+TMUX_PANE="%42" TMUX="/tmp/tmux-1000/default,1234,0" \
   HMD_LAUNCHER_PID="$$" \
-  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"conv-parent-1\",\"cwd\":\"$R1\",\"source\":\"startup\"}" 2>/dev/null || true)"
+  "$BIN/heimdall-agy-hook" SessionStart <<<"{\"conversationId\":\"conv-parent-1\",\"cwd\":\"$R1\",\"source\":\"startup\"}" >/dev/null 2>&1 || true
 SESS_JSON="$HEIMDALL_HOME/agy-sessions/conv-parent-1.json"
 if [ -f "$SESS_JSON" ] \
    && [ "$(jq -r '.tmux_pane // ""' "$SESS_JSON")" = "%42" ] \
@@ -366,6 +366,7 @@ T1_CALLS_BEFORE="$(grep -c 'TASK_T1' "$SF_CALL_LOG" || true)"
 T2_CALLS_BEFORE="$(grep -c 'TASK_T2' "$SF_CALL_LOG" || true)"
 
 if [ -f "$MANIFEST" ] \
+   && [ "$T1_CALLS_BEFORE" -eq 1 ] && [ "$T2_CALLS_BEFORE" -eq 1 ] \
    && [ "$(jq -r '.tasks.t1.status' "$MANIFEST")" = "done" ] \
    && [ "$(jq -r '.tasks.t2.status' "$MANIFEST")" = "failed" ] \
    && [ "$(jq -r '.tasks.t3.status' "$MANIFEST")" = "done" ]; then
