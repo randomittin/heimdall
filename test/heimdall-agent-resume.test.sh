@@ -80,6 +80,8 @@ export HMD_AGENT_HUNG_SECS=3600
 export HMD_AGENT_TASKDIR="$TASKDIR"
 export HMD_AGENT_PROJECTS_DIR="$PROJDIR"
 export HMD_AGENT_REAPED_FILE="$REAPED"
+export HEIMDALL_HOME="$WORK/hmdhome"
+mkdir -p "$HEIMDALL_HOME"
 # Session alive by default (matches production's common case): only an
 # explicit per-call override flips this for the orphaned-agent assertions.
 export HMD_AGENT_LIVE_SLUGS="$SLUG"
@@ -580,6 +582,111 @@ PAYLOAD_FG="$(report_field "$REPO" "$R_FG" .payload)"
 printf '%s' "$PAYLOAD_FG" | grep -qi "do not auto-retry" \
   && ok "payload for an unknown/genuine failure explicitly says not to auto-retry" \
   || bad "payload for a genuine failure missing the do-not-auto-retry instruction"
+
+# ═════════════════════════════════════════════════════════════════════════════
+# (11) reinitiate-plan — unified Claude + Agy continuation plan + resume-hint
+# ═════════════════════════════════════════════════════════════════════════════
+AGY_DIR="$HEIMDALL_HOME/agy-subagents"
+mkdir -p "$AGY_DIR" "$REPO/.planning"
+
+AGY_WT="$WORK/agy-worktree"
+mkdir -p "$AGY_WT"
+git -C "$AGY_WT" init -q -b main >/dev/null 2>&1
+git -C "$AGY_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$AGY_WT" checkout -q -b agy-feature-branch >/dev/null 2>&1
+printf 'agy work\n' > "$AGY_WT/agy.txt"
+git -C "$AGY_WT" add agy.txt
+git -C "$AGY_WT" -c user.email=t@t -c user.name=t commit -q -m "agy landed commit"
+printf 'agy dirty\n' > "$AGY_WT/agy-wip.txt"
+
+REPO_REAL="$(cd "$REPO" && pwd -P)"
+
+jq -n --arg repo "$REPO_REAL" --arg wt "$AGY_WT" \
+  '{id:"agy-sub-1", subagent_conversation_id:"11111111-2222-3333-4444-555555555555",
+    session_id:"agy-sess-A", role:"coder", description:"Implement layer 2",
+    prompt:"Build reinitiate-plan", repo:$repo, worktree_path:$wt, worktree_branch:"agy-feature-branch",
+    status:"interrupted_quota"}' > "$AGY_DIR/agy-sub-1.json"
+
+jq -n --arg repo "$REPO_REAL" \
+  '{id:"agy-sub-2", session_id:"agy-sess-B", role:"verifier",
+    description:"Verify layer 2", repo:$repo, status:"interrupted"}' > "$AGY_DIR/agy-sub-2.json"
+
+jq -n --arg repo "$REPO_REAL" \
+  '{id:"agy-done-3", session_id:"agy-sess-A", role:"lint",
+    description:"Finished lint", repo:$repo, status:"completed"}' > "$AGY_DIR/agy-done-3.json"
+
+jq -n \
+  '{id:"agy-other-4", session_id:"agy-sess-A", role:"coder",
+    description:"Other repo", repo:"/tmp/some-other-repo-xyz", status:"active"}' > "$AGY_DIR/agy-other-4.json"
+
+jq -n --arg repo "$REPO" --argjson det "$NOW" --argjson rst "$((NOW + 600))" \
+  '{schema:"hmd-quota-stop@1", repo:$repo, branch:"main", head_sha:"abc1234",
+    detected_epoch:$det, resolved:true, reset_epoch:$rst, status:"waiting"}' \
+  > "$REPO/.planning/QUOTA-STOP.json"
+
+PLAN_CLOSED="$("$AR" reinitiate-plan --repo "$REPO" --now "$NOW" --json 2>/dev/null)"; PRC=$?
+[ "$PRC" = "0" ] && ok "reinitiate-plan --json exits 0" || bad "reinitiate-plan exited $PRC"
+
+[ "$(printf '%s' "$PLAN_CLOSED" | jq '[.[] | select(.id == "agy-done-3" or .id == "agy-other-4")] | length')" = "0" ] \
+  && ok "reinitiate-plan excludes completed and other-repo agy subagents" \
+  || bad "reinitiate-plan leaked excluded agy subagents: $PLAN_CLOSED"
+
+[ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "'"$R_WT"'") | .harness')" = "claude" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "'"$R_WT"'") | .ahead_of_base')" = "1" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "'"$R_WT"'") | .dirty_files[0]')" = "wip.txt" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "'"$R_WT"'") | .quota_window_open')" = "false" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "'"$R_WT"'") | .reinitiate_method')" = "send_message_or_respawn" ] \
+  && ok "reinitiate-plan includes Claude worktree agent with ahead_of_base, dirty_files, quota_window_open=false, send_message_or_respawn" \
+  || bad "reinitiate-plan Claude entry wrong: $(printf '%s' "$PLAN_CLOSED" | jq -c '.[] | select(.id == "'"$R_WT"'")')"
+
+[ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .harness')" = "agy" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .subagent_conversation_id')" = "11111111-2222-3333-4444-555555555555" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .prompt')" = "Build reinitiate-plan" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .ahead_of_base')" = "1" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .dirty_files[0]')" = "agy-wip.txt" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-1") | .reinitiate_method')" = "send_message_or_respawn" ] \
+  && [ "$(printf '%s' "$PLAN_CLOSED" | jq -r '.[] | select(.id == "agy-sub-2") | .reinitiate_method')" = "respawn" ] \
+  && ok "reinitiate-plan includes Agy subagents with conversation_id, prompt, live git brief, and method" \
+  || bad "reinitiate-plan Agy entries wrong: $(printf '%s' "$PLAN_CLOSED" | jq -c '[.[] | select(.harness == "agy")]')"
+
+PLAN_OPEN="$("$AR" reinitiate-plan --repo "$REPO" --now "$((NOW + 601))" --json 2>/dev/null)"
+[ "$(printf '%s' "$PLAN_OPEN" | jq -r '.[] | select(.id == "agy-sub-1") | .quota_window_open')" = "true" ] \
+  && [ "$(printf '%s' "$PLAN_OPEN" | jq -r '.[] | select(.id == "'"$R_WT"'") | .quota_window_open')" = "true" ] \
+  && ok "reinitiate-plan flips quota_window_open=true once now >= reset_epoch" \
+  || bad "quota_window_open did not flip: $PLAN_OPEN"
+
+PLAN_SESS="$("$AR" reinitiate-plan --repo "$REPO" --session "agy-sess-A" --now "$((NOW + 601))" --json 2>/dev/null)"
+[ "$(printf '%s' "$PLAN_SESS" | jq '[.[] | select(.harness == "agy")] | length')" = "1" ] \
+  && [ "$(printf '%s' "$PLAN_SESS" | jq -r '[.[] | select(.harness == "agy")][0].id')" = "agy-sub-1" ] \
+  && ok "--session filters agy subagents to the requested session" \
+  || bad "--session filter wrong: $PLAN_SESS"
+
+PLAN_TXT="$("$AR" reinitiate-plan --repo "$REPO" --now "$((NOW + 601))" 2>/dev/null)"
+printf '%s' "$PLAN_TXT" | grep -q "11111111-2222-3333-4444-555555555555" \
+  && printf '%s' "$PLAN_TXT" | grep -q "SendMessage" \
+  && printf '%s' "$PLAN_TXT" | grep -q "agy-feature-branch" \
+  && ok "plain-text reinitiate-plan includes conversation ID, SendMessage/send_message guidance, and preserved branch" \
+  || bad "plain-text reinitiate-plan missing expected text: $PLAN_TXT"
+
+EMPTY_REPO="$WORK/empty-repo"
+mkdir -p "$EMPTY_REPO" "$WORK/empty-taskdir" "$WORK/empty-projects"
+EMPTY_PLAN="$(HMD_AGENT_TASKDIR="$WORK/empty-taskdir" HMD_AGENT_PROJECTS_DIR="$WORK/empty-projects" "$AR" reinitiate-plan --repo "$EMPTY_REPO" 2>/dev/null)"
+[ "$EMPTY_PLAN" = "no interrupted agents to re-initiate" ] \
+  && ok "empty repo prints 'no interrupted agents to re-initiate'" \
+  || bad "empty repo plan output wrong: '$EMPTY_PLAN'"
+
+AGY_ONLY_REPO="$WORK/agy-only-repo"
+mkdir -p "$AGY_ONLY_REPO"
+AGY_ONLY_REAL="$(cd "$AGY_ONLY_REPO" && pwd -P)"
+jq -n --arg repo "$AGY_ONLY_REAL" \
+  '{id:"agy-only-1", subagent_conversation_id:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    role:"coder", description:"Solo agy interrupted task", repo:$repo, status:"interrupted_quota"}' \
+  > "$AGY_DIR/agy-only-1.json"
+AGY_HINT="$(HMD_AGENT_TASKDIR="$WORK/empty-taskdir" HMD_AGENT_PROJECTS_DIR="$WORK/empty-projects" "$AR" resume-hint --repo "$AGY_ONLY_REPO" 2>/dev/null)"
+printf '%s' "$AGY_HINT" | grep -q "agy-only-1" \
+  && printf '%s' "$AGY_HINT" | grep -q "reinitiate-plan" \
+  && ok "resume-hint surfaces interrupted agy subagents and points to reinitiate-plan" \
+  || bad "resume-hint missed agy subagent: '$AGY_HINT'"
 
 echo
 echo "  ${PASS} passed, ${FAIL} failed"

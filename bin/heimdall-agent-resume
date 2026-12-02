@@ -222,6 +222,8 @@
 #   heimdall-agent-resume list   [--json] [--repo DIR] [--states s1,s2,...]
 #   heimdall-agent-resume report [--json] [--repo DIR] [--states ...]
 #                                [--base REF] [--id ID] [--run-tests]
+#   heimdall-agent-resume reinitiate-plan [--repo DIR] [--session SID]
+#                                         [--now N] [--base REF] [--json]
 #   heimdall-agent-resume resume-hint [--repo DIR]
 #   heimdall-agent-resume help
 #
@@ -681,6 +683,305 @@ cmd_report() {
   printf '%s' "$out" | jq -r '[.[].payload] | join("\n\n----------------------------------------\n\n")'
 }
 
+_agy_interrupted_json() {
+  local repo="$1" session="${2:-}"
+  local hmd_home="${HEIMDALL_HOME:-${HOME:-}/.heimdall}"
+  local sdir="$hmd_home/agy-subagents"
+  [ -d "$sdir" ] && [ -n "$AR_PY" ] || { echo '[]'; return 0; }
+  "$AR_PY" - "$sdir" "$repo" "$session" <<'PY' 2>/dev/null || echo '[]'
+import json, os, sys
+sdir, repo, session = sys.argv[1], sys.argv[2], sys.argv[3]
+ACTIVE = {"active", "running", "interrupted", "interrupted_quota", "interrupted_error"}
+try:
+    repo_real = os.path.realpath(repo)
+except Exception:
+    repo_real = repo
+rows = []
+for fn in sorted(os.listdir(sdir)):
+    if not fn.endswith(".json"):
+        continue
+    p = os.path.join(sdir, fn)
+    if os.path.islink(p) or not os.path.isfile(p):
+        continue
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except Exception:
+        continue
+    if not isinstance(rec, dict):
+        continue
+    r_repo = rec.get("repo") or ""
+    if not r_repo:
+        continue
+    try:
+        if os.path.realpath(r_repo) != repo_real:
+            continue
+    except Exception:
+        if r_repo != repo_real:
+            continue
+    st = str(rec.get("status") or "active")
+    if st not in ACTIVE:
+        continue
+    if session and rec.get("session_id") != session:
+        continue
+    rec_out = dict(rec)
+    rec_out["id"] = str(rec.get("id") or fn[:-5])
+    rec_out["status"] = st
+    rows.append(rec_out)
+print(json.dumps(rows))
+PY
+}
+
+cmd_reinitiate_plan() {
+  local as_json="" repo="$PWD" session="" now_arg="" base="main"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json=1; shift ;;
+      --repo) [ $# -ge 2 ] || { echo "heimdall-agent-resume: --repo requires an arg" >&2; return 2; }; repo="$2"; shift 2 ;;
+      --session) [ $# -ge 2 ] || { echo "heimdall-agent-resume: --session requires an arg" >&2; return 2; }; session="$2"; shift 2 ;;
+      --now) [ $# -ge 2 ] || { echo "heimdall-agent-resume: --now requires an arg" >&2; return 2; }; now_arg="$2"; shift 2 ;;
+      --base) [ $# -ge 2 ] || { echo "heimdall-agent-resume: --base requires an arg" >&2; return 2; }; base="$2"; shift 2 ;;
+      *) echo "heimdall-agent-resume: unknown arg: $1" >&2; return 2 ;;
+    esac
+  done
+
+  local repo_resolved="$repo"
+  if [ -d "$repo" ]; then
+    repo_resolved="$(cd "$repo" 2>/dev/null && pwd)" || repo_resolved="$repo"
+  fi
+  local now_epoch="${now_arg:-$(_qar_now_epoch)}"
+  case "$now_epoch" in ''|*[!0-9.]*) now_epoch="$(_qar_now_epoch)" ;; esac
+
+  local claude_json="[]"
+  if [ -d "$repo_resolved" ]; then
+    claude_json="$(HEIMDALL_QUOTA_NOW_EPOCH="$now_epoch" cmd_report --json --repo "$repo_resolved" --base "$base" 2>/dev/null || echo '[]')"
+    [ -n "$claude_json" ] || claude_json="[]"
+  fi
+  local agy_json
+  agy_json="$(_agy_interrupted_json "$repo_resolved" "$session")"
+
+  if [ -z "$AR_PY" ]; then
+    if [ -n "$as_json" ]; then echo '[]'; else echo "no interrupted agents to re-initiate"; fi
+    return 0
+  fi
+
+  local tmp_claude tmp_agy
+  tmp_claude="$(mktemp "${TMPDIR:-/tmp}/hmd-ar-claude.XXXXXX" 2>/dev/null || true)"
+  tmp_agy="$(mktemp "${TMPDIR:-/tmp}/hmd-ar-agy.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$tmp_claude" ] || [ -z "$tmp_agy" ]; then
+    rm -f "$tmp_claude" "$tmp_agy" 2>/dev/null
+    if [ -n "$as_json" ]; then echo '[]'; else echo "no interrupted agents to re-initiate"; fi
+    return 0
+  fi
+  printf '%s' "$claude_json" > "$tmp_claude"
+  printf '%s' "$agy_json" > "$tmp_agy"
+
+  "$AR_PY" - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" <<'PY'
+import json, os, stat, subprocess, sys
+
+repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s = sys.argv[1:8]
+as_json = as_json_s == "1"
+try:
+    now_f = float(now_s)
+except Exception:
+    now_f = 0.0
+
+def load_json_file(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return default
+
+def safe_read_qstop(repo_dir):
+    pdir = os.path.join(repo_dir, ".planning")
+    qpath = os.path.join(pdir, "QUOTA-STOP.json")
+    try:
+        if os.path.islink(pdir) or os.path.islink(qpath):
+            return None
+        st = os.lstat(qpath)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            return None
+        with open(qpath, "r", encoding="utf-8") as fh:
+            obj = json.load(fh)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+def live_brief(wt):
+    if not wt or not os.path.isdir(wt) or not os.path.isfile(brief_bin) or not os.access(brief_bin, os.X_OK):
+        return None
+    try:
+        done = subprocess.run(
+            [brief_bin, wt, "--base", base, "--json"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5
+        )
+        if done.returncode != 0:
+            return None
+        obj = json.loads(done.stdout.decode("utf-8", "replace"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+qstop = safe_read_qstop(repo)
+has_qstop = qstop is not None
+if qstop is not None and qstop.get("status") in ("waiting", "auto_woken"):
+    rep = qstop.get("reset_epoch")
+    if qstop.get("resolved") is True and isinstance(rep, (int, float)) and not isinstance(rep, bool):
+        repo_window_open = now_f >= float(rep)
+    else:
+        repo_window_open = False
+else:
+    repo_window_open = True
+
+def worktree_clause(wt, wt_branch, commit_sha, ahead, dirty_files):
+    if not wt:
+        return "No isolated worktree recorded."
+    parts = [f"Preserved worktree: {wt}"]
+    if wt_branch:
+        parts.append(f"branch {wt_branch}")
+    if commit_sha:
+        parts.append(f"HEAD {commit_sha}")
+    line = " (" + ", ".join(parts[1:]) + ")" if len(parts) > 1 else ""
+    d_n = len(dirty_files) if isinstance(dirty_files, list) else 0
+    d_txt = f"{d_n} uncommitted file(s): {', '.join(dirty_files)}" if d_n else "clean working tree"
+    return f"{parts[0]}{line}; {ahead} commit(s) already ahead of {base} (DO NOT REDO); {d_txt}."
+
+entries = []
+
+claude_rows = load_json_file(claude_p, [])
+if isinstance(claude_rows, list):
+    for a in claude_rows:
+        if not isinstance(a, dict):
+            continue
+        aid = a.get("id") or ""
+        role = a.get("agent_type") or a.get("name") or "subagent"
+        desc = a.get("description")
+        prompt = a.get("prompt") or None
+        wt = a.get("worktree_path") or None
+        wt_branch = a.get("worktree_branch") or None
+        brief = a.get("resume_brief") if isinstance(a.get("resume_brief"), dict) else None
+        avail = bool(brief and brief.get("available"))
+        commit_sha = brief.get("head") if avail else None
+        ahead = int(brief.get("ahead_of_base") or 0) if avail else 0
+        dirty_files = list(brief.get("dirty_files") or []) if avail else []
+
+        qinfo = a.get("quota") if isinstance(a.get("quota"), dict) else {}
+        if has_qstop:
+            q_open = repo_window_open
+        elif qinfo.get("suspected") is True:
+            rep = qinfo.get("reset_epoch")
+            if isinstance(rep, (int, float)) and not isinstance(rep, bool):
+                q_open = now_f >= float(rep)
+            else:
+                q_open = False
+        else:
+            q_open = True
+
+        wait_note = "" if q_open else "Quota window is NOT open yet; wait until reset before re-initiating. "
+        wt_note = worktree_clause(wt, wt_branch, commit_sha, ahead, dirty_files)
+        instr = (
+            f"{wait_note}First try SendMessage to Claude subagent id '{aid}' to preserve conversation history; "
+            f"if unreachable (prior session ended), respawn via Agent (subagent_type '{role}') without losing prior work. "
+            f"{wt_note}"
+        )
+        entries.append({
+            "id": aid,
+            "subagent_conversation_id": None,
+            "harness": "claude",
+            "role": role,
+            "description": desc,
+            "prompt": prompt,
+            "worktree_path": wt,
+            "worktree_branch": wt_branch,
+            "commit_sha": commit_sha,
+            "ahead_of_base": ahead,
+            "dirty_files": dirty_files,
+            "quota_window_open": bool(q_open),
+            "reinitiate_method": "send_message_or_respawn",
+            "instructions": instr,
+        })
+
+agy_rows = load_json_file(agy_p, [])
+if isinstance(agy_rows, list):
+    for r in agy_rows:
+        if not isinstance(r, dict):
+            continue
+        aid = r.get("id") or ""
+        sub_cid = r.get("subagent_conversation_id") or None
+        role = r.get("role") or "subagent"
+        desc = r.get("description") or None
+        prompt = r.get("prompt") or None
+        wt = r.get("worktree_path") or None
+        wt_branch = r.get("worktree_branch") or None
+        commit_sha = r.get("commit_sha") or None
+        ahead = int(r.get("ahead_of_base") or 0) if isinstance(r.get("ahead_of_base"), (int, float)) else 0
+        dirty_files = list(r.get("dirty_files") or []) if isinstance(r.get("dirty_files"), list) else []
+
+        lb = live_brief(wt)
+        if lb is not None:
+            commit_sha = lb.get("head") or commit_sha
+            wt_branch = wt_branch or lb.get("branch")
+            ahead = int(lb.get("ahead_of_base") or 0)
+            dirty_files = list(lb.get("dirty_files") or [])
+
+        rep = r.get("reset_epoch")
+        if isinstance(rep, (int, float)) and not isinstance(rep, bool):
+            q_open = (now_f >= float(rep)) and repo_window_open
+        else:
+            q_open = repo_window_open
+
+        method = "send_message_or_respawn" if sub_cid else "respawn"
+        wait_note = "" if q_open else "Quota window is NOT open yet; wait until reset before re-initiating. "
+        wt_note = worktree_clause(wt, wt_branch, commit_sha, ahead, dirty_files)
+        if sub_cid:
+            action_note = (
+                f"First call SendMessage/send_message to subagent_conversation_id '{sub_cid}' (preserves conversation history); "
+                f"if expired/unreachable, respawn via Agent/invoke_subagent (TypeName '{role}') on preserved state."
+            )
+        else:
+            action_note = (
+                f"No subagent_conversation_id recorded; respawn via Agent/invoke_subagent (TypeName '{role}') on preserved state."
+            )
+        prompt_note = f" Saved prompt: {prompt[:240]}" if isinstance(prompt, str) and prompt.strip() else ""
+        instr = f"{wait_note}{action_note} {wt_note}{prompt_note}"
+        entries.append({
+            "id": aid,
+            "subagent_conversation_id": sub_cid,
+            "harness": "agy",
+            "role": role,
+            "description": desc,
+            "prompt": prompt,
+            "worktree_path": wt,
+            "worktree_branch": wt_branch,
+            "commit_sha": commit_sha,
+            "ahead_of_base": ahead,
+            "dirty_files": dirty_files,
+            "quota_window_open": bool(q_open),
+            "reinitiate_method": method,
+            "instructions": instr,
+        })
+
+if as_json:
+    print(json.dumps(entries, indent=2))
+else:
+    if not entries:
+        print("no interrupted agents to re-initiate")
+    else:
+        print(f"=== {len(entries)} interrupted agent(s) in re-initiation plan ===")
+        for e in entries:
+            cid = f" conv={e['subagent_conversation_id']}" if e.get("subagent_conversation_id") else ""
+            win = "OPEN" if e["quota_window_open"] else "WAITING"
+            print(f"- [{e['harness']}:{e['role']}] id={e['id']}{cid} window={win} method={e['reinitiate_method']}")
+            if e.get("description"):
+                print(f"  task: {e['description']}")
+            print(f"  {e['instructions']}")
+PY
+  local rc=$?
+  rm -f "$tmp_claude" "$tmp_agy" 2>/dev/null
+  return "$rc"
+}
+
 # resume-hint — mirrors bin/heimdall-quota-resume's own contract (and, before
 # it, bin/heimdall-maintain-loop's): print NOTHING unless there is something
 # genuinely actionable. Cheap when clean (one heimdall-agents list --json call
@@ -695,15 +996,25 @@ cmd_resume_hint() {
   done
   repo="$(cd "$repo" 2>/dev/null && pwd)" || return 0
 
-  local rows n
+  local rows n agy_rows n_agy total
   rows="$(_interrupted_json "$repo" "$DEFAULT_STATES")"
   n="$(printf '%s' "$rows" | jq 'length' 2>/dev/null)"; [ -n "$n" ] || n=0
-  [ "$n" -gt 0 ] || return 0
+  agy_rows="$(_agy_interrupted_json "$repo" "")"
+  n_agy="$(printf '%s' "$agy_rows" | jq 'length' 2>/dev/null)"; [ -n "$n_agy" ] || n_agy=0
+  total=$((n + n_agy))
+  [ "$total" -gt 0 ] || return 0
 
-  echo "[heimdall] $n INTERRUPTED SUBAGENT(S) found from a prior session on this repo:"
-  printf '%s' "$rows" | jq -r '.[] | "  • " + .id + "  [" + .state + "]  " + (.description // "no description")' 2>/dev/null
+  echo "[heimdall] $total INTERRUPTED SUBAGENT(S) found from a prior session on this repo:"
+  if [ "$n" -gt 0 ]; then
+    printf '%s' "$rows" | jq -r '.[] | "  • " + .id + "  [" + .state + "]  " + (.description // "no description")' 2>/dev/null
+  fi
+  if [ "$n_agy" -gt 0 ]; then
+    printf '%s' "$agy_rows" | jq -r '.[] | "  • " + .id + "  [agy:" + .status + "]  " + (.role // "subagent") + ": " + (.description // "no description") + (if .subagent_conversation_id then " (conv:" + .subagent_conversation_id + ")" else "" end)' 2>/dev/null
+  fi
   echo "  Full resume payload (git state, safe-to-skip commits, dirty files):"
   echo "    heimdall-agent-resume report --repo \"$repo\""
+  echo "  Re-initiation plan (Claude + Agy):"
+  echo "    heimdall-agent-resume reinitiate-plan --repo \"$repo\""
   echo "  That report also classifies WHY each one stopped (quota/overloaded/network/context-limit/unknown) — an unknown cause is never auto-retried."
   echo "  Once handled, silence an entry: heimdall-agents reap"
   return 0
@@ -712,9 +1023,10 @@ cmd_resume_hint() {
 main() {
   local sub="${1:-}"
   case "$sub" in
-    list)        shift; cmd_list "$@" ;;
-    report)      shift; cmd_report "$@" ;;
-    resume-hint) shift; cmd_resume_hint "$@" ;;
+    list)            shift; cmd_list "$@" ;;
+    report)          shift; cmd_report "$@" ;;
+    reinitiate-plan) shift; cmd_reinitiate_plan "$@" ;;
+    resume-hint)     shift; cmd_resume_hint "$@" ;;
     -h|--help|help|'') usage ;;
     *) echo "error: unknown subcommand: $sub" >&2; usage >&2; exit 2 ;;
   esac

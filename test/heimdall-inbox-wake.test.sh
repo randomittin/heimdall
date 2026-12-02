@@ -478,6 +478,89 @@ optin_proj; optin_conn; rec w9 "hi" companion; L="$D/.heimdall/ui/inbox-wake.jso
 swatch "$$" 3; chmod 644 "$L"; deliver_prompt "$(typed_text)"
 [ "$(via_of w9)" = "prompt" ] && ok "a ledger other users can read (all a checkout can ship) is not believed: via prompt" || bad "via=$(via_of w9)"
 
+echo "27. quota auto-continue (asyncRewake + tmux + security gates):"
+qproj() {
+  newproj
+  rm -f "$D/.heimdall/app/connect.json"
+  mkdir -p "$D/.planning"
+}
+qwrite() {
+  local st="$1" det="$2" rst="$3" raw="${4:-Hit your session limit · resets 5pm (UTC)}"
+  jq -n --arg st "$st" --argjson det "$det" --argjson rst "$rst" --arg raw "$raw" --arg repo "$D" \
+    '{schema:"hmd-quota-stop@1", repo:$repo, branch:"feat/quota-wake", head_sha:"deadbeef",
+      detected_epoch:$det, resolved:true, reset_epoch:$rst, reset_local:"5pm", reset_tz:"UTC",
+      commits_ahead_of_main:2, uncommitted_count:1, uncommitted_files:["secret.txt"],
+      raw_text:$raw, status:$st}' > "$D/.planning/QUOTA-STOP.json"
+}
+qwatch() {
+  local now="$1" max_s="$2"
+  shift 2
+  local t0 t1; t0=$(date +%s)
+  OUT="$(env "$@" HEIMDALL_QUOTA_NOW_EPOCH="$now" HMD_CLAUDE_SESSIONS_DIR="$D/sessions" HMD_INBOX_WAKE_MAX_S="$max_s" "$BIN" watch --repo "$D" --pid "$CP" 2>&1 >/dev/null)"; RC=$?
+  t1=$(date +%s); EL=$((t1 - t0))
+}
+
+# Before reset_epoch + grace -> silent
+qproj; qwrite "waiting" 1000 1100
+qwatch 1105 1 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && ok "quota wake stays silent before reset_epoch + grace" \
+  || bad "woke too early: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+
+# HMD_AUTO_CONTINUE=off -> silent even past reset_epoch + grace
+qproj; qwrite "waiting" 1000 1100
+qwatch 1120 1 HMD_AUTO_CONTINUE=off HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && ok "HMD_AUTO_CONTINUE=off disables quota wake" \
+  || bad "HMD_AUTO_CONTINUE=off failed: rc=$RC out=$OUT"
+
+# Exceeded HMD_AUTO_CONTINUE_MAX_WAIT_S -> silent
+qproj; qwrite "waiting" 1000 5000
+qwatch 5020 1 HMD_AUTO_CONTINUE_MAX_WAIT_S=1800 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && ok "quota wake stays silent when (reset_epoch - detected_epoch) exceeds max_wait" \
+  || bad "max_wait exceeded still woke: rc=$RC out=$OUT"
+
+# Symlink at QUOTA-STOP.json or .planning -> refused, target untouched
+qproj; newvictim; qwrite "waiting" 1000 1100
+mv "$D/.planning/QUOTA-STOP.json" "$V/q.json"; ln -s "$V/q.json" "$D/.planning/QUOTA-STOP.json"
+BEFORE="$(snap "$V")"
+qwatch 1120 1 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && untouched \
+  && ok "symlinked QUOTA-STOP.json never wakes and target is untouched" \
+  || bad "symlinked QUOTA-STOP.json: rc=$RC out=$OUT $(shown)"
+
+qproj; newvictim; qwrite "waiting" 1000 1100
+mv "$D/.planning" "$V/pdir"; ln -s "$V/pdir" "$D/.planning"
+BEFORE="$(snap "$V")"
+qwatch 1120 1 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && untouched \
+  && ok "symlinked .planning dir never wakes and target is untouched" \
+  || bad "symlinked .planning dir: rc=$RC out=$OUT $(shown)"
+
+# Past reset_epoch + grace (no tmux) -> exit 2 with sanitized notice, no raw prose, status=auto_woken, wakes only ONCE
+qproj; qwrite "waiting" 1000 1100 'INJECTED-RAW-PROSE <script>pwn</script>'
+qwatch 1110 5 HMD_QUOTA_WAKE_GRACE_S=10
+[ "$RC" -eq 2 ] && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+  && ok "quota wake past reset_epoch + grace exits 2 and marks status=auto_woken" \
+  || bad "quota wake failed: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+printf '%s' "$OUT" | grep -q "feat/quota-wake" && ! printf '%s' "$OUT" | grep -q "INJECTED-RAW-PROSE" \
+  && ok "QUOTA_WAKE_NOTICE includes safe branch token and excludes raw untrusted prose" \
+  || bad "QUOTA_WAKE_NOTICE sanitization wrong: $OUT"
+qwatch 1115 1 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && ok "second watch after auto_woken stays silent (never double-wakes)" \
+  || bad "double wake: rc=$RC out=$OUT"
+
+# Proven tmux pane -> types fixed QUOTA_WAKE_PROMPT + Enter, rc 0, status=auto_woken
+tmux_proj; rm -f "$D/.heimdall/app/connect.json"; mkdir -p "$D/.planning"
+qwrite "waiting" 1000 1100
+OUT="$(PATH="$FAKE:$PATH" TMUX_RECORD="$REC" PANE_PID="$$" TMUX_PANE='%7' TMUX='/tmp/tmux-501/default,1,0' HEIMDALL_QUOTA_NOW_EPOCH=1120 HMD_QUOTA_WAKE_GRACE_S=10 HMD_CLAUDE_SESSIONS_DIR="$D/sessions" HMD_INBOX_WAKE_MAX_S=2 "$BIN" watch --repo "$D" --pid "$CP" 2>&1 >/dev/null)"; RC=$?
+[ "$RC" -eq 0 ] && grep -q -- "send-keys -t %7 -l quota limit reset — continue work and re-initiate interrupted agents" "$REC" \
+  && grep -q -- "send-keys -t %7 Enter" "$REC" \
+  && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+  && ok "tmux proven pane receives fixed QUOTA_WAKE_PROMPT + Enter and marks status=auto_woken" \
+  || bad "tmux quota wake failed: rc=$RC rec=$(cat "$REC") status=$(jq -r .status "$D/.planning/QUOTA-STOP.json")"
+
 echo ""
 echo "heimdall-inbox-wake.test.sh: $PASS passed, $FAIL failed."
 [ "$FAIL" -eq 0 ] || exit 1

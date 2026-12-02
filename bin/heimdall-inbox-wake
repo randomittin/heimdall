@@ -89,6 +89,7 @@ import time
 
 SOURCE = "companion"                      # companion_ui_inbox.append's record source
 WAKE_PROMPT = "phone message waiting"      # typed into the pane: constant, never message text
+QUOTA_WAKE_PROMPT = "quota limit reset — continue work and re-initiate interrupted agents"
 # Measured live (Claude Code 2.1.295: the real TUI under a pty, hooks from a throwaway project only): a Stop
 # hook started a 20s asyncRewake hook, nothing was typed, and 21.6s after that Stop the idle session took a turn
 # on its own and answered the hook's stderr. The wake turn ran UserPromptSubmit (prompt = the task-notification
@@ -100,6 +101,7 @@ WAKE_NOTICE = ("A message from the operator's paired phone is waiting in the com
 PROGRAMMATIC_ENTRYPOINTS = frozenset(("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action"))
 SWITCHED_OFF = frozenset(("off", "0", "false", "no", "none"))
 PANE_RE = re.compile(r"^%[0-9]{1,9}$")
+SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 PRIVATE = 0o077               # mode bits a private file must not carry (append/pop_all force 0600)
 NOT_SHARED = 0o022            # mode bits a directory or connect.json must not carry (nobody else may write)
 HOLD_FRESH_S = 4.0            # inbox-waiting (the Stop hold's heartbeat) younger than this: a hold will deliver
@@ -107,6 +109,8 @@ TYPING_RECENT_S = 10.0        # a terminal read this recently: somebody is at th
 DEFAULT_POLL_S = 1.0
 DEFAULT_MAX_S = 8 * 3600.0
 DEFAULT_TMUX_QUIET_S = 30.0
+DEFAULT_QUOTA_GRACE_S = 10.0
+DEFAULT_QUOTA_MAX_WAIT_S = 21600.0
 LEDGER_CAP = 200
 PROBE_TIMEOUT_S = 3.0
 ANCESTOR_HOPS = 16
@@ -114,6 +118,9 @@ MAX_INBOX_READ = 4 * 1024 * 1024
 UI_REL = ".heimdall/ui"       # directories below the repo root, walked link-free by hmd_private_state
 WAKE_REL = ".heimdall/ui/wake"
 APP_REL = ".heimdall/app"
+PLANNING_REL = ".planning"
+QUOTA_STOP_NAME = "QUOTA-STOP.json"
+QUOTA_STOP_LOCK = "QUOTA-STOP.lock"
 READ_CAP = 65536
 STATE = None                  # bin/lib/hmd_private_state.py, loaded by main(): the only way this tool touches a repo file
 
@@ -389,11 +396,11 @@ def own_pane(reg, pid):
     return pane_belongs(pane, sock, pid)
 
 
-def type_prompt():
-    # argv = validated pane id + socket + constants; WAKE_PROMPT is literal (-l), no message text, no shell.
+def type_prompt(prompt=WAKE_PROMPT):
+    # argv = validated pane id + socket + constants; prompt is literal (-l), no message text, no shell.
     pane, sock = session_tmux()
     base = tmux_argv(sock) + ["send-keys", "-t", pane]
-    return bool(pane) and all(probe(argv) is not None for argv in (base + ["-l", WAKE_PROMPT], base + ["Enter"]))
+    return bool(pane) and all(probe(argv) is not None for argv in (base + ["-l", prompt], base + ["Enter"]))
 
 
 def load_registration(root, pid):
@@ -404,6 +411,152 @@ def load_registration(root, pid):
 def wake_mode():
     m = os.environ.get("HMD_INBOX_WAKE", "").strip().lower()
     return m if m in ("rewake", "tmux") or m in SWITCHED_OFF else ""
+
+
+def auto_continue_enabled():
+    return os.environ.get("HMD_AUTO_CONTINUE", "").strip().lower() not in SWITCHED_OFF
+
+
+def quota_now_epoch():
+    raw = os.environ.get("HEIMDALL_QUOTA_NOW_EPOCH", "").strip()
+    if raw:
+        with contextlib.suppress(ValueError):
+            v = float(raw)
+            if v >= 0:
+                return v
+    return time.time()
+
+
+def quota_grace_s():
+    if os.environ.get("HMD_QUOTA_WAKE_GRACE_S", "").strip():
+        return env_float("HMD_QUOTA_WAKE_GRACE_S", DEFAULT_QUOTA_GRACE_S)
+    return env_float("HMD_LIMIT_WAKE_GRACE_S", DEFAULT_QUOTA_GRACE_S)
+
+
+def quota_max_wait_s():
+    return env_float("HMD_AUTO_CONTINUE_MAX_WAIT_S", DEFAULT_QUOTA_MAX_WAIT_S)
+
+
+def _safe_token(val, fallback="unknown"):
+    if isinstance(val, str):
+        s = val.strip()
+        if s and SAFE_TOKEN_RE.fullmatch(s):
+            return s
+    return fallback
+
+
+def _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s):
+    if STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0) is None:
+        return False
+    with STATE.lock(root, PLANNING_REL, QUOTA_STOP_LOCK):
+        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+        if rec is None or rec.get("status") != "waiting" or rec.get("resolved") is not True:
+            return False
+        rst = rec.get("reset_epoch")
+        if isinstance(rst, bool) or not isinstance(rst, (int, float)):
+            return False
+        if now_ep < float(rst) + grace_s:
+            return False
+        det = rec.get("detected_epoch")
+        if max_wait_s > 0 and isinstance(det, (int, float)) and not isinstance(det, bool):
+            if (float(rst) - float(det)) > max_wait_s:
+                return False
+        rec["status"] = "auto_woken"
+        rec["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep))
+        rec["auto_woken_epoch"] = int(now_ep)
+        STATE.write(root, PLANNING_REL, QUOTA_STOP_NAME, (json.dumps(rec, indent=2) + "\n").encode("utf-8"))
+        return True
+
+
+def claim_quota_wake(root, now_ep, grace_s, max_wait_s):
+    qbin = os.environ.get("HMD_QUOTA_RESUME_BIN") or os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "heimdall-quota-resume")
+    if qbin and os.path.isfile(qbin) and os.access(qbin, os.X_OK):
+        try:
+            done = subprocess.run(
+                [qbin, "claim-wake", "--repo", root, "--now", str(int(now_ep)),
+                 "--grace", str(int(grace_s)), "--max-wait", str(int(max_wait_s)), "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+            out_s = done.stdout.decode("utf-8", "replace").strip()
+            err_s = done.stderr.decode("utf-8", "replace")
+            if done.returncode == 0 and out_s:
+                res = json.loads(out_s)
+                return bool(isinstance(res, dict) and res.get("should_wake") is True)
+            if "Unknown command" not in err_s:
+                return False
+        except Exception:
+            return False
+    return _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s)
+
+
+def format_quota_wake_notice(root, rec):
+    branch = _safe_token(rec.get("branch"), "unknown")
+    ahead_raw = rec.get("commits_ahead_of_main")
+    ahead = ahead_raw if isinstance(ahead_raw, int) and not isinstance(ahead_raw, bool) and ahead_raw >= 0 else 0
+    uncomm_raw = rec.get("uncommitted_count")
+    uncommitted = uncomm_raw if isinstance(uncomm_raw, int) and not isinstance(uncomm_raw, bool) and uncomm_raw >= 0 else 0
+
+    safe_ids = []
+    ar_bin = os.environ.get("HMD_AGENT_RESUME_BIN") or os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "heimdall-agent-resume")
+    if ar_bin and os.path.isfile(ar_bin) and os.access(ar_bin, os.X_OK):
+        with contextlib.suppress(Exception):
+            done = subprocess.run(
+                [ar_bin, "reinitiate-plan", "--repo", root, "--now", str(int(quota_now_epoch())), "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)
+            if done.returncode == 0:
+                rows = json.loads(done.stdout.decode("utf-8", "replace") or "[]")
+                if isinstance(rows, list):
+                    for row in rows[:20]:
+                        if not isinstance(row, dict):
+                            continue
+                        tok = _safe_token(row.get("subagent_conversation_id") or row.get("id"), "")
+                        if tok and tok not in safe_ids:
+                            safe_ids.append(tok)
+
+    ids_str = ", ".join(safe_ids) if safe_ids else "none"
+    return (
+        f"[heimdall] Quota limit window has reset on branch {branch} "
+        f"({ahead} commit(s) ahead, {uncommitted} uncommitted file(s)). "
+        f"Interrupted subagent IDs ({len(safe_ids)}): {ids_str}. "
+        f"Continue work and re-initiate interrupted agents via SendMessage/send_message or respawn on preserved worktrees "
+        f"(run `heimdall-agent-resume reinitiate-plan --repo .` or use the UserPromptSubmit continuation context)."
+    )
+
+
+def quota_wake_action(root, pid):
+    if not attended_session() or not auto_continue_enabled() or wake_mode() in SWITCHED_OFF:
+        return (None, "")
+    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+    if rec is None or rec.get("status") != "waiting" or rec.get("resolved") is not True:
+        return (None, "")
+    rst = rec.get("reset_epoch")
+    if isinstance(rst, bool) or not isinstance(rst, (int, float)):
+        return (None, "")
+    now_ep = quota_now_epoch()
+    grace_s = quota_grace_s()
+    max_wait_s = quota_max_wait_s()
+    if now_ep < float(rst) + grace_s:
+        return (None, "")
+    det = rec.get("detected_epoch")
+    if max_wait_s > 0 and isinstance(det, (int, float)) and not isinstance(det, bool):
+        if (float(rst) - float(det)) > max_wait_s:
+            return (None, "")
+    if session_status(pid) == "busy" or hold_alive(root):
+        return (None, "")
+    reg = load_registration(root, pid)
+    dev = reg.get("tty") if isinstance(reg.get("tty"), str) else terminal_of(pid)
+    read_ago = terminal_read_ago(dev)
+    if read_ago is not None and read_ago < TYPING_RECENT_S:
+        return (None, "")
+    quiet = env_float("HMD_INBOX_WAKE_TMUX_QUIET_S", DEFAULT_TMUX_QUIET_S)
+    settled = read_ago is None or read_ago >= quiet
+    if not claim_quota_wake(root, now_ep, grace_s, max_wait_s):
+        return (None, "")
+    if wake_mode() != "rewake" and settled and own_pane(reg, pid):
+        if type_prompt(QUOTA_WAKE_PROMPT):
+            return ("tmux", "")
+    return ("rewake", format_quota_wake_notice(root, rec))
 
 
 def prune_dead(root):
@@ -479,6 +632,10 @@ def cmd_watch(root, pid):
     while time.time() < deadline and pid_alive(pid):
         if wake_action(root, pid) == "rewake":
             sys.stderr.write(WAKE_NOTICE + "\n")
+            return 2
+        q_res, q_notice = quota_wake_action(root, pid)
+        if q_res == "rewake":
+            sys.stderr.write(q_notice + "\n")
             return 2
         time.sleep(poll_s)
     return 0

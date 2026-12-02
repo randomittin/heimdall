@@ -584,6 +584,9 @@ def resolve_repo(hook):
 
 UI_REL = ".heimdall/ui"      # directories below the repo root, walked link-free by hmd_private_state
 APP_REL = ".heimdall/app"
+PLANNING_REL = ".planning"
+QUOTA_STOP_NAME = "QUOTA-STOP.json"
+QUOTA_STOP_LOCK = "QUOTA-STOP.lock"
 INBOX_NAME = "inbox.jsonl"
 DELIVERED_NAME = "inbox-delivered.jsonl"
 LOCK_NAME = "inbox.jsonl.lock"
@@ -1450,13 +1453,69 @@ def prompt_via(root, hook, list_pending_fn):
         return "prompt"
 
 
+def consume_quota_auto_woken(root):
+    # Only when <repo>/.planning/QUOTA-STOP.json exists, is a regular non-symlink
+    # file owned by this user, and has status == "auto_woken": atomically transition
+    # to "resumed" and return continuation context. When absent or any other status,
+    # skip locks and subprocesses and return None (0 extra bytes).
+    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+    if rec is None or rec.get("status") != "auto_woken":
+        return None
+    with STATE.lock(root, PLANNING_REL, QUOTA_STOP_LOCK):
+        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+        if rec is None or rec.get("status") != "auto_woken":
+            return None
+        now_ep = int(time.time())
+        rec["status"] = "resumed"
+        rec["resumed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep))
+        rec["resumed_epoch"] = now_ep
+        STATE.write(root, PLANNING_REL, QUOTA_STOP_NAME, (json.dumps(rec, indent=2) + "\n").encode("utf-8"))
+
+    branch = str(rec.get("branch") or "unknown")
+    head = str(rec.get("head_sha") or "unknown")
+    base = str(rec.get("base_branch") or "main")
+    ahead = rec.get("commits_ahead_of_main") or 0
+    uncomm = rec.get("uncommitted_count") or 0
+    r_local = str(rec.get("reset_local") or "")
+    r_tz = str(rec.get("reset_tz") or "")
+    reset_str = (" (reset %s %s)" % (r_local, r_tz)).strip() if (r_local or r_tz) else ""
+
+    lines = [
+        "[heimdall quota auto-continue] Quota window reopened" + ((" " + reset_str) if reset_str else "") + ".",
+        "Stopped on branch %s at %s (%s commit(s) ahead of %s, %s uncommitted file(s))."
+        % (branch, head, ahead, base, uncomm),
+    ]
+    ufiles = rec.get("uncommitted_files")
+    if isinstance(ufiles, list) and ufiles:
+        lines.append("Uncommitted files at stop: " + ", ".join(str(x) for x in ufiles[:20]))
+
+    ar_bin = os.environ.get("HMD_AGENT_RESUME_BIN") or (
+        os.path.join(os.path.dirname(os.path.realpath(SELF_PATH)), "heimdall-agent-resume") if SELF_PATH else ""
+    )
+    if ar_bin and os.path.isfile(ar_bin) and os.access(ar_bin, os.X_OK):
+        try:
+            done = subprocess.run(
+                [ar_bin, "reinitiate-plan", "--repo", root],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+            plan_txt = done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+            if plan_txt:
+                lines.append("")
+                lines.append(plan_txt)
+        except Exception:
+            lines.append("Run heimdall-agent-resume reinitiate-plan --repo . to inspect interrupted agents.")
+
+    return truncate("\n".join(lines), MAX_BODY_CHARS)
+
+
 def cmd_prompt(hook, root):
     _, list_pending_fn, pop_all_fn, _ = get_ops(root)
-    ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, prompt_via(root, hook, list_pending_fn)))
-    if not ctx:
+    inbox_ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, prompt_via(root, hook, list_pending_fn)))
+    quota_ctx = consume_quota_auto_woken(root)
+    parts = [p for p in (quota_ctx, inbox_ctx) if p]
+    if not parts:
         return
     print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit", "additionalContext": ctx}}))
+        "hookEventName": "UserPromptSubmit", "additionalContext": "\n\n".join(parts)}}))
 
 
 def cmd_tool(hook, root):
