@@ -122,7 +122,63 @@ _hmd_is_quota_text() {
   [ -n "$py" ] || return 1
   qs_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quota_stop.py"
   [ -r "$qs_lib" ] || return 1
-  printf '%s' "$1" | "$py" "$qs_lib" classify >/dev/null 2>&1
+  printf '%s' "$1" | "$py" -I -B "$qs_lib" classify >/dev/null 2>&1
+}
+
+# Resolve reset wait seconds (reset_epoch - now + grace) via quota_stop.py detect.
+# Prints wait_s on stdout and returns 0 iff class==quota, resolved==true, and
+# 0 <= wait_s <= HMD_LIMIT_WAIT_MAX_SECS.
+_hmd_quota_wait_secs() {
+  local py qs_lib grace max_wait out wait_s
+  py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+  [ -n "$py" ] || return 1
+  qs_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quota_stop.py"
+  [ -r "$qs_lib" ] || return 1
+  grace="${HMD_LIMIT_WAKE_GRACE_S:-5}"
+  case "$grace" in ''|*[!0-9]*) grace=5 ;; esac
+  max_wait="${HMD_LIMIT_WAIT_MAX_SECS:-21600}"
+  case "$max_wait" in ''|*[!0-9]*) max_wait=21600 ;; esac
+  if [ -n "${HEIMDALL_QUOTA_NOW_EPOCH:-}" ]; then
+    out="$(printf '%s' "$1" | "$py" -I -B "$qs_lib" detect --now "$HEIMDALL_QUOTA_NOW_EPOCH" 2>/dev/null || true)"
+  else
+    out="$(printf '%s' "$1" | "$py" -I -B "$qs_lib" detect 2>/dev/null || true)"
+  fi
+  [ -n "$out" ] || return 1
+  wait_s="$(printf '%s' "$out" | "$py" -I -B -c '
+import json, sys
+grace, max_w = int(sys.argv[1]), int(sys.argv[2])
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if d.get("class") != "quota" or not d.get("resolved"):
+    sys.exit(1)
+rep = d.get("reset_epoch")
+nep = d.get("now_epoch")
+if not isinstance(rep, (int, float)) or not isinstance(nep, (int, float)):
+    sys.exit(1)
+w = int(rep) - int(nep) + grace
+if 0 <= w <= max_w:
+    print(w)
+    sys.exit(0)
+sys.exit(1)
+' "$grace" "$max_wait" 2>/dev/null || true)"
+  [ -n "$wait_s" ] || return 1
+  printf '%s' "$wait_s"
+  return 0
+}
+
+_hmd_extract_session_id() {
+  local py
+  py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+  [ -n "$py" ] || return 0
+  printf '%s' "$1" | "$py" -I -B -c '
+import re, sys
+t = sys.stdin.read()
+m = re.search(r"\"(?:session_id|conversationId)\"\s*:\s*\"([A-Za-z0-9._-]{3,128})\"", t)
+if m:
+    print(m.group(1))
+' 2>/dev/null || true
 }
 
 # resolve the recorder binary: env override (tests), else sibling of this
@@ -143,14 +199,15 @@ hmd_claude_retry() {
   local max="${HMD_OVERLOAD_MAX_ATTEMPTS:-6}"
   local base="${HMD_OVERLOAD_BASE_SECS:-5}"
   local cap="${HMD_OVERLOAD_CAP_SECS:-120}"
-  local attempt=1 out err rc combined delay shift jitter total=0
+  local attempt=1 quota_waits=0 quota_max="${HMD_LIMIT_WAIT_MAX_RETRIES:-3}" out err rc combined delay shift jitter total=0 wait_s det_sid
+  local -a args=("$@")
   local errfile
   errfile="$(mktemp 2>/dev/null || echo "/tmp/hmd-claude-retry.$$.err")"
 
   while : ; do
     # capture stdout and stderr SEPARATELY: stdout is the real answer we return on
     # success; stderr holds progress/retry banners used only for overload detection.
-    out="$("$bin" "$@" 2>"$errfile")"; rc=$?
+    out="$("$bin" "${args[@]}" 2>"$errfile")"; rc=$?
     err="$(cat "$errfile" 2>/dev/null || true)"
     combined="$out
 $err"
@@ -173,6 +230,23 @@ $err"
     # this one retries.
     if _hmd_is_quota_text "$combined"; then
       "$(_hmd_429_mark_bin)" mark --reason hmd-claude-retry-quota >/dev/null 2>&1 || true
+      if [ "${HMD_WAIT_ON_LIMIT:-0}" = "1" ] && [ "$quota_waits" -lt "$quota_max" ]; then
+        if wait_s="$(_hmd_quota_wait_secs "$combined")"; then
+          _hmd_overload_log "quota limit hit; waiting ${wait_s}s until reset before auto-continuing"
+          "${HMD_LIMIT_SLEEP_CMD:-sleep}" "$wait_s" 2>/dev/null || true
+          total=$(( total + wait_s ))
+          quota_waits=$(( quota_waits + 1 ))
+          det_sid="$(_hmd_extract_session_id "$combined")"
+          if [ -n "$det_sid" ]; then
+            local has_resume=0 _arg
+            for _arg in "${args[@]}"; do
+              case "$_arg" in -r|--resume|--conversation) has_resume=1; break ;; esac
+            done
+            [ "$has_resume" -eq 0 ] && args+=(--resume "$det_sid")
+          fi
+          continue
+        fi
+      fi
     fi
 
     # non-zero exit. overload iff a marker is present; otherwise a REAL error -> fail fast.

@@ -13,6 +13,8 @@ WORK_DIR="${HEIMDALL_WORK_DIR:-${SUPERX_WORK_DIR:-$(pwd)}}"
 MODEL="${HEIMDALL_MODEL:-${SUPERX_MODEL:-$("$PLUGIN_DIR/bin/heimdall-model-resolve" sonnet)}}"
 RESULTS_DIR="${HEIMDALL_FORK_DIR:-${SUPERX_FORK_DIR:-/tmp/heimdall-forks-$$}}"
 MAX_PARALLEL="${HEIMDALL_MAX_PARALLEL:-${SUPERX_MAX_PARALLEL:-10}}"
+WAS_BACKEND_SET=0
+[ -n "${HMD_EXEC_BACKEND:-${HMD_BACKEND:-}}" ] && WAS_BACKEND_SET=1
 : "${HMD_EXEC_BACKEND:=${HMD_BACKEND:-claude-code}}"
 export HMD_EXEC_BACKEND
 # ROLE identifies every fork spawned by this invocation to hmd-exec's own --role flag
@@ -30,12 +32,13 @@ usage() {
 session-fork — Spawn parallel Claude sessions for independent sub-tasks
 
 Usage:
-  session-fork run <task-json>        Run tasks from JSON (stdin or file)
-  session-fork wave <wave-json>       Run a single wave of tasks
-  session-fork single <prompt>        Run a single forked session
-  session-fork status                 Show status of running forks
-  session-fork wait                   Wait for all forks to complete
-  session-fork results                Show results of completed forks
+  session-fork [--wait-on-limit] run <task-json>     Run tasks from JSON (stdin or file)
+  session-fork [--wait-on-limit] wave <wave-json>    Run a single wave of tasks
+  session-fork [--wait-on-limit] single <prompt>     Run a single forked session
+  session-fork [--wait-on-limit] resume <results-dir> Resume failed/pending tasks from manifest.json
+  session-fork status                                Show status of running forks
+  session-fork wait                                  Wait for all forks to complete
+  session-fork results                               Show results of completed forks
 
 Task JSON format (array of waves, each wave is array of tasks):
   [
@@ -53,6 +56,126 @@ EOF
 
 ensure_dirs() {
   mkdir -p "$RESULTS_DIR/pids" "$RESULTS_DIR/outputs" "$RESULTS_DIR/status"
+}
+
+_git_state_pair() {
+  local dir="$1" head="" branch=""
+  if [ -d "$dir/.git" ] || [ -f "$dir/.git" ]; then
+    head="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)"
+    branch="$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  fi
+  printf '%s\t%s' "$head" "$branch"
+}
+
+_manifest_init_from_waves() {
+  local waves_json="$1"
+  ensure_dirs
+  local gs head branch
+  gs="$(_git_state_pair "$WORK_DIR")"
+  head="${gs%%$'\t'*}"
+  branch="${gs#*$'\t'}"
+  printf '%s' "$waves_json" | python3 -I -B -c '
+import datetime, fcntl, json, os, sys
+rdir, wdir, model, backend, role, ghead, gbranch = sys.argv[1:8]
+waves = json.load(sys.stdin)
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+lock_p = os.path.join(rdir, ".manifest.lock")
+man_p = os.path.join(rdir, "manifest.json")
+with open(lock_p, "w") as lf:
+    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    wave_ids = []
+    tasks = {}
+    for widx, w in enumerate(waves):
+        ids = []
+        for t in w:
+            tid = t["id"]
+            ids.append(tid)
+            tasks[tid] = {
+                "id": tid,
+                "wave": widx,
+                "prompt": t.get("prompt", ""),
+                "role": t.get("role", role),
+                "depends": t.get("depends", []),
+                "status": "pending",
+                "worktree": wdir,
+                "git_head": ghead,
+                "git_branch": gbranch,
+                "updated_at": now,
+            }
+        wave_ids.append(ids)
+    manifest = {
+        "schema": "hmd-session-fork-manifest@1",
+        "work_dir": wdir,
+        "model": model,
+        "backend": backend,
+        "role": role,
+        "git_head": ghead,
+        "git_branch": gbranch,
+        "updated_at": now,
+        "waves": wave_ids,
+        "tasks": tasks,
+    }
+    tmp = man_p + f".{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, man_p)
+' "$RESULTS_DIR" "$WORK_DIR" "$MODEL" "$HMD_EXEC_BACKEND" "$ROLE" "$head" "$branch" 2>/dev/null || true
+}
+
+_manifest_update_task() {
+  local tid="$1" status="$2" exit_code="${3:-}" prompt="${4:-}" role="${5:-}"
+  ensure_dirs
+  local gs head branch
+  gs="$(_git_state_pair "$WORK_DIR")"
+  head="${gs%%$'\t'*}"
+  branch="${gs#*$'\t'}"
+  python3 -I -B -c '
+import datetime, fcntl, json, os, sys
+rdir, tid, st, ex_s, prompt, role, wdir, model, backend, ghead, gbranch = sys.argv[1:12]
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+lock_p = os.path.join(rdir, ".manifest.lock")
+man_p = os.path.join(rdir, "manifest.json")
+with open(lock_p, "w") as lf:
+    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    if os.path.isfile(man_p):
+        try:
+            with open(man_p, "r", encoding="utf-8") as fh:
+                manifest = json.load(fh)
+        except Exception:
+            manifest = {}
+    else:
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    manifest.setdefault("schema", "hmd-session-fork-manifest@1")
+    manifest.setdefault("work_dir", wdir)
+    manifest.setdefault("model", model)
+    manifest.setdefault("backend", backend)
+    manifest.setdefault("waves", [])
+    tasks = manifest.setdefault("tasks", {})
+    t = tasks.setdefault(tid, {"id": tid, "wave": 0, "depends": [], "worktree": wdir})
+    if prompt:
+        t["prompt"] = prompt
+    if role:
+        t["role"] = role
+    t["status"] = st
+    t["worktree"] = wdir
+    t["git_head"] = ghead
+    t["git_branch"] = gbranch
+    t["updated_at"] = now
+    if ex_s != "":
+        try:
+            t["exit_code"] = int(ex_s)
+        except ValueError:
+            _ = None
+    manifest["updated_at"] = now
+    tmp = man_p + f".{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, man_p)
+' "$RESULTS_DIR" "$tid" "$status" "$exit_code" "$prompt" "$role" "$WORK_DIR" "$MODEL" "$HMD_EXEC_BACKEND" "$head" "$branch" 2>/dev/null || true
 }
 
 fork_one() {
@@ -81,6 +204,7 @@ Task: $prompt"
   if [ -x "$SM" ]; then
     "$SM" set "task_${task_id}_status" "running" --ns forks --agent "$task_id" 2>/dev/null || true
   fi
+  _manifest_update_task "$task_id" "running" "" "$prompt" "$task_role"
 
   (
     cd "$WORK_DIR"
@@ -110,6 +234,7 @@ Task: $prompt"
       status_word="failed"
     fi
     echo "$status_word" > "$RESULTS_DIR/status/${task_id}"
+    _manifest_update_task "$task_id" "$status_word" "$rc"
 
     if [ -x "$SM" ]; then
       "$SM" set "task_${task_id}_status" "$status_word" --ns forks --agent "$task_id" 2>/dev/null || true
@@ -129,10 +254,19 @@ Task: $prompt"
 }
 
 cmd_single() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait-on-limit) export HMD_WAIT_ON_LIMIT=1; shift ;;
+      *) break ;;
+    esac
+  done
   local prompt="$*"
   [ -z "$prompt" ] && { echo "Usage: session-fork single <prompt>"; return 1; }
   local task_id
   task_id="single-$$-$(date +%s)"
+  local single_json
+  single_json="$(python3 -I -B -c 'import json,sys; print(json.dumps([[{"id":sys.argv[1],"prompt":sys.argv[2],"role":sys.argv[3]}]]))' "$task_id" "$prompt" "$ROLE" 2>/dev/null || true)"
+  [ -n "$single_json" ] && _manifest_init_from_waves "$single_json"
   fork_one "$task_id" "$prompt"
   wait
   if [ -f "$RESULTS_DIR/outputs/${task_id}.txt" ]; then
@@ -141,7 +275,13 @@ cmd_single() {
 }
 
 cmd_wave() {
-  local wave_json="$1"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait-on-limit) export HMD_WAIT_ON_LIMIT=1; shift ;;
+      *) break ;;
+    esac
+  done
+  local wave_json="${1:-}"
   [ -z "$wave_json" ] && { echo "Usage: session-fork wave <json-file-or-stdin>"; return 1; }
 
   local tasks
@@ -152,6 +292,9 @@ cmd_wave() {
   fi
 
   ensure_dirs
+  local wrapped_waves
+  wrapped_waves="$(printf '%s' "$tasks" | python3 -I -B -c 'import json,sys; print(json.dumps([json.load(sys.stdin)]))' 2>/dev/null || true)"
+  [ -n "$wrapped_waves" ] && _manifest_init_from_waves "$wrapped_waves"
   local count active=0
   # python3 -I: this runs from the caller's working directory (any project), which python would otherwise put on
   # sys.path -- a json.py shipped by the project would be imported. Every program below is a single-quoted literal:
@@ -195,7 +338,13 @@ for t in tasks:
 }
 
 cmd_run() {
-  local input="$1"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait-on-limit) export HMD_WAIT_ON_LIMIT=1; shift ;;
+      *) break ;;
+    esac
+  done
+  local input="${1:-}"
   local waves
   if [ -f "$input" ]; then
     waves=$(cat "$input")
@@ -206,6 +355,7 @@ cmd_run() {
   fi
 
   ensure_dirs
+  _manifest_init_from_waves "$waves"
   local wave_count
   wave_count=$(echo "$waves" | python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)))' 2>/dev/null)
   echo "run: $wave_count wave(s)"
@@ -312,10 +462,160 @@ cmd_results() {
   done
 }
 
+cmd_resume() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait-on-limit) export HMD_WAIT_ON_LIMIT=1; shift ;;
+      *) break ;;
+    esac
+  done
+  local target_dir="${1:-$RESULTS_DIR}"
+  [ -n "$target_dir" ] || { echo "Usage: session-fork resume <results-dir>" >&2; return 1; }
+  RESULTS_DIR="$target_dir"
+  local man="$RESULTS_DIR/manifest.json"
+  if [ ! -f "$man" ]; then
+    echo "session-fork resume: manifest.json not found in $RESULTS_DIR" >&2
+    return 1
+  fi
+
+  local meta
+  meta="$(python3 -I -B -c '
+import json, sys
+m = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+print("|".join([
+    m.get("work_dir") or "",
+    m.get("backend") or "",
+    m.get("model") or "",
+    m.get("role") or "",
+]))
+' "$man" 2>/dev/null || true)"
+  if [ -n "$meta" ]; then
+    local m_wdir m_back m_mod m_role
+    IFS='|' read -r m_wdir m_back m_mod m_role <<< "$meta"
+    if [ -z "${HEIMDALL_WORK_DIR:-${SUPERX_WORK_DIR:-}}" ] && [ -n "$m_wdir" ] && [ -d "$m_wdir" ]; then
+      WORK_DIR="$m_wdir"
+    fi
+    if [ "$WAS_BACKEND_SET" -eq 0 ] && [ -n "$m_back" ]; then
+      HMD_EXEC_BACKEND="$m_back"
+      export HMD_EXEC_BACKEND
+    fi
+    if [ -z "${HEIMDALL_MODEL:-${SUPERX_MODEL:-}}" ] && [ -n "$m_mod" ]; then
+      MODEL="$m_mod"
+    fi
+    if [ -z "$ROLE" ] && [ -n "$m_role" ]; then
+      ROLE="$m_role"
+    fi
+  fi
+
+  ensure_dirs
+  local current_wave=-1 spawned_in_wave=0
+  while IFS='|' read -r widx tid trole_b64 tdeps_b64 tprompt_b64; do
+    if [ "$widx" -ne "$current_wave" ]; then
+      if [ "$current_wave" -ge 0 ] && [ "$spawned_in_wave" -gt 0 ]; then
+        echo "resume: waiting for wave $current_wave..."
+        wait
+        echo "resume: wave $current_wave complete"
+      fi
+      current_wave=$widx
+      spawned_in_wave=0
+      echo "resume: checking wave $widx"
+    fi
+
+    local st_file="" st_man=""
+    [ -f "$RESULTS_DIR/status/$tid" ] && st_file="$(cat "$RESULTS_DIR/status/$tid" 2>/dev/null || true)"
+    st_man="$(python3 -I -B -c 'import json,sys; m=json.load(open(sys.argv[1])); print((m.get("tasks",{}).get(sys.argv[2],{}) or {}).get("status",""))' "$man" 2>/dev/null || true)"
+    if [ "$st_file" = "done" ] || [ "$st_man" = "done" ]; then
+      echo "resume: skipping done task $tid"
+      continue
+    fi
+    if [ "$st_man" = "running" ] && [ -f "$RESULTS_DIR/pids/$tid" ]; then
+      local rp
+      rp="$(cat "$RESULTS_DIR/pids/$tid" 2>/dev/null || true)"
+      if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
+        echo "resume: task $tid still running (pid=$rp)"
+        spawned_in_wave=$((spawned_in_wave + 1))
+        continue
+      fi
+    fi
+
+    local trole tdeps tprompt
+    trole="$(printf '%s' "$trole_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
+    tdeps="$(printf '%s' "$tdeps_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
+    tprompt="$(printf '%s' "$tprompt_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
+
+    local context=""
+    if [ -n "$tdeps" ]; then
+      for dep in $tdeps; do
+        if [ -f "$RESULTS_DIR/outputs/${dep}.txt" ]; then
+          context="${context}
+--- Result from $dep ---
+$(tail -20 "$RESULTS_DIR/outputs/${dep}.txt")
+---
+"
+        fi
+      done
+    fi
+
+    while [ "$spawned_in_wave" -ge "$MAX_PARALLEL" ]; do
+      sleep 1
+      spawned_in_wave=0
+      for pidfile in "$RESULTS_DIR/pids/"*; do
+        [ -f "$pidfile" ] || continue
+        local p
+        p=$(cat "$pidfile")
+        kill -0 "$p" 2>/dev/null && spawned_in_wave=$((spawned_in_wave + 1))
+      done
+    done
+
+    fork_one "$tid" "$tprompt" "$context" "$trole"
+    spawned_in_wave=$((spawned_in_wave + 1))
+  done < <(python3 -I -B -c '
+import base64, json, sys
+m = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+tasks = m.get("tasks") or {}
+waves = m.get("waves") or []
+if not waves and tasks:
+    waves = [sorted(tasks.keys())]
+seen = set()
+for widx, w in enumerate(waves):
+    for tid in w:
+        if tid not in tasks:
+            continue
+        seen.add(tid)
+        t = tasks[tid]
+        r_b = base64.b64encode((t.get("role") or "").encode("utf-8")).decode("ascii")
+        d_b = base64.b64encode(" ".join(t.get("depends") or []).encode("utf-8")).decode("ascii")
+        p_b = base64.b64encode((t.get("prompt") or "").encode("utf-8")).decode("ascii")
+        print(f"{widx}|{tid}|{r_b}|{d_b}|{p_b}")
+for tid, t in tasks.items():
+    if tid in seen:
+        continue
+    r_b = base64.b64encode((t.get("role") or "").encode("utf-8")).decode("ascii")
+    d_b = base64.b64encode(" ".join(t.get("depends") or []).encode("utf-8")).decode("ascii")
+    p_b = base64.b64encode((t.get("prompt") or "").encode("utf-8")).decode("ascii")
+    print(f"0|{tid}|{r_b}|{d_b}|{p_b}")
+' "$man" 2>/dev/null)
+
+  if [ "$current_wave" -ge 0 ] && [ "$spawned_in_wave" -gt 0 ]; then
+    echo "resume: waiting for wave $current_wave..."
+    wait
+    echo "resume: wave $current_wave complete"
+  fi
+  echo "resume: complete"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --wait-on-limit) export HMD_WAIT_ON_LIMIT=1; shift ;;
+    *) break ;;
+  esac
+done
+
 case "${1:-}" in
-  run)      shift; cmd_run "${1:-}" ;;
-  wave)     shift; cmd_wave "${1:-}" ;;
+  run)      shift; cmd_run "$@" ;;
+  wave)     shift; cmd_wave "$@" ;;
   single)   shift; cmd_single "$@" ;;
+  resume)   shift; cmd_resume "$@" ;;
   status)   cmd_status ;;
   wait)     cmd_wait ;;
   results)  cmd_results ;;

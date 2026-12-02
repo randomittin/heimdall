@@ -45,6 +45,7 @@ Security & reliability invariants:
     contracts; advisory hooks always fail open so a broken helper never bricks `agy`.
 """
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -352,18 +353,44 @@ def build_agy_preamble(repo_dir, env, sid=""):
     return "\n\n".join(parts)
 
 
+def _session_tmux(env=None):
+    src = env if env is not None else os.environ
+    pane = src.get("TMUX_PANE") or ""
+    if not (isinstance(pane, str) and re.fullmatch(r"%[0-9]{1,9}", pane)):
+        pane = ""
+    tm = src.get("TMUX") or ""
+    sock = tm.split(",")[0] if isinstance(tm, str) and tm else ""
+    if not (isinstance(sock, str) and sock.startswith("/") and ".." not in sock and "\n" not in sock and len(sock) < 512):
+        sock = ""
+    return pane, sock
+
+
+def _now_epoch(env=None):
+    src = env if env is not None else os.environ
+    raw = src.get("HEIMDALL_QUOTA_NOW_EPOCH") or src.get("HMD_NOW") or ""
+    if raw:
+        try:
+            return float(raw)
+        except Exception:
+            _ = None
+    return time.time()
+
+
 def register_agy_session(repo_dir, payload, env):
     """Record live conversation -> pid/repo for the lifecycle sidecar (SessionEnd/wake parity)."""
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
     if not sid:
         return
-    hhome = heimdall_home()
+    hhome = heimdall_home(env)
     os.makedirs(hhome, mode=0o700, exist_ok=True)
+    pane, sock = _session_tmux(env)
     record = {
         "conversation_id": sid,
         "repo": repo_dir,
         "transcript_path": payload.get("transcriptPath") or "",
         "ppid": os.getppid(),
+        "tmux_pane": pane,
+        "tmux_socket": sock,
         "started_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     encoded = (json.dumps(record) + "\n").encode("utf-8")
@@ -707,6 +734,11 @@ def handle_pre_invocation(payload, repo_dir, env):
                 steps.append(system_step(preamble))
                 _mark_context_injected(env, sid)
 
+        # Auto-continue / quota-reset re-initiation injection on new turn
+        quota_step = _maybe_quota_resume_step(repo_dir, sid, env)
+        if quota_step:
+            steps.append(system_step(quota_step))
+
         # 2. Prompt-level advisory / context hooks
         if hook_enabled("parallel-gate"):
             _, out, _, _ = run_bin("bin/parallel-gate", stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=5)
@@ -996,11 +1028,261 @@ def _pid_alive(pid):
         return False
 
 
-def _prune_agy_subagents(stop_conv_id="", dead_session_id=""):
+def _is_agy_quota_text(text):
+    if not text:
+        return False
+    return bool(
+        re.search(
+            r"(?:429|RESOURCE_EXHAUSTED|quota|exhausted your capacity|hit your [a-z0-9\- ]{0,32}limit|rate[_ -]?limit)",
+            str(text),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _git_head_branch(repo_dir):
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return "", ""
+    head = ""
+    branch = ""
+    try:
+        p1 = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
+        if p1.returncode == 0:
+            head = p1.stdout.strip()
+        p2 = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
+        if p2.returncode == 0:
+            branch = p2.stdout.strip()
+    except Exception:
+        _ = None
+    return head, branch
+
+
+def _parse_agy_reset_info(text, now_ep, repo_dir, env):
+    if not text:
+        return None
+    qs_py = os.path.join(LIB_DIR, "quota_stop.py")
+    if os.path.isfile(qs_py):
+        try:
+            proc = subprocess.run(
+                [sys.executable or "python3", "-I", "-B", qs_py, "detect", "--now", str(int(now_ep))],
+                input=text.encode("utf-8", "replace"),
+                capture_output=True,
+                timeout=5,
+            )
+            if proc.stdout:
+                data = json.loads(proc.stdout.decode("utf-8", "replace"))
+                if isinstance(data, dict) and data.get("class") == "quota":
+                    ep = data.get("reset_epoch")
+                    return {
+                        "resolved": bool(data.get("resolved") and isinstance(ep, (int, float))),
+                        "reset_epoch": int(ep) if isinstance(ep, (int, float)) else None,
+                        "reset_iso": data.get("reset_iso"),
+                        "reset_local": data.get("reset_local"),
+                        "reset_tz": data.get("reset_tz"),
+                    }
+        except Exception:
+            _ = None
+    m = re.search(r"resets?\s+in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?", text, re.IGNORECASE)
+    if m and any(m.groups()):
+        h = int(m.group(1) or 0)
+        mins = int(m.group(2) or 0)
+        secs = int(m.group(3) or 0)
+        delta = h * 3600 + mins * 60 + secs
+        if delta >= 0:
+            reset_ep = int(now_ep) + delta
+            reset_iso = datetime.datetime.fromtimestamp(reset_ep, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            parts = []
+            if h:
+                parts.append(f"{h}h")
+            if mins:
+                parts.append(f"{mins}m")
+            if secs or not parts:
+                parts.append(f"{secs}s")
+            return {
+                "resolved": True,
+                "reset_epoch": reset_ep,
+                "reset_iso": reset_iso,
+                "reset_local": "in " + "".join(parts),
+                "reset_tz": "UTC",
+            }
+    m_iso = re.search(r"(?:reset_time|resets_at)[\"']?\s*:\s*[\"']([^\"']+)[\"']", text)
+    if m_iso:
+        s = m_iso.group(1).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        s = re.sub(r"\.(\d{6})\d*", r".\1", s)
+        try:
+            reset_ep = int(datetime.datetime.fromisoformat(s).timestamp())
+            reset_iso = datetime.datetime.fromtimestamp(reset_ep, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return {"resolved": True, "reset_epoch": reset_ep, "reset_iso": reset_iso, "reset_local": m_iso.group(1), "reset_tz": "UTC"}
+        except Exception:
+            _ = None
+    return None
+
+
+def _rate_limits_exhausted(env, now_ep):
+    src = env if env is not None else os.environ
+    rl_path = src.get("HEIMDALL_RATE_LIMIT_STATE") or os.path.join(src.get("HOME") or os.path.expanduser("~"), ".heimdall", "rate-limits.json")
+    if not rl_path or not os.path.isfile(rl_path):
+        return None
+    try:
+        with open(rl_path, "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if not isinstance(saved, dict):
+            return None
+        fh_win = saved.get("five_hour")
+        if not isinstance(fh_win, dict):
+            return None
+        up = fh_win.get("used_percentage")
+        ra = fh_win.get("resets_at")
+        if (
+            isinstance(up, (int, float))
+            and not isinstance(up, bool)
+            and float(up) >= 99.0
+            and isinstance(ra, (int, float))
+            and not isinstance(ra, bool)
+            and float(ra) > now_ep
+        ):
+            reset_ep = int(ra)
+            reset_iso = datetime.datetime.fromtimestamp(reset_ep, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return {
+                "resolved": True,
+                "reset_epoch": reset_ep,
+                "reset_iso": reset_iso,
+                "reset_local": reset_iso,
+                "reset_tz": "UTC",
+                "used_percentage": float(up),
+            }
+    except Exception:
+        _ = None
+    return None
+
+
+def _list_repo_agy_subagents(repo_dir):
+    sdir = _agy_subagents_dir()
+    if not os.path.isdir(sdir):
+        return []
+    try:
+        repo_real = os.path.realpath(repo_dir) if repo_dir else ""
+    except Exception:
+        repo_real = repo_dir or ""
+    rows = []
+    for name in sorted(os.listdir(sdir)):
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(sdir, name)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rec_repo = rec.get("repo") or ""
+        if repo_real and rec_repo:
+            try:
+                if os.path.realpath(rec_repo) != repo_real:
+                    continue
+            except Exception:
+                if rec_repo != repo_real:
+                    continue
+        rows.append(rec)
+    return rows
+
+
+def _maybe_quota_resume_step(repo_dir, sid, env):
+    qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
+    if not os.path.isfile(qpath):
+        return ""
+    try:
+        with open(qpath, "r", encoding="utf-8") as fh:
+            qdata = json.load(fh)
+    except Exception:
+        return ""
+    if not isinstance(qdata, dict):
+        return ""
+    status = qdata.get("status")
+    now_ep = _now_epoch(env)
+    reset_ep = qdata.get("reset_epoch")
+    should_inject = status == "auto_woken" or (
+        status == "waiting"
+        and isinstance(reset_ep, (int, float))
+        and not isinstance(reset_ep, bool)
+        and now_ep >= float(reset_ep)
+    )
+    if not should_inject:
+        return ""
+
+    plan_parts = []
+    args = ["reinitiate-plan", "--repo", repo_dir]
+    if sid:
+        args += ["--session", sid]
+    rc, out, _, _ = run_bin("bin/heimdall-agent-resume", args, cwd=repo_dir, env=env, timeout_s=8)
+    if rc == 0 and out and out.strip():
+        plan_parts.append(out.strip())
+
+    agy_subs = [
+        r for r in _list_repo_agy_subagents(repo_dir)
+        if str(r.get("status") or "").startswith("interrupted") or r.get("status") == "active"
+    ]
+    if not plan_parts:
+        branch = qdata.get("branch") or "unknown"
+        head_sha = qdata.get("head_sha") or "none"
+        uncomm = qdata.get("uncommitted_count") or 0
+        raw_txt = (qdata.get("raw_text") or "").strip()
+        summary_lines = [
+            f"[heimdall] QUOTA RESET CONTINUATION — resumed after quota stop on branch '{branch}' (HEAD {head_sha}, {uncomm} uncommitted file(s)).",
+        ]
+        if raw_txt:
+            summary_lines.append(f"Previous stop reason: {raw_txt[:240]}")
+        summary_lines.append("Continue the interrupted task from the preserved repository state without redoing already-committed work.")
+        plan_parts.append("\n".join(summary_lines))
+
+    existing_text = "\n".join(plan_parts)
+    missing_subs = []
+    for r in agy_subs:
+        sub_cid = r.get("subagent_conversation_id") or ""
+        rid = r.get("id") or ""
+        if (sub_cid and sub_cid in existing_text) or (rid and rid in existing_text):
+            continue
+        missing_subs.append(r)
+    if missing_subs:
+        lines = ["Spawned agy subagents to re-initiate (prefer send_message if active; fallback invoke_subagent on preserved state):"]
+        for r in missing_subs:
+            sub_cid = r.get("subagent_conversation_id") or "(none)"
+            role = r.get("role") or "subagent"
+            desc = r.get("description") or ""
+            ws = r.get("workspace") or "inherit"
+            gbranch = r.get("git_branch") or ""
+            ghead = r.get("git_head") or ""
+            st = r.get("status") or "interrupted"
+            prompt_snip = (r.get("prompt") or "")[:200].replace("\n", " ")
+            lines.append(
+                f"  - id={r.get('id')} subagent_conversation_id={sub_cid} role={role} status={st} "
+                f"workspace={ws} branch={gbranch} head={ghead} desc={desc!r} prompt={prompt_snip!r}"
+            )
+        plan_parts.append("\n".join(lines))
+
+    try:
+        qdata["status"] = "resumed"
+        qdata["resumed_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        qdata["resumed_epoch"] = int(now_ep)
+        tmp = qpath + ".%d.tmp" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(qdata, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, qpath)
+    except Exception:
+        _ = None
+
+    return "\n\n".join(p for p in plan_parts if p)
+
+
+def _prune_agy_subagents(stop_conv_id="", dead_session_id="", include_interrupted=False):
     sdir = _agy_subagents_dir()
     if not os.path.isdir(sdir):
         return
-    now = time.time()
+    now = _now_epoch()
     for name in os.listdir(sdir):
         if not name.endswith(".json"):
             continue
@@ -1016,20 +1298,33 @@ def _prune_agy_subagents(stop_conv_id="", dead_session_id=""):
             continue
         if not isinstance(rec, dict):
             continue
+        status = str(rec.get("status") or "active")
+        is_interrupted = status.startswith("interrupted")
         drop = False
-        if stop_conv_id and rec.get("subagent_conversation_id") == stop_conv_id:
-            drop = True
-        elif dead_session_id and rec.get("session_id") == dead_session_id:
-            drop = True
-        elif isinstance(rec.get("parent_pid"), int) and not _pid_alive(rec["parent_pid"]):
-            drop = True
+        if is_interrupted:
+            if include_interrupted and dead_session_id and rec.get("session_id") == dead_session_id:
+                drop = True
+            else:
+                ref_ep = rec.get("stopped_epoch")
+                if not (isinstance(ref_ep, (int, float)) and not isinstance(ref_ep, bool)):
+                    ref_ep = rec.get("started_epoch")
+                if isinstance(ref_ep, (int, float)) and not isinstance(ref_ep, bool):
+                    if now - float(ref_ep) > 86400.0:
+                        drop = True
         else:
-            st = rec.get("started_epoch")
-            ttl = rec.get("ttl_secs")
-            if isinstance(st, (int, float)) and not isinstance(st, bool):
-                ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
-                if now - float(st) > ttl_val:
-                    drop = True
+            if stop_conv_id and rec.get("subagent_conversation_id") == stop_conv_id:
+                drop = True
+            elif dead_session_id and rec.get("session_id") == dead_session_id:
+                drop = True
+            elif isinstance(rec.get("parent_pid"), int) and not _pid_alive(rec["parent_pid"]):
+                drop = True
+            else:
+                st = rec.get("started_epoch")
+                ttl = rec.get("ttl_secs")
+                if isinstance(st, (int, float)) and not isinstance(st, bool):
+                    ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 21600.0
+                    if now - float(st) > ttl_val:
+                        drop = True
         if drop:
             try:
                 os.unlink(p)
@@ -1077,17 +1372,22 @@ def _record_agy_subagents(tool_call, payload, repo_dir):
     call_id = safe_id(raw_call_id, "agy-%d" % os.getpid())
     sess_id = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
     host_pid = _agy_host_pid(sess_id)
-    try:
-        ttl_s = int(os.environ.get("HMD_AGY_SUBAGENT_TTL") or "900")
-    except Exception:
-        ttl_s = 900
-    if ttl_s <= 0:
-        ttl_s = 900
+    raw_ttl = (os.environ.get("HMD_AGY_SUBAGENT_TTL") or "").strip()
+    if raw_ttl:
+        try:
+            ttl_s = int(raw_ttl)
+        except Exception:
+            ttl_s = 21600
+        if ttl_s <= 0:
+            ttl_s = 21600
+    else:
+        ttl_s = 21600
     repo_real = os.path.realpath(repo_dir) if repo_dir and os.path.exists(repo_dir) else (repo_dir or "")
-    now_ep = time.time()
+    git_head, git_branch = _git_head_branch(repo_dir)
+    now_ep = _now_epoch()
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _base(idx_id, role, desc, model):
+    def _base(idx_id, role, desc, model, prompt="", workspace="inherit"):
         return {
             "id": idx_id,
             "tool_call_id": call_id,
@@ -1097,6 +1397,10 @@ def _record_agy_subagents(tool_call, payload, repo_dir):
             "role": (role or "subagent").strip()[:32],
             "description": (desc or "").strip()[:64],
             "model": (model or "").strip()[:32],
+            "prompt": str(prompt or "")[:2000],
+            "workspace": (str(workspace or "inherit").strip() or "inherit")[:32],
+            "git_head": git_head,
+            "git_branch": git_branch,
             "repo": repo_real,
             "started_at": now_iso,
             "started_epoch": now_ep,
@@ -1111,23 +1415,26 @@ def _record_agy_subagents(tool_call, payload, repo_dir):
         model = (args.get("Model") or "").strip()
         if model == "inherit":
             model = ""
-        _write_agy_subagent_record(_base(call_id, role, rname, model))
+        ws = (args.get("Workspace") or "inherit").strip() or "inherit"
+        prompt = args.get("Prompt") or ""
+        _write_agy_subagent_record(_base(call_id, role, rname, model, prompt=prompt, workspace=ws))
     elif name == "run_workflow":
         desc = (args.get("Description") or args.get("ScriptPath") or "workflow").strip()
-        _write_agy_subagent_record(_base(call_id, "workflow", desc, ""))
+        _write_agy_subagent_record(_base(call_id, "workflow", desc, "", prompt=args.get("Description") or "", workspace="inherit"))
     elif name == "swarm" and (args.get("action") or "").strip() == "add":
         base_role = (args.get("name") or "worker").strip()
         model = (args.get("model") or "").strip()
+        ws = (args.get("workspace") or "inherit").strip() or "inherit"
         tasks = args.get("tasks")
         n = args.get("n")
         if isinstance(tasks, list) and tasks:
             for i, t in enumerate(tasks[:16], 1):
-                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), str(t), model))
+                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), str(t), model, prompt=str(t), workspace=ws))
         elif isinstance(n, int) and n > 1:
             for i in range(1, min(n, 16) + 1):
-                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), args.get("brief") or "", model))
+                _write_agy_subagent_record(_base("%s-%d" % (call_id, i), "%s-%d" % (base_role, i), args.get("brief") or "", model, prompt=args.get("brief") or "", workspace=ws))
         else:
-            _write_agy_subagent_record(_base(call_id, base_role, args.get("brief") or "", model))
+            _write_agy_subagent_record(_base(call_id, base_role, args.get("brief") or "", model, prompt=args.get("brief") or "", workspace=ws))
 
 
 def _update_agy_subagent_post(tool_call, payload, sid):
@@ -1144,7 +1451,7 @@ def _update_agy_subagent_post(tool_call, payload, sid):
     if name == "manage_subagents":
         action = (args.get("Action") or "").strip()
         if action == "kill_all":
-            _prune_agy_subagents(dead_session_id=sid)
+            _prune_agy_subagents(dead_session_id=sid, include_interrupted=True)
             return
         if action == "kill":
             cids = set(str(c) for c in (args.get("ConversationIds") or []) if c)
@@ -1182,22 +1489,38 @@ def _update_agy_subagent_post(tool_call, payload, sid):
     rec_path = os.path.join(sdir, call_id + ".json")
     if not os.path.isfile(rec_path):
         return
-    if err:
-        try:
-            os.unlink(rec_path)
-        except OSError:
-            _ = None
+    try:
+        with open(rec_path, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except Exception:
         return
+    if not isinstance(rec, dict):
+        return
+
     resp = payload.get("toolResponse") or payload.get("result") or payload.get("output") or ""
     resp_text = json.dumps(resp) if isinstance(resp, (dict, list)) else str(resp)
-    m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", resp_text)
-    if m:
+    err_text = (json.dumps(err) if isinstance(err, (dict, list)) else str(err)) if err else ""
+    uuid_re = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    m = re.search(uuid_re, resp_text) or re.search(uuid_re, err_text)
+    changed = False
+    if m and rec.get("subagent_conversation_id") != m.group(1):
+        rec["subagent_conversation_id"] = m.group(1)
+        changed = True
+
+    if err:
+        now_ep = _now_epoch()
+        rec["status"] = "interrupted_quota" if _is_agy_quota_text(err_text + "\n" + resp_text) else "interrupted_error"
+        rec["error"] = err_text[:1000]
+        rec["stopped_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec["stopped_epoch"] = now_ep
+        rinfo = _parse_agy_reset_info(err_text, now_ep, rec.get("repo") or "", os.environ)
+        if rinfo and isinstance(rinfo.get("reset_epoch"), int):
+            rec["reset_epoch"] = rinfo["reset_epoch"]
+        changed = True
+
+    if changed:
         try:
-            with open(rec_path, "r", encoding="utf-8") as fh:
-                rec = json.load(fh)
-            if isinstance(rec, dict) and rec.get("subagent_conversation_id") != m.group(1):
-                rec["subagent_conversation_id"] = m.group(1)
-                _write_agy_subagent_record(rec)
+            _write_agy_subagent_record(rec)
         except Exception:
             _ = None
 
@@ -1412,12 +1735,296 @@ def handle_post_invocation(payload, repo_dir, env):
     return {}
 
 
-def handle_stop(payload, repo_dir, env):
-    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
+def _find_tracked_subagents_by_conv(sid):
+    if not sid:
+        return []
+    sdir = _agy_subagents_dir()
+    if not os.path.isdir(sdir):
+        return []
+    matches = []
+    for name in sorted(os.listdir(sdir)):
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(sdir, name)
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if isinstance(rec, dict) and rec.get("subagent_conversation_id") == sid:
+            matches.append((p, rec))
+    return matches
+
+
+def _inspect_stop_signal(tp, payload):
+    for key in ("error", "errorMessage"):
+        val = payload.get(key)
+        if val:
+            txt = json.dumps(val) if isinstance(val, (dict, list)) else str(val)
+            if txt.strip():
+                return ("quota" if _is_agy_quota_text(txt) else "error"), txt.strip()
+    for key in ("stopReason", "reason"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip() and _is_agy_quota_text(val):
+            return "quota", val.strip()
+
+    if tp and os.path.isfile(tp):
+        try:
+            with open(tp, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                sz = fh.tell()
+                fh.seek(max(0, sz - 65536))
+                tail_text = fh.read().decode("utf-8", "replace")
+            lines = [ln.strip() for ln in tail_text.splitlines() if ln.strip()]
+            for line in reversed(lines[-40:]):
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    rec = None
+                if isinstance(rec, dict):
+                    err_obj = rec.get("error")
+                    if (
+                        rec.get("isApiErrorMessage") is True
+                        or bool(err_obj)
+                        or rec.get("apiErrorStatus") == 429
+                        or rec.get("statusCode") == 429
+                    ):
+                        if isinstance(err_obj, dict):
+                            msg = " ".join(str(err_obj.get(k) or "") for k in ("code", "status", "message") if err_obj.get(k)).strip() or line
+                        elif err_obj:
+                            msg = str(err_obj)
+                        else:
+                            msg = line
+                        return ("quota" if _is_agy_quota_text(msg) else "error"), msg
+                    for fld in ("message", "content", "text", "lastAssistantMessage"):
+                        v = rec.get(fld)
+                        if isinstance(v, str) and _is_agy_quota_text(v) and (
+                            re.search(r"resets?\s+", v, re.IGNORECASE) or "RESOURCE_EXHAUSTED" in v or "ERROR_MESSAGE" in v
+                        ):
+                            return "quota", v
+                else:
+                    if re.search(r"(?:RESOURCE_EXHAUSTED|ERROR_MESSAGE|hit your [a-z0-9\- ]{0,24}limit.*resets)", line, re.IGNORECASE):
+                        return ("quota" if _is_agy_quota_text(line) else "error"), line
+        except Exception:
+            _ = None
+    return "clean", ""
+
+
+def _preserve_subagent_worktree(rec, tp, repo_dir, env):
+    if tp and os.path.isfile(tp):
+        wd_payload = json.dumps({
+            "agent_transcript_path": tp,
+            "agent_type": rec.get("role") or "subagent",
+            "cwd": repo_dir,
+        }).encode("utf-8")
+        run_bin("bin/heimdall-agent-watchdog", ["stop-hook", "--repo", repo_dir], stdin_bytes=wd_payload, cwd=repo_dir, env=env, timeout_s=10)
+    wt = rec.get("worktree_path") or ""
+    if wt and os.path.isdir(wt) and os.path.realpath(wt) != os.path.realpath(repo_dir):
+        try:
+            st = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
+            if st.returncode == 0 and st.stdout.strip():
+                subprocess.run(["git", "-C", wt, "add", "-A", "--", "."], capture_output=True, timeout=5)
+                subprocess.run(
+                    ["git", "-C", wt, "commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
+                    capture_output=True,
+                    timeout=5,
+                )
+        except Exception:
+            _ = None
+
+
+def _sidecar_alive(hhome):
+    pid_path = os.path.join(hhome, "agy-sidecar.pid")
+    if not os.path.isfile(pid_path):
+        return False
     try:
-        _prune_agy_subagents(stop_conv_id=sid)
+        with open(pid_path, "r", encoding="utf-8") as fh:
+            raw = fh.read().strip()
+            pid = int(raw) if raw.isdigit() else 0
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                locked = False
+            except OSError:
+                locked = True
+        if locked and (pid <= 1 or _pid_alive(pid)):
+            return True
+        if pid > 1 and _pid_alive(pid):
+            return True
     except Exception:
         _ = None
+    return False
+
+
+def _ensure_sidecar_daemon(repo_dir, env):
+    if env.get("HEIMDALL_NO_AGY_SIDECAR") == "1":
+        return
+    if (env.get("HMD_AUTO_CONTINUE") or "").strip().lower() in ("off", "0", "false", "no", "none"):
+        return
+    hhome = heimdall_home(env)
+    if _sidecar_alive(hhome):
+        return
+    sidecar = os.path.join(BIN_DIR, "heimdall-agy-sidecar")
+    if not (os.path.isfile(sidecar) and os.access(sidecar, os.X_OK)):
+        return
+    try:
+        subprocess.Popen(
+            [sidecar, "daemon"],
+            cwd=repo_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        _ = None
+
+
+def _scan_git_quick(repo_dir):
+    out = {
+        "branch": "unknown",
+        "head_sha": "none",
+        "base_branch": "main",
+        "merge_base": "",
+        "commits_ahead_of_main": 0,
+        "uncommitted_count": 0,
+        "uncommitted_files": [],
+    }
+    if not repo_dir or not os.path.isdir(os.path.join(repo_dir, ".git")) and not os.path.isfile(os.path.join(repo_dir, ".git")):
+        return out
+    try:
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
+        if r.returncode == 0 and r.stdout.strip():
+            out["branch"] = r.stdout.strip()
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
+        if r.returncode == 0 and r.stdout.strip():
+            out["head_sha"] = r.stdout.strip()
+        for cand in ("main", "master"):
+            rv = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{cand}"], capture_output=True, timeout=3)
+            if rv.returncode == 0:
+                out["base_branch"] = cand
+                break
+        else:
+            out["base_branch"] = out["branch"]
+        mb = subprocess.run(["git", "-C", repo_dir, "merge-base", out["base_branch"], "HEAD"], capture_output=True, text=True, timeout=3)
+        if mb.returncode == 0:
+            out["merge_base"] = mb.stdout.strip()
+        ah = subprocess.run(["git", "-C", repo_dir, "rev-list", "--count", f"{out['base_branch']}..HEAD"], capture_output=True, text=True, timeout=3)
+        if ah.returncode == 0 and ah.stdout.strip().isdigit():
+            out["commits_ahead_of_main"] = int(ah.stdout.strip())
+        st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=3)
+        if st.returncode == 0 and st.stdout:
+            files = [ln[3:] if len(ln) > 3 else ln for ln in st.stdout.splitlines() if ln.strip()]
+            out["uncommitted_count"] = len(files)
+            out["uncommitted_files"] = files[:20]
+    except Exception:
+        _ = None
+    return out
+
+
+def _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env):
+    if env.get("HMD_AUTO_CONTINUE_RECORD", "1") == "0":
+        return
+    hhome = heimdall_home(env)
+    qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
+    qr_args = ["record", "--repo", repo_dir]
+    if sid:
+        qr_args += ["--session", sid]
+    qr_args += ["--backend", "agy", "--from-rate-limits"]
+    if raw_text:
+        qr_args += ["--text", raw_text]
+    rc, _, _, _ = run_bin("bin/heimdall-quota-resume", qr_args, cwd=repo_dir, env=env, timeout_s=12)
+    if rc != 0:
+        rinfo = _parse_agy_reset_info(raw_text, now_ep, repo_dir, env) or rl_info
+        if rinfo is not None:
+            os.makedirs(os.path.join(repo_dir, ".planning"), exist_ok=True)
+            g = _scan_git_quick(repo_dir)
+            ts_iso = datetime.datetime.fromtimestamp(int(now_ep), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            rec = {
+                "schema": "hmd-quota-stop@1",
+                "detected_at": ts_iso,
+                "detected_epoch": int(now_ep),
+                "raw_text": (raw_text or "rate-limits.json five_hour exhausted")[:500],
+                "reset_local": rinfo.get("reset_local"),
+                "reset_tz": rinfo.get("reset_tz"),
+                "resolved": bool(rinfo.get("resolved")),
+                "reset_epoch": rinfo.get("reset_epoch"),
+                "reset_iso": rinfo.get("reset_iso"),
+                "rolled_to_tomorrow": False,
+                "resolve_error": None if rinfo.get("resolved") else "reset time unresolved",
+                "repo": os.path.realpath(repo_dir) if os.path.exists(repo_dir) else repo_dir,
+                "backend": "agy",
+                "session_id": sid,
+                "worktree_ephemeral": False,
+                "branch": g["branch"],
+                "head_sha": g["head_sha"],
+                "base_branch": g["base_branch"],
+                "merge_base": g["merge_base"],
+                "commits_ahead_of_main": g["commits_ahead_of_main"],
+                "uncommitted_count": g["uncommitted_count"],
+                "uncommitted_files": g["uncommitted_files"],
+                "status": "waiting",
+            }
+            tmp = qpath + ".%d.tmp" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(rec, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp, qpath)
+            try:
+                os.makedirs(hhome, mode=0o700, exist_ok=True)
+                with open(os.path.join(hhome, "quota-stop.ndjson"), "a", encoding="utf-8") as nd:
+                    nd.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            except OSError:
+                _ = None
+
+    # Register repo in $HEIMDALL_HOME/quota-waits/<hash>.json for sidecar discovery
+    if os.path.isfile(qpath):
+        try:
+            with open(qpath, "r", encoding="utf-8") as fh:
+                qdata = json.load(fh)
+            if isinstance(qdata, dict) and qdata.get("status") == "waiting":
+                changed = False
+                if sid and not qdata.get("session_id"):
+                    qdata["session_id"] = sid
+                    changed = True
+                if not qdata.get("backend"):
+                    qdata["backend"] = "agy"
+                    changed = True
+                if changed:
+                    tmp = qpath + ".%d.tmp" % os.getpid()
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(qdata, fh, indent=2)
+                        fh.write("\n")
+                    os.replace(tmp, qpath)
+                repo_real = os.path.realpath(repo_dir) if os.path.exists(repo_dir) else repo_dir
+                rhash = hashlib.sha256(os.fsencode(repo_real)).hexdigest()[:16]
+                wdir = os.path.join(hhome, "quota-waits")
+                os.makedirs(wdir, mode=0o700, exist_ok=True)
+                pane, sock = _session_tmux(env)
+                wrec = {
+                    "repo": repo_real,
+                    "session_id": qdata.get("session_id") or sid,
+                    "backend": "agy",
+                    "reset_epoch": qdata.get("reset_epoch"),
+                    "tmux_pane": pane,
+                    "tmux_socket": sock,
+                    "recorded_epoch": int(now_ep),
+                }
+                wpath = os.path.join(wdir, rhash + ".json")
+                wtmp = wpath + ".%d.tmp" % os.getpid()
+                with open(wtmp, "w", encoding="utf-8") as fh:
+                    json.dump(wrec, fh, indent=2)
+                    fh.write("\n")
+                os.replace(wtmp, wpath)
+        except Exception:
+            _ = None
+
+    _ensure_sidecar_daemon(repo_dir, env)
+
+
+def handle_stop(payload, repo_dir, env):
+    sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
     tp = payload.get("transcriptPath") or ""
     cont_active = bool(payload.get("continuationActive"))
     cc_payload = json.dumps({
@@ -1438,6 +2045,34 @@ def handle_stop(payload, repo_dir, env):
         run_bin("bin/heimdall-stop-lint", ["--repo", repo_dir, "--budget", "60"], stdin_bytes=cc_payload, cwd=repo_dir, env=env, timeout_s=75)
     if hook_enabled("compact-now-expiry-stop"):
         run_bin("bin/heimdall-compact-window", ["release-expired"], cwd=repo_dir, env=env, timeout_s=5)
+
+    try:
+        now_ep = _now_epoch(env)
+        now_iso = datetime.datetime.fromtimestamp(int(now_ep), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        kind, raw_text = _inspect_stop_signal(tp, payload)
+        tracked = _find_tracked_subagents_by_conv(sid)
+        if tracked:
+            if kind in ("quota", "error"):
+                rinfo = _parse_agy_reset_info(raw_text, now_ep, repo_dir, env) if kind == "quota" else None
+                for _, rec in tracked:
+                    rec["status"] = "interrupted_quota" if kind == "quota" else "interrupted_error"
+                    rec["stopped_at"] = now_iso
+                    rec["stopped_epoch"] = now_ep
+                    if raw_text:
+                        rec["error"] = raw_text[:1000]
+                    if rinfo and isinstance(rinfo.get("reset_epoch"), int):
+                        rec["reset_epoch"] = rinfo["reset_epoch"]
+                    _write_agy_subagent_record(rec)
+                _preserve_subagent_worktree(tracked[0][1], tp, repo_dir, env)
+            else:
+                _prune_agy_subagents(stop_conv_id=sid)
+        else:
+            _prune_agy_subagents()
+            rl_info = _rate_limits_exhausted(env, now_ep)
+            if kind == "quota" or rl_info is not None:
+                _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env)
+    except Exception:
+        _ = None
 
     if not cont_active and hook_enabled("inbox-deliver-stop"):
         inbox_wait = os.path.join(repo_dir, ".heimdall", "ui", "inbox.wait")

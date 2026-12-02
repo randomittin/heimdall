@@ -21,8 +21,10 @@ Usage:
   heimdall-agy-sidecar -h | --help
 """
 import argparse
+import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +35,9 @@ PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROO
 BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
 
 WAKE_PROMPT = "phone message waiting"
+QUOTA_WAKE_PROMPT = "quota reset — continue previous work"
+SWITCHED_OFF = frozenset(("off", "0", "false", "no", "none"))
+PANE_RE = re.compile(r"^%[0-9]{1,9}$")
 _STOP_REQUESTED = False
 
 
@@ -80,11 +85,21 @@ def _run_best_effort(rel_path, args, repo_dir, timeout_s=15):
         return 1
 
 
+def _now_epoch():
+    raw = os.environ.get("HEIMDALL_QUOTA_NOW_EPOCH") or os.environ.get("HMD_NOW") or ""
+    if raw:
+        try:
+            return float(raw)
+        except Exception:
+            _ = None
+    return time.time()
+
+
 def _prune_agy_subagents(dead_session_id=""):
     sdir = os.path.join(heimdall_home(), "agy-subagents")
     if not os.path.isdir(sdir):
         return
-    now = time.time()
+    now = _now_epoch()
     for name in sorted(os.listdir(sdir)):
         if not name.endswith(".json"):
             continue
@@ -100,11 +115,22 @@ def _prune_agy_subagents(dead_session_id=""):
             continue
         if not isinstance(rec, dict):
             continue
+        status = str(rec.get("status") or "active")
+        if status.startswith("interrupted"):
+            ref_ep = rec.get("stopped_epoch")
+            if not (isinstance(ref_ep, (int, float)) and not isinstance(ref_ep, bool)):
+                ref_ep = rec.get("started_epoch")
+            if isinstance(ref_ep, (int, float)) and not isinstance(ref_ep, bool) and (now - float(ref_ep) > 86400.0):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    _ = None
+            continue
         ppid = rec.get("parent_pid")
         st = rec.get("started_epoch")
         ttl = rec.get("ttl_secs")
         expired = isinstance(st, (int, float)) and not isinstance(st, bool) and (
-            now - float(st) > (float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0)
+            now - float(st) > (float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 21600.0)
         )
         drop = (
             (dead_session_id and rec.get("session_id") == dead_session_id)
@@ -199,8 +225,366 @@ def _check_pending_wake(rec):
         _ = None
 
 
+def _valid_socket(sock):
+    return isinstance(sock, str) and sock.startswith("/") and ".." not in sock and "\n" not in sock and len(sock) < 512
+
+
+def _acquire_sidecar_pid_lock():
+    hhome = heimdall_home()
+    os.makedirs(hhome, mode=0o700, exist_ok=True)
+    pid_path = os.path.join(hhome, "agy-sidecar.pid")
+    fd = os.open(pid_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None, ""
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.write(fd, ("%d\n" % os.getpid()).encode("ascii"))
+    return fd, pid_path
+
+
+def _release_sidecar_pid_lock(fd, pid_path):
+    if fd is None:
+        return
+    try:
+        if pid_path and os.path.isfile(pid_path):
+            os.unlink(pid_path)
+    except OSError:
+        _ = None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        _ = None
+    try:
+        os.close(fd)
+    except OSError:
+        _ = None
+
+
+def _own_live_pid(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        proc = subprocess.run(["ps", "-o", "uid=", "-p", str(pid)], capture_output=True, text=True, timeout=3)
+        out = proc.stdout.strip()
+        return out.isdigit() and int(out) == os.geteuid()
+    except Exception:
+        return False
+
+
+def _tty_settled(pid, quiet_s):
+    try:
+        proc = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=3)
+        tty = proc.stdout.strip()
+        if not tty or tty in ("?", "??", "-") or tty.startswith("/") or ".." in tty:
+            return True
+        dev = os.path.join("/dev", tty)
+        read_ago = max(0.0, time.time() - os.stat(dev).st_atime)
+        return read_ago >= quiet_s
+    except Exception:
+        return True
+
+
+def _tmux_pane_belongs(pane, sock, pid, tmux_bin):
+    argv = [tmux_bin] + (["-S", sock] if sock else []) + ["list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=3)
+        if proc.returncode != 0:
+            return False
+    except Exception:
+        return False
+    chain = set()
+    cur = pid
+    for _ in range(16):
+        if cur <= 1 or cur in chain:
+            break
+        chain.add(cur)
+        try:
+            p = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True, text=True, timeout=3)
+            fields = p.stdout.split()
+            if not fields or not fields[0].isdigit():
+                break
+            cur = int(fields[0])
+        except Exception:
+            break
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == pane and fields[1].isdigit():
+            pane_pid = int(fields[1])
+            if pane_pid in chain and _own_live_pid(pane_pid):
+                return True
+    return False
+
+
+def _try_tmux_quota_wake(sess_rec):
+    if not isinstance(sess_rec, dict):
+        return False
+    pane = sess_rec.get("tmux_pane") or ""
+    sock = sess_rec.get("tmux_socket") or ""
+    ppid = sess_rec.get("ppid")
+    if not (isinstance(pane, str) and PANE_RE.match(pane) and _valid_socket(sock)):
+        return False
+    if not _own_live_pid(ppid):
+        return False
+    tmux_bin = os.environ.get("HMD_TMUX_BIN") or "tmux"
+    try:
+        quiet_s = float(os.environ.get("HMD_LIMIT_WAKE_TMUX_QUIET_S") or "10")
+    except Exception:
+        quiet_s = 10.0
+    if not _tty_settled(ppid, quiet_s):
+        return False
+    if not _tmux_pane_belongs(pane, sock, ppid, tmux_bin):
+        return False
+    base = [tmux_bin, "-S", sock, "send-keys", "-t", pane]
+    try:
+        r1 = subprocess.run(base + ["-l", QUOTA_WAKE_PROMPT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        r2 = subprocess.run(base + ["Enter"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        return r1.returncode == 0 and r2.returncode == 0
+    except Exception:
+        return False
+
+
+def _collect_repo_subagents(repo_dir):
+    sdir = os.path.join(heimdall_home(), "agy-subagents")
+    subs = []
+    if os.path.isdir(sdir):
+        try:
+            repo_real = os.path.realpath(repo_dir)
+        except Exception:
+            repo_real = repo_dir
+        for name in sorted(os.listdir(sdir)):
+            if not name.endswith(".json"):
+                continue
+            p = os.path.join(sdir, name)
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            rrepo = rec.get("repo") or ""
+            if rrepo:
+                try:
+                    if os.path.realpath(rrepo) != repo_real:
+                        continue
+                except Exception:
+                    if rrepo != repo_real:
+                        continue
+            st = str(rec.get("status") or "")
+            if st.startswith("interrupted") or st == "active":
+                subs.append(rec)
+    return subs
+
+
+def _build_quota_wake_prompt(repo_dir, qdata, subs):
+    branch = qdata.get("branch") or "unknown"
+    head_sha = qdata.get("head_sha") or "none"
+    uncomm = qdata.get("uncommitted_count") or 0
+    reset_local = qdata.get("reset_local") or "now"
+    lines = [
+        f"Quota limit window reopened (reset: {reset_local}). Resume the interrupted task in {repo_dir}.",
+        f"Git state: branch '{branch}', HEAD {head_sha}, {uncomm} uncommitted file(s). Continue from preserved state without redoing already-committed work.",
+    ]
+    if subs:
+        lines.append("Interrupted/active subagents (prefer send_message to subagent_conversation_id first if active; else re-initiate with invoke_subagent on preserved state):")
+        for r in subs:
+            cid = r.get("subagent_conversation_id") or r.get("id") or "unknown"
+            role = r.get("role") or "subagent"
+            desc = r.get("description") or ""
+            ws = r.get("workspace") or "inherit"
+            gb = r.get("git_branch") or ""
+            gh = r.get("git_head") or ""
+            psnip = (r.get("prompt") or "")[:180].replace("\n", " ")
+            lines.append(f"- subagent_conversation_id={cid} role={role} workspace={ws} branch={gb} head={gh} desc={desc!r} prompt={psnip!r}")
+    return "\n".join(lines)
+
+
+def _claim_quota_wake(repo_dir, grace, max_wait, now):
+    qr_bin = os.path.join(BIN_DIR, "heimdall-quota-resume")
+    env = dict(os.environ)
+    env["PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
+    env["HEIMDALL_QUOTA_NOW_EPOCH"] = str(int(now))
+    if os.path.isfile(qr_bin) and os.access(qr_bin, os.X_OK):
+        try:
+            proc = subprocess.run(
+                [qr_bin, "claim-wake", "--repo", repo_dir, "--grace", str(int(grace)), "--max-wait", str(int(max_wait)), "--json"],
+                cwd=repo_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout.strip())
+                if isinstance(data, dict):
+                    return bool(data.get("should_wake"))
+                return False
+            if "Unknown command" not in (proc.stderr or "") and "claim-wake" not in (proc.stderr or ""):
+                return False
+        except Exception:
+            _ = None
+
+    # Pre-merge atomic fallback on QUOTA-STOP.json
+    qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
+    if not os.path.isfile(qpath):
+        return False
+    lpath = os.path.join(repo_dir, ".planning", ".QUOTA-STOP.lock")
+    fd = None
+    try:
+        fd = os.open(lpath, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with open(qpath, "r", encoding="utf-8") as fh:
+            qdata = json.load(fh)
+        if not isinstance(qdata, dict) or qdata.get("status") != "waiting" or not qdata.get("resolved"):
+            return False
+        rep = qdata.get("reset_epoch")
+        if not isinstance(rep, (int, float)) or isinstance(rep, bool):
+            return False
+        if now < float(rep) + grace:
+            return False
+        if max_wait > 0 and (now - float(rep)) > max_wait:
+            return False
+        qdata["status"] = "auto_woken"
+        qdata["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        qdata["auto_woken_epoch"] = int(now)
+        tmp = qpath + ".%d.tmp" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(qdata, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, qpath)
+        return True
+    except Exception:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            except OSError:
+                _ = None
+
+
+def poll_quota_waits():
+    if (os.environ.get("HMD_AUTO_CONTINUE") or "").strip().lower() in SWITCHED_OFF:
+        return 0
+    try:
+        grace = float(os.environ.get("HMD_LIMIT_WAKE_GRACE_S") or "10")
+    except Exception:
+        grace = 10.0
+    try:
+        max_wait = float(os.environ.get("HMD_AUTO_CONTINUE_MAX_WAIT_S") or "21600")
+    except Exception:
+        max_wait = 21600.0
+    now = _now_epoch()
+    hhome = heimdall_home()
+
+    candidates = {}
+    for sub in ("agy-sessions", "quota-waits"):
+        d = os.path.join(hhome, sub)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".json") or name == "last-wake.json":
+                continue
+            p = os.path.join(d, name)
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            repo = rec.get("repo") or ""
+            if not repo or not os.path.isdir(repo):
+                continue
+            rkey = os.path.realpath(repo)
+            cur = candidates.get(rkey)
+            if cur is None or (sub == "agy-sessions" and rec.get("ppid")):
+                candidates[rkey] = rec
+
+    woken = 0
+    for repo_dir, sess_rec in candidates.items():
+        qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
+        if not os.path.isfile(qpath):
+            continue
+        try:
+            with open(qpath, "r", encoding="utf-8") as fh:
+                qdata = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(qdata, dict) or qdata.get("status") != "waiting" or not qdata.get("resolved"):
+            continue
+        rep = qdata.get("reset_epoch")
+        if not isinstance(rep, (int, float)) or isinstance(rep, bool) or now < float(rep) + grace:
+            continue
+        if not _claim_quota_wake(repo_dir, grace, max_wait, now):
+            continue
+
+        _run_best_effort("bin/heimdall-agent-watchdog", ["run", "--repo", repo_dir, "--json"], repo_dir, timeout_s=20)
+        subs = _collect_repo_subagents(repo_dir)
+        sid = qdata.get("session_id") or sess_rec.get("session_id") or sess_rec.get("conversation_id") or ""
+        prompt = _build_quota_wake_prompt(repo_dir, qdata, subs)
+
+        delivery = "agy-cli"
+        exit_code = 0
+        if _try_tmux_quota_wake(sess_rec):
+            delivery = "tmux"
+        else:
+            agy_bin = os.environ.get("HMD_AGY_BIN") or "agy"
+            cmd = [agy_bin, "--conversation", sid, "-p", prompt] if sid else [agy_bin, "-p", prompt]
+            env = dict(os.environ)
+            env["PLUGIN_ROOT"] = PLUGIN_ROOT
+            env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
+            env["CLAUDE_PROJECT_DIR"] = repo_dir
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=repo_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                exit_code = proc.returncode
+            except Exception:
+                exit_code = 1
+
+        wdir = os.path.join(hhome, "quota-waits")
+        os.makedirs(wdir, mode=0o700, exist_ok=True)
+        outcome = {
+            "repo": repo_dir,
+            "session_id": sid,
+            "delivery": delivery,
+            "exit_code": exit_code,
+            "subagent_count": len(subs),
+            "woken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            "woken_epoch": int(now),
+        }
+        lpath = os.path.join(wdir, "last-wake.json")
+        ltmp = lpath + ".%d.tmp" % os.getpid()
+        with open(ltmp, "w", encoding="utf-8") as fh:
+            json.dump(outcome, fh, indent=2)
+            fh.write("\n")
+        os.replace(ltmp, lpath)
+
+        if sid:
+            sdir = os.path.join(hhome, "agy-sessions")
+            os.makedirs(sdir, mode=0o700, exist_ok=True)
+            with open(os.path.join(sdir, sid + ".quota-woken"), "w", encoding="utf-8") as fh:
+                fh.write(str(int(now)) + "\n")
+        woken += 1
+    return woken
+
+
 def poll_once():
     _prune_agy_subagents()
+    poll_quota_waits()
     sdir = os.path.join(heimdall_home(), "agy-sessions")
     if not os.path.isdir(sdir):
         return 0
@@ -262,14 +646,20 @@ def main(argv):
     if args.cmd == "daemon":
         signal.signal(signal.SIGTERM, _handle_sig)
         signal.signal(signal.SIGINT, _handle_sig)
-        if args.once:
-            poll_once()
+        lock_fd, lock_path = _acquire_sidecar_pid_lock()
+        if lock_fd is None:
             return 0
-        interval = max(0.5, min(60.0, args.poll_s))
-        while not _STOP_REQUESTED:
-            poll_once()
-            time.sleep(interval)
-        return 0
+        try:
+            if args.once:
+                poll_once()
+                return 0
+            interval = max(0.5, min(60.0, args.poll_s))
+            while not _STOP_REQUESTED:
+                poll_once()
+                time.sleep(interval)
+            return 0
+        finally:
+            _release_sidecar_pid_lock(lock_fd, lock_path)
 
     parser.print_help()
     return 0
