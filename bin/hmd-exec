@@ -279,23 +279,23 @@ if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
 fi
 
 _hmd_exec_quota_wait_secs() {
-  local text="$1" py qs_lib grace max_wait out wait_s
+  local text="$1" py qs_lib grace max_wait out wait_s q_rc=0
   py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
   [ -n "$py" ] || return 1
   qs_lib="$PLUGIN_DIR/bin/lib/quota_stop.py"
+  [ -r "$qs_lib" ] || return 1
   grace="${HMD_LIMIT_WAKE_GRACE_S:-5}"
   case "$grace" in ''|*[!0-9]*) grace=5 ;; esac
   max_wait="${HMD_LIMIT_WAIT_MAX_SECS:-21600}"
   case "$max_wait" in ''|*[!0-9]*) max_wait=21600 ;; esac
 
-  if [ -r "$qs_lib" ]; then
-    if [ -n "${HEIMDALL_QUOTA_NOW_EPOCH:-}" ]; then
-      out="$(printf '%s' "$text" | "$py" -I -B "$qs_lib" detect --now "$HEIMDALL_QUOTA_NOW_EPOCH" 2>/dev/null || true)"
-    else
-      out="$(printf '%s' "$text" | "$py" -I -B "$qs_lib" detect 2>/dev/null || true)"
-    fi
-    if [ -n "$out" ]; then
-      wait_s="$(printf '%s' "$out" | "$py" -I -B -c '
+  if [ -n "${HEIMDALL_QUOTA_NOW_EPOCH:-}" ]; then
+    out="$(printf '%s' "$text" | "$py" -I -B "$qs_lib" detect --now "$HEIMDALL_QUOTA_NOW_EPOCH" 2>/dev/null || true)"
+  else
+    out="$(printf '%s' "$text" | "$py" -I -B "$qs_lib" detect 2>/dev/null || true)"
+  fi
+  [ -n "$out" ] || return 1
+  wait_s="$(printf '%s' "$out" | "$py" -I -B -c '
 import json, sys
 grace, max_w = int(sys.argv[1]), int(sys.argv[2])
 try:
@@ -311,34 +311,20 @@ w = int(rep) - int(nep) + grace
 if 0 <= w <= max_w:
     print(w)
     sys.exit(0)
-sys.exit(1)
-' "$grace" "$max_wait" 2>/dev/null || true)"
-      if [ -n "$wait_s" ]; then
-        printf '%s' "$wait_s"
-        return 0
-      fi
-    fi
-  fi
-
-  wait_s="$(printf '%s' "$text" | "$py" -I -B -c '
-import re, sys
-grace, max_w = int(sys.argv[1]), int(sys.argv[2])
-t = sys.stdin.read()
-if not re.search(r"(?:429|RESOURCE_EXHAUSTED|quota|exhausted your capacity|hit your .* limit|rate[_ -]?limit)", t, re.I):
-    sys.exit(1)
-m = re.search(r"resets?\s+in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?", t, re.I)
-if not m or not any(m.groups()):
-    sys.exit(1)
-delta = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
-w = delta + grace
-if 0 <= w <= max_w:
+if w > max_w:
     print(w)
-    sys.exit(0)
+    sys.exit(2)
 sys.exit(1)
-' "$grace" "$max_wait" 2>/dev/null || true)"
-  [ -n "$wait_s" ] || return 1
-  printf '%s' "$wait_s"
-  return 0
+' "$grace" "$max_wait" 2>/dev/null)" || q_rc=$?
+  if [ "$q_rc" -eq 0 ] && [ -n "$wait_s" ]; then
+    printf '%s' "$wait_s"
+    return 0
+  fi
+  if [ "$q_rc" -eq 2 ] && [ -n "$wait_s" ]; then
+    printf '%s' "$wait_s"
+    return 2
+  fi
+  return 1
 }
 
 _hmd_exec_extract_sid() {
@@ -347,7 +333,7 @@ _hmd_exec_extract_sid() {
   [ -n "$py" ] || return 0
   printf '%s' "$1" | "$py" -I -B -c '
 import re, sys
-m = re.search(r"\"(?:session_id|conversationId)\"\s*:\s*\"([A-Za-z0-9._-]{3,128})\"", sys.stdin.read())
+m = re.search(r"\"(?:session_id|conversationId)\"\s*:\s*\"([A-Za-z0-9][A-Za-z0-9._-]{2,127})\"", sys.stdin.read())
 if m:
     print(m.group(1))
 ' 2>/dev/null || true
@@ -358,7 +344,9 @@ _hmd_exec_cli_with_retry() {
   shift 3
   local overload_exit="${HMD_OVERLOAD_EXIT:-75}"
   local quota_max="${HMD_LIMIT_WAIT_MAX_RETRIES:-3}"
-  local delay=1 attempt=1 quota_waits=0 errf outf rc combined wait_s det_sid
+  local max_wait_cfg="${HMD_LIMIT_WAIT_MAX_SECS:-21600}"
+  case "$max_wait_cfg" in ''|*[!0-9]*) max_wait_cfg=21600 ;; esac
+  local delay=1 attempt=1 quota_waits=0 errf outf rc combined wait_s det_sid q_rc
   local -a cli_args=("$@")
   while true; do
     errf="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-${label}-err.XXXXXX")"
@@ -370,14 +358,28 @@ _hmd_exec_cli_with_retry() {
       rm -f "$outf" "$errf"
       return 0
     fi
-    if [ "${HMD_WAIT_ON_LIMIT:-0}" = "1" ] && [ "$quota_waits" -lt "$quota_max" ]; then
+    if [ "${HMD_WAIT_ON_LIMIT:-0}" = "1" ]; then
       combined="$(cat "$outf" "$errf" 2>/dev/null || true)"
-      if wait_s="$(_hmd_exec_quota_wait_secs "$combined")"; then
+      q_rc=0
+      wait_s="$(_hmd_exec_quota_wait_secs "$combined")" || q_rc=$?
+      if [ "$q_rc" -eq 2 ]; then
+        printf '[hmd-exec] %s quota reset wait %ss exceeds HMD_LIMIT_WAIT_MAX_SECS=%ss; failing fast\n' "$label" "$wait_s" "$max_wait_cfg" >&2
+        cat "$outf"
+        cat "$errf" >&2
+        rm -f "$outf" "$errf"
+        return "$rc"
+      elif [ "$q_rc" -eq 0 ] && [ "$quota_waits" -ge "$quota_max" ]; then
+        printf '[hmd-exec] %s quota wait retries exhausted (%s/%s); failing fast\n' "$label" "$quota_waits" "$quota_max" >&2
+        cat "$outf"
+        cat "$errf" >&2
+        rm -f "$outf" "$errf"
+        return "$rc"
+      elif [ "$q_rc" -eq 0 ]; then
         printf '[hmd-exec] %s quota limit hit; waiting %ss until reset before auto-continuing\n' "$label" "$wait_s" >&2
         "${HMD_LIMIT_SLEEP_CMD:-sleep}" "$wait_s" 2>/dev/null || true
         quota_waits=$((quota_waits + 1))
         det_sid="$(_hmd_exec_extract_sid "$combined")"
-        if [ -n "$det_sid" ]; then
+        if [ -n "$det_sid" ] && printf '%s' "$det_sid" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$'; then
           local has_res=0 _ca
           for _ca in "${cli_args[@]}"; do
             case "$_ca" in -r|--resume|--conversation) has_res=1; break ;; esac

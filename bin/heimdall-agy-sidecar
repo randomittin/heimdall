@@ -21,11 +21,14 @@ Usage:
   heimdall-agy-sidecar -h | --help
 """
 import argparse
+import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -33,12 +36,127 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(HERE)
 BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
+LIB_DIR = os.path.join(BIN_DIR, "lib")
+
+if LIB_DIR not in sys.path:
+    sys.path.append(LIB_DIR)
+
+try:
+    import quota_stop as _quota_stop
+except Exception:
+    _quota_stop = None
 
 WAKE_PROMPT = "phone message waiting"
 QUOTA_WAKE_PROMPT = "quota reset — continue previous work"
 SWITCHED_OFF = frozenset(("off", "0", "false", "no", "none"))
 PANE_RE = re.compile(r"^%[0-9]{1,9}$")
+SAFE_SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
 _STOP_REQUESTED = False
+
+
+def _vet_non_symlink_dir(dirpath):
+    if not dirpath or os.path.islink(dirpath) or not os.path.isdir(dirpath):
+        return False
+    try:
+        st = os.lstat(dirpath)
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid()
+    except OSError:
+        return False
+
+
+def _safe_read_json(path, max_bytes=262144):
+    parent = os.path.dirname(path)
+    if parent and not _vet_non_symlink_dir(parent):
+        return None
+    fn = getattr(_quota_stop, "safe_read_json", None) if _quota_stop is not None else None
+    if callable(fn):
+        try:
+            obj = fn(path, max_bytes=max_bytes)
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_size > max_bytes:
+            return None
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+            chunks.append(chunk)
+        obj = json.loads(b"".join(chunks).decode("utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            _ = None
+
+
+def _safe_write_json(path, obj):
+    parent = os.path.dirname(path)
+    if parent and not _vet_non_symlink_dir(parent):
+        raise OSError("refusing symlink or foreign parent dir: %s" % parent)
+    fn = getattr(_quota_stop, "safe_write_json", None) if _quota_stop is not None else None
+    if callable(fn):
+        fn(path, obj)
+        return
+    data = (json.dumps(obj, indent=2) + "\n").encode("utf-8")
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), os.urandom(4).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            _ = None
+        try:
+            os.unlink(tmp)
+        except OSError:
+            _ = None
+        raise
+    os.close(fd)
+    os.replace(tmp, path)
+
+
+def _open_lockfile_safe(lock_path):
+    parent = os.path.dirname(lock_path)
+    if parent and not _vet_non_symlink_dir(parent):
+        return None
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            os.close(fd)
+            return None
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            _ = None
+        return None
 
 
 def heimdall_home():
@@ -95,6 +213,33 @@ def _now_epoch():
     return time.time()
 
 
+def _repo_has_quota_or_recent_429(rec, now):
+    err_txt = str(rec.get("error") or "")
+    if err_txt and re.search(r"(?:429|RESOURCE_EXHAUSTED|quota|exhausted your capacity|rate[_ -]?limit)", err_txt, re.I):
+        return True
+    repo_dir = rec.get("repo") or ""
+    if repo_dir and os.path.isdir(repo_dir):
+        qdata = _safe_read_json(os.path.join(repo_dir, ".planning", "QUOTA-STOP.json"))
+        if isinstance(qdata, dict) and qdata.get("status") in ("waiting", "auto_woken"):
+            return True
+        try:
+            repo_real = os.path.realpath(repo_dir)
+            rhash = hashlib.sha256(os.fsencode(repo_real)).hexdigest()[:16]
+            qw = _safe_read_json(os.path.join(heimdall_home(), "quota-waits", rhash + ".json"))
+            if isinstance(qw, dict) and qw.get("status") in ("waiting", "auto_woken"):
+                return True
+        except Exception:
+            _ = None
+    mpath = os.environ.get("HEIMDALL_429_MARKER_FILE") or os.path.join(heimdall_home(), "429-marker.json")
+    mdata = _safe_read_json(mpath)
+    if isinstance(mdata, dict):
+        ma = mdata.get("marked_at")
+        if isinstance(ma, (int, float)) and not isinstance(ma, bool):
+            if (0 <= now - float(ma) <= 900.0) or (0 <= time.time() - float(ma) <= 900.0):
+                return True
+    return False
+
+
 def _prune_agy_subagents(dead_session_id=""):
     sdir = os.path.join(heimdall_home(), "agy-subagents")
     if not os.path.isdir(sdir):
@@ -132,16 +277,25 @@ def _prune_agy_subagents(dead_session_id=""):
         expired = isinstance(st, (int, float)) and not isinstance(st, bool) and (
             now - float(st) > (float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 21600.0)
         )
-        drop = (
+        dead_owner = (
             (dead_session_id and rec.get("session_id") == dead_session_id)
             or (isinstance(ppid, int) and not isinstance(ppid, bool) and ppid > 1 and not pid_alive(ppid))
-            or expired
         )
-        if drop:
-            try:
-                os.unlink(p)
-            except OSError:
-                _ = None
+        if dead_owner or expired:
+            if _repo_has_quota_or_recent_429(rec, now):
+                rec["status"] = "interrupted"
+                if rec.get("stopped_epoch") is None:
+                    rec["stopped_epoch"] = now
+                    rec["stopped_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+                try:
+                    _safe_write_json(p, rec)
+                except Exception:
+                    _ = None
+            else:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    _ = None
 
 
 def run_session_end_sweep(repo_dir, session_id=""):
@@ -275,8 +429,13 @@ def _own_live_pid(pid):
         return False
 
 
-def _tty_settled(pid, quiet_s):
+def _tty_settled(pid, quiet_s, tty_path=None):
     try:
+        if isinstance(tty_path, str) and tty_path.startswith("/") and ".." not in tty_path and "\n" not in tty_path:
+            if not os.path.exists(tty_path):
+                return True
+            read_ago = max(0.0, time.time() - os.stat(tty_path).st_atime)
+            return read_ago >= quiet_s
         proc = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=3)
         tty = proc.stdout.strip()
         if not tty or tty in ("?", "??", "-") or tty.startswith("/") or ".." in tty:
@@ -319,25 +478,36 @@ def _tmux_pane_belongs(pane, sock, pid, tmux_bin):
     return False
 
 
-def _try_tmux_quota_wake(sess_rec):
+def _tmux_target_state(sess_rec):
     if not isinstance(sess_rec, dict):
-        return False
+        return "no_pane", None
     pane = sess_rec.get("tmux_pane") or ""
     sock = sess_rec.get("tmux_socket") or ""
     ppid = sess_rec.get("ppid")
     if not (isinstance(pane, str) and PANE_RE.match(pane) and _valid_socket(sock)):
-        return False
+        return "no_pane", None
     if not _own_live_pid(ppid):
-        return False
+        return "no_pane", None
     tmux_bin = os.environ.get("HMD_TMUX_BIN") or "tmux"
+    if not _tmux_pane_belongs(pane, sock, ppid, tmux_bin):
+        return "no_pane", None
     try:
         quiet_s = float(os.environ.get("HMD_LIMIT_WAKE_TMUX_QUIET_S") or "10")
     except Exception:
         quiet_s = 10.0
-    if not _tty_settled(ppid, quiet_s):
+    tty_override = sess_rec.get("tty") if isinstance(sess_rec.get("tty"), str) else None
+    if not _tty_settled(ppid, quiet_s, tty_path=tty_override):
+        return "typing_busy", None
+    return "ready", (pane, sock, tmux_bin)
+
+
+def _try_tmux_quota_wake(sess_rec):
+    state, target = _tmux_target_state(sess_rec)
+    if state == "typing_busy":
+        return "typing_busy"
+    if state != "ready" or target is None:
         return False
-    if not _tmux_pane_belongs(pane, sock, ppid, tmux_bin):
-        return False
+    pane, sock, tmux_bin = target
     base = [tmux_bin, "-S", sock, "send-keys", "-t", pane]
     try:
         r1 = subprocess.run(base + ["-l", QUOTA_WAKE_PROMPT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
@@ -417,7 +587,7 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=20,
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 data = json.loads(proc.stdout.strip())
@@ -429,44 +599,49 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
         except Exception:
             _ = None
 
-    # Pre-merge atomic fallback on QUOTA-STOP.json
-    qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
-    if not os.path.isfile(qpath):
+    # Pre-merge atomic fallback on QUOTA-STOP.json with O_NOFOLLOW + UID check + QUOTA-STOP.lock
+    planning_dir = os.path.join(repo_dir, ".planning")
+    if not _vet_non_symlink_dir(planning_dir):
         return False
-    lpath = os.path.join(repo_dir, ".planning", ".QUOTA-STOP.lock")
-    fd = None
+    qpath = os.path.join(planning_dir, "QUOTA-STOP.json")
+    lpath = os.path.join(planning_dir, "QUOTA-STOP.lock")
+    fd = _open_lockfile_safe(lpath)
+    if fd is None:
+        return False
     try:
-        fd = os.open(lpath, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        with open(qpath, "r", encoding="utf-8") as fh:
-            qdata = json.load(fh)
+        qdata = _safe_read_json(qpath)
         if not isinstance(qdata, dict) or qdata.get("status") != "waiting" or not qdata.get("resolved"):
+            return False
+        q_back = str(qdata.get("backend") or "").strip().lower()
+        if q_back and q_back != "agy":
             return False
         rep = qdata.get("reset_epoch")
         if not isinstance(rep, (int, float)) or isinstance(rep, bool):
             return False
         if now < float(rep) + grace:
             return False
-        if max_wait > 0 and (now - float(rep)) > max_wait:
-            return False
+        stopped_raw = qdata.get("stopped_epoch")
+        if stopped_raw is None:
+            stopped_raw = qdata.get("detected_epoch")
+        if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
+            if (float(rep) - float(stopped_raw)) > max_wait:
+                return False
         qdata["status"] = "auto_woken"
         qdata["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         qdata["auto_woken_epoch"] = int(now)
-        tmp = qpath + ".%d.tmp" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(qdata, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, qpath)
+        _safe_write_json(qpath, qdata)
         return True
     except Exception:
         return False
     finally:
-        if fd is not None:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
-            except OSError:
-                _ = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            _ = None
+        try:
+            os.close(fd)
+        except OSError:
+            _ = None
 
 
 def poll_quota_waits():
@@ -483,57 +658,114 @@ def poll_quota_waits():
     now = _now_epoch()
     hhome = heimdall_home()
 
-    candidates = {}
-    for sub in ("agy-sessions", "quota-waits"):
-        d = os.path.join(hhome, sub)
-        if not os.path.isdir(d):
-            continue
-        for name in sorted(os.listdir(d)):
+    # Collect active agy sessions first (never let dead or stale sessions drive wakes)
+    active_agy_sessions = {}
+    sdir_sess = os.path.join(hhome, "agy-sessions")
+    if os.path.isdir(sdir_sess):
+        for name in sorted(os.listdir(sdir_sess)):
+            if not name.endswith(".json"):
+                continue
+            rec = _safe_read_json(os.path.join(sdir_sess, name))
+            if not isinstance(rec, dict):
+                continue
+            repo = rec.get("repo") or ""
+            if not repo or not os.path.isdir(repo):
+                continue
+            ppid = rec.get("ppid")
+            if not pid_alive(ppid):
+                continue
+            rkey = os.path.realpath(repo)
+            active_agy_sessions[rkey] = rec
+
+    # Collect quota-waits pointers, strictly filtering out non-agy backends
+    quota_waits_by_repo = {}
+    skipped_repos = set()
+    wdir_in = os.path.join(hhome, "quota-waits")
+    if os.path.isdir(wdir_in):
+        for name in sorted(os.listdir(wdir_in)):
             if not name.endswith(".json") or name == "last-wake.json":
                 continue
-            p = os.path.join(d, name)
-            try:
-                with open(p, "r", encoding="utf-8") as fh:
-                    rec = json.load(fh)
-            except Exception:
-                continue
+            rec = _safe_read_json(os.path.join(wdir_in, name))
             if not isinstance(rec, dict):
                 continue
             repo = rec.get("repo") or ""
             if not repo or not os.path.isdir(repo):
                 continue
             rkey = os.path.realpath(repo)
-            cur = candidates.get(rkey)
-            if cur is None or (sub == "agy-sessions" and rec.get("ppid")):
-                candidates[rkey] = rec
+            back = str(rec.get("backend") or "").strip().lower()
+            if back and back != "agy":
+                skipped_repos.add(rkey)
+                quota_waits_by_repo.pop(rkey, None)
+                continue
+            if not back and rkey not in active_agy_sessions:
+                continue
+            quota_waits_by_repo[rkey] = rec
+
+    candidates = {}
+    for rkey, qw_rec in quota_waits_by_repo.items():
+        if rkey in skipped_repos:
+            continue
+        merged = dict(qw_rec)
+        sess = active_agy_sessions.get(rkey)
+        if sess:
+            qw_sid = merged.get("session_id") or ""
+            s_sid = sess.get("conversation_id") or sess.get("session_id") or ""
+            if not qw_sid or not s_sid or qw_sid == s_sid:
+                for k in ("ppid", "tmux_pane", "tmux_socket", "tty"):
+                    if not merged.get(k) and sess.get(k):
+                        merged[k] = sess[k]
+                if not merged.get("session_id") and s_sid:
+                    merged["session_id"] = s_sid
+        candidates[rkey] = merged
+
+    for rkey, sess_rec in active_agy_sessions.items():
+        if rkey in skipped_repos or rkey in candidates:
+            continue
+        candidates[rkey] = dict(sess_rec)
 
     woken = 0
     for repo_dir, sess_rec in candidates.items():
         qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
-        if not os.path.isfile(qpath):
-            continue
-        try:
-            with open(qpath, "r", encoding="utf-8") as fh:
-                qdata = json.load(fh)
-        except Exception:
-            continue
+        qdata = _safe_read_json(qpath)
         if not isinstance(qdata, dict) or qdata.get("status") != "waiting" or not qdata.get("resolved"):
+            continue
+        q_back = str(qdata.get("backend") or "").strip().lower()
+        if q_back and q_back != "agy":
+            continue
+        if not q_back and not str(sess_rec.get("backend") or "").strip() and repo_dir not in active_agy_sessions:
             continue
         rep = qdata.get("reset_epoch")
         if not isinstance(rep, (int, float)) or isinstance(rep, bool) or now < float(rep) + grace:
             continue
+        stopped_raw = qdata.get("stopped_epoch")
+        if stopped_raw is None:
+            stopped_raw = qdata.get("detected_epoch")
+        if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
+            if (float(rep) - float(stopped_raw)) > max_wait:
+                continue
+
+        # Check tmux typing veto BEFORE calling claim-wake
+        tmux_pre, _ = _tmux_target_state(sess_rec)
+        if tmux_pre == "typing_busy":
+            continue
+
         if not _claim_quota_wake(repo_dir, grace, max_wait, now):
             continue
 
         _run_best_effort("bin/heimdall-agent-watchdog", ["run", "--repo", repo_dir, "--json"], repo_dir, timeout_s=20)
         subs = _collect_repo_subagents(repo_dir)
         sid = qdata.get("session_id") or sess_rec.get("session_id") or sess_rec.get("conversation_id") or ""
+        if sid and not SAFE_SID_RE.fullmatch(str(sid)):
+            sid = ""
         prompt = _build_quota_wake_prompt(repo_dir, qdata, subs)
 
         delivery = "agy-cli"
         exit_code = 0
-        if _try_tmux_quota_wake(sess_rec):
+        tmux_res = _try_tmux_quota_wake(sess_rec)
+        if tmux_res is True:
             delivery = "tmux"
+        elif tmux_res == "typing_busy":
+            continue
         else:
             agy_bin = os.environ.get("HMD_AGY_BIN") or "agy"
             cmd = [agy_bin, "--conversation", sid, "-p", prompt] if sid else [agy_bin, "-p", prompt]
@@ -567,11 +799,7 @@ def poll_quota_waits():
             "woken_epoch": int(now),
         }
         lpath = os.path.join(wdir, "last-wake.json")
-        ltmp = lpath + ".%d.tmp" % os.getpid()
-        with open(ltmp, "w", encoding="utf-8") as fh:
-            json.dump(outcome, fh, indent=2)
-            fh.write("\n")
-        os.replace(ltmp, lpath)
+        _safe_write_json(lpath, outcome)
 
         if sid:
             sdir = os.path.join(hhome, "agy-sessions")
@@ -583,42 +811,41 @@ def poll_quota_waits():
 
 
 def poll_once():
+    sdir = os.path.join(heimdall_home(), "agy-sessions")
+    swept = 0
+    if os.path.isdir(sdir):
+        for name in sorted(os.listdir(sdir)):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(sdir, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            ppid = rec.get("ppid")
+            repo_dir = rec.get("repo") or ""
+            sid = rec.get("conversation_id") or name[:-5]
+            if pid_alive(ppid):
+                _check_pending_wake(rec)
+                continue
+            # Owning process has exited -> run SessionEnd sweep once and remove record.
+            try:
+                os.unlink(path)
+            except OSError:
+                continue
+            woken = os.path.join(sdir, sid + ".woken")
+            if os.path.exists(woken):
+                try:
+                    os.unlink(woken)
+                except OSError:
+                    _ = None
+            run_session_end_sweep(repo_dir, sid)
+            swept += 1
     _prune_agy_subagents()
     poll_quota_waits()
-    sdir = os.path.join(heimdall_home(), "agy-sessions")
-    if not os.path.isdir(sdir):
-        return 0
-    swept = 0
-    for name in sorted(os.listdir(sdir)):
-        if not name.endswith(".json"):
-            continue
-        path = os.path.join(sdir, name)
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except Exception:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        ppid = rec.get("ppid")
-        repo_dir = rec.get("repo") or ""
-        sid = rec.get("conversation_id") or name[:-5]
-        if pid_alive(ppid):
-            _check_pending_wake(rec)
-            continue
-        # Owning process has exited -> run SessionEnd sweep once and remove record.
-        try:
-            os.unlink(path)
-        except OSError:
-            continue
-        woken = os.path.join(sdir, sid + ".woken")
-        if os.path.exists(woken):
-            try:
-                os.unlink(woken)
-            except OSError:
-                _ = None
-        run_session_end_sweep(repo_dir, sid)
-        swept += 1
     return swept
 
 
