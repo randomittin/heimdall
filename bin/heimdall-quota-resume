@@ -260,7 +260,6 @@ cmd_record() {
 
   local planning state lock_file ts_iso raw_trunc files_json hmd_home_global
   planning="$repo/.planning"
-  mkdir -p "$planning" 2>/dev/null || { echo "[heimdall-quota-resume] cannot create $planning" >&2; return 1; }
   state="$planning/QUOTA-STOP.json"
   lock_file="$planning/QUOTA-STOP.lock"
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
@@ -269,23 +268,25 @@ cmd_record() {
   [ -n "$files_json" ] || files_json="[]"
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
-  local write_ok=0
-  "$QS_PY" - "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
+  local rec_summary="" write_ok=0
+  rec_summary="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
     "$detect_out" "${QS_EPHEMERAL:-false}" "$QS_BRANCH" "$QS_HEAD" "$QS_BASE" \
     "$QS_MERGE_BASE" "${QS_AHEAD:-0}" "${QS_UNCOMMITTED_COUNT:-0}" "$files_json" \
     "$session_id" "$backend" "$agent_resume_json" "$hmd_home_global" <<'PY'
-import fcntl
 import hashlib
 import json
 import os
 import sys
 
 (
-    state_path, lock_path, repo, ts_iso, now_s, raw_text,
+    lib_dir, state_path, lock_path, repo, ts_iso, now_s, raw_text,
     detect_json_s, ephemeral_s, branch, head_sha, base_branch,
     merge_base, ahead_s, uncommitted_s, files_json_s,
     session_id, backend, agent_resume_s, hmd_home_global,
-) = sys.argv[1:20]
+) = sys.argv[1:21]
+
+sys.path.insert(0, lib_dir)
+import quota_stop
 
 detect = json.loads(detect_json_s)
 files = json.loads(files_json_s)
@@ -321,16 +322,12 @@ for row in agent_resume:
         subagents_map[item["id"]] = item
 
 agy_sub_dir = os.path.join(hmd_home_global, "agy-subagents")
-if os.path.isdir(agy_sub_dir):
+if os.path.isdir(agy_sub_dir) and not os.path.islink(agy_sub_dir):
     for fname in sorted(os.listdir(agy_sub_dir)):
         if not fname.endswith(".json"):
             continue
         p = os.path.join(agy_sub_dir, fname)
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except Exception:
-            continue
+        rec, _err = quota_stop.safe_read_json(p, max_bytes=65536)
         if not isinstance(rec, dict):
             continue
         rec_repo = rec.get("repo") or ""
@@ -391,22 +388,14 @@ new_rec = {
     "status": "waiting",
 }
 
-with open(lock_path, "a+", encoding="utf-8") as lock_fh:
-    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-    existing = None
-    if os.path.isfile(state_path):
-        try:
-            with open(state_path, "r", encoding="utf-8") as fh:
-                existing = json.load(fh)
-        except Exception:
-            existing = None
-
+def _apply_record(existing):
+    rec = dict(new_rec)
     if (
         isinstance(existing, dict)
         and existing.get("status") == "waiting"
         and existing.get("reset_epoch") is not None
-        and new_rec.get("reset_epoch") is not None
-        and abs(int(existing["reset_epoch"]) - int(new_rec["reset_epoch"])) <= 60
+        and rec.get("reset_epoch") is not None
+        and abs(int(existing["reset_epoch"]) - int(rec["reset_epoch"])) <= 60
     ):
         merged_subs = {}
         for s in (existing.get("subagents") or []):
@@ -415,64 +404,81 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         for k, v in subagents_map.items():
             merged_subs[k] = v
 
-        new_rec["detected_at"] = existing.get("detected_at") or new_rec["detected_at"]
-        new_rec["detected_epoch"] = existing.get("detected_epoch") if existing.get("detected_epoch") is not None else new_rec["detected_epoch"]
-        new_rec["stopped_epoch"] = existing.get("stopped_epoch") if existing.get("stopped_epoch") is not None else new_rec["detected_epoch"]
-        new_rec["reset_epoch"] = existing.get("reset_epoch")
-        new_rec["reset_iso"] = existing.get("reset_iso")
-        new_rec["reset_local"] = existing.get("reset_local")
-        new_rec["reset_tz"] = existing.get("reset_tz")
-        new_rec["resets_in_secs"] = existing.get("resets_in_secs")
-        new_rec["session_id"] = existing.get("session_id") or new_rec["session_id"]
-        new_rec["backend"] = existing.get("backend") or new_rec["backend"]
-        new_rec["updated_at"] = ts_iso
-        new_rec["subagents"] = list(merged_subs.values())
+        rec["detected_at"] = existing.get("detected_at") or rec["detected_at"]
+        rec["detected_epoch"] = existing.get("detected_epoch") if existing.get("detected_epoch") is not None else rec["detected_epoch"]
+        rec["stopped_epoch"] = existing.get("stopped_epoch") if existing.get("stopped_epoch") is not None else rec["detected_epoch"]
+        rec["reset_epoch"] = existing.get("reset_epoch")
+        rec["reset_iso"] = existing.get("reset_iso")
+        rec["reset_local"] = existing.get("reset_local")
+        rec["reset_tz"] = existing.get("reset_tz")
+        rec["resets_in_secs"] = existing.get("resets_in_secs")
+        rec["session_id"] = existing.get("session_id") or rec["session_id"]
+        rec["backend"] = existing.get("backend") or rec["backend"]
+        rec["updated_at"] = ts_iso
+        rec["subagents"] = list(merged_subs.values())
+    return (rec, rec)
 
-    tmp_path = "%s.%d.tmp" % (state_path, os.getpid())
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(new_rec, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp_path, state_path)
+try:
+    written_rec = quota_stop.locked_update_json(state_path, lock_path, _apply_record, create_dir=True)
+except OSError as exc:
+    sys.stderr.write("[heimdall-quota-resume] refused unsafe state path: %s\n" % exc)
+    sys.exit(1)
 
-    # Write compact quota-waits pointer (0600 in 0700 dir)
-    waits_dir = os.path.join(hmd_home_global, "quota-waits")
-    os.makedirs(waits_dir, mode=0o700, exist_ok=True)
-    os.chmod(waits_dir, 0o700)
-    prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
-    ptr_path = os.path.join(waits_dir, prefix + ".json")
-    ptr_tmp = os.path.join(waits_dir, ".%s.%d.tmp" % (prefix, os.getpid()))
-    ptr_doc = {
-        "repo": repo_real,
-        "state_file": state_path,
-        "status": new_rec["status"],
-        "reset_epoch": new_rec["reset_epoch"],
-        "stopped_epoch": new_rec["stopped_epoch"],
-        "session_id": new_rec["session_id"],
-        "backend": new_rec["backend"],
-        "updated_at": ts_iso,
-    }
-    fd = os.open(ptr_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, (json.dumps(ptr_doc, sort_keys=True) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.chmod(ptr_tmp, 0o600)
-    os.replace(ptr_tmp, ptr_path)
+# Write compact quota-waits pointer (0600 in 0700 dir)
+waits_dir = os.path.join(hmd_home_global, "quota-waits")
+if os.path.islink(hmd_home_global) or os.path.islink(waits_dir):
+    sys.stderr.write("[heimdall-quota-resume] refused symlinked quota-waits dir\n")
+    sys.exit(1)
+if not os.path.isdir(hmd_home_global):
+    os.makedirs(hmd_home_global, mode=0o755, exist_ok=True)
+prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+ptr_path = os.path.join(waits_dir, prefix + ".json")
+ptr_doc = {
+    "repo": repo_real,
+    "state_file": state_path,
+    "status": written_rec["status"],
+    "reset_epoch": written_rec["reset_epoch"],
+    "stopped_epoch": written_rec["stopped_epoch"],
+    "session_id": written_rec["session_id"],
+    "backend": written_rec["backend"],
+    "updated_at": ts_iso,
+}
+quota_stop.safe_write_json(ptr_path, ptr_doc, create_dir=True)
+wfd = os.open(waits_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+try:
+    os.fchmod(wfd, 0o700)
+finally:
+    os.close(wfd)
+
+sys.stdout.write(json.dumps({
+    "reset_local": written_rec.get("reset_local"),
+    "reset_tz": written_rec.get("reset_tz"),
+    "resolved": bool(written_rec.get("resolved", False)),
+    "reset_iso": written_rec.get("reset_iso"),
+    "resolve_error": written_rec.get("resolve_error"),
+    "ndjson": json.dumps(written_rec, separators=(",", ":")),
+}))
 PY
+)"
   write_ok=$?
   [ "$write_ok" = 0 ] || { echo "[heimdall-quota-resume] failed to write $state" >&2; return 1; }
 
-  local home ndjson reset_local reset_tz resolved reset_iso resolve_err
+  local home ndjson reset_local reset_tz resolved reset_iso resolve_err ndjson_line
   home="$(rc_home "$repo")"
-  mkdir -p "$home" 2>/dev/null || true
-  ndjson="$home/quota-stop.ndjson"
-  jq -c '.' "$state" >> "$ndjson" 2>/dev/null || true
+  if [ ! -L "$home" ]; then
+    mkdir -p "$home" 2>/dev/null || true
+    ndjson="$home/quota-stop.ndjson"
+    ndjson_line="$(printf '%s' "$rec_summary" | jq -r '.ndjson // empty' 2>/dev/null || true)"
+    if [ -n "$ndjson_line" ] && [ ! -L "$ndjson" ]; then
+      printf '%s\n' "$ndjson_line" >> "$ndjson" 2>/dev/null || true
+    fi
+  fi
 
-  reset_local="$(jq -r '.reset_local' "$state" 2>/dev/null)"
-  reset_tz="$(jq -r '.reset_tz' "$state" 2>/dev/null)"
-  resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
-  reset_iso="$(jq -r '.reset_iso' "$state" 2>/dev/null)"
-  resolve_err="$(jq -r '.resolve_error' "$state" 2>/dev/null)"
+  reset_local="$(printf '%s' "$rec_summary" | jq -r '.reset_local' 2>/dev/null)"
+  reset_tz="$(printf '%s' "$rec_summary" | jq -r '.reset_tz' 2>/dev/null)"
+  resolved="$(printf '%s' "$rec_summary" | jq -r '.resolved' 2>/dev/null)"
+  reset_iso="$(printf '%s' "$rec_summary" | jq -r '.reset_iso' 2>/dev/null)"
+  resolve_err="$(printf '%s' "$rec_summary" | jq -r '.resolve_error' 2>/dev/null)"
 
   if [ "$resolved" = "true" ]; then
     echo "[heimdall-quota-resume] recorded quota stop on branch '$QS_BRANCH' — resets $reset_local ($reset_tz) [$reset_iso]; state at $state"
@@ -499,28 +505,28 @@ cmd_claim_wake() {
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { printf '{"should_wake":false,"reason":"no_such_repo"}\n'; return 0; }
   [ -n "$now" ] || now="$(_qs_now_epoch)"
 
-  local planning state lock_file ts_iso hmd_home_global wd_bin
+  local planning state lock_file ts_iso hmd_home_global
   planning="$repo/.planning"
   state="$planning/QUOTA-STOP.json"
   lock_file="$planning/QUOTA-STOP.lock"
-  if [ ! -f "$state" ]; then
+  if [ ! -e "$state" ] && [ ! -L "$state" ] && [ ! -L "$planning" ] && [ ! -L "$lock_file" ]; then
     printf '{"should_wake":false,"reason":"no_record"}\n'
     return 0
   fi
 
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
-  wd_bin="${HMD_WATCHDOG_BIN:-$QS_BIN_DIR/heimdall-agent-watchdog}"
 
-  "$QS_PY" - "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$wd_bin" <<'PY'
-import fcntl
+  "$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" <<'PY'
 import hashlib
 import json
 import os
-import subprocess
 import sys
 
-state_path, lock_path, repo, now_s, grace_s, max_wait_s, ts_iso, hmd_home_global, wd_bin = sys.argv[1:10]
+lib_dir, state_path, lock_path, repo, now_s, grace_s, max_wait_s, ts_iso, hmd_home_global = sys.argv[1:10]
+sys.path.insert(0, lib_dir)
+import quota_stop
+
 now_i = int(float(now_s))
 grace_i = int(grace_s)
 max_wait_i = int(max_wait_s)
@@ -529,32 +535,22 @@ repo_real = os.path.realpath(repo)
 def _emit(obj):
     sys.stdout.write(json.dumps(obj, sort_keys=True) + "\n")
 
-os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-with open(lock_path, "a+", encoding="utf-8") as lock_fh:
-    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-    if not os.path.isfile(state_path):
-        _emit({"should_wake": False, "reason": "no_record"})
-        sys.exit(0)
-    try:
-        with open(state_path, "r", encoding="utf-8") as fh:
-            rec = json.load(fh)
-    except Exception:
-        _emit({"should_wake": False, "reason": "corrupt_record"})
-        sys.exit(0)
+def _claim_updater(rec):
+    if rec is None:
+        if os.path.lexists(state_path):
+            return (None, {"should_wake": False, "reason": "corrupt_record"})
+        return (None, {"should_wake": False, "reason": "no_record"})
     if not isinstance(rec, dict):
-        _emit({"should_wake": False, "reason": "corrupt_record"})
-        sys.exit(0)
+        return (None, {"should_wake": False, "reason": "corrupt_record"})
 
     st = rec.get("status")
     if st != "waiting":
         reason = "already_claimed" if st == "auto_woken" else ("status_" + str(st or "unknown"))
-        _emit({"should_wake": False, "reason": reason, "status": st})
-        sys.exit(0)
+        return (None, {"should_wake": False, "reason": reason, "status": st})
 
     reset_ep = rec.get("reset_epoch")
     if not rec.get("resolved") or reset_ep is None:
-        _emit({"should_wake": False, "reason": "unresolved"})
-        sys.exit(0)
+        return (None, {"should_wake": False, "reason": "unresolved"})
 
     reset_i = int(reset_ep)
     stopped_raw = rec.get("stopped_epoch")
@@ -563,57 +559,28 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
     if max_wait_i > 0 and stopped_raw is not None:
         wait_total = reset_i - int(stopped_raw)
         if wait_total > max_wait_i:
-            _emit({
+            return (None, {
                 "should_wake": False,
                 "reason": "exceeds_max_wait",
                 "reset_epoch": reset_i,
                 "stopped_epoch": int(stopped_raw),
                 "max_wait": max_wait_i,
             })
-            sys.exit(0)
 
     ready_at = reset_i + grace_i
     if now_i < ready_at:
-        _emit({
+        return (None, {
             "should_wake": False,
             "reason": "not_ready",
             "now_epoch": now_i,
             "reset_epoch": reset_i,
             "wait_secs": ready_at - now_i,
         })
-        sys.exit(0)
-
-    if wd_bin and os.path.isfile(wd_bin) and os.access(wd_bin, os.X_OK):
-        try:
-            subprocess.run(
-                [wd_bin, "run", "--repo", repo, "--json"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=15,
-            )
-        except Exception:
-            _ = None
 
     rec["status"] = "auto_woken"
     rec["auto_woken_at"] = ts_iso
     rec["auto_woken_epoch"] = now_i
-
-    tmp_path = "%s.%d.tmp" % (state_path, os.getpid())
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(rec, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp_path, state_path)
-
-    prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
-    ptr_path = os.path.join(hmd_home_global, "quota-waits", prefix + ".json")
-    try:
-        if os.path.exists(ptr_path):
-            os.unlink(ptr_path)
-    except OSError:
-        _ = None
-
-    _emit({
+    out = {
         "should_wake": True,
         "repo": repo_real,
         "session_id": rec.get("session_id"),
@@ -625,7 +592,27 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         "subagents": rec.get("subagents") or [],
         "status": "auto_woken",
         "auto_woken_at": ts_iso,
-    })
+    }
+    return (rec, out)
+
+try:
+    result = quota_stop.locked_update_json(state_path, lock_path, _claim_updater, create_dir=False)
+except OSError as exc:
+    _emit({"should_wake": False, "reason": "unsafe_path"})
+    sys.stderr.write("[heimdall-quota-resume] refused unsafe path in claim-wake: %s\n" % exc)
+    sys.exit(1)
+
+if result.get("should_wake") is True:
+    prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+    waits_dir = os.path.join(hmd_home_global, "quota-waits")
+    ptr_path = os.path.join(waits_dir, prefix + ".json")
+    try:
+        if not os.path.islink(hmd_home_global) and not os.path.islink(waits_dir) and os.path.lexists(ptr_path) and not os.path.islink(ptr_path):
+            os.unlink(ptr_path)
+    except OSError:
+        _ = None
+
+_emit(result)
 PY
 }
 
@@ -642,6 +629,10 @@ cmd_status() {
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "[heimdall-quota-resume] no such repo dir" >&2; return 64; }
 
   local state="$repo/.planning/QUOTA-STOP.json"
+  if [ -L "$repo/.planning" ] || [ -L "$state" ]; then
+    echo "[heimdall-quota-resume] refused symlinked quota state at $state" >&2
+    return 1
+  fi
   if [ ! -f "$state" ]; then
     if [ "$json" = 1 ]; then printf '{}\n'; else echo "[heimdall-quota-resume] no quota stop on record for $repo"; fi
     return 0
@@ -717,6 +708,7 @@ cmd_resume_hint() {
   fi
 
   local state="$repo/.planning/QUOTA-STOP.json"
+  [ ! -L "$repo/.planning" ] && [ ! -L "$state" ] || return 0
   [ -f "$state" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
 
@@ -757,6 +749,7 @@ cmd_resume_hint() {
 }
 
 cmd_clear() {
+  [ -n "$QS_PY" ] || { echo "[heimdall-quota-resume] no python3/python on PATH — cannot clear safely" >&2; return 2; }
   local repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -768,26 +761,77 @@ cmd_clear() {
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "[heimdall-quota-resume] no such repo dir" >&2; return 64; }
 
   local hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
-  if [ -n "$QS_PY" ]; then
+  local planning="$repo/.planning"
+  local state="$planning/QUOTA-STOP.json"
+  local lock_file="$planning/QUOTA-STOP.lock"
+  local ts
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
+
+  if [ ! -e "$state" ] && [ ! -L "$state" ] && [ ! -L "$planning" ] && [ ! -L "$lock_file" ]; then
     "$QS_PY" - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
 import hashlib, os, sys
 repo_real = os.path.realpath(sys.argv[1])
 prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
-ptr = os.path.join(sys.argv[2], "quota-waits", prefix + ".json")
-if os.path.exists(ptr):
+waits_dir = os.path.join(sys.argv[2], "quota-waits")
+ptr = os.path.join(waits_dir, prefix + ".json")
+if not os.path.islink(sys.argv[2]) and not os.path.islink(waits_dir) and os.path.lexists(ptr) and not os.path.islink(ptr):
     os.unlink(ptr)
 PY
+    echo "[heimdall-quota-resume] no record to clear for $repo"
+    return 0
   fi
 
-  local state="$repo/.planning/QUOTA-STOP.json"
-  [ -f "$state" ] || { echo "[heimdall-quota-resume] no record to clear for $repo"; return 0; }
+  local clr_res
+  clr_res="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$hmd_home_global" "$ts" <<'PY'
+import hashlib
+import os
+import sys
 
-  local ts
-  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
-  jq --arg ts "$ts" '.status = "cleared" | .cleared_at = $ts' "$state" > "$state.tmp" 2>/dev/null \
-    && mv "$state.tmp" "$state" \
-    || { rm -f "$state.tmp" 2>/dev/null; echo "[heimdall-quota-resume] failed to update $state" >&2; return 1; }
-  echo "[heimdall-quota-resume] cleared quota-stop record for $repo"
+lib_dir, state_path, lock_path, repo, hmd_home_global, ts_iso = sys.argv[1:7]
+sys.path.insert(0, lib_dir)
+import quota_stop
+
+def _clear_updater(cur):
+    if cur is None:
+        if os.path.lexists(state_path):
+            return (None, "corrupt")
+        return (None, "missing")
+    if not isinstance(cur, dict):
+        return (None, "corrupt")
+    cur["status"] = "cleared"
+    cur["cleared_at"] = ts_iso
+    return (cur, "cleared")
+
+try:
+    status = quota_stop.locked_update_json(state_path, lock_path, _clear_updater, create_dir=False)
+except OSError as exc:
+    sys.stderr.write("[heimdall-quota-resume] refused unsafe path in clear: %s\n" % exc)
+    sys.exit(1)
+
+if status == "corrupt":
+    sys.stderr.write("[heimdall-quota-resume] failed to update %s\n" % state_path)
+    sys.exit(1)
+
+repo_real = os.path.realpath(repo)
+prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
+waits_dir = os.path.join(hmd_home_global, "quota-waits")
+ptr = os.path.join(waits_dir, prefix + ".json")
+try:
+    if not os.path.islink(hmd_home_global) and not os.path.islink(waits_dir) and os.path.lexists(ptr) and not os.path.islink(ptr):
+        os.unlink(ptr)
+except OSError:
+    _ = None
+
+sys.stdout.write(status)
+PY
+)"
+  local clr_rc=$?
+  [ "$clr_rc" = 0 ] || return 1
+  if [ "$clr_res" = "missing" ]; then
+    echo "[heimdall-quota-resume] no record to clear for $repo"
+  else
+    echo "[heimdall-quota-resume] cleared quota-stop record for $repo"
+  fi
   return 0
 }
 

@@ -113,6 +113,107 @@ OUT_SYM="$(printf '{"session_id":"s1","cwd":"%s"}' "$D" | HEIMDALL_HOME="$HMD_HO
   && ok "deliver prompt ignores symlinked QUOTA-STOP.json and leaves target untouched" \
   || bad "deliver prompt trusted symlink: $OUT_SYM"
 
+# 6. Large swarm (250 subagents, >64 KiB QUOTA-STOP.json) is consumed & surfaced cleanly by deliver prompt
+rm -f "$D/.planning/QUOTA-STOP.json"
+python3 - "$D/.planning/QUOTA-STOP.json" "$D" "$NOW" <<'PY'
+import json, sys
+qpath, repo, now_s = sys.argv[1:4]
+now_i = int(now_s)
+subs = [
+    {
+        "id": f"sub-swarm-{i:03d}",
+        "status": "interrupted_quota",
+        "source": "agy",
+        "role": "coder",
+        "description": f"Swarm worker task #{i:03d} implementing module chunk with detailed metadata",
+        "worktree_path": f"/tmp/fake-wt-{i:03d}-" + ("x" * 120),
+    }
+    for i in range(250)
+]
+doc = {
+    "schema": "hmd-quota-stop@1",
+    "repo": repo,
+    "branch": "feat/quota-e2e",
+    "head_sha": "0123456",
+    "detected_epoch": now_i - 100,
+    "stopped_epoch": now_i - 100,
+    "resolved": True,
+    "reset_epoch": now_i,
+    "reset_local": "5pm",
+    "reset_tz": "UTC",
+    "commits_ahead_of_main": 3,
+    "uncommitted_count": 1,
+    "uncommitted_files": ["big.txt"],
+    "subagents": subs,
+    "status": "auto_woken",
+}
+with open(qpath, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+PY
+QSIZE="$(wc -c < "$D/.planning/QUOTA-STOP.json" | tr -d ' ')"
+OUT_BIG="$(printf '{"session_id":"s1","cwd":"%s","prompt":"continue"}' "$D" | HEIMDALL_HOME="$HMD_HOME" "$DELIVER" prompt --repo "$D" 2>/dev/null)"
+CTX_BIG="$(printf '%s' "$OUT_BIG" | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null)"
+[ "$QSIZE" -gt 65536 ] && printf '%s' "$CTX_BIG" | grep -q "feat/quota-e2e" \
+  && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "resumed" ] \
+  && ok "deliver prompt consumes large-swarm (>64KiB, $QSIZE bytes, 250 subagents) QUOTA-STOP.json" \
+  || bad "large-swarm deliver prompt failed: size=$QSIZE status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT_BIG"
+
+# 7. heimdall-inbox-wake runs HMD_WATCHDOG_BIN AFTER claim-wake sets auto_woken
+WD_LOG="$WORK/wd-after-claim.log"
+FAKE_WD_AFTER="$WORK/fake-wd-after.sh"
+cat > "$FAKE_WD_AFTER" <<EOF
+#!/usr/bin/env bash
+st="\$(jq -r '.status // "missing"' "$D/.planning/QUOTA-STOP.json" 2>/dev/null || echo err)"
+printf '%s|%s\n' "\$*" "\$st" > "$WD_LOG"
+exit 0
+EOF
+chmod +x "$FAKE_WD_AFTER"
+jq -n --arg repo "$D" --argjson det "$((NOW - 100))" --argjson rst "$NOW" \
+  '{schema:"hmd-quota-stop@1", repo:$repo, branch:"feat/quota-e2e", head_sha:"0123456",
+    detected_epoch:$det, stopped_epoch:$det, resolved:true, reset_epoch:$rst, reset_local:"5pm", reset_tz:"UTC",
+    commits_ahead_of_main:1, uncommitted_count:0, uncommitted_files:[],
+    status:"waiting"}' > "$D/.planning/QUOTA-STOP.json"
+HEIMDALL_HOME="$HMD_HOME" HEIMDALL_QUOTA_NOW_EPOCH="$((NOW + 20))" HMD_QUOTA_WAKE_GRACE_S=10 \
+  HMD_CLAUDE_SESSIONS_DIR="$WORK/sessions" HMD_INBOX_WAKE_MAX_S=2 HMD_WATCHDOG_BIN="$FAKE_WD_AFTER" \
+  "$WAKE" watch --repo "$D" --pid "$CP" >/dev/null 2>&1; rc_wake_wd=$?
+[ "$rc_wake_wd" -eq 2 ] && [ -f "$WD_LOG" ] && grep -q "^run --repo .* --json|auto_woken$" "$WD_LOG" \
+  && ok "heimdall-inbox-wake runs watchdog run --repo --json AFTER claim-wake sets auto_woken" \
+  || bad "wake post-claim watchdog check failed — rc=$rc_wake_wd log=$(cat "$WD_LOG" 2>/dev/null)"
+
+# 8. heimdall-429-detect.sh: SubagentStop never calls record; Stop pipes matched_text via stdin (no --text)
+DETECT="$REPO/hooks/heimdall-429-detect.sh"
+REC_TRACE="$WORK/rec-calls.log"
+REC_STDIN="$WORK/rec-stdin.txt"
+FAKE_REC="$WORK/fake-quota-resume.sh"
+cat > "$FAKE_REC" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$REC_TRACE"
+cat > "$REC_STDIN"
+exit 0
+EOF
+chmod +x "$FAKE_REC"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+TR_429="$WORK/tr-429.jsonl"
+jq -nc --arg ts "$NOW_ISO" \
+  '{isApiErrorMessage:true, error:"rate_limit", apiErrorStatus:429, timestamp:$ts, message:"You'\''ve hit your session limit · resets 5pm (UTC)"}' > "$TR_429"
+rm -f "$REC_TRACE" "$REC_STDIN"
+printf '{"hook_event_name":"SubagentStop","agent_transcript_path":"%s"}' "$TR_429" \
+  | HEIMDALL_HOME="$HMD_HOME" HMD_429_DETECT_TRACE=0 HEIMDALL_429_MARKER_FILE="$WORK/m1" \
+    HMD_QUOTA_RESUME_BIN="$FAKE_REC" HMD_WATCHDOG_BIN="/nonexistent-wd" \
+    bash "$DETECT" --repo "$D" >/dev/null 2>&1
+[ ! -f "$REC_TRACE" ] \
+  && ok "heimdall-429-detect.sh SubagentStop never invokes heimdall-quota-resume record" \
+  || bad "SubagentStop unexpectedly invoked record: $(cat "$REC_TRACE")"
+
+rm -f "$REC_TRACE" "$REC_STDIN"
+printf '{"hook_event_name":"Stop","transcript_path":"%s","session_id":"s429"}' "$TR_429" \
+  | HEIMDALL_HOME="$HMD_HOME" HMD_429_DETECT_TRACE=0 HEIMDALL_429_MARKER_FILE="$WORK/m2" \
+    HMD_QUOTA_RESUME_BIN="$FAKE_REC" \
+    bash "$DETECT" --repo "$D" >/dev/null 2>&1
+[ -f "$REC_TRACE" ] && ! grep -q -- "--text" "$REC_TRACE" && grep -q "hit your session limit" "$REC_STDIN" \
+  && ok "heimdall-429-detect.sh Stop pipes matched_text via stdin (no --text CLI arg)" \
+  || bad "Stop record invocation failed — args=$(cat "$REC_TRACE" 2>/dev/null) stdin=$(cat "$REC_STDIN" 2>/dev/null)"
+
 echo ""
 echo "quota-auto-continue.test.sh: $PASS passed, $FAIL failed."
 [ "$FAIL" -eq 0 ] || exit 1

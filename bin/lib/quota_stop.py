@@ -62,8 +62,12 @@ network. Pure text in, JSON out.
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
+import os
 import re
+import stat
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -111,6 +115,258 @@ DURATION_RESET_RE = re.compile(
 )
 
 DEFAULT_SKEW_SECONDS = 120
+DEFAULT_STATE_MAX_BYTES = 262144
+_SYSTEM_ROOT_SYMLINKS = frozenset(("/tmp", "/var", "/etc"))
+_UNSAFE_READ_ERRORS = frozenset((
+    "invalid_path",
+    "symlink_in_path",
+    "not_a_directory",
+    "not_regular_file",
+    "foreign_uid",
+    "writable_by_group_or_other",
+    "unsafe_or_unreadable",
+))
+
+
+def _validate_ancestors(parent_dir, allow_missing_parent=False):
+    """Walk parent_dir components checking for symlinks, non-dirs, and foreign UID on leaf parent."""
+    if not parent_dir or not os.path.isabs(parent_dir):
+        return "invalid_path"
+    parts = [p for p in parent_dir.split(os.sep) if p]
+    prefixes = []
+    cur = os.sep
+    for part in parts:
+        cur = os.path.join(cur, part)
+        prefixes.append(cur)
+    euid = os.geteuid()
+    for idx, prefix in enumerate(prefixes):
+        is_parent = (idx == len(prefixes) - 1)
+        try:
+            st = os.lstat(prefix)
+        except FileNotFoundError:
+            if allow_missing_parent and is_parent:
+                return None
+            return "missing"
+        except OSError:
+            return "unsafe_or_unreadable"
+        if stat.S_ISLNK(st.st_mode):
+            if not is_parent and euid != 0 and st.st_uid == 0 and prefix in _SYSTEM_ROOT_SYMLINKS:
+                continue
+            return "symlink_in_path"
+        if not stat.S_ISDIR(st.st_mode):
+            return "not_a_directory"
+        if is_parent and st.st_uid != euid:
+            return "foreign_uid"
+    return None
+
+
+def _open_safe_parent(abs_path, create_dir=False):
+    """Return (dir_fd, leaf_name) after verifying no symlinked parent/ancestors and matching euid."""
+    parent_dir = os.path.dirname(abs_path)
+    leaf = os.path.basename(abs_path)
+    if not leaf or leaf in (".", "..") or "\x00" in leaf:
+        raise OSError("invalid_path")
+    err = _validate_ancestors(parent_dir, allow_missing_parent=create_dir)
+    if err == "missing":
+        raise FileNotFoundError(parent_dir)
+    if err:
+        raise OSError(err)
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if create_dir:
+        grandparent = os.path.dirname(parent_dir)
+        parent_name = os.path.basename(parent_dir)
+        if not parent_name or parent_name in (".", ".."):
+            raise OSError("invalid_path")
+        gp_fd = os.open(os.path.realpath(grandparent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            gp_st = os.fstat(gp_fd)
+            if not stat.S_ISDIR(gp_st.st_mode):
+                raise OSError("not_a_directory")
+            try:
+                dir_fd = os.open(parent_name, dir_flags, dir_fd=gp_fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(parent_name, 0o755, dir_fd=gp_fd)
+                except FileExistsError:
+                    _ = None
+                dir_fd = os.open(parent_name, dir_flags, dir_fd=gp_fd)
+        finally:
+            os.close(gp_fd)
+    else:
+        dir_fd = os.open(parent_dir, dir_flags)
+
+    try:
+        pst = os.fstat(dir_fd)
+        if not stat.S_ISDIR(pst.st_mode):
+            raise OSError("not_a_directory")
+        if pst.st_uid != os.geteuid():
+            raise OSError("foreign_uid")
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd, leaf
+
+
+def _vet_existing_leaf(dir_fd, leaf, path):
+    """Refuse existing leaf if it is a symlink, non-regular file, or owned by another UID."""
+    try:
+        lst = os.lstat(leaf, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(lst.st_mode):
+        raise OSError("symlink_in_path: %s" % path)
+    if not stat.S_ISREG(lst.st_mode):
+        raise OSError("not_regular_file: %s" % path)
+    if lst.st_uid != os.geteuid():
+        raise OSError("foreign_uid: %s" % path)
+
+
+def safe_read_json(path, max_bytes=DEFAULT_STATE_MAX_BYTES, strict=False):
+    """Safely read and parse JSON from path without following symlinks or trusting foreign UIDs.
+
+    Returns (obj, None) on success, or (None, reason) on refusal/error.
+    """
+    if not path or not isinstance(path, str):
+        return (None, "empty_path")
+    abs_path = os.path.abspath(path)
+    try:
+        dir_fd, leaf = _open_safe_parent(abs_path, create_dir=False)
+    except FileNotFoundError:
+        return (None, "missing")
+    except OSError as exc:
+        return (None, str(exc) or "unsafe_or_unreadable")
+
+    fd = None
+    try:
+        try:
+            lst = os.lstat(leaf, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return (None, "missing")
+        except OSError:
+            return (None, "unsafe_or_unreadable")
+        if stat.S_ISLNK(lst.st_mode):
+            return (None, "symlink_in_path")
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(leaf, open_flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return (None, "missing")
+        except OSError:
+            return (None, "unsafe_or_unreadable")
+
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return (None, "not_regular_file")
+        if fst.st_uid != os.geteuid():
+            return (None, "foreign_uid")
+        if strict and (fst.st_mode & 0o022):
+            return (None, "writable_by_group_or_other")
+        if fst.st_size > max_bytes:
+            return (None, "exceeds_max_bytes")
+
+        chunks = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > max_bytes:
+            return (None, "exceeds_max_bytes")
+        raw = b"".join(chunks)
+    except OSError:
+        return (None, "unsafe_or_unreadable")
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        os.close(dir_fd)
+
+    try:
+        return (json.loads(raw.decode("utf-8")), None)
+    except (UnicodeDecodeError, ValueError):
+        return (None, "invalid_json")
+
+
+def safe_write_json(path, obj, create_dir=False):
+    """Atomically write JSON to path (0600 temp file + fsync + replace), refusing symlinks/foreign UIDs."""
+    if not path or not isinstance(path, str):
+        raise OSError("empty_path")
+    abs_path = os.path.abspath(path)
+    dir_fd, leaf = _open_safe_parent(abs_path, create_dir=create_dir)
+    tmp = ".%s.%d.%s.tmp" % (leaf, os.getpid(), os.urandom(4).hex())
+    tmp_created = False
+    try:
+        _vet_existing_leaf(dir_fd, leaf, path)
+        payload = (json.dumps(obj, indent=2) + "\n").encode("utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp, flags, 0o600, dir_fd=dir_fd)
+        tmp_created = True
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _vet_existing_leaf(dir_fd, leaf, path)
+        os.replace(tmp, leaf, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        tmp_created = False
+    finally:
+        if tmp_created:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=dir_fd)
+        os.close(dir_fd)
+
+
+def locked_update_json(state_path, lock_path, updater_fn, create_dir=False, max_bytes=DEFAULT_STATE_MAX_BYTES):
+    """Acquire exclusive flock on vetted lock_path, read state_path, run updater_fn(cur), and write if non-None."""
+    if not state_path or not lock_path:
+        raise OSError("empty_path")
+    abs_state = os.path.abspath(state_path)
+    abs_lock = os.path.abspath(lock_path)
+
+    lock_dir_fd, lock_leaf = _open_safe_parent(abs_lock, create_dir=create_dir)
+    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    lock_fd = None
+    try:
+        for attempt in range(8):
+            try:
+                lock_fd = os.open(lock_leaf, lock_flags, 0o600, dir_fd=lock_dir_fd)
+                break
+            except FileNotFoundError:
+                if attempt == 7:
+                    raise
+    finally:
+        os.close(lock_dir_fd)
+
+    try:
+        lst = os.fstat(lock_fd)
+        if not stat.S_ISREG(lst.st_mode):
+            raise OSError("not_regular_file: %s" % lock_path)
+        if lst.st_uid != os.geteuid():
+            raise OSError("foreign_uid: %s" % lock_path)
+        os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        state_dir_fd, _ = _open_safe_parent(abs_state, create_dir=create_dir)
+        os.close(state_dir_fd)
+
+        cur, read_err = safe_read_json(abs_state, max_bytes=max_bytes)
+        if read_err in _UNSAFE_READ_ERRORS:
+            raise OSError(read_err)
+
+        new_obj, result = updater_fn(cur)
+        if new_obj is not None:
+            safe_write_json(abs_state, new_obj, create_dir=create_dir)
+        return result
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(lock_fd)
 
 
 def classify(text):
@@ -319,11 +575,7 @@ def detect_rate_limits(path, now_epoch=None):
     }
     if not path:
         return unknown
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            payload = json.load(fh)
-    except Exception:
-        return unknown
+    payload, _err = safe_read_json(path, max_bytes=65536)
     if not isinstance(payload, dict):
         return unknown
 

@@ -512,11 +512,12 @@ _trace_detail="$safe_event-transcript-429"
 "$MARK_BIN" mark --reason "$safe_event-transcript-429" >/dev/null 2>&1 || true
 
 # Best-effort post-match hooks (strictly fail-open).
+_agent_id="$(printf '%s' "$input" | jq -r '.agent_id // .agentId // empty' 2>/dev/null || true)"
 _is_subagent=0
 case "$safe_event" in
-  subagentstop*) _is_subagent=1 ;;
-  stop*) _is_subagent=0 ;;
-  *) [ -n "$agent_tp" ] && _is_subagent=1 ;;
+  subagentstop*|subagent_stop*|subagent-stop*) _is_subagent=1 ;;
+  stop*) [ -n "$_agent_id" ] && _is_subagent=1 ;;
+  *) { [ -n "$agent_tp" ] || [ -n "$_agent_id" ]; } && _is_subagent=1 ;;
 esac
 
 if [ "$_is_subagent" = "1" ]; then
@@ -563,7 +564,7 @@ elif [ "${HMD_AUTO_CONTINUE_RECORD:-1}" != "0" ] && [ -x "$QUOTA_RESUME_BIN" ] &
       esac
     fi
     if [ "$_qualifies" = "1" ]; then
-      "$QUOTA_RESUME_BIN" "${_rec_args[@]}" --text "$matched_text" >/dev/null 2>&1 || true
+      printf '%s' "$matched_text" | "$QUOTA_RESUME_BIN" "${_rec_args[@]}" >/dev/null 2>&1 || true
     fi
   else
     _rl_file="${HEIMDALL_RATE_LIMIT_STATE:-${HEIMDALL_HOME:-$HOME/.heimdall}/rate-limits.json}"

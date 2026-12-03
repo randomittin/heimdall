@@ -580,6 +580,175 @@ ptr_rl_after="$(ls -1 "$HH_RL/quota-waits"/*.json 2>/dev/null | wc -l | tr -d ' 
   && ok "clear removes quota-waits pointer cleanly" \
   || bad "clear pointer cleanup — before=$ptr_rl_before after=$ptr_rl_after"
 
+echo "== section 12: symlink safety, rate-limits hardening, and non-blocking claim-wake =="
+
+# 12a. detect_rate_limits refuses symlinked file and symlinked parent dir
+RL_SYM_TARGET="$WORK/rl-target.json"
+jq -n --argjson ra "$RL_RESET" --argjson obs "$NOW_2A" \
+  '{observed_at:$obs, five_hour:{used_percentage:99.9, resets_at:$ra}}' > "$RL_SYM_TARGET"
+RL_SYM_LINK="$WORK/rl-symlink.json"
+ln -s "$RL_SYM_TARGET" "$RL_SYM_LINK"
+out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_SYM_LINK" --now "$NOW_2A")"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && ok "detect_rate_limits refuses symlinked rate-limits.json" \
+  || bad "detect_rate_limits trusted symlinked file — rc=$rc out=$out"
+
+RL_DIR_TARGET="$WORK/rl-dir-real"
+mkdir -p "$RL_DIR_TARGET"
+cp "$RL_SYM_TARGET" "$RL_DIR_TARGET/rate-limits.json"
+ln -s "$RL_DIR_TARGET" "$WORK/rl-dir-sym"
+out="$("$PY_BIN" "$LIB" rate-limits --file "$WORK/rl-dir-sym/rate-limits.json" --now "$NOW_2A")"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
+  && ok "detect_rate_limits refuses symlinked parent directory" \
+  || bad "detect_rate_limits trusted symlinked parent dir — rc=$rc out=$out"
+
+# 12b. quota_stop.py helpers: safe_read_json, safe_write_json, locked_update_json
+helper_res="$("$PY_BIN" - "$ROOT/bin/lib" "$WORK" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import quota_stop
+
+work = sys.argv[2]
+for fn in ("safe_read_json", "safe_write_json", "locked_update_json"):
+    if not hasattr(quota_stop, fn):
+        print("MISSING:" + fn)
+        sys.exit(0)
+
+d = os.path.join(work, "qs-unit")
+os.makedirs(d, exist_ok=True)
+real_f = os.path.join(d, "real.json")
+with open(real_f, "w") as fh:
+    json.dump({"ok": 1}, fh)
+sym_f = os.path.join(d, "sym.json")
+os.symlink(real_f, sym_f)
+
+obj, err = quota_stop.safe_read_json(sym_f)
+assert obj is None and err, f"safe_read_json allowed symlink: {obj} {err}"
+
+big_f = os.path.join(d, "big.json")
+with open(big_f, "w") as fh:
+    json.dump({"pad": "x" * 2048}, fh)
+obj_b, err_b = quota_stop.safe_read_json(big_f, max_bytes=128)
+assert obj_b is None and err_b, f"safe_read_json allowed oversize: {err_b}"
+
+write_refused = False
+try:
+    quota_stop.safe_write_json(sym_f, {"pwn": 1})
+except OSError:
+    write_refused = True
+assert write_refused, "safe_write_json overwrote symlink"
+assert json.load(open(real_f)) == {"ok": 1}, "safe_write_json modified symlink target"
+
+sym_lock = os.path.join(d, "sym.lock")
+os.symlink(real_f, sym_lock)
+lock_refused = False
+try:
+    quota_stop.locked_update_json(os.path.join(d, "state.json"), sym_lock, lambda cur: ({"x": 1}, True))
+except OSError:
+    lock_refused = True
+assert lock_refused, "locked_update_json followed symlink lock"
+assert json.load(open(real_f)) == {"ok": 1}, "locked_update_json modified lock symlink target"
+print("OK")
+PY
+)"
+[ "$helper_res" = "OK" ] \
+  && ok "quota_stop.py exposes safe_read_json / safe_write_json / locked_update_json and refuses symlinks + oversize" \
+  || bad "quota_stop.py helper check failed — got: $helper_res"
+
+# 12c. Symlinked QUOTA-STOP.json refuses record, claim-wake, and clear without touching target
+REPO_SYM1="$WORK/repo-sym-file"
+mkdir -p "$REPO_SYM1/.planning"
+git -C "$REPO_SYM1" init -q -b main >/dev/null 2>&1
+git -C "$REPO_SYM1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+VICTIM1="$WORK/victim-qstop.json"
+jq -n --arg repo "$REPO_SYM1" --argjson rst "$((NOW_2A + 100))" --argjson det "$NOW_2A" \
+  '{schema:"hmd-quota-stop@1", repo:$repo, resolved:true, reset_epoch:$rst, detected_epoch:$det, stopped_epoch:$det, status:"waiting", sentinel:"keep-me"}' > "$VICTIM1"
+ln -s "$VICTIM1" "$REPO_SYM1/.planning/QUOTA-STOP.json"
+VICTIM1_BEFORE="$(cat "$VICTIM1")"
+
+HEIMDALL_HOME="$WORK/.hh-sym1" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$REPO_SYM1" --text "$REAL_MSG_2" >/dev/null 2>&1; rc_rec=$?
+cw_sym1="$(HEIMDALL_HOME="$WORK/.hh-sym1" "$CLI" claim-wake --repo "$REPO_SYM1" --now "$((NOW_2A + 200))" --grace 10 --json 2>/dev/null)"; rc_cw=$?
+HEIMDALL_HOME="$WORK/.hh-sym1" "$CLI" clear --repo "$REPO_SYM1" >/dev/null 2>&1; rc_clr=$?
+[ "$rc_rec" != 0 ] && [ "$rc_clr" != 0 ] \
+  && [ "$(printf '%s' "$cw_sym1" | jq -r '.should_wake')" = "false" ] \
+  && [ -L "$REPO_SYM1/.planning/QUOTA-STOP.json" ] \
+  && [ "$(cat "$VICTIM1")" = "$VICTIM1_BEFORE" ] \
+  && ok "symlinked QUOTA-STOP.json causes record, claim-wake, and clear to refuse with target untouched" \
+  || bad "symlinked QUOTA-STOP.json — rc_rec=$rc_rec rc_cw=$rc_cw cw=$cw_sym1 rc_clr=$rc_clr target=$(cat "$VICTIM1")"
+
+# 12d. Symlinked QUOTA-STOP.lock refuses record, claim-wake, and clear without touching target
+REPO_SYM2="$WORK/repo-sym-lock"
+mkdir -p "$REPO_SYM2/.planning"
+git -C "$REPO_SYM2" init -q -b main >/dev/null 2>&1
+git -C "$REPO_SYM2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+jq -n --arg repo "$REPO_SYM2" --argjson rst "$((NOW_2A + 100))" --argjson det "$NOW_2A" \
+  '{schema:"hmd-quota-stop@1", repo:$repo, resolved:true, reset_epoch:$rst, detected_epoch:$det, stopped_epoch:$det, status:"waiting"}' > "$REPO_SYM2/.planning/QUOTA-STOP.json"
+VICTIM2="$WORK/victim-lock.txt"
+printf 'untouched-lock-target\n' > "$VICTIM2"
+ln -s "$VICTIM2" "$REPO_SYM2/.planning/QUOTA-STOP.lock"
+
+HEIMDALL_HOME="$WORK/.hh-sym2" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$REPO_SYM2" --text "$REAL_MSG_2" >/dev/null 2>&1; rc_rec=$?
+cw_sym2="$(HEIMDALL_HOME="$WORK/.hh-sym2" "$CLI" claim-wake --repo "$REPO_SYM2" --now "$((NOW_2A + 200))" --grace 10 --json 2>/dev/null)"; rc_cw=$?
+HEIMDALL_HOME="$WORK/.hh-sym2" "$CLI" clear --repo "$REPO_SYM2" >/dev/null 2>&1; rc_clr=$?
+[ "$rc_rec" != 0 ] && [ "$rc_clr" != 0 ] \
+  && [ "$(printf '%s' "$cw_sym2" | jq -r '.should_wake')" = "false" ] \
+  && [ "$(jq -r '.status' "$REPO_SYM2/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && [ "$(cat "$VICTIM2")" = "untouched-lock-target" ] \
+  && ok "symlinked QUOTA-STOP.lock causes record, claim-wake, and clear to refuse with target untouched" \
+  || bad "symlinked QUOTA-STOP.lock — rc_rec=$rc_rec cw=$cw_sym2 rc_clr=$rc_clr status=$(jq -r .status "$REPO_SYM2/.planning/QUOTA-STOP.json") victim=$(cat "$VICTIM2")"
+
+# 12e. Symlinked .planning dir refuses record, claim-wake, and clear without touching target dir
+REPO_SYM3="$WORK/repo-sym-dir"
+mkdir -p "$REPO_SYM3"
+git -C "$REPO_SYM3" init -q -b main >/dev/null 2>&1
+git -C "$REPO_SYM3" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+VICTIM_DIR="$WORK/victim-planning"
+mkdir -p "$VICTIM_DIR"
+jq -n --arg repo "$REPO_SYM3" --argjson rst "$((NOW_2A + 100))" --argjson det "$NOW_2A" \
+  '{schema:"hmd-quota-stop@1", repo:$repo, resolved:true, reset_epoch:$rst, detected_epoch:$det, stopped_epoch:$det, status:"waiting"}' > "$VICTIM_DIR/QUOTA-STOP.json"
+VICTIM3_BEFORE="$(cat "$VICTIM_DIR/QUOTA-STOP.json")"
+ln -s "$VICTIM_DIR" "$REPO_SYM3/.planning"
+
+HEIMDALL_HOME="$WORK/.hh-sym3" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$REPO_SYM3" --text "$REAL_MSG_2" >/dev/null 2>&1; rc_rec=$?
+cw_sym3="$(HEIMDALL_HOME="$WORK/.hh-sym3" "$CLI" claim-wake --repo "$REPO_SYM3" --now "$((NOW_2A + 200))" --grace 10 --json 2>/dev/null)"; rc_cw=$?
+HEIMDALL_HOME="$WORK/.hh-sym3" "$CLI" clear --repo "$REPO_SYM3" >/dev/null 2>&1; rc_clr=$?
+[ "$rc_rec" != 0 ] && [ "$rc_clr" != 0 ] \
+  && [ "$(printf '%s' "$cw_sym3" | jq -r '.should_wake')" = "false" ] \
+  && [ ! -e "$VICTIM_DIR/QUOTA-STOP.lock" ] \
+  && [ "$(cat "$VICTIM_DIR/QUOTA-STOP.json")" = "$VICTIM3_BEFORE" ] \
+  && ok "symlinked .planning dir causes record, claim-wake, and clear to refuse with target untouched" \
+  || bad "symlinked .planning dir — rc_rec=$rc_rec cw=$cw_sym3 rc_clr=$rc_clr lock_exists=$([ -e "$VICTIM_DIR/QUOTA-STOP.lock" ] && echo yes || echo no)"
+
+# 12f. Slow watchdog (sleep 20) does NOT block claim-wake (bounded by 3s alarm)
+REPO_SLOW="$WORK/repo-slow-wd"
+mkdir -p "$REPO_SLOW"
+git -C "$REPO_SLOW" init -q -b main >/dev/null 2>&1
+git -C "$REPO_SLOW" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+HH_SLOW="$WORK/.hh-slow"
+FAST_WD="$WORK/fast-wd.sh"
+cat > "$FAST_WD" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$FAST_WD"
+SLOW_WD="$WORK/slow-wd.sh"
+cat > "$SLOW_WD" <<'EOF'
+#!/usr/bin/env bash
+sleep 20
+exit 0
+EOF
+chmod +x "$SLOW_WD"
+
+HEIMDALL_HOME="$HH_SLOW" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" HMD_WATCHDOG_BIN="$FAST_WD" \
+  "$CLI" record --repo "$REPO_SLOW" --text "$REAL_MSG_2" >/dev/null 2>&1
+SLOW_RST="$(jq -r '.reset_epoch' "$REPO_SLOW/.planning/QUOTA-STOP.json")"
+cw_slow="$(HEIMDALL_HOME="$HH_SLOW" HMD_WATCHDOG_BIN="$SLOW_WD" perl -e 'alarm 3; exec @ARGV' -- \
+  "$CLI" claim-wake --repo "$REPO_SLOW" --now "$((SLOW_RST + 20))" --grace 10 --json 2>/dev/null)"; rc_slow=$?
+[ "$rc_slow" = 0 ] && [ "$(printf '%s' "$cw_slow" | jq -r '.should_wake')" = "true" ] \
+  && [ "$(jq -r '.status' "$REPO_SLOW/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+  && ok "claim-wake succeeds fast (<3s) even when HMD_WATCHDOG_BIN would sleep 20s" \
+  || bad "claim-wake blocked on slow watchdog — rc=$rc_slow out=$cw_slow"
+
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

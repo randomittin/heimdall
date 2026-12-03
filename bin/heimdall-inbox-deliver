@@ -596,6 +596,7 @@ CONNECT_NAME = "connect.json"
 TMUX_TARGET_NAME = "tmux-target"
 INBOX_READ_MAX = 16 * 1024 * 1024   # mirrors bin/lib/companion_ui_inbox.py: inbox.jsonl cannot near it, a bigger file is not read
 READ_CAP = 65536
+QUOTA_READ_CAP = 262144      # matches quota_stop.py cap so large swarms (>200 subagents) aren't dropped
 STATE = None                 # bin/lib/hmd_private_state.py beside this script, loaded by main(): the only way this tool touches a file under a repo or HEIMDALL_HOME
 
 
@@ -1458,11 +1459,11 @@ def consume_quota_auto_woken(root):
     # file owned by this user, and has status == "auto_woken": atomically transition
     # to "resumed" and return continuation context. When absent or any other status,
     # skip locks and subprocesses and return None (0 extra bytes).
-    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0)
     if rec is None or rec.get("status") != "auto_woken":
         return None
     with STATE.lock(root, PLANNING_REL, QUOTA_STOP_LOCK):
-        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0)
         if rec is None or rec.get("status") != "auto_woken":
             return None
         now_ep = int(time.time())

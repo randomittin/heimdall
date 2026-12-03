@@ -122,6 +122,7 @@ PLANNING_REL = ".planning"
 QUOTA_STOP_NAME = "QUOTA-STOP.json"
 QUOTA_STOP_LOCK = "QUOTA-STOP.lock"
 READ_CAP = 65536
+QUOTA_READ_CAP = 262144
 STATE = None                  # bin/lib/hmd_private_state.py, loaded by main(): the only way this tool touches a repo file
 
 
@@ -445,48 +446,97 @@ def _safe_token(val, fallback="unknown"):
     return fallback
 
 
+def _load_quota_stop():
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib", "quota_stop.py")
+    if not os.path.isfile(path):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("quota_stop", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _run_watchdog_after_claim(root):
+    wd_bin = os.environ.get("HMD_WATCHDOG_BIN") or os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "heimdall-agent-watchdog")
+    if wd_bin and os.path.isfile(wd_bin) and os.access(wd_bin, os.X_OK):
+        with contextlib.suppress(Exception):
+            subprocess.run(
+                [wd_bin, "run", "--repo", root, "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=12)
+
+
 def _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s):
-    if STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0) is None:
+    if STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0) is None:
         return False
-    with STATE.lock(root, PLANNING_REL, QUOTA_STOP_LOCK):
-        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
-        if rec is None or rec.get("status") != "waiting" or rec.get("resolved") is not True:
-            return False
+
+    def _apply_claim(rec):
+        if not isinstance(rec, dict) or rec.get("status") != "waiting" or rec.get("resolved") is not True:
+            return (None, False)
         rst = rec.get("reset_epoch")
         if isinstance(rst, bool) or not isinstance(rst, (int, float)):
-            return False
+            return (None, False)
         if now_ep < float(rst) + grace_s:
-            return False
-        det = rec.get("detected_epoch")
+            return (None, False)
+        det = rec.get("stopped_epoch")
+        if det is None:
+            det = rec.get("detected_epoch")
         if max_wait_s > 0 and isinstance(det, (int, float)) and not isinstance(det, bool):
             if (float(rst) - float(det)) > max_wait_s:
-                return False
+                return (None, False)
         rec["status"] = "auto_woken"
         rec["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep))
         rec["auto_woken_epoch"] = int(now_ep)
-        STATE.write(root, PLANNING_REL, QUOTA_STOP_NAME, (json.dumps(rec, indent=2) + "\n").encode("utf-8"))
+        return (rec, True)
+
+    qstop = _load_quota_stop()
+    if qstop is not None and hasattr(qstop, "locked_update_json"):
+        try:
+            os.close(STATE.open_dir(root, PLANNING_REL, False))
+            state_path = os.path.join(root, PLANNING_REL, QUOTA_STOP_NAME)
+            lock_path = os.path.join(root, PLANNING_REL, QUOTA_STOP_LOCK)
+            return bool(qstop.locked_update_json(
+                state_path, lock_path, _apply_claim, create_dir=False, max_bytes=QUOTA_READ_CAP))
+        except OSError:
+            return False
+
+    with STATE.lock(root, PLANNING_REL, QUOTA_STOP_LOCK):
+        rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0)
+        new_rec, claimed = _apply_claim(rec)
+        if not claimed or new_rec is None:
+            return False
+        STATE.write(root, PLANNING_REL, QUOTA_STOP_NAME, (json.dumps(new_rec, indent=2) + "\n").encode("utf-8"))
         return True
 
 
 def claim_quota_wake(root, now_ep, grace_s, max_wait_s):
     qbin = os.environ.get("HMD_QUOTA_RESUME_BIN") or os.path.join(
         os.path.dirname(os.path.realpath(__file__)), "heimdall-quota-resume")
+    claimed = None
     if qbin and os.path.isfile(qbin) and os.access(qbin, os.X_OK):
         try:
             done = subprocess.run(
                 [qbin, "claim-wake", "--repo", root, "--now", str(int(now_ep)),
                  "--grace", str(int(grace_s)), "--max-wait", str(int(max_wait_s)), "--json"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
             out_s = done.stdout.decode("utf-8", "replace").strip()
             err_s = done.stderr.decode("utf-8", "replace")
             if done.returncode == 0 and out_s:
                 res = json.loads(out_s)
-                return bool(isinstance(res, dict) and res.get("should_wake") is True)
-            if "Unknown command" not in err_s:
-                return False
+                claimed = bool(isinstance(res, dict) and res.get("should_wake") is True)
+            elif "Unknown command" not in err_s:
+                claimed = False
         except Exception:
-            return False
-    return _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s)
+            claimed = False
+    if claimed is None:
+        claimed = _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s)
+    if claimed:
+        _run_watchdog_after_claim(root)
+    return bool(claimed)
 
 
 def format_quota_wake_notice(root, rec):
@@ -527,7 +577,7 @@ def format_quota_wake_notice(root, rec):
 def quota_wake_action(root, pid):
     if not attended_session() or not auto_continue_enabled() or wake_mode() in SWITCHED_OFF:
         return (None, "")
-    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, READ_CAP, forbidden=0)
+    rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0)
     if rec is None or rec.get("status") != "waiting" or rec.get("resolved") is not True:
         return (None, "")
     rst = rec.get("reset_epoch")
