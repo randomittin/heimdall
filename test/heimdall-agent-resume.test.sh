@@ -320,6 +320,7 @@ printf '%s' "$LTXT" | grep -q "$R_KQ" && printf '%s' "$LTXT" | grep -q "fixture"
 # ═════════════════════════════════════════════════════════════════════════════
 # (3) THE ORPHANED CASE — only surfaces once the owning session is provably dead
 # ═════════════════════════════════════════════════════════════════════════════
+# shellcheck disable=SC2034  # exercised for exit status only
 ORPH_ALONE="$(HMD_AGENT_LIVE_SLUGS="" "$AR" list --json --repo "$REPO" --id-unused 2>/dev/null || true)"
 ORPH_REPORT="$(HMD_AGENT_LIVE_SLUGS="" "$AR" report --json --repo "$REPO" --id "$R_ORPH" 2>/dev/null)"
 [ "$(printf '%s' "$ORPH_REPORT" | jq -r '.[0].state')" = "orphaned" ] \
@@ -419,7 +420,7 @@ IDBYPASS="$("$AR" report --json --repo "$REPO" --id "$R_MBOX" 2>/dev/null)"
 # (7) FALSIFIER — --states is load-bearing, not decorative.
 # ═════════════════════════════════════════════════════════════════════════════
 DEFAULT_HAS_DONE="$(ids_in "$LJ" "$R_DONE")"
-OVERRIDE_LIST="$("$AR" list --json --repo "$REPO" --states done 2>/dev/null)"
+OVERRIDE_LIST="$("$AR" list --json --repo "$REPO" --states "done" 2>/dev/null)"
 OVERRIDE_HAS_DONE="$(ids_in "$OVERRIDE_LIST" "$R_DONE")"
 [ "$DEFAULT_HAS_DONE" = "0" ] && [ "$OVERRIDE_HAS_DONE" = "1" ] \
   && ok "FALSIFIER: --states done excludes-by-default then includes-on-override — the filter is real" \

@@ -204,6 +204,7 @@ git -C "$REPO" -c user.email=t@t -c user.name=t commit -q -m "work commit"
 printf 'b\n' > "$REPO/b.txt"  # left uncommitted
 
 HH1="$WORK/.heimdall-home-1"
+# shellcheck disable=SC2034  # stdout captured to keep the log quiet
 rec_out="$(HEIMDALL_HOME="$HH1" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$REPO" --text "$REAL_MSG_1")"; rc=$?
 state1="$REPO/.planning/QUOTA-STOP.json"
 [ "$rc" = 0 ] && [ -f "$state1" ] \
@@ -239,6 +240,7 @@ mkdir -p "$REPO3"
 git -C "$REPO3" init -q -b main >/dev/null 2>&1
 git -C "$REPO3" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 BADTZ_MSG="Agent terminated early due to an API error: You've hit your session limit · resets 5:40pm (Not/ARealZone)"
+# shellcheck disable=SC2034  # stdout captured to keep the log quiet
 rec_out3="$(HEIMDALL_HOME="$WORK/.heimdall-home-3" "$CLI" record --repo "$REPO3" --text "$BADTZ_MSG" 2>&1)"; rc3=$?
 state3="$REPO3/.planning/QUOTA-STOP.json"
 [ "$rc3" = 0 ] && [ -f "$state3" ] \
