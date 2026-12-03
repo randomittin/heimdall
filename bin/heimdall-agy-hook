@@ -101,11 +101,12 @@ def _safe_read_json(path, max_bytes=262144):
         return None
     fn = getattr(_quota_stop, "safe_read_json", None) if _quota_stop is not None else None
     if callable(fn):
+        # quota_stop.safe_read_json returns (obj, refusal_reason): a refusal or a non-object document reads as None here.
         try:
-            obj = fn(path, max_bytes=max_bytes)
-            return obj if isinstance(obj, dict) else None
+            obj, _refusal = fn(path, max_bytes=max_bytes)
         except Exception:
             return None
+        return obj if isinstance(obj, dict) else None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
