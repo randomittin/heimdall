@@ -746,8 +746,9 @@ fi
 
 echo "── 7. Path injection on quota stop: only a registered linked worktree is ever preserved ──"
 # Untrusted text (tool output, a subagent's own transcript cwd) must never choose which repo gets `git add -A` + a
-# commit. A path counts only if `git worktree list` of the repo recorded at PreToolUse names it, and even then git runs
-# with core.fsmonitor / core.hooksPath neutralised so the worktree's own config cannot execute code.
+# commit. A path counts only if the NUL-delimited `git worktree list` of the repo recorded at PreToolUse names it and the
+# checkout found there shares that repo's git common dir, and even then git runs with core.fsmonitor / core.hooksPath
+# neutralised so the worktree's own config cannot execute code.
 R_PI="$WORK/repo-pathinj"
 R_VICTIM="$WORK/repo-victim"
 for r in "$R_PI" "$R_VICTIM"; do
@@ -776,14 +777,15 @@ victim_untouched() {
     && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" rev-parse HEAD)" = "$VICTIM_HEAD" ] \
     && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" status --porcelain)" = "?? victim-dirty.txt" ]
 }
+# pi_subagent <call-id> [cwd]: PreToolUse invoke_subagent record; cwd (the recorded repo) defaults to $R_PI.
 pi_subagent() {
   HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
-    <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"$R_PI\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"PathInj\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+    <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"${2:-$R_PI}\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"PathInj\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
 }
-# pi_post <call-id> <text|struct> <path>: PostToolUse quota error naming <path> as the worktree, either only inside
+# pi_post <call-id> <text|struct> <path> [cwd]: PostToolUse quota error naming <path> as the worktree, either only inside
 # free text (error string + a JSON snippet inside the response string) or in a structured toolResponse field.
 pi_post() {
-  python3 - "$R_PI" "$1" "$2" "$3" <<'PY' | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>"$WORK/pi-post.err"
+  python3 - "${4:-$R_PI}" "$1" "$2" "$3" <<'PY' | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>"$WORK/pi-post.err"
 import json, sys
 repo, call_id, kind, target = sys.argv[1:5]
 conv = "88888888-1111-2222-3333-444444444444"
@@ -875,6 +877,46 @@ if [ "$(jq -r '.status' "$REC_PI_STOP")" = "interrupted_quota" ] \
   ok "subagent Stop whose transcript cwd is an unregistered repo never commits there and records no worktree_path"
 else
   bad "Stop preserved an unregistered repo named by the transcript cwd" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) rec=$(cat "$REC_PI_STOP" 2>/dev/null)"
+fi
+
+# 7e. A linked worktree whose path embeds a newline plus "worktree <main checkout>" must not forge a registered entry:
+# newline-delimited `git worktree list --porcelain` reads such a path as one more worktree line. The recorded repo is a
+# linked worktree here, and the forged line names the main checkout (git lists it first; it is never preserved).
+rm -f "$PI_MARK"/*
+PI_FORGE="$WORK/wt-forge"$'\n'"worktree $R_PI"
+git -C "$R_PI" worktree add -q -b wt/forge "$PI_FORGE"
+printf 'main-dirty\n' > "$R_PI/main-dirty.txt"
+PI_MAIN_HEAD="$("${SAFE_GIT[@]}" -C "$R_PI" rev-parse HEAD)"
+pi_subagent call-pi-forge "$PI_WT"
+pi_post call-pi-forge struct "$R_PI" "$PI_WT"
+REC_PI_FORGE="$HEIMDALL_HOME/agy-subagents/call-pi-forge.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_FORGE")" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$R_PI" rev-parse HEAD)" = "$PI_MAIN_HEAD" ] \
+   && ! "${SAFE_GIT[@]}" -C "$R_PI" ls-files --error-unmatch main-dirty.txt >/dev/null 2>&1; then
+  ok "a newline-bearing worktree path cannot forge a registered entry: the main checkout is never preserved (list is NUL-delimited)"
+else
+  bad "a newline in a worktree path forged a registered entry for the main checkout" "head=$("${SAFE_GIT[@]}" -C "$R_PI" log -1 --format=%s) rec=$(cat "$REC_PI_FORGE" 2>/dev/null)"
+fi
+
+# 7f. A registered worktree directory swapped for an unrelated repo is refused: git still lists the path, but the repo
+# found there does not share the recorded repo's git common dir.
+rm -f "$PI_MARK"/*
+PI_SWAP="$WORK/wt-swap"
+git -C "$R_PI" worktree add -q -b wt/swap "$PI_SWAP"
+rm -rf "$PI_SWAP"
+git init -q "$PI_SWAP"
+git -C "$PI_SWAP" config user.email "t@test.local"
+git -C "$PI_SWAP" config user.name "Tester"
+printf 'swapped\n' > "$PI_SWAP/swapped.txt"
+pi_subagent call-pi-swap
+pi_post call-pi-swap struct "$PI_SWAP"
+REC_PI_SWAP="$HEIMDALL_HOME/agy-subagents/call-pi-swap.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_SWAP")" ] \
+   && grep -q 'git common dir' "$WORK/pi-post.err" \
+   && ! "${SAFE_GIT[@]}" -C "$PI_SWAP" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  ok "a registered worktree path swapped for an unrelated repo is refused: its git common dir is not the recorded repo's"
+else
+  bad "a repo swapped in at a registered worktree path was preserved" "err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_SWAP" 2>/dev/null)"
 fi
 
 echo

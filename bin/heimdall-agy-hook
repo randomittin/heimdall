@@ -44,10 +44,11 @@ Security & reliability invariants:
     `precheck-bash`, `lintconfig-guard`) honor their exact fail-closed / fail-open
     contracts; advisory hooks always fail open so a broken helper never bricks `agy`.
   - A quota/error stop may `git add -A` + commit a subagent's work ONLY in a path that
-    `git worktree list` of the repo recorded at PreToolUse names as a linked worktree:
-    tool output, free text and a subagent's own transcript cwd can never choose the repo,
-    and that git runs with `core.fsmonitor` / `core.hooksPath` neutralised so a worktree's
-    own config executes nothing.
+    `git worktree list -z` of the repo recorded at PreToolUse names as a linked worktree
+    and whose checkout shares that repo's git common dir: tool output, free text and a
+    subagent's own transcript cwd can never choose the repo, and that git runs with
+    `core.fsmonitor` / `core.hooksPath` neutralised so a worktree's own config executes
+    nothing.
 """
 import datetime
 import fcntl
@@ -2057,24 +2058,40 @@ _GIT_NO_EXEC = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"
 
 def _registered_linked_worktrees(repo_real):
     """Realpaths of the linked (non-main) worktrees git itself lists for repo_real; None when git cannot say."""
+    # -z (git >= 2.36) ends every field with NUL, so a worktree path that holds a newline stays one field instead of
+    # reading as a forged extra "worktree <path>" line; an older git fails here and nothing is trusted.
     try:
         proc = subprocess.run(
-            _GIT_NO_EXEC + ["-C", repo_real, "worktree", "list", "--porcelain"],
+            _GIT_NO_EXEC + ["-C", repo_real, "worktree", "list", "--porcelain", "-z"],
             capture_output=True, text=True, timeout=3,
         )
     except Exception:
         return None
     if proc.returncode != 0:
         return None
-    listed = [os.path.realpath(ln[len("worktree "):]) for ln in proc.stdout.splitlines() if ln.startswith("worktree ")]
+    listed = [os.path.realpath(f[len("worktree "):]) for f in proc.stdout.split("\0") if f.startswith("worktree ")]
     return set(listed[1:])  # git always lists the main worktree first
+
+
+def _git_common_dir(path):
+    """Realpath of the git dir the checkout at path shares with the other worktrees of its repo; None when git cannot say."""
+    try:
+        proc = subprocess.run(
+            _GIT_NO_EXEC + ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except Exception:
+        return None
+    out = proc.stdout.rstrip("\n")
+    return os.path.realpath(out) if proc.returncode == 0 and out else None
 
 
 def _resolve_worktree_info(cand_dir, repo_dir):
     # The single trust gate for worktree paths: recording, the watchdog gate and every git write in
     # _preserve_subagent_worktree all go through it. cand_dir qualifies only when git lists it as a linked worktree of
-    # repo_dir, so a repo that merely looks like a checkout (named by tool output or a transcript cwd), the main
-    # checkout and a subdirectory never do. A refused directory is logged and (None, None) returned.
+    # repo_dir and the checkout found there shares repo_dir's git common dir, so a repo that merely looks like a
+    # checkout (named by tool output or a transcript cwd, or swapped in at a registered path), the main checkout and a
+    # subdirectory never do. A refused directory is logged and (None, None) returned.
     if not cand_dir or not isinstance(cand_dir, str) or not os.path.isdir(cand_dir):
         return None, None
     try:
@@ -2087,6 +2104,11 @@ def _resolve_worktree_info(cand_dir, repo_dir):
     registered = _registered_linked_worktrees(repo_real)
     if registered is None or wt_real not in registered:
         sys.stderr.write("heimdall-agy-hook: refusing %r: not a registered linked worktree of %r\n" % (wt_real, repo_real))
+        return None, None
+    # git keeps listing a registered path after its directory was swapped for some other repo.
+    repo_common = _git_common_dir(repo_real)
+    if repo_common is None or _git_common_dir(wt_real) != repo_common:
+        sys.stderr.write("heimdall-agy-hook: refusing %r: its git common dir is not %r's\n" % (wt_real, repo_real))
         return None, None
     try:
         top = subprocess.run(
