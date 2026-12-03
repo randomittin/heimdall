@@ -43,6 +43,11 @@ Security & reliability invariants:
   - Hard-blocking gates (`stub-gate`, `secret-filter`, `secret-read-guard`,
     `precheck-bash`, `lintconfig-guard`) honor their exact fail-closed / fail-open
     contracts; advisory hooks always fail open so a broken helper never bricks `agy`.
+  - A quota/error stop may `git add -A` + commit a subagent's work ONLY in a path that
+    `git worktree list` of the repo recorded at PreToolUse names as a linked worktree:
+    tool output, free text and a subagent's own transcript cwd can never choose the repo,
+    and that git runs with `core.fsmonitor` / `core.hooksPath` neutralised so a worktree's
+    own config executes nothing.
 """
 import datetime
 import fcntl
@@ -1679,7 +1684,9 @@ def _update_agy_subagent_post(tool_call, payload, sid):
         rec["subagent_conversation_id"] = m.group(1)
         changed = True
 
-    # Extract and validate worktree_path / worktree_branch if returned in PostToolUse payload/response/error
+    # worktree_path / worktree_branch come ONLY from structured fields of the response, error or payload objects, never
+    # regex'd out of free text a tool or subagent can write; _resolve_worktree_info then admits the path only if git
+    # lists it as a linked worktree of the repo this hook recorded at PreToolUse.
     wt_cand = ""
     wt_br_cand = ""
     for src_obj in (resp, err, payload):
@@ -1696,14 +1703,6 @@ def _update_agy_subagent_post(tool_call, payload, sid):
                     if isinstance(v, str) and v.strip():
                         wt_br_cand = v.strip()
                         break
-    if not wt_cand:
-        m_wt = re.search(r'(?:worktree_path|worktreePath|worktree)["\']?\s*[:=]\s*["\']?(/[^\s"\',}\]]+)', err_text + "\n" + resp_text)
-        if m_wt:
-            wt_cand = m_wt.group(1).strip()
-    if not wt_br_cand:
-        m_br = re.search(r'(?:worktree_branch|worktreeBranch)["\']?\s*[:=]\s*["\']?([A-Za-z0-9._/\-]+)', err_text + "\n" + resp_text)
-        if m_br:
-            wt_br_cand = m_br.group(1).strip()
     if wt_cand:
         wt_real, wt_br = _resolve_worktree_info(wt_cand, rec.get("repo") or "")
         if wt_real:
@@ -2052,7 +2051,30 @@ def _extract_transcript_cwd(tp):
     return ""
 
 
+# A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir; neither may ever run.
+_GIT_NO_EXEC = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
+
+
+def _registered_linked_worktrees(repo_real):
+    """Realpaths of the linked (non-main) worktrees git itself lists for repo_real; None when git cannot say."""
+    try:
+        proc = subprocess.run(
+            _GIT_NO_EXEC + ["-C", repo_real, "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    listed = [os.path.realpath(ln[len("worktree "):]) for ln in proc.stdout.splitlines() if ln.startswith("worktree ")]
+    return set(listed[1:])  # git always lists the main worktree first
+
+
 def _resolve_worktree_info(cand_dir, repo_dir):
+    # The single trust gate for worktree paths: recording, the watchdog gate and every git write in
+    # _preserve_subagent_worktree all go through it. cand_dir qualifies only when git lists it as a linked worktree of
+    # repo_dir, so a repo that merely looks like a checkout (named by tool output or a transcript cwd), the main
+    # checkout and a subdirectory never do. A refused directory is logged and (None, None) returned.
     if not cand_dir or not isinstance(cand_dir, str) or not os.path.isdir(cand_dir):
         return None, None
     try:
@@ -2060,11 +2082,15 @@ def _resolve_worktree_info(cand_dir, repo_dir):
         repo_real = os.path.realpath(repo_dir) if repo_dir else ""
     except Exception:
         return None, None
-    if not wt_real or (repo_real and wt_real == repo_real):
+    if not wt_real or not repo_real or wt_real == repo_real:
+        return None, None
+    registered = _registered_linked_worktrees(repo_real)
+    if registered is None or wt_real not in registered:
+        sys.stderr.write("heimdall-agy-hook: refusing %r: not a registered linked worktree of %r\n" % (wt_real, repo_real))
         return None, None
     try:
         top = subprocess.run(
-            ["git", "-C", wt_real, "rev-parse", "--show-toplevel"],
+            _GIT_NO_EXEC + ["-C", wt_real, "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, timeout=3,
         )
         if top.returncode != 0 or not top.stdout.strip():
@@ -2073,7 +2099,7 @@ def _resolve_worktree_info(cand_dir, repo_dir):
         if top_real != wt_real:
             return None, None
         br = subprocess.run(
-            ["git", "-C", wt_real, "rev-parse", "--abbrev-ref", "HEAD"],
+            _GIT_NO_EXEC + ["-C", wt_real, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True, text=True, timeout=3,
         )
         branch = br.stdout.strip() if br.returncode == 0 else ""
@@ -2097,12 +2123,13 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
                 "cwd": repo_dir,
             }).encode("utf-8")
             run_bin("bin/heimdall-agent-watchdog", ["stop-hook", "--repo", repo_dir], stdin_bytes=wd_payload, cwd=repo_dir, env=env, timeout_s=10)
+    # wt_real is a linked worktree git lists for repo_dir (_resolve_worktree_info); its config still runs no code here.
     try:
-        st = subprocess.run(["git", "-C", wt_real, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
+        st = subprocess.run(_GIT_NO_EXEC + ["-C", wt_real, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
         if st.returncode == 0 and st.stdout.strip():
-            subprocess.run(["git", "-C", wt_real, "add", "-A", "--", "."], capture_output=True, timeout=5)
+            subprocess.run(_GIT_NO_EXEC + ["-C", wt_real, "add", "-A", "--", "."], capture_output=True, timeout=5)
             subprocess.run(
-                ["git", "-C", wt_real, "commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
+                _GIT_NO_EXEC + ["-C", wt_real, "commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
                 capture_output=True,
                 timeout=5,
             )

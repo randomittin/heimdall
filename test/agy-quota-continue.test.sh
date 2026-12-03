@@ -5,6 +5,8 @@
 #   3. heimdall-agy-hook PreInvocation injecting re-initiation plan on auto_woken -> resumed
 #   4. heimdall-agy-sidecar daemon --once claiming wait & invoking HMD_AGY_BIN --conversation <sid> -p ...
 #   5. hmd-claude-retry / hmd-exec --backend agy + session-fork --wait-on-limit & session-fork resume
+#   6. reviewer findings (cross-backend, typing veto, repeat continue, subagent isolation, fast-fail, cascade)
+#   7. path injection on quota stop: only a registered linked worktree is preserved, with git's code-running config off
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -740,6 +742,139 @@ if [ ! -e "$R_NOQ/.planning/QUOTA-STOP.lock" ]; then
   ok "PreInvocation without QUOTA-STOP.json leaves no QUOTA-STOP.lock in the repo"
 else
   bad "PreInvocation created a stray QUOTA-STOP.lock" "$(ls -A "$R_NOQ/.planning")"
+fi
+
+echo "── 7. Path injection on quota stop: only a registered linked worktree is ever preserved ──"
+# Untrusted text (tool output, a subagent's own transcript cwd) must never choose which repo gets `git add -A` + a
+# commit. A path counts only if `git worktree list` of the repo recorded at PreToolUse names it, and even then git runs
+# with core.fsmonitor / core.hooksPath neutralised so the worktree's own config cannot execute code.
+R_PI="$WORK/repo-pathinj"
+R_VICTIM="$WORK/repo-victim"
+for r in "$R_PI" "$R_VICTIM"; do
+  mkdir -p "$r/.planning"
+  git -C "$r" init -q
+  git -C "$r" config user.email "t@test.local"
+  git -C "$r" config user.name "Tester"
+  printf 'base\n' > "$r/README.md"
+  git -C "$r" add README.md
+  git -C "$r" commit -qm "init" --no-verify
+done
+PI_MARK="$WORK/pi-markers"
+mkdir -p "$PI_MARK"
+pi_marker_script() { printf '#!/bin/sh\ntouch "%s/%s"\nexit 0\n' "$PI_MARK" "$2" > "$1"; chmod +x "$1"; }
+SAFE_GIT=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
+
+# The victim is an unrelated repo with uncommitted work, a post-commit hook and a core.fsmonitor script: if git ever
+# commits there or even runs `git status`, a marker file appears.
+VICTIM_HEAD="$(git -C "$R_VICTIM" rev-parse HEAD)"
+pi_marker_script "$R_VICTIM/.git/hooks/post-commit" victim-post-commit
+pi_marker_script "$WORK/victim-fsmonitor.sh" victim-fsmonitor
+git -C "$R_VICTIM" config core.fsmonitor "$WORK/victim-fsmonitor.sh"
+printf 'victim-uncommitted\n' > "$R_VICTIM/victim-dirty.txt"
+victim_untouched() {
+  [ ! -e "$PI_MARK/victim-post-commit" ] && [ ! -e "$PI_MARK/victim-fsmonitor" ] \
+    && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" rev-parse HEAD)" = "$VICTIM_HEAD" ] \
+    && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" status --porcelain)" = "?? victim-dirty.txt" ]
+}
+pi_subagent() {
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+    <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"$R_PI\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"PathInj\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+}
+# pi_post <call-id> <text|struct> <path>: PostToolUse quota error naming <path> as the worktree, either only inside
+# free text (error string + a JSON snippet inside the response string) or in a structured toolResponse field.
+pi_post() {
+  python3 - "$R_PI" "$1" "$2" "$3" <<'PY' | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>"$WORK/pi-post.err"
+import json, sys
+repo, call_id, kind, target = sys.argv[1:5]
+conv = "88888888-1111-2222-3333-444444444444"
+if kind == "text":
+    resp = "started conversationId: " + conv + " " + json.dumps({"worktreePath": target})
+    err = "429 RESOURCE_EXHAUSTED worktree_path: " + target + " resets in 1h"
+else:
+    resp = {"conversationId": conv, "worktree_path": target, "worktree_branch": "wt/pathinj"}
+    err = "429 RESOURCE_EXHAUSTED resets in 1h"
+print(json.dumps({
+    "conversationId": "conv-pathinj", "cwd": repo,
+    "toolCall": {"id": call_id, "name": "invoke_subagent", "args": {"TypeName": "coder"}},
+    "toolResponse": resp, "error": err,
+}))
+PY
+}
+
+# 7a. A path that appears only in free text is never a worktree candidate
+pi_subagent call-pi-text
+pi_post call-pi-text text "$R_VICTIM"
+REC_PI_TEXT="$HEIMDALL_HOME/agy-subagents/call-pi-text.json"
+if [ "$(jq -r '.status' "$REC_PI_TEXT")" = "interrupted_quota" ] \
+   && [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_TEXT")" ] \
+   && victim_untouched; then
+  ok "worktree path named only in error/response free text is ignored: victim repo untouched, nothing executed, nothing recorded"
+else
+  bad "free-text worktree path steered preservation into an unrelated repo" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) rec=$(cat "$REC_PI_TEXT" 2>/dev/null)"
+fi
+
+# 7b. A structured field naming a repo that git does not list as a worktree of the recorded repo is refused and logged
+rm -f "$PI_MARK"/*
+pi_subagent call-pi-struct
+pi_post call-pi-struct struct "$R_VICTIM"
+REC_PI_STRUCT="$HEIMDALL_HOME/agy-subagents/call-pi-struct.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_STRUCT")" ] \
+   && grep -q 'not a registered' "$WORK/pi-post.err" \
+   && victim_untouched; then
+  ok "structured worktree_path naming an unregistered repo is refused and logged on stderr, never committed"
+else
+  bad "unregistered structured worktree_path was accepted" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_STRUCT" 2>/dev/null)"
+fi
+
+# 7c. A registered linked worktree is still preserved, and its own (worktree-private) git config cannot run code
+rm -f "$PI_MARK"/*
+git -C "$R_PI" config extensions.worktreeConfig true
+PI_WT="$WORK/wt-pathinj"
+git -C "$R_PI" worktree add -q -b wt/pathinj "$PI_WT"
+printf 'partial\n' > "$PI_WT/partial.txt"
+pi_subagent call-pi-ok
+pi_marker_script "$WORK/pi-wt-fsmonitor.sh" wt-fsmonitor
+mkdir -p "$WORK/pi-wt-hooks"
+pi_marker_script "$WORK/pi-wt-hooks/post-commit" wt-post-commit
+pi_marker_script "$WORK/pi-wt-hooks/prepare-commit-msg" wt-prepare-commit-msg
+git -C "$PI_WT" config --worktree core.fsmonitor "$WORK/pi-wt-fsmonitor.sh"
+git -C "$PI_WT" config --worktree core.hooksPath "$WORK/pi-wt-hooks"
+pi_post call-pi-ok struct "$PI_WT"
+REC_PI_OK="$HEIMDALL_HOME/agy-subagents/call-pi-ok.json"
+PI_WT_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PI_WT")"
+if [ "$(jq -r '.worktree_path // ""' "$REC_PI_OK")" = "$PI_WT_REAL" ] \
+   && [ "$(jq -r '.worktree_branch // ""' "$REC_PI_OK")" = "wt/pathinj" ] \
+   && [ -z "$("${SAFE_GIT[@]}" -C "$PI_WT" status --porcelain)" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$PI_WT" log -1 --format=%s)" = "wip: preserve interrupted agy subagent (call-pi-ok)" ]; then
+  ok "registered linked worktree named by a structured field is recorded and its dirty work committed"
+else
+  bad "registered worktree was not preserved" "status=$("${SAFE_GIT[@]}" -C "$PI_WT" status --porcelain) rec=$(cat "$REC_PI_OK" 2>/dev/null)"
+fi
+if [ ! -e "$PI_MARK/wt-fsmonitor" ] && [ ! -e "$PI_MARK/wt-post-commit" ] && [ ! -e "$PI_MARK/wt-prepare-commit-msg" ]; then
+  ok "preservation neutralises core.fsmonitor and core.hooksPath: a worktree's own git config executes nothing"
+else
+  bad "preservation let a worktree's git config run code" "markers=$(ls "$PI_MARK" | tr '\n' ' ')"
+fi
+
+# 7d. A subagent's transcript cwd (it can cd anywhere) in an unregistered repo is never committed at Stop
+rm -f "$PI_MARK"/*
+PI_SUB_CONV="77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+pi_subagent call-pi-stop
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PostToolUse \
+  <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"$R_PI\",\"toolCall\":{\"id\":\"call-pi-stop\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\"}},\"toolResponse\":\"conversationId: $PI_SUB_CONV\"}" >/dev/null 2>&1
+PI_TR="$WORK/pi-stop.jsonl"
+cat > "$PI_TR" <<EOF
+{"cwd":"$R_VICTIM","timestamp":"$NOW_ISO","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Resets in 1h10m"}}
+EOF
+HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" Stop \
+  <<<"{\"conversationId\":\"$PI_SUB_CONV\",\"cwd\":\"$R_PI\",\"transcriptPath\":\"$PI_TR\"}" >/dev/null 2>&1
+REC_PI_STOP="$HEIMDALL_HOME/agy-subagents/call-pi-stop.json"
+if [ "$(jq -r '.status' "$REC_PI_STOP")" = "interrupted_quota" ] \
+   && [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_STOP")" ] \
+   && victim_untouched; then
+  ok "subagent Stop whose transcript cwd is an unregistered repo never commits there and records no worktree_path"
+else
+  bad "Stop preserved an unregistered repo named by the transcript cwd" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) rec=$(cat "$REC_PI_STOP" 2>/dev/null)"
 fi
 
 echo
