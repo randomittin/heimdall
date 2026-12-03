@@ -121,3 +121,9 @@
 - [ ] MEDIUM (2.4.17 review): heimdall-checkpoint `_probe_gate` 3 s cap now runs alongside 8 git jobs → gate field reads NOT-EVALUATED under load. Start it after `_scan_worktrees` or give it its own cap.
 - [ ] LOW (2.4.17 review): corrupt `*.compact-now.state.json` passes the hook ls fast-path → python launch every prompt/turn end, never cleared. Drop unparseable records.
 - [ ] LOW (2.4.17 review): heimdall-checkpoint `_scratch_close` does not kill background probe pids → probes outlive a killed writer; rm -rf can race a `.part` write. Track pids, kill in trap; chain any prior EXIT trap.
+
+## 2026-12-03 — agy quota auto-continue review leftovers (LOW)
+- agy-hook PreInvocation: run secret-filter before quota step
+- agy-hook PostToolUse: validate branch string
+- session-fork: bound foreign-pid poll
+- quota-resume test 12f: 3s wall-clock alarm (flake risk)
