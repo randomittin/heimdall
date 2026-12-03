@@ -55,7 +55,18 @@ EOF
 }
 
 ensure_dirs() {
-  mkdir -p "$RESULTS_DIR/pids" "$RESULTS_DIR/outputs" "$RESULTS_DIR/status"
+  mkdir -p "$RESULTS_DIR/pids" "$RESULTS_DIR/owners" "$RESULTS_DIR/outputs" "$RESULTS_DIR/status"
+}
+
+_pid_is_live() {
+  local p="${1:-}" st=""
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$p" 2>/dev/null || return 1
+  st="$(ps -o stat= -p "$p" 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$st" in
+    Z*) return 1 ;;
+  esac
+  return 0
 }
 
 _git_state_pair() {
@@ -250,6 +261,7 @@ Task: $prompt"
 
   local pid=$!
   echo "$pid" > "$RESULTS_DIR/pids/${task_id}"
+  echo "$$" > "$RESULTS_DIR/owners/${task_id}"
   echo "forked: $task_id (pid=$pid, model=$MODEL)"
 }
 
@@ -320,7 +332,7 @@ cmd_wave() {
         [ -f "$pidfile" ] || continue
         local p
         p=$(cat "$pidfile")
-        kill -0 "$p" 2>/dev/null && active=$((active + 1))
+        _pid_is_live "$p" && active=$((active + 1))
       done
     done
     fork_one "$tid" "$tprompt" "" "$trole"
@@ -428,7 +440,7 @@ cmd_status() {
         done_count=$((done_count + 1))
         echo "  done: $tid"
       fi
-    elif kill -0 "$p" 2>/dev/null; then
+    elif _pid_is_live "$p"; then
       running=$((running + 1))
       echo "  running: $tid (pid=$p)"
     else
@@ -508,12 +520,85 @@ print("|".join([
   fi
 
   ensure_dirs
+  # Cascade re-run state to downstream "done" dependents whose upstream dep failed/not-done
+  python3 -I -B -c '
+import fcntl, json, os, sys
+rdir = sys.argv[1]
+lock_p = os.path.join(rdir, ".manifest.lock")
+man_p = os.path.join(rdir, "manifest.json")
+with open(lock_p, "w") as lf:
+    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    m = json.load(open(man_p, "r", encoding="utf-8"))
+    tasks = m.get("tasks") or {}
+    eff = {}
+    for tid, t in tasks.items():
+        sp = os.path.join(rdir, "status", tid)
+        if os.path.isfile(sp):
+            try:
+                eff[tid] = open(sp, "r", encoding="utf-8").read().strip()
+            except Exception:
+                eff[tid] = t.get("status") or ""
+        else:
+            eff[tid] = t.get("status") or ""
+    rerun = {tid for tid, st in eff.items() if st != "done"}
+    changed = True
+    while changed:
+        changed = False
+        for tid, t in tasks.items():
+            if tid in rerun:
+                continue
+            deps = t.get("depends") or []
+            if any(d in rerun for d in deps):
+                rerun.add(tid)
+                changed = True
+    dirty = False
+    for tid in rerun:
+        if eff.get(tid) == "done":
+            sp = os.path.join(rdir, "status", tid)
+            if os.path.isfile(sp):
+                try:
+                    os.unlink(sp)
+                except OSError:
+                    _ = None
+            if tid in tasks:
+                tasks[tid]["status"] = "pending"
+                dirty = True
+    if dirty:
+        tmp = man_p + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(m, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, man_p)
+' "$RESULTS_DIR" 2>/dev/null || true
+
   local current_wave=-1 spawned_in_wave=0
+  local -a own_pids=() foreign_pids=()
+  local rerun_set=" "
+
+  _wait_resume_wave() {
+    local op pair fp ftid
+    for op in "${own_pids[@]}"; do
+      wait "$op" 2>/dev/null || true
+    done
+    for pair in "${foreign_pids[@]}"; do
+      fp="${pair%%:*}"
+      ftid="${pair#*:}"
+      while _pid_is_live "$fp"; do
+        sleep 1
+      done
+      if [ ! -f "$RESULTS_DIR/status/$ftid" ]; then
+        _manifest_update_task "$ftid" "failed" "1"
+      fi
+    done
+    own_pids=()
+    foreign_pids=()
+  }
+
   while IFS='|' read -r widx tid trole_b64 tdeps_b64 tprompt_b64; do
     if [ "$widx" -ne "$current_wave" ]; then
       if [ "$current_wave" -ge 0 ] && [ "$spawned_in_wave" -gt 0 ]; then
         echo "resume: waiting for wave $current_wave..."
-        wait
+        _wait_resume_wave
         echo "resume: wave $current_wave complete"
       fi
       current_wave=$widx
@@ -521,27 +606,45 @@ print("|".join([
       echo "resume: checking wave $widx"
     fi
 
-    local st_file="" st_man=""
-    [ -f "$RESULTS_DIR/status/$tid" ] && st_file="$(cat "$RESULTS_DIR/status/$tid" 2>/dev/null || true)"
-    st_man="$(python3 -I -B -c 'import json,sys; m=json.load(open(sys.argv[1])); print((m.get("tasks",{}).get(sys.argv[2],{}) or {}).get("status",""))' "$man" 2>/dev/null || true)"
-    if [ "$st_file" = "done" ] || [ "$st_man" = "done" ]; then
-      echo "resume: skipping done task $tid"
-      continue
-    fi
-    if [ "$st_man" = "running" ] && [ -f "$RESULTS_DIR/pids/$tid" ]; then
-      local rp
-      rp="$(cat "$RESULTS_DIR/pids/$tid" 2>/dev/null || true)"
-      if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then
-        echo "resume: task $tid still running (pid=$rp)"
-        spawned_in_wave=$((spawned_in_wave + 1))
-        continue
-      fi
-    fi
-
     local trole tdeps tprompt
     trole="$(printf '%s' "$trole_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
     tdeps="$(printf '%s' "$tdeps_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
     tprompt="$(printf '%s' "$tprompt_b64" | python3 -I -B -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode("utf-8"))')"
+
+    local dep_reran=0
+    if [ -n "$tdeps" ]; then
+      for dep in $tdeps; do
+        case "$rerun_set" in
+          *" $dep "*) dep_reran=1; break ;;
+        esac
+      done
+    fi
+
+    local st_file="" st_man=""
+    [ -f "$RESULTS_DIR/status/$tid" ] && st_file="$(cat "$RESULTS_DIR/status/$tid" 2>/dev/null || true)"
+    st_man="$(python3 -I -B -c 'import json,sys; m=json.load(open(sys.argv[1])); print((m.get("tasks",{}).get(sys.argv[2],{}) or {}).get("status",""))' "$man" 2>/dev/null || true)"
+    if [ "$dep_reran" -eq 0 ] && { [ "$st_file" = "done" ] || [ "$st_man" = "done" ]; }; then
+      echo "resume: skipping done task $tid"
+      continue
+    fi
+    if [ "$st_man" = "running" ] && [ -f "$RESULTS_DIR/pids/$tid" ]; then
+      local rp owner_p=""
+      rp="$(cat "$RESULTS_DIR/pids/$tid" 2>/dev/null || true)"
+      [ -f "$RESULTS_DIR/owners/$tid" ] && owner_p="$(cat "$RESULTS_DIR/owners/$tid" 2>/dev/null || true)"
+      if _pid_is_live "$rp"; then
+        echo "resume: task $tid still running (pid=$rp)"
+        rerun_set="${rerun_set}${tid} "
+        if [ "$owner_p" = "$$" ]; then
+          own_pids+=("$rp")
+        else
+          foreign_pids+=("${rp}:${tid}")
+        fi
+        spawned_in_wave=$((spawned_in_wave + 1))
+        continue
+      else
+        _manifest_update_task "$tid" "failed" "1"
+      fi
+    fi
 
     local context=""
     if [ -n "$tdeps" ]; then
@@ -563,11 +666,15 @@ $(tail -20 "$RESULTS_DIR/outputs/${dep}.txt")
         [ -f "$pidfile" ] || continue
         local p
         p=$(cat "$pidfile")
-        kill -0 "$p" 2>/dev/null && spawned_in_wave=$((spawned_in_wave + 1))
+        _pid_is_live "$p" && spawned_in_wave=$((spawned_in_wave + 1))
       done
     done
 
+    rerun_set="${rerun_set}${tid} "
     fork_one "$tid" "$tprompt" "$context" "$trole"
+    local new_pid=""
+    [ -f "$RESULTS_DIR/pids/${tid}" ] && new_pid="$(cat "$RESULTS_DIR/pids/${tid}" 2>/dev/null || true)"
+    [ -n "$new_pid" ] && own_pids+=("$new_pid")
     spawned_in_wave=$((spawned_in_wave + 1))
   done < <(python3 -I -B -c '
 import base64, json, sys
@@ -598,7 +705,7 @@ for tid, t in tasks.items():
 
   if [ "$current_wave" -ge 0 ] && [ "$spawned_in_wave" -gt 0 ]; then
     echo "resume: waiting for wave $current_wave..."
-    wait
+    _wait_resume_wave
     echo "resume: wave $current_wave complete"
   fi
   echo "resume: complete"

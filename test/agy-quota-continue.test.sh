@@ -5,6 +5,8 @@
 #   3. heimdall-agy-hook PreInvocation injecting re-initiation plan on auto_woken -> resumed
 #   4. heimdall-agy-sidecar daemon --once claiming wait & invoking HMD_AGY_BIN --conversation <sid> -p ...
 #   5. hmd-claude-retry / hmd-exec --backend agy + session-fork --wait-on-limit & session-fork resume
+#   6. reviewer findings (cross-backend, typing veto, repeat continue, subagent isolation, fast-fail, cascade)
+#   7. path injection on quota stop: only a registered linked worktree is preserved, with git's code-running config off
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +23,8 @@ trap cleanup EXIT
 
 export HOME="$WORK/home"
 export HEIMDALL_HOME="$WORK/hmd-home"
-unset HMD_EXEC_BACKEND HMD_BACKEND HMD_WAIT_ON_LIMIT HEIMDALL_QUOTA_NOW_EPOCH HEIMDALL_RATE_LIMIT_STATE 2>/dev/null || true
+# CLAUDE_CODE_CHILD_SESSION makes the agy hook treat every Stop as a subagent Stop: scrub it to stay hermetic inside a Claude Code child session
+unset HMD_EXEC_BACKEND HMD_BACKEND HMD_WAIT_ON_LIMIT HEIMDALL_QUOTA_NOW_EPOCH HEIMDALL_RATE_LIMIT_STATE CLAUDE_CODE_CHILD_SESSION 2>/dev/null || true
 export HEIMDALL_NO_TEAM_AUTOSHARE=1
 export HEIMDALL_NO_INTRO=1
 export HEIMDALL_NO_UPDATE_CHECK=1
@@ -408,6 +411,512 @@ if [ "$(jq -r '.tasks.t4.status' "$MANIFEST")" = "done" ] \
   ok "session-fork resume loads prior dep context for pending/failed dependent tasks"
 else
   bad "session-fork resume missed dep context" "$(cat "$SF_FORK_DIR/outputs/t4.txt" 2>/dev/null || true)"
+fi
+
+echo "── 6. Reviewer findings: cross-backend, typing veto, repeat continue, subagent isolation, fast-fail, cascade ──"
+
+# 6a. agy-sidecar ignores backend:"claude" in quota-waits (Claude session untouched!)
+R_CLAUDE="$WORK/repo-claude"
+mkdir -p "$R_CLAUDE/.planning"
+git -C "$R_CLAUDE" init -q
+git -C "$R_CLAUDE" config user.email "t@test.local"
+git -C "$R_CLAUDE" config user.name "Tester"
+printf 'c\n' > "$R_CLAUDE/README.md"
+git -C "$R_CLAUDE" add README.md
+git -C "$R_CLAUDE" commit -qm "init" --no-verify
+
+CLAUDE_RESET=$((NOW_BASE + 100))
+cat > "$R_CLAUDE/.planning/QUOTA-STOP.json" <<EOF
+{
+  "schema": "hmd-quota-stop@1",
+  "repo": "$R_CLAUDE",
+  "backend": "claude",
+  "session_id": "claude-sess-1",
+  "status": "waiting",
+  "resolved": true,
+  "stopped_epoch": $NOW_BASE,
+  "detected_epoch": $NOW_BASE,
+  "reset_epoch": $CLAUDE_RESET,
+  "reset_local": "5:00pm",
+  "reset_tz": "UTC"
+}
+EOF
+CLAUDE_HASH="$(python3 -c 'import hashlib,os,sys; print(hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()[:16])' "$R_CLAUDE")"
+mkdir -p "$HEIMDALL_HOME/quota-waits"
+cat > "$HEIMDALL_HOME/quota-waits/${CLAUDE_HASH}.json" <<EOF
+{
+  "repo": "$R_CLAUDE",
+  "session_id": "claude-sess-1",
+  "backend": "claude",
+  "reset_epoch": $CLAUDE_RESET,
+  "status": "waiting"
+}
+EOF
+rm -f "$MOCK_AGY_LOG"
+HMD_AGY_BIN="$MOCK_AGY" HEIMDALL_QUOTA_NOW_EPOCH=$((CLAUDE_RESET + 30)) \
+  python3 "$BIN/heimdall-agy-sidecar" daemon --once >/dev/null 2>&1
+if [ ! -f "$MOCK_AGY_LOG" ] \
+   && [ "$(jq -r '.status' "$R_CLAUDE/.planning/QUOTA-STOP.json")" = "waiting" ] \
+   && [ -f "$HEIMDALL_HOME/quota-waits/${CLAUDE_HASH}.json" ]; then
+  ok "agy-sidecar ignores backend:claude quota-waits and leaves Claude QUOTA-STOP.json untouched"
+else
+  bad "agy-sidecar hijacked Claude quota-wait" "LOG=$(cat "$MOCK_AGY_LOG" 2>/dev/null || true) ST=$(jq -r '.status' "$R_CLAUDE/.planning/QUOTA-STOP.json" 2>/dev/null)"
+fi
+rm -f "$HEIMDALL_HOME/quota-waits/${CLAUDE_HASH}.json"
+
+# 6b. agy-sidecar defers (no agy -p, no claim-wake) when tmux TTY has recent typing
+R_TMUX="$WORK/repo-tmux"
+mkdir -p "$R_TMUX/.planning"
+git -C "$R_TMUX" init -q
+git -C "$R_TMUX" config user.email "t@test.local"
+git -C "$R_TMUX" config user.name "Tester"
+printf 't\n' > "$R_TMUX/README.md"
+git -C "$R_TMUX" add README.md
+git -C "$R_TMUX" commit -qm "init" --no-verify
+
+TMUX_RESET=$((NOW_BASE + 120))
+cat > "$R_TMUX/.planning/QUOTA-STOP.json" <<EOF
+{
+  "schema": "hmd-quota-stop@1",
+  "repo": "$R_TMUX",
+  "backend": "agy",
+  "session_id": "conv-tmux-busy",
+  "status": "waiting",
+  "resolved": true,
+  "stopped_epoch": $NOW_BASE,
+  "detected_epoch": $NOW_BASE,
+  "reset_epoch": $TMUX_RESET,
+  "reset_local": "in 2m",
+  "reset_tz": "UTC"
+}
+EOF
+TMUX_HASH="$(python3 -c 'import hashlib,os,sys; print(hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()[:16])' "$R_TMUX")"
+cat > "$HEIMDALL_HOME/quota-waits/${TMUX_HASH}.json" <<EOF
+{
+  "repo": "$R_TMUX",
+  "session_id": "conv-tmux-busy",
+  "backend": "agy",
+  "reset_epoch": $TMUX_RESET,
+  "status": "waiting"
+}
+EOF
+FAKE_TTY="$WORK/active-tty"
+: > "$FAKE_TTY"
+python3 -c 'import os,sys,time; t=time.time(); os.utime(sys.argv[1], (t, t))' "$FAKE_TTY"
+FAKE_TMUX_LOG="$WORK/fake-tmux.log"
+: > "$FAKE_TMUX_LOG"
+FAKE_TMUX="$WORK/fake-tmux"
+cat > "$FAKE_TMUX" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FAKE_TMUX_LOG"
+if [ "\$3" = "list-panes" ] || printf '%s' "\$*" | grep -q 'list-panes'; then
+  printf '%%55 %d\n' "$$"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$FAKE_TMUX"
+cat > "$HEIMDALL_HOME/agy-sessions/conv-tmux-busy.json" <<EOF
+{
+  "conversation_id": "conv-tmux-busy",
+  "repo": "$R_TMUX",
+  "ppid": $$,
+  "tmux_pane": "%55",
+  "tmux_socket": "/tmp/tmux-fake/default",
+  "tty": "$FAKE_TTY"
+}
+EOF
+rm -f "$MOCK_AGY_LOG"
+HMD_AGY_BIN="$MOCK_AGY" HMD_TMUX_BIN="$FAKE_TMUX" HMD_LIMIT_WAKE_TMUX_QUIET_S=60 \
+  HEIMDALL_QUOTA_NOW_EPOCH=$((TMUX_RESET + 30)) \
+  python3 "$BIN/heimdall-agy-sidecar" daemon --once >/dev/null 2>&1
+if [ ! -f "$MOCK_AGY_LOG" ] \
+   && ! grep -q 'send-keys' "$FAKE_TMUX_LOG" \
+   && [ "$(jq -r '.status' "$R_TMUX/.planning/QUOTA-STOP.json")" = "waiting" ]; then
+  ok "agy-sidecar defers without agy -p or claim-wake when tmux TTY has recent typing"
+else
+  bad "agy-sidecar woke or fell through during active typing" "AGY=$(cat "$MOCK_AGY_LOG" 2>/dev/null || true) TMUX=$(cat "$FAKE_TMUX_LOG") ST=$(jq -r '.status' "$R_TMUX/.planning/QUOTA-STOP.json")"
+fi
+rm -f "$HEIMDALL_HOME/quota-waits/${TMUX_HASH}.json" "$HEIMDALL_HOME/agy-sessions/conv-tmux-busy.json"
+
+# 6c. Repeated "continue" prompt still triggers PreInvocation injection once
+R_CONT="$WORK/repo-cont"
+mkdir -p "$R_CONT/.planning"
+git -C "$R_CONT" init -q
+git -C "$R_CONT" config user.email "t@test.local"
+git -C "$R_CONT" config user.name "Tester"
+printf 'k\n' > "$R_CONT/README.md"
+git -C "$R_CONT" add README.md
+git -C "$R_CONT" commit -qm "init" --no-verify
+
+cat > "$R_CONT/.planning/QUOTA-STOP.json" <<EOF
+{
+  "schema": "hmd-quota-stop@1",
+  "repo": "$R_CONT",
+  "backend": "agy",
+  "session_id": "conv-cont-1",
+  "status": "waiting",
+  "resolved": true,
+  "stopped_epoch": $NOW_BASE,
+  "reset_epoch": $((NOW_BASE + 3600)),
+  "branch": "main",
+  "head_sha": "abc1234",
+  "raw_text": "hit limit\\n\\u001b[31mFAKE_INJECT"
+}
+EOF
+# First "continue" before reset -> sets agy-turns digest, no injection
+PI_C1="$(HMD_LAUNCHER_PID="$$" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" PreInvocation \
+  <<<"{\"conversationId\":\"conv-cont-1\",\"cwd\":\"$R_CONT\",\"invocationNum\":1,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
+# Now sidecar marks auto_woken, user sends "continue" AGAIN (same lastUserInput!)
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["status"]="auto_woken"; json.dump(d,open(p,"w"))' "$R_CONT/.planning/QUOTA-STOP.json"
+PI_C2="$(HMD_LAUNCHER_PID="$$" HEIMDALL_QUOTA_NOW_EPOCH=$((NOW_BASE + 3700)) "$BIN/heimdall-agy-hook" PreInvocation \
+  <<<"{\"conversationId\":\"conv-cont-1\",\"cwd\":\"$R_CONT\",\"invocationNum\":2,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
+PI_C3="$(HMD_LAUNCHER_PID="$$" HEIMDALL_QUOTA_NOW_EPOCH=$((NOW_BASE + 3701)) "$BIN/heimdall-agy-hook" PreInvocation \
+  <<<"{\"conversationId\":\"conv-cont-1\",\"cwd\":\"$R_CONT\",\"invocationNum\":3,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
+if ! printf '%s' "$PI_C1" | grep -q 'QUOTA RESET CONTINUATION' \
+   && printf '%s' "$PI_C2" | grep -q 'QUOTA RESET CONTINUATION' \
+   && ! printf '%s' "$PI_C2" | grep -q $'\x1b' \
+   && [ "$(jq -r '.status' "$R_CONT/.planning/QUOTA-STOP.json")" = "resumed" ] \
+   && ! printf '%s' "$PI_C3" | grep -q 'QUOTA RESET CONTINUATION'; then
+  ok "Repeated 'continue' prompt still triggers PreInvocation quota resume injection once"
+else
+  bad "Repeated 'continue' prompt failed to inject once" "C2=$PI_C2 C3=$PI_C3 ST=$(jq -r '.status' "$R_CONT/.planning/QUOTA-STOP.json")"
+fi
+
+# 6d. Subagent Stop does NOT poison orchestrator QUOTA-STOP.json, persists worktree_path/branch, refuses subdir commit
+R_SUB="$WORK/repo-sub"
+mkdir -p "$R_SUB/.planning" "$R_SUB/subdir"
+git -C "$R_SUB" init -q
+git -C "$R_SUB" config user.email "t@test.local"
+git -C "$R_SUB" config user.name "Tester"
+printf 'base\n' > "$R_SUB/README.md"
+git -C "$R_SUB" add README.md
+git -C "$R_SUB" commit -qm "init" --no-verify
+
+SUB_WT_2="$WORK/wt-sub2"
+git -C "$R_SUB" worktree add -q -b wt/sub2 "$SUB_WT_2"
+printf 'wip\n' > "$SUB_WT_2/wip.txt"
+SUB_CONV_2="33333333-4444-5555-6666-777777777777"
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+  <<<"{\"conversationId\":\"conv-orch-sub\",\"cwd\":\"$R_SUB\",\"toolCall\":{\"id\":\"call-sub-wt\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"Sub\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PostToolUse \
+  <<<"{\"conversationId\":\"conv-orch-sub\",\"cwd\":\"$R_SUB\",\"toolCall\":{\"id\":\"call-sub-wt\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\"}},\"toolResponse\":\"conversationId: $SUB_CONV_2\"}" >/dev/null 2>&1
+SUB_TR_2="$WORK/sub2.jsonl"
+cat > "$SUB_TR_2" <<EOF
+{"cwd":"$SUB_WT_2","timestamp":"$NOW_ISO","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Resets in 1h10m"}}
+EOF
+HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" Stop \
+  <<<"{\"conversationId\":\"$SUB_CONV_2\",\"cwd\":\"$R_SUB\",\"transcriptPath\":\"$SUB_TR_2\"}" >/dev/null 2>&1
+REC_SUB2="$HEIMDALL_HOME/agy-subagents/call-sub-wt.json"
+if [ ! -f "$R_SUB/.planning/QUOTA-STOP.json" ] \
+   && [ "$(jq -r '.worktree_path // ""' "$REC_SUB2")" = "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SUB_WT_2")" ] \
+   && [ "$(jq -r '.worktree_branch // ""' "$REC_SUB2")" = "wt/sub2" ]; then
+  ok "Subagent Stop does not poison orchestrator QUOTA-STOP.json and persists worktree_path/worktree_branch"
+else
+  bad "Subagent Stop poisoned QUOTA-STOP.json or missed worktree metadata" "QSTOP=$(test -f "$R_SUB/.planning/QUOTA-STOP.json" && cat "$R_SUB/.planning/QUOTA-STOP.json" || echo none) REC=$(cat "$REC_SUB2" 2>/dev/null || true)"
+fi
+
+# Verify _preserve_subagent_worktree refuses committing a subdirectory of repo_dir!
+printf 'untracked-in-subdir\n' > "$R_SUB/subdir/keep_uncommitted.txt"
+SUB_CONV_3="44444444-5555-6666-7777-888888888888"
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+  <<<"{\"conversationId\":\"conv-orch-sub\",\"cwd\":\"$R_SUB\",\"toolCall\":{\"id\":\"call-sub-dir\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"SubDir\",\"Model\":\"flash\",\"Prompt\":\"Subdir test\"}}}" >/dev/null 2>&1
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PostToolUse \
+  <<<"{\"conversationId\":\"conv-orch-sub\",\"cwd\":\"$R_SUB\",\"toolCall\":{\"id\":\"call-sub-dir\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\"}},\"error\":\"429 RESOURCE_EXHAUSTED conversationId: $SUB_CONV_3\"}" >/dev/null 2>&1
+SUB_TR_3="$WORK/sub3.jsonl"
+cat > "$SUB_TR_3" <<EOF
+{"cwd":"$R_SUB/subdir","timestamp":"$NOW_ISO","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Resets in 1h10m"}}
+EOF
+HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" Stop \
+  <<<"{\"conversationId\":\"$SUB_CONV_3\",\"cwd\":\"$R_SUB\",\"transcriptPath\":\"$SUB_TR_3\"}" >/dev/null 2>&1
+REC_SUB3="$HEIMDALL_HOME/agy-subagents/call-sub-dir.json"
+if [ -n "$(git -C "$R_SUB" status --porcelain -- subdir/keep_uncommitted.txt)" ] \
+   && [ -z "$(jq -r '.worktree_path // ""' "$REC_SUB3")" ]; then
+  ok "Subagent Stop refuses committing or recording a subdirectory of repo_dir as a worktree"
+else
+  bad "Subagent Stop treated subdir of repo_dir as isolated worktree" "GIT=$(git -C "$R_SUB" status --porcelain) REC=$(cat "$REC_SUB3" 2>/dev/null)"
+fi
+
+# 6e. hmd-exec with HMD_WAIT_ON_LIMIT=1 on 165h reset fails fast (attempt count = 1, no overload retries)
+FF_CNT="$WORK/ff-cnt"; : > "$FF_CNT"
+FF_STUB="$WORK/ff-agy-stub"
+cat > "$FF_STUB" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$FF_CNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$FF_CNT"
+echo "RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Resets in 165h37m40s." >&2
+exit 1
+EOF
+chmod +x "$FF_STUB"
+FF_RC=0
+HMD_AGY_BIN="$FF_STUB" HMD_WAIT_ON_LIMIT=1 HMD_LIMIT_SLEEP_CMD="$SLEEP_STUB" HMD_LIMIT_WAIT_MAX_SECS=21600 \
+  "$BIN/hmd-exec" --backend agy run -p "long wait" >"$WORK/ff.out" 2>"$WORK/ff.err" || FF_RC=$?
+if [ "$FF_RC" -ne 0 ] && [ "$(cat "$FF_CNT")" -eq 1 ] && grep -qi 'exceeds\|fail.*fast' "$WORK/ff.err"; then
+  ok "hmd-exec HMD_WAIT_ON_LIMIT=1 fails fast on 165h reset (attempt=1, no overload retries)"
+else
+  bad "hmd-exec did not fail fast on 165h reset" "RC=$FF_RC CNT=$(cat "$FF_CNT" 2>/dev/null) ERR=$(cat "$WORK/ff.err" 2>/dev/null)"
+fi
+
+# 6f. Leading -bad-sid is rejected and not passed to --resume/--conversation
+BADSID_ARGV="$WORK/badsid-argv.log"; : > "$BADSID_ARGV"
+BADSID_CNT="$WORK/badsid-cnt"; : > "$BADSID_CNT"
+BADSID_STUB="$WORK/badsid-agy-stub"
+cat > "$BADSID_STUB" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$BADSID_ARGV"
+n=\$(cat "$BADSID_CNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$BADSID_CNT"
+if [ "\$n" -eq 1 ]; then
+  echo '{"conversationId":"-bad-sid"}'
+  echo "RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Resets in 1m." >&2
+  exit 1
+fi
+echo "OK-NO-BADSID"
+exit 0
+EOF
+chmod +x "$BADSID_STUB"
+BADSID_OUT="$(HMD_AGY_BIN="$BADSID_STUB" HMD_WAIT_ON_LIMIT=1 HMD_LIMIT_SLEEP_CMD="$SLEEP_STUB" HMD_LIMIT_WAKE_GRACE_S=5 \
+  "$BIN/hmd-exec" --backend agy run -p "check sid" 2>"$WORK/badsid.err")"
+if [ "$BADSID_OUT" = "OK-NO-BADSID" ] && ! grep -q -- '-bad-sid' "$BADSID_ARGV"; then
+  ok "Leading -bad-sid is rejected and never passed to --conversation/--resume"
+else
+  bad "Leading -bad-sid was passed to CLI" "OUT=$BADSID_OUT ARGV=$(cat "$BADSID_ARGV")"
+fi
+
+# 6g. session-fork resume cascades re-run to downstream done task t3 when upstream t1 failed & re-runs
+CAS_DIR="$WORK/cas-forks"
+CAS_LOG="$WORK/cas-calls.log"; : > "$CAS_LOG"
+CAS_T1_FAIL="$WORK/cas-t1-fail"; touch "$CAS_T1_FAIL"
+CAS_STUB="$WORK/cas-agy-stub"
+cat > "$CAS_STUB" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$CAS_LOG"
+if printf '%s' "\$*" | grep -q 'CAS_T1'; then
+  if [ -f "$CAS_T1_FAIL" ]; then
+    echo "error: t1 failed" >&2
+    exit 1
+  fi
+  echo "CAS-T1-FRESH"
+  exit 0
+fi
+if printf '%s' "\$*" | grep -q 'CAS_T3'; then
+  if printf '%s' "\$*" | grep -q 'CAS-T1-FRESH'; then
+    echo "CAS-T3-FRESH"
+    exit 0
+  fi
+  echo "CAS-T3-STALE"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$CAS_STUB"
+CAS_WAVES="$WORK/cas-waves.json"
+cat > "$CAS_WAVES" <<'EOF'
+[
+  [{"id": "t1", "prompt": "CAS_T1 root"}],
+  [{"id": "t3", "prompt": "CAS_T3 downstream", "depends": ["t1"]}]
+]
+EOF
+HMD_BACKEND=agy HMD_AGY_BIN="$CAS_STUB" HEIMDALL_FORK_DIR="$CAS_DIR" HEIMDALL_WORK_DIR="$R2" \
+  "$BIN/session-fork" run "$CAS_WAVES" >/dev/null 2>&1 || true
+# t1 failed in wave 0, t3 ran in wave 1 and got marked done with stale output -> now clear fail flag and resume!
+rm -f "$CAS_T1_FAIL"
+HMD_BACKEND=agy HMD_AGY_BIN="$CAS_STUB" HEIMDALL_WORK_DIR="$R2" \
+  "$BIN/session-fork" resume "$CAS_DIR" >/dev/null 2>&1
+CAS_T1_N="$(grep -c 'CAS_T1' "$CAS_LOG" || true)"
+CAS_T3_N="$(grep -c 'CAS_T3' "$CAS_LOG" || true)"
+if [ "$CAS_T1_N" -eq 2 ] && [ "$CAS_T3_N" -eq 2 ] \
+   && [ "$(jq -r '.tasks.t1.status' "$CAS_DIR/manifest.json")" = "done" ] \
+   && [ "$(jq -r '.tasks.t3.status' "$CAS_DIR/manifest.json")" = "done" ] \
+   && grep -q 'CAS-T3-FRESH' "$CAS_DIR/outputs/t3.txt"; then
+  ok "session-fork resume cascades re-run to downstream done task t3 when upstream t1 failed and re-runs"
+else
+  bad "session-fork resume failed to cascade re-run to downstream t3" "t1=$CAS_T1_N t3=$CAS_T3_N out=$(cat "$CAS_DIR/outputs/t3.txt" 2>/dev/null)"
+fi
+
+# 6h. PreInvocation without a QUOTA-STOP.json must not leave a QUOTA-STOP.lock behind in the repo
+R_NOQ="$WORK/repo-noquota"
+mkdir -p "$R_NOQ/.planning"
+git -C "$R_NOQ" init -q
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreInvocation \
+  <<<"{\"conversationId\":\"conv-noq-1\",\"cwd\":\"$R_NOQ\",\"invocationNum\":1,\"lastUserInput\":\"hello\"}" >/dev/null 2>&1 || true
+if [ ! -e "$R_NOQ/.planning/QUOTA-STOP.lock" ]; then
+  ok "PreInvocation without QUOTA-STOP.json leaves no QUOTA-STOP.lock in the repo"
+else
+  bad "PreInvocation created a stray QUOTA-STOP.lock" "$(ls -A "$R_NOQ/.planning")"
+fi
+
+echo "── 7. Path injection on quota stop: only a registered linked worktree is ever preserved ──"
+# Untrusted text (tool output, a subagent's own transcript cwd) must never choose which repo gets `git add -A` + a
+# commit. A path counts only if the NUL-delimited `git worktree list` of the repo recorded at PreToolUse names it and the
+# checkout found there shares that repo's git common dir, and even then git runs with core.fsmonitor / core.hooksPath
+# neutralised so the worktree's own config cannot execute code.
+R_PI="$WORK/repo-pathinj"
+R_VICTIM="$WORK/repo-victim"
+for r in "$R_PI" "$R_VICTIM"; do
+  mkdir -p "$r/.planning"
+  git -C "$r" init -q
+  git -C "$r" config user.email "t@test.local"
+  git -C "$r" config user.name "Tester"
+  printf 'base\n' > "$r/README.md"
+  git -C "$r" add README.md
+  git -C "$r" commit -qm "init" --no-verify
+done
+PI_MARK="$WORK/pi-markers"
+mkdir -p "$PI_MARK"
+pi_marker_script() { printf '#!/bin/sh\ntouch "%s/%s"\nexit 0\n' "$PI_MARK" "$2" > "$1"; chmod +x "$1"; }
+SAFE_GIT=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
+
+# The victim is an unrelated repo with uncommitted work, a post-commit hook and a core.fsmonitor script: if git ever
+# commits there or even runs `git status`, a marker file appears.
+VICTIM_HEAD="$(git -C "$R_VICTIM" rev-parse HEAD)"
+pi_marker_script "$R_VICTIM/.git/hooks/post-commit" victim-post-commit
+pi_marker_script "$WORK/victim-fsmonitor.sh" victim-fsmonitor
+git -C "$R_VICTIM" config core.fsmonitor "$WORK/victim-fsmonitor.sh"
+printf 'victim-uncommitted\n' > "$R_VICTIM/victim-dirty.txt"
+victim_untouched() {
+  [ ! -e "$PI_MARK/victim-post-commit" ] && [ ! -e "$PI_MARK/victim-fsmonitor" ] \
+    && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" rev-parse HEAD)" = "$VICTIM_HEAD" ] \
+    && [ "$("${SAFE_GIT[@]}" -C "$R_VICTIM" status --porcelain)" = "?? victim-dirty.txt" ]
+}
+# pi_subagent <call-id> [cwd]: PreToolUse invoke_subagent record; cwd (the recorded repo) defaults to $R_PI.
+pi_subagent() {
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+    <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"${2:-$R_PI}\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"PathInj\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+}
+# pi_post <call-id> <text|struct> <path> [cwd]: PostToolUse quota error naming <path> as the worktree, either only inside
+# free text (error string + a JSON snippet inside the response string) or in a structured toolResponse field.
+pi_post() {
+  python3 - "${4:-$R_PI}" "$1" "$2" "$3" <<'PY' | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>"$WORK/pi-post.err"
+import json, sys
+repo, call_id, kind, target = sys.argv[1:5]
+conv = "88888888-1111-2222-3333-444444444444"
+if kind == "text":
+    resp = "started conversationId: " + conv + " " + json.dumps({"worktreePath": target})
+    err = "429 RESOURCE_EXHAUSTED worktree_path: " + target + " resets in 1h"
+else:
+    resp = {"conversationId": conv, "worktree_path": target, "worktree_branch": "wt/pathinj"}
+    err = "429 RESOURCE_EXHAUSTED resets in 1h"
+print(json.dumps({
+    "conversationId": "conv-pathinj", "cwd": repo,
+    "toolCall": {"id": call_id, "name": "invoke_subagent", "args": {"TypeName": "coder"}},
+    "toolResponse": resp, "error": err,
+}))
+PY
+}
+
+# 7a. A path that appears only in free text is never a worktree candidate
+pi_subagent call-pi-text
+pi_post call-pi-text text "$R_VICTIM"
+REC_PI_TEXT="$HEIMDALL_HOME/agy-subagents/call-pi-text.json"
+if [ "$(jq -r '.status' "$REC_PI_TEXT")" = "interrupted_quota" ] \
+   && [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_TEXT")" ] \
+   && victim_untouched; then
+  ok "worktree path named only in error/response free text is ignored: victim repo untouched, nothing executed, nothing recorded"
+else
+  bad "free-text worktree path steered preservation into an unrelated repo" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) rec=$(cat "$REC_PI_TEXT" 2>/dev/null)"
+fi
+
+# 7b. A structured field naming a repo that git does not list as a worktree of the recorded repo is refused and logged
+rm -f "$PI_MARK"/*
+pi_subagent call-pi-struct
+pi_post call-pi-struct struct "$R_VICTIM"
+REC_PI_STRUCT="$HEIMDALL_HOME/agy-subagents/call-pi-struct.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_STRUCT")" ] \
+   && grep -q 'not a registered' "$WORK/pi-post.err" \
+   && victim_untouched; then
+  ok "structured worktree_path naming an unregistered repo is refused and logged on stderr, never committed"
+else
+  bad "unregistered structured worktree_path was accepted" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_STRUCT" 2>/dev/null)"
+fi
+
+# 7c. A registered linked worktree is still preserved, and its own (worktree-private) git config cannot run code
+rm -f "$PI_MARK"/*
+git -C "$R_PI" config extensions.worktreeConfig true
+PI_WT="$WORK/wt-pathinj"
+git -C "$R_PI" worktree add -q -b wt/pathinj "$PI_WT"
+printf 'partial\n' > "$PI_WT/partial.txt"
+pi_subagent call-pi-ok
+pi_marker_script "$WORK/pi-wt-fsmonitor.sh" wt-fsmonitor
+mkdir -p "$WORK/pi-wt-hooks"
+pi_marker_script "$WORK/pi-wt-hooks/post-commit" wt-post-commit
+pi_marker_script "$WORK/pi-wt-hooks/prepare-commit-msg" wt-prepare-commit-msg
+git -C "$PI_WT" config --worktree core.fsmonitor "$WORK/pi-wt-fsmonitor.sh"
+git -C "$PI_WT" config --worktree core.hooksPath "$WORK/pi-wt-hooks"
+pi_post call-pi-ok struct "$PI_WT"
+REC_PI_OK="$HEIMDALL_HOME/agy-subagents/call-pi-ok.json"
+PI_WT_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PI_WT")"
+if [ "$(jq -r '.worktree_path // ""' "$REC_PI_OK")" = "$PI_WT_REAL" ] \
+   && [ "$(jq -r '.worktree_branch // ""' "$REC_PI_OK")" = "wt/pathinj" ] \
+   && [ -z "$("${SAFE_GIT[@]}" -C "$PI_WT" status --porcelain)" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$PI_WT" log -1 --format=%s)" = "wip: preserve interrupted agy subagent (call-pi-ok)" ]; then
+  ok "registered linked worktree named by a structured field is recorded and its dirty work committed"
+else
+  bad "registered worktree was not preserved" "status=$("${SAFE_GIT[@]}" -C "$PI_WT" status --porcelain) rec=$(cat "$REC_PI_OK" 2>/dev/null)"
+fi
+if [ ! -e "$PI_MARK/wt-fsmonitor" ] && [ ! -e "$PI_MARK/wt-post-commit" ] && [ ! -e "$PI_MARK/wt-prepare-commit-msg" ]; then
+  ok "preservation neutralises core.fsmonitor and core.hooksPath: a worktree's own git config executes nothing"
+else
+  bad "preservation let a worktree's git config run code" "markers=$(ls "$PI_MARK" | tr '\n' ' ')"
+fi
+
+# 7d. A subagent's transcript cwd (it can cd anywhere) in an unregistered repo is never committed at Stop
+rm -f "$PI_MARK"/*
+PI_SUB_CONV="77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+pi_subagent call-pi-stop
+HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PostToolUse \
+  <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"$R_PI\",\"toolCall\":{\"id\":\"call-pi-stop\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\"}},\"toolResponse\":\"conversationId: $PI_SUB_CONV\"}" >/dev/null 2>&1
+PI_TR="$WORK/pi-stop.jsonl"
+cat > "$PI_TR" <<EOF
+{"cwd":"$R_VICTIM","timestamp":"$NOW_ISO","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Resets in 1h10m"}}
+EOF
+HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" Stop \
+  <<<"{\"conversationId\":\"$PI_SUB_CONV\",\"cwd\":\"$R_PI\",\"transcriptPath\":\"$PI_TR\"}" >/dev/null 2>&1
+REC_PI_STOP="$HEIMDALL_HOME/agy-subagents/call-pi-stop.json"
+if [ "$(jq -r '.status' "$REC_PI_STOP")" = "interrupted_quota" ] \
+   && [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_STOP")" ] \
+   && victim_untouched; then
+  ok "subagent Stop whose transcript cwd is an unregistered repo never commits there and records no worktree_path"
+else
+  bad "Stop preserved an unregistered repo named by the transcript cwd" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) rec=$(cat "$REC_PI_STOP" 2>/dev/null)"
+fi
+
+# 7e. A linked worktree whose path embeds a newline plus "worktree <main checkout>" must not forge a registered entry:
+# newline-delimited `git worktree list --porcelain` reads such a path as one more worktree line. The recorded repo is a
+# linked worktree here, and the forged line names the main checkout (git lists it first; it is never preserved).
+rm -f "$PI_MARK"/*
+PI_FORGE="$WORK/wt-forge"$'\n'"worktree $R_PI"
+git -C "$R_PI" worktree add -q -b wt/forge "$PI_FORGE"
+printf 'main-dirty\n' > "$R_PI/main-dirty.txt"
+PI_MAIN_HEAD="$("${SAFE_GIT[@]}" -C "$R_PI" rev-parse HEAD)"
+pi_subagent call-pi-forge "$PI_WT"
+pi_post call-pi-forge struct "$R_PI" "$PI_WT"
+REC_PI_FORGE="$HEIMDALL_HOME/agy-subagents/call-pi-forge.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_FORGE")" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$R_PI" rev-parse HEAD)" = "$PI_MAIN_HEAD" ] \
+   && ! "${SAFE_GIT[@]}" -C "$R_PI" ls-files --error-unmatch main-dirty.txt >/dev/null 2>&1; then
+  ok "a newline-bearing worktree path cannot forge a registered entry: the main checkout is never preserved (list is NUL-delimited)"
+else
+  bad "a newline in a worktree path forged a registered entry for the main checkout" "head=$("${SAFE_GIT[@]}" -C "$R_PI" log -1 --format=%s) rec=$(cat "$REC_PI_FORGE" 2>/dev/null)"
+fi
+
+# 7f. A registered worktree directory swapped for an unrelated repo is refused: git still lists the path, but the repo
+# found there does not share the recorded repo's git common dir.
+rm -f "$PI_MARK"/*
+PI_SWAP="$WORK/wt-swap"
+git -C "$R_PI" worktree add -q -b wt/swap "$PI_SWAP"
+rm -rf "$PI_SWAP"
+git init -q "$PI_SWAP"
+git -C "$PI_SWAP" config user.email "t@test.local"
+git -C "$PI_SWAP" config user.name "Tester"
+printf 'swapped\n' > "$PI_SWAP/swapped.txt"
+pi_subagent call-pi-swap
+pi_post call-pi-swap struct "$PI_SWAP"
+REC_PI_SWAP="$HEIMDALL_HOME/agy-subagents/call-pi-swap.json"
+if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_SWAP")" ] \
+   && grep -q 'git common dir' "$WORK/pi-post.err" \
+   && ! "${SAFE_GIT[@]}" -C "$PI_SWAP" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  ok "a registered worktree path swapped for an unrelated repo is refused: its git common dir is not the recorded repo's"
+else
+  bad "a repo swapped in at a registered worktree path was preserved" "err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_SWAP" 2>/dev/null)"
 fi
 
 echo
