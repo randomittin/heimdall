@@ -40,6 +40,9 @@ cleanup() { rm -rf "$WORK" 2>/dev/null || true; }
 trap cleanup EXIT
 
 unset HEIMDALL_AGY_PREAMBLE_FILE HMD_LAUNCHER_PID HMD_SUPERVISED HMD_SUPERVISED_BACKEND HMD_RUN_ID 2>/dev/null || true
+# Host self-report vars: the host_env column of bin/heimdall-ai-select's BACKENDS table (bin/heimdall's first-launch chooser reads the same four). Launched from
+# inside Claude Code, an inherited CLAUDECODE=1 outranks agy in table order, so `default` named claude-code instead of the ANTIGRAVITY_AGENT host the case sets itself.
+unset CLAUDECODE CODEX_CI GROK_CLI ANTIGRAVITY_AGENT 2>/dev/null || true
 export HOME="$WORK/home"
 export HEIMDALL_HOME="$WORK/hmd-home"
 export HEIMDALL_NO_TEAM_AUTOSHARE=1
@@ -1100,6 +1103,11 @@ else
 fi
 
 # Statusline normalizes agy .quota (remaining_percentage + RFC3339Nano reset_time) & unexpired rate-limits fallback -> 5h gauge
+# bin/heimdall-statusline derives its own colour flag from TERM/COLORTERM (our --no-color never reaches the renderer), so Row4's 5h segment is the coloured
+# micro-gauge `5h ▓▓▓░░░░░░░░░ 28% ·3h` on a colour tier and plain `5h 28% .3h` under TERM=dumb (hmd_gauge.render_micro_gauge). Strip SGR, then accept the
+# optional bar (▓░ FULL unicode, #: BASIC, #- ASCII) and the `·`/`.` reset marker: the percentage and the reset hours stay exact on every tier.
+strip_ansi() { python3 -c 'import re,sys; sys.stdout.buffer.write(re.sub(rb"\x1b\[[0-9;]*m", b"", sys.stdin.buffer.read()))'; }
+five_hour_seg() { strip_ansi <<<"$1" | grep -qE "5h ((▓|░|#|:|-)+ )?$2% (·|\.)$3h"; }
 SL_RL="$LG_ROOT/rate-limits.json"
 SL_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS" \
   | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796119440 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
@@ -1107,9 +1115,9 @@ SL_Q2="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen",
   | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796123040 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
 SL_EXP="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
   | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796199000 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
-if printf '%s' "$SL_Q1" | grep -qE '5h 28% [·.]3h' \
-   && printf '%s' "$SL_Q2" | grep -qE '5h 28% [·.]2h' \
-   && ! printf '%s' "$SL_EXP" | grep -q '5h '; then
+if five_hour_seg "$SL_Q1" 28 3 \
+   && five_hour_seg "$SL_Q2" 28 2 \
+   && ! strip_ansi <<<"$SL_EXP" | grep -q '5h '; then
   ok "statusline normalizes agy quota RFC3339Nano -> 5h gauge, reuses unexpired persisted 5h, and hides expired 5h"
 else
   bad "agy statusline 5h limit normalization failed" "Q1=$SL_Q1 | Q2=$SL_Q2 | EXP=$SL_EXP"
