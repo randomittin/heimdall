@@ -48,3 +48,6 @@ f048b72482ac04e94c8e52ce70cdbbc202274241:test/lib/app_upgrade_paired_cases.py:ge
 
 # 2026-11-23: fake bearer token in the checkpoint-redaction fixture (agents-orphans-finished.test.sh, 08515dda) — a test input proving the redactor strips it; not a credential.
 08515dda0dca2f31c5e42524e764b455e2e72215:test/agents-orphans-finished.test.sh:curl-auth-header:268
+# benign test fixture — a fake API_TOKEN in a synthetic Cursor chat, proving the cross-backend session loader REDACTS it (agy-harness cursor-session test)
+ee92c62b6e052507e62cb17522d01ea0bca98a87:test/agy-harness.test.sh:generic-api-key:1322
+test/agy-harness.test.sh:generic-api-key:1322
