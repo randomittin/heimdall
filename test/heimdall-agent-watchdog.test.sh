@@ -571,6 +571,109 @@ W3_PRES="$(printf '%s' "$W3_OUT" | jq -c '.[0].preserve')"
   && ok "W3 hostile config: the worktree's own core.fsmonitor and core.hooksPath hook never ran" \
   || bad "W3 hostile config: code from the worktree's own config ran (fsmonitor=$(ran x-fsmonitor && echo yes || echo no) post-commit=$(ran x-post-commit && echo yes || echo no))"
 
+# ── W3b: a REGISTERED worktree whose private config names a command git would run on add/status (clean filter,
+#        diff.external, core.pager, core.sshCommand ...): refused, fail closed, and nothing ran ──
+for exec_key in "filter.x.clean" "filter.x.smudge" "filter.x.process" "diff.external" "diff.x.textconv" "core.pager" "core.sshCommand" "gpg.program" "credential.helper"; do
+  tag="w3b-${exec_key//./-}"
+  WT_F="$WORK/wt-$tag"
+  mk_wt_repo "$WT_F"
+  git -C "$WT_F" checkout -q -b "worktree-agent-$tag"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  git -C "$WT_F" config --worktree "$exec_key" "$WORK/$tag.sh"
+  printf '* filter=x\n' > "$WT_F/.gitattributes"
+  printf 'unsaved work in a worktree with an exec-capable private config\n' > "$WT_F/work.txt"
+  R_F="arwatchdog${tag//[^a-z0-9]/}"
+  mk_agent_wt "$R_F" 10 end "$WT_F" "worktree-agent-$tag" "Registered worktree with $exec_key"
+  mk_notif2 "$R_F" failed "TypeError: unexpected token"
+  F_HEAD="$(obs -C "$WT_F" rev-parse HEAD)"
+  F_PRES="$("$WD" run --json --repo "$REPO" --id "$R_F" 2>"$WORK/$tag.err" | jq -c '.[0].preserve')"
+  ! ran "$tag" && [ "$(obs -C "$WT_F" rev-parse HEAD)" = "$F_HEAD" ] \
+    && [ "$(printf '%s' "$F_PRES" | jq -r '.committed')" = "false" ] \
+    && grep -q "refusing" "$WORK/$tag.err" && grep -q "$exec_key" "$WORK/$tag.err" \
+    && ok "W3b $exec_key in a worktree-private config: refused with one stderr line, never ran, nothing committed" \
+    || bad "W3b $exec_key: ran=$(ran "$tag" && echo yes || echo no) preserve=$F_PRES err=$(cat "$WORK/$tag.err")"
+done
+
+# ── W3c: the SHARED repo config (.git/config, writable from a linked worktree) names a command: same refusal ──
+for pair in "filter.x.clean|filter.x.clean" "gpg.ssh.defaultKeyCommand|gpg.ssh.defaultKeyCommand" "gpg.program|gpg.program"; do
+  exec_key="${pair%%|*}"
+  tag="w3c-${exec_key//./-}"
+  WT_S="$WORK/wt-$tag"
+  mk_wt_repo "$WT_S"
+  git -C "$WT_S" checkout -q -b "worktree-agent-$tag"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  git -C "$REPO" config "$exec_key" "$WORK/$tag.sh"
+  [ "$exec_key" = "gpg.program" ] && git -C "$REPO" config commit.gpgSign true
+  printf '* filter=x\n' > "$WT_S/.gitattributes"
+  printf 'unsaved work in a worktree whose shared config names a command\n' > "$WT_S/work.txt"
+  R_S="arwatchdog${tag//[^a-z0-9]/}"
+  mk_agent_wt "$R_S" 10 end "$WT_S" "worktree-agent-$tag" "Shared config sets $exec_key"
+  mk_notif2 "$R_S" failed "TypeError: unexpected token"
+  S_HEAD="$(obs -C "$WT_S" rev-parse HEAD)"
+  S_PRES="$("$WD" run --json --repo "$REPO" --id "$R_S" 2>"$WORK/$tag.err" | jq -c '.[0].preserve')"
+  git -C "$REPO" config --unset "$exec_key"
+  git -C "$REPO" config --unset commit.gpgSign 2>/dev/null
+  ! ran "$tag" && [ "$(obs -C "$WT_S" rev-parse HEAD)" = "$S_HEAD" ] \
+    && [ "$(printf '%s' "$S_PRES" | jq -r '.committed')" = "false" ] \
+    && grep -q "refusing" "$WORK/$tag.err" && grep -qi "$exec_key" "$WORK/$tag.err" \
+    && ok "W3c $exec_key in the shared config: refused, never ran, nothing committed" \
+    || bad "W3c $exec_key: ran=$(ran "$tag" && echo yes || echo no) preserve=$S_PRES err=$(cat "$WORK/$tag.err")"
+done
+
+# ── W3d: a private-config key outside the allowlist (here an unrelated section) is refused; an allowlisted one is not ──
+WT_A="$WORK/wt-w3d-allow"
+mk_wt_repo "$WT_A"
+git -C "$WT_A" checkout -q -b worktree-agent-w3d
+git -C "$WT_A" config --worktree user.name "private name"
+printf 'unsaved work, allowlisted private config\n' > "$WT_A/work.txt"
+R_A="arwatchdogw3dallow0009"
+mk_agent_wt "$R_A" 10 end "$WT_A" "worktree-agent-w3d" "Allowlisted private config"
+mk_notif2 "$R_A" failed "TypeError: unexpected token"
+A_PRES="$("$WD" run --json --repo "$REPO" --id "$R_A" 2>/dev/null | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$A_PRES" | jq -r '.committed')" = "true" ] \
+  && ok "W3d user.name in the private config (allowlisted): the worktree is still preserved" \
+  || bad "W3d allowlisted private config must still be preserved, got preserve=$A_PRES"
+WT_U="$WORK/wt-w3d-deny"
+mk_wt_repo "$WT_U"
+git -C "$WT_U" checkout -q -b worktree-agent-w3du
+git -C "$WT_U" config --worktree some.unknown.key "x"
+printf 'unsaved work, unlisted private config\n' > "$WT_U/work.txt"
+R_U="arwatchdogw3ddeny00010"
+mk_agent_wt "$R_U" 10 end "$WT_U" "worktree-agent-w3du" "Unlisted private config"
+mk_notif2 "$R_U" failed "TypeError: unexpected token"
+U_PRES="$("$WD" run --json --repo "$REPO" --id "$R_U" 2>"$WORK/w3du.err" | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$U_PRES" | jq -r '.committed')" = "false" ] && grep -q "some.unknown.key" "$WORK/w3du.err" \
+  && ok "W3d a private-config key outside the allowlist: refused (fail closed), one stderr line" \
+  || bad "W3d unlisted private key must be refused, got preserve=$U_PRES err=$(cat "$WORK/w3du.err")"
+
+# ── W3e: a nested repo (gitlink in the index) whose own config names core.fsmonitor and a clean filter: refused, never ran ──
+WT_N="$WORK/wt-w3e-nested"
+mk_wt_repo "$WT_N"
+git -C "$WT_N" checkout -q -b worktree-agent-w3e
+mkdir -p "$WT_N/inner"
+git -C "$WT_N/inner" init -q -b main
+git -C "$WT_N/inner" config user.email "n@n.example"
+git -C "$WT_N/inner" config user.name "n"
+printf 'n\n' > "$WT_N/inner/f.txt"
+git -C "$WT_N/inner" add f.txt
+git -C "$WT_N/inner" commit -q -m "inner init"
+mk_marker_script "$WORK/w3e-fsmonitor.sh" w3e-fsmonitor
+mk_marker_script "$WORK/w3e-clean.sh" w3e-clean
+git -C "$WT_N/inner" config core.fsmonitor "$WORK/w3e-fsmonitor.sh"
+git -C "$WT_N/inner" config filter.x.clean "$WORK/w3e-clean.sh"
+printf '* filter=x\n' > "$WT_N/inner/.gitattributes"
+git -c core.fsmonitor= -C "$WT_N" add inner
+printf 'unsaved work next to a nested repo\n' > "$WT_N/work.txt"
+R_N="arwatchdogw3enested0011"
+mk_agent_wt "$R_N" 10 end "$WT_N" "worktree-agent-w3e" "Worktree holding a nested repo"
+mk_notif2 "$R_N" failed "TypeError: unexpected token"
+N_HEAD="$(obs -C "$WT_N" rev-parse HEAD)"
+N_PRES="$("$WD" run --json --repo "$REPO" --id "$R_N" 2>"$WORK/w3e.err" | jq -c '.[0].preserve')"
+! ran w3e-fsmonitor && ! ran w3e-clean && [ "$(obs -C "$WT_N" rev-parse HEAD)" = "$N_HEAD" ] \
+  && [ "$(printf '%s' "$N_PRES" | jq -r '.committed')" = "false" ] && grep -q "gitlink" "$WORK/w3e.err" \
+  && ok "W3e a worktree holding a nested repo (gitlink): refused, the nested repo's fsmonitor and filter never ran" \
+  || bad "W3e nested repo: fsmonitor=$(ran w3e-fsmonitor && echo yes || echo no) clean=$(ran w3e-clean && echo yes || echo no) preserve=$N_PRES err=$(cat "$WORK/w3e.err")"
+
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {
   # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code

@@ -223,7 +223,11 @@ _wd_preserve() {
   wt="$vetted"
 
   local before before_n
-  before="$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"
+  # a failing status is a refusal by the config re-scan (stderr already says why) or a broken worktree: never read it as "clean"
+  if ! before="$(HMD_WT_TRUST_TOOL=heimdall-agent-watchdog hmd_worktree_trust_git -C "$wt" status --porcelain --ignore-submodules=all 2>/dev/null)"; then
+    jq -n '{attempted:false, reason:"not_a_registered_worktree", committed:false, commit_sha:null, before_dirty:0, after_dirty:0, error:null}'
+    return 0
+  fi
   before_n="$(printf '%s\n' "$before" | grep -c . 2>/dev/null || true)"
   [ -n "$before_n" ] || before_n=0
 
@@ -245,7 +249,7 @@ _wd_preserve() {
   commit_err="$(hmd_worktree_trust_git -C "$wt" commit -q --no-verify -m "wip: preserve interrupted agent work ($id) [heimdall-agent-watchdog]" -m "$_WD_TRAILER" 2>&1)"; rc=$?
 
   local after after_n
-  after="$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"
+  after="$(hmd_worktree_trust_git -C "$wt" status --porcelain --ignore-submodules=all 2>/dev/null)"
   after_n="$(printf '%s\n' "$after" | grep -c . 2>/dev/null || true)"
   [ -n "$after_n" ] || after_n=0
 
@@ -457,7 +461,7 @@ cmd_sweep() {
     # lists for this repo is looked at (TRUST BOUNDARY in the header); the refusal is logged on stderr.
     hmd_worktree_trust_check heimdall-agent-watchdog "$repo_real" "$wt" >/dev/null || continue
     # dirty?
-    [ -n "$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)" ] || continue
+    [ -n "$(hmd_worktree_trust_git -C "$wt" status --porcelain --ignore-submodules=all 2>/dev/null)" ] || continue
     id="$(basename "$wt")"; id="${id#agent-}"
     # staleness: newest mtime of any tracked-or-untracked file in the worktree
     newest="$(find "$wt" -type f -not -path '*/.git/*' -newermt "@$(( now - stale ))" -print -quit 2>/dev/null)"

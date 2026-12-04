@@ -2134,11 +2134,13 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
             run_bin("bin/heimdall-agent-watchdog", ["stop-hook", "--repo", repo_dir], stdin_bytes=wd_payload, cwd=repo_dir, env=env, timeout_s=10)
     # wt_real is a linked worktree git lists for repo_dir (_resolve_worktree_info); its config still runs no code here.
     try:
-        st = subprocess.run(_wt_trust.GIT_NO_EXEC + ["-C", wt_real, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
-        if st.returncode == 0 and st.stdout.strip():
-            subprocess.run(_wt_trust.GIT_NO_EXEC + ["-C", wt_real, "add", "-A", "--", "."], capture_output=True, timeout=5)
-            subprocess.run(
-                _wt_trust.GIT_NO_EXEC + ["-C", wt_real, "commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
+        # safe_git re-scans the config right before each call: the agent could rewrite it after the gate above.
+        st = _wt_trust.safe_git(wt_real, "heimdall-agy-hook", ["status", "--porcelain", "--ignore-submodules=all"], capture_output=True, text=True, timeout=5)
+        if st is not None and st.returncode == 0 and st.stdout.strip():
+            _wt_trust.safe_git(wt_real, "heimdall-agy-hook", ["add", "-A", "--", "."], capture_output=True, timeout=5)
+            _wt_trust.safe_git(
+                wt_real, "heimdall-agy-hook",
+                ["commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
                 capture_output=True,
                 timeout=5,
             )
