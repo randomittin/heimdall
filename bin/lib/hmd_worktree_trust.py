@@ -10,7 +10,12 @@ write primitive. A path passes this gate only when ALL of these hold:
     newline cannot forge an extra entry; needs git >= 2.36, an older git fails closed);
   - the checkout found there shares the repo's git common dir (git keeps listing a registered path after its directory was
     swapped for some other repository);
-  - git reports that exact path as its top level (a subdirectory, or a repository nested in it, never qualifies).
+  - git reports that exact path as its top level (a subdirectory, or a repository nested in it, never qualifies);
+  - its worktree-private config (config.worktree, which only that worktree controls) sets no key that makes git run a
+    command: filter.*.clean/smudge/process, diff.external, diff.*.textconv/command, core.pager/editor/sshCommand,
+    gpg.*program, credential.*helper and the like, and includes no other file. git's `-c` cannot unset a key by pattern
+    (filter.<name> is arbitrary), so a list of overrides can never be complete: the gate reads the config git will use
+    and refuses (fail closed) instead. The repo-shared config is the operator's own and is not scanned.
 Every git call made here, and every git call a caller makes in a vetted path, runs with GIT_NO_EXEC so a worktree's own
 config (a registered worktree can carry a private one through extensions.worktreeConfig) executes nothing.
 
@@ -21,11 +26,22 @@ hmd_worktree_trust.sh, which runs the `check` command below).
         exit 0 and the vetted realpath on stdout, or exit 1 with the refusal on stderr, prefixed by NAME
 """
 import os
+import re
 import subprocess
 import sys
 
 # A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir; neither may ever run.
 GIT_NO_EXEC = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
+
+
+# Config keys whose value git runs as a command (lowercased: git lowercases section and variable names). core.fsmonitor
+# and core.hooksPath are not here: GIT_NO_EXEC overrides them, so a worktree that sets them is still usable.
+EXEC_KEY = re.compile(
+    r"^(filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
+    r"|(difftool|mergetool)\..+\.cmd|core\.(pager|editor|sshcommand|askpass|gitproxy)|pager\..+|sequence\.editor"
+    r"|gpg\.(.+\.)?program|credential\.(.+\.)?helper|uploadpack\.packobjectshook|remote\..+\.(uploadpack|receivepack|vcs)"
+    r"|(browser|man)\..+\.cmd|web\.browser|trailer\..+\.cmd|include\.path|includeif\..+\.path|alias\..+)$"
+)
 
 
 def _git_out(args):
@@ -86,7 +102,24 @@ def trusted_worktree(cand_dir, repo_dir, tool):
     top = _git_out(["-C", wt_real, "rev-parse", "--show-toplevel"])
     if top is None or not top.strip() or os.path.realpath(top.strip()) != wt_real:
         return refuse("git does not report it as its own top level")
+    exec_key = private_exec_key(wt_real)
+    if exec_key:
+        return refuse("its worktree-private git config sets %s, which makes git run a command" % exec_key)
     return wt_real
+
+
+def private_exec_key(path):
+    """First exec-capable key in the worktree-private config of the checkout at path; "" when none, a marker when git cannot say."""
+    out = _git_out(["-C", path, "config", "--list", "--show-origin", "-z"])
+    if out is None:
+        return "<unreadable config>"
+    # With -z and --show-origin every entry is "file:<path>" NUL "<key>\n<value>" NUL. Only config.worktree is private.
+    fields = out.split("\0")
+    for origin, entry in zip(fields[0::2], fields[1::2]):
+        key = entry.split("\n", 1)[0].lower()
+        if origin.startswith("file:") and os.path.basename(origin[5:]) == "config.worktree" and EXEC_KEY.match(key):
+            return key
+    return ""
 
 
 def _cli(argv):

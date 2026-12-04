@@ -571,6 +571,29 @@ W3_PRES="$(printf '%s' "$W3_OUT" | jq -c '.[0].preserve')"
   && ok "W3 hostile config: the worktree's own core.fsmonitor and core.hooksPath hook never ran" \
   || bad "W3 hostile config: code from the worktree's own config ran (fsmonitor=$(ran x-fsmonitor && echo yes || echo no) post-commit=$(ran x-post-commit && echo yes || echo no))"
 
+# ── W3b: a REGISTERED worktree whose private config names a command git would run on add/status (clean filter,
+#        diff.external, core.pager, core.sshCommand ...): refused, fail closed, and nothing ran ──
+for exec_key in "filter.x.clean" "filter.x.smudge" "filter.x.process" "diff.external" "diff.x.textconv" "core.pager" "core.sshCommand" "gpg.program" "credential.helper"; do
+  tag="w3b-${exec_key//./-}"
+  WT_F="$WORK/wt-$tag"
+  mk_wt_repo "$WT_F"
+  git -C "$WT_F" checkout -q -b "worktree-agent-$tag"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  git -C "$WT_F" config --worktree "$exec_key" "$WORK/$tag.sh"
+  printf '* filter=x\n' > "$WT_F/.gitattributes"
+  printf 'unsaved work in a worktree with an exec-capable private config\n' > "$WT_F/work.txt"
+  R_F="arwatchdog${tag//[^a-z0-9]/}"
+  mk_agent_wt "$R_F" 10 end "$WT_F" "worktree-agent-$tag" "Registered worktree with $exec_key"
+  mk_notif2 "$R_F" failed "TypeError: unexpected token"
+  F_HEAD="$(obs -C "$WT_F" rev-parse HEAD)"
+  F_PRES="$("$WD" run --json --repo "$REPO" --id "$R_F" 2>"$WORK/$tag.err" | jq -c '.[0].preserve')"
+  ! ran "$tag" && [ "$(obs -C "$WT_F" rev-parse HEAD)" = "$F_HEAD" ] \
+    && [ "$(printf '%s' "$F_PRES" | jq -r '.committed')" = "false" ] \
+    && grep -q "refusing" "$WORK/$tag.err" && grep -q "$exec_key" "$WORK/$tag.err" \
+    && ok "W3b $exec_key in a worktree-private config: refused with one stderr line, never ran, nothing committed" \
+    || bad "W3b $exec_key: ran=$(ran "$tag" && echo yes || echo no) preserve=$F_PRES err=$(cat "$WORK/$tag.err")"
+done
+
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {
   # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code
