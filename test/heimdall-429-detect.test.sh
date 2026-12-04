@@ -121,6 +121,14 @@
 #     -> exit 0 with the extracted text; a user tool_result and non-JSON
 #     input -> exit 1, genuine=false.
 #
+# 52-58. Tier 1 reads RECORDS, not text (2026-12-05): it asks bin/lib/quota_stop.py `transcript-stop` -- the Tier 3 allowlist
+#     plus a recency rule. 52: a 429 that a later real assistant turn of the SAME thread followed was recovered from (no
+#     marker, no QUOTA-STOP.json); falsifiers -- the later turn is another thread's, <synthetic>, or has no model -- leave
+#     it a stop. 53: agy [ERROR_MESSAGE, PLANNER_RESPONSE] is recovered, [PLANNER_RESPONSE, ERROR_MESSAGE] is a stop.
+#     54: a tool step's own string error, a statusCode 429 or an error OBJECT is no stop. 55-58: rate-limits.json only
+#     ENRICHES a genuine stop of its own backend (agy needs its own stamp, Claude's snapshot may be unstamped) and an
+#     exhausted file alone never creates a stop.
+#
 # Usage: bash test/heimdall-429-detect.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
 
@@ -247,6 +255,11 @@ cp "$QUOTA_STOP_SRC" "$PLUGIN/bin/lib/quota_stop.py"
 chmod +x "$PLUGIN/hooks/heimdall-429-detect.sh" "$PLUGIN/bin/heimdall-429-mark"
 
 MARKER="$SANDBOX/429-marker.json"
+
+# The hook labels a recorded stop with HMD_BACKEND when it is set (an hmd session exports claude-code) and only otherwise
+# detects the backend from the payload; the snapshot enrichment of cases 29 and 55-58 is vetted against that label. An
+# ambient value would decide every case, so it is cleared, and the cases that need one set it themselves.
+unset HMD_BACKEND
 
 iso_ts_offset() {
   # $1 = signed seconds offset from now (e.g. -10 = 10s ago). Delegates to
@@ -707,14 +720,15 @@ else
   bad "short duration guard failed — marker=$(marker_exists && echo yes || echo no) state_exists=$([ -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ] && echo yes || echo no)"
 fi
 
-# 29. Stop structural 429 without duration + rate-limits.json fallback -> auto-records QUOTA-STOP.json
+# 29. Stop structural 429 without duration + rate-limits.json fallback -> auto-records QUOTA-STOP.json.
+# An agy stop only trusts a snapshot STAMPED for agy (an unstamped one is the Claude statusline's account snapshot: case 56).
 reset_marker
 rm -rf "$AGY_PROJ/.planning"
 RL_HOME="$SANDBOX/agy-home-29"
 mkdir -p "$RL_HOME"
 NOW_29="$(python3 -c 'import time; print(int(time.time()))')"
 jq -n --argjson ra "$((NOW_29 + 1800))" --argjson obs "$NOW_29" \
-  '{observed_at:$obs, five_hour:{used_percentage:99.8, resets_at:$ra}}' > "$RL_HOME/rate-limits.json"
+  '{source:"agy", observed_at:$obs, five_hour:{used_percentage:99.8, resets_at:$ra}}' > "$RL_HOME/rate-limits.json"
 AGY_NODUR_TR="$TRANSCRIPTS/agy-nodur.jsonl"
 jq -nc --arg ts "$FRESH_429_TS" \
   '{created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"quota exceeded"}}' > "$AGY_NODUR_TR"
@@ -1009,6 +1023,164 @@ if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | jq -e '.genuine == false and .class =
 else
   bad "51. transcript-record on non-JSON input: rc=$RC out=$OUT"
 fi
+
+# 52-58. Tier 1 reads RECORDS and a recovered error is no stop. PROV_TS is refreshed: the cases above are minutes old.
+T1_NOW="$(python3 -c 'import time; print(int(time.time()))')"
+T1_TS=$(iso_ts_offset -10)
+T1_TS_LATER=$(iso_ts_offset -5)
+PROV_TS="$T1_TS"
+
+t1_run_stop() {
+  # $1 = transcript, $2 = claude|agy payload style, $3 = HEIMDALL_HOME (default: the provenance home, no rate-limits.json),
+  # $4 = HMD_BACKEND (default: unset, so the hook detects the backend itself).
+  local payload
+  case "$2" in
+    agy) payload=$(jq -cn --arg tp "$1" '{hookEventName:"Stop", conversationId:"conv-t1", transcriptPath:$tp}') ;;
+    *)   payload=$(jq -cn --arg tp "$1" '{hook_event_name:"Stop", session_id:"sess-t1", transcript_path:$tp}') ;;
+  esac
+  (
+    cd "$SANDBOX" || exit 1
+    export HEIMDALL_HOME="${3:-$PROV_HOME}" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER" HEIMDALL_QUOTA_NOW_EPOCH="$T1_NOW"
+    [ -n "${4:-}" ] && export HMD_BACKEND="$4"
+    printf '%s' "$payload" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+  )
+}
+t1_outcome() {
+  local m=no s=no
+  marker_exists && m=yes
+  [ -f "$PROV_STATE" ] && s=yes
+  echo "marker=$m state=$s"
+}
+t1_turn() { # <ts> [agent] [model]: an assistant turn ([model] "" = none); [agent] makes it an inline subagent's (sidechain) turn
+  jq -nc --arg ts "$1" --arg a "${2:-}" --arg m "${3-claude-sonnet-5-5}" \
+    '{type:"assistant", timestamp:$ts, isSidechain:($a != ""), message:({role:"assistant", type:"message", content:[{type:"text", text:"carrying on"}]} + (if $m != "" then {model:$m} else {} end))} + (if $a != "" then {agentId:$a} else {} end)'
+}
+t1_agy_err() { # <ts>: an agy ERROR_MESSAGE step carrying a genuine quota error
+  jq -nc --arg ts "$1" '{step_index:1, source:"SYSTEM", type:"ERROR_MESSAGE", status:"DONE", created_at:$ts, error:"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h44m."}'
+}
+t1_agy_plan() { # <ts>: an agy PLANNER_RESPONSE step (the model answered)
+  jq -nc --arg ts "$1" '{step_index:2, source:"MODEL", type:"PLANNER_RESPONSE", status:"DONE", created_at:$ts, content:"carrying on"}'
+}
+
+# 52. Claude: a 429 followed by a real turn of the same thread is recovered; falsifiers leave it a stop.
+for VARIANT in recovered other-thread synthetic no-model; do
+  case "$VARIANT" in
+    recovered)    LATER="$(t1_turn "$T1_TS_LATER")";                  WANT="marker=no state=no" ;;
+    other-thread) LATER="$(t1_turn "$T1_TS_LATER" agent-other)";      WANT="marker=yes state=yes" ;;
+    synthetic)    LATER="$(t1_turn "$T1_TS_LATER" "" "<synthetic>")"; WANT="marker=yes state=yes" ;;
+    no-model)     LATER="$(t1_turn "$T1_TS_LATER" "" "")";            WANT="marker=yes state=yes" ;;
+  esac
+  reset_marker; rm -rf "$AGY_PROJ/.planning"
+  T1_TR="$TRANSCRIPTS/t1-claude-$VARIANT.jsonl"
+  { prov_genuine_api_error; printf '%s\n' "$LATER"; } > "$T1_TR"
+  t1_run_stop "$T1_TR" claude
+  GOT="$(t1_outcome)"
+  if [ "$GOT" = "$WANT" ]; then
+    ok "52. a Claude 429 followed by a '$VARIANT' assistant record -> $WANT"
+  else
+    bad "52. a Claude 429 followed by a '$VARIANT' assistant record: wanted '$WANT', got '$GOT'"
+  fi
+done
+
+# 52. Tier 3a: the older message-only API-error shape (no structural triple) is still a stop, under the same recovery rule.
+T1_TEXT_ONLY="$(jq -nc --arg ts "$T1_TS" --arg x "$LIMIT_MSG_REAL" '{type:"assistant", timestamp:$ts, isApiErrorMessage:true, message:{role:"assistant", content:[{type:"text", text:$x}]}}')"
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-text-only.jsonl"
+printf '%s\n' "$T1_TEXT_ONLY" > "$T1_TR"
+t1_run_stop "$T1_TR" claude
+GOT="$(t1_outcome)"
+if [ "$GOT" = "marker=yes state=yes" ] && [ "$(marker_reason)" = "stop-prose-transcript-429" ]; then
+  ok "52. a message-only API-error record (no structural triple) still marks, through Tier 3a (reason stop-prose-transcript-429)"
+else
+  bad "52. message-only API-error record: wanted marker+state via the -prose tier, got '$GOT' reason=$(marker_reason)"
+fi
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-text-only-recovered.jsonl"
+{ printf '%s\n' "$T1_TEXT_ONLY"; t1_turn "$T1_TS_LATER"; } > "$T1_TR"
+t1_run_stop "$T1_TR" claude
+GOT="$(t1_outcome)"
+[ "$GOT" = "marker=no state=no" ] \
+  && ok "52. a message-only API-error record followed by a real turn of the same thread is recovered (Tier 3a honours the rule too)" \
+  || bad "52. recovered message-only API-error record still marked: '$GOT'"
+
+# 53. agy: [ERROR_MESSAGE, PLANNER_RESPONSE] is recovered; [PLANNER_RESPONSE, ERROR_MESSAGE] is a stop and records its reset.
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-agy-recovered.jsonl"
+{ t1_agy_err "$T1_TS"; t1_agy_plan "$T1_TS_LATER"; } > "$T1_TR"
+t1_run_stop "$T1_TR" agy
+GOT="$(t1_outcome)"
+[ "$GOT" = "marker=no state=no" ] \
+  && ok "53. agy ERROR_MESSAGE followed by a PLANNER_RESPONSE (the model answered) -> no marker, no QUOTA-STOP.json" \
+  || bad "53. agy recovered error still treated as a stop: '$GOT'"
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-agy-stop.jsonl"
+{ t1_agy_plan "$T1_TS"; t1_agy_err "$T1_TS_LATER"; } > "$T1_TR"
+t1_run_stop "$T1_TR" agy
+GOT="$(t1_outcome)"
+[ "$GOT" = "marker=yes state=yes" ] && [ "$(jq -r '.reset_local' "$PROV_STATE" 2>/dev/null)" = "in 2h44m" ] \
+  && ok "53. agy PLANNER_RESPONSE then ERROR_MESSAGE -> marks and records the reset (in 2h44m)" \
+  || bad "53. agy ERROR_MESSAGE as the last step: '$GOT' reset_local=$(jq -r '.reset_local' "$PROV_STATE" 2>/dev/null)"
+
+# 54. A record that is not a stop carrier writes nothing, however limit-shaped its error. The OLD Tier 1 marked every one of
+# these: a string `error` matching 429/quota text, a bare statusCode 429, an error object on any record type.
+for SHAPE in generic-string-error generic-status-code generic-error-object untyped-string-error; do
+  case "$SHAPE" in
+    generic-string-error) LINE="$(jq -nc --arg ts "$T1_TS" '{type:"GENERIC", source:"MODEL", status:"ERROR", created_at:$ts, error:"fetch https://example.com/api failed: HTTP 429 Too Many Requests (quota reached)"}')" ;;
+    generic-status-code)  LINE="$(jq -nc --arg ts "$T1_TS" '{type:"GENERIC", source:"MODEL", status:"DONE", created_at:$ts, statusCode:429, content:"a website answered 429"}')" ;;
+    generic-error-object) LINE="$(jq -nc --arg ts "$T1_TS" '{type:"GENERIC", source:"MODEL", status:"ERROR", created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"the site you fetched rate limits you"}}')" ;;
+    untyped-string-error) LINE="$(jq -nc --arg ts "$T1_TS" '{created_at:$ts, error:"RESOURCE_EXHAUSTED: Individual quota reached"}')" ;;
+  esac
+  reset_marker; rm -rf "$AGY_PROJ/.planning"
+  T1_TR="$TRANSCRIPTS/t1-noncarrier-$SHAPE.jsonl"
+  printf '%s\n' "$LINE" > "$T1_TR"
+  t1_run_stop "$T1_TR" agy
+  GOT="$(t1_outcome)"
+  [ "$GOT" = "marker=no state=no" ] \
+    && ok "54. a $SHAPE record writes no marker and no QUOTA-STOP.json" \
+    || bad "54. a $SHAPE record was treated as a quota stop: '$GOT'"
+done
+
+# 55-58. rate-limits.json ENRICHES a genuine stop (its text carried no reset clause) of its OWN backend; it never creates one.
+t1_rl_home() { # <dir> <extra-json>: HEIMDALL_HOME holding the account snapshot (99.8% used, resets in 1800s) plus extra top-level members
+  mkdir -p "$1"
+  jq -n --argjson ra "$((T1_NOW + 1800))" --argjson obs "$T1_NOW" --argjson x "$2" \
+    '{observed_at:$obs, five_hour:{used_percentage:99.8, resets_at:$ra}} + $x' > "$1/rate-limits.json"
+}
+T1_ENRICH_N=0
+t1_enrich() { # <label> <claude|agy> <transcript-line> <stamp-json> <wanted-outcome> [wanted-reset-epoch]
+  local home tr got
+  T1_ENRICH_N=$((T1_ENRICH_N + 1))
+  home="$SANDBOX/t1-home-$T1_ENRICH_N"
+  tr="$TRANSCRIPTS/t1-enrich-$T1_ENRICH_N.jsonl"
+  t1_rl_home "$home" "$4"
+  printf '%s\n' "$3" > "$tr"
+  reset_marker; rm -rf "$AGY_PROJ/.planning"
+  t1_run_stop "$tr" "$2" "$home" "${T1_BACKEND_ENV:-}"
+  got="$(t1_outcome)"
+  if [ "$got" = "$5" ] && { [ -z "${6:-}" ] || [ "$(jq -r '.reset_epoch' "$PROV_STATE" 2>/dev/null)" = "$6" ]; }; then
+    ok "$1 -> $5${6:+ (reset taken from the snapshot)}"
+  else
+    bad "$1: wanted '$5'${6:+ reset $6}, got '$got' reset=$(jq -r '.reset_epoch // "none"' "$PROV_STATE" 2>/dev/null)"
+  fi
+}
+T1_BARE_429="$(jq -nc --arg ts "$T1_TS" '{type:"assistant", isApiErrorMessage:true, error:"rate_limit", apiErrorStatus:429, timestamp:$ts}')"
+T1_OBJ_429="$(jq -nc --arg ts "$T1_TS" '{created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"quota exceeded"}}')"
+T1_RESET=$((T1_NOW + 1800))
+t1_enrich "55. Claude 429 with no reset text + an UNSTAMPED snapshot (the statusline's own shape)" claude "$T1_BARE_429" '{}' "marker=yes state=yes" "$T1_RESET"
+t1_enrich "55. Claude 429 with no reset text + a snapshot stamped claude" claude "$T1_BARE_429" '{"source":"claude"}' "marker=yes state=yes" "$T1_RESET"
+t1_enrich "56. FALSIFIER: Claude 429 with no reset text + a snapshot stamped agy is another backend's" claude "$T1_BARE_429" '{"source":"agy"}' "marker=yes state=no"
+t1_enrich "56. FALSIFIER: agy 429 with no reset text + an UNSTAMPED snapshot (that is the Claude account's)" agy "$T1_OBJ_429" '{}' "marker=yes state=no"
+t1_enrich "57. agy 429 with no reset text + a snapshot stamped agy" agy "$T1_OBJ_429" '{"source":"agy"}' "marker=yes state=yes" "$T1_RESET"
+t1_enrich "57. FALSIFIER: agy 429 with no reset text + a snapshot stamped claude" agy "$T1_OBJ_429" '{"source":"claude"}' "marker=yes state=no"
+t1_enrich "57. FALSIFIER: agy 429 + stamps that disagree (every source/backend member must name agy)" agy "$T1_OBJ_429" '{"source":"agy","backend":"claude"}' "marker=yes state=no"
+# 58. No genuine stop (a quoting record only) + an exhausted snapshot: nothing to enrich, and the file alone never creates one.
+t1_enrich "58. an exhausted snapshot over a transcript with NO stop record (quoting only) creates neither marker nor state" claude "$(prov_fixture assistant-prose)" '{}' "marker=no state=no"
+t1_enrich "58. an exhausted agy-stamped snapshot over an agy transcript with NO stop record creates neither marker nor state" agy "$(t1_agy_plan "$T1_TS")" '{"source":"agy"}' "marker=no state=no"
+# 55/56 again under the label an hmd session really exports: HMD_BACKEND=claude-code is the Claude backend, not a foreign one.
+T1_BACKEND_ENV=claude-code
+t1_enrich "55. HMD_BACKEND=claude-code (the product's own name for the Claude backend) + Claude 429 with no reset text + an UNSTAMPED snapshot" claude "$T1_BARE_429" '{}' "marker=yes state=yes" "$T1_RESET"
+t1_enrich "56. FALSIFIER: HMD_BACKEND=claude-code + a snapshot stamped agy" claude "$T1_BARE_429" '{"source":"agy"}' "marker=yes state=no"
+T1_BACKEND_ENV=
 
 echo "--------------------------------------------------------------------"
 echo ""
