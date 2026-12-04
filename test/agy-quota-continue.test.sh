@@ -1003,6 +1003,186 @@ else
   bad "PostToolUse branch validation failed" "sentinel=$([ -e "$BR_SENTINEL" ] && echo yes || echo no)"
 fi
 
+echo "── 9. Stop trusts the RECORD: a quoted limit message is no stop, a genuine API error still is ──"
+# Real agy shapes (measured over 60 transcripts, 7511 records): a failed API call is its own step (type
+# ERROR_MESSAGE, source SYSTEM, the message in a top-level string `error`); tool output is a GENERIC step with its
+# text in `content`, and a failed tool puts ITS message in `error`; the model's words are PLANNER_RESPONSE, briefs
+# SYSTEM_MESSAGE. The Stop payload carries the harness's own failure in `error` (agy hooks.md: "present if stopped
+# due to error") and nothing else that names one. The text-matching scan this replaced called a Stop a quota stop
+# for any of the quoting records below, for a payload field agy never sends, and for the cut-off first line of the
+# 64KB tail. created_at is stale on purpose: hooks/heimdall-429-detect.sh (also run on Stop, and out of scope here)
+# ignores records outside its freshness window, so only _inspect_stop_signal decides these verdicts.
+Q9="$WORK/q9"
+mkdir -p "$Q9"
+Q9_ERR="API error (attempt 2): transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 2h44m."
+Q9_ERR_503="API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-hydro"
+Q9_NO_RL="$Q9/no-rate-limits.json"
+
+q9_step() { # <step_index> <type> <source> <status> <field> <text>: one real-shape agy step
+  jq -cn --argjson i "$1" --arg t "$2" --arg s "$3" --arg st "$4" --arg f "$5" --arg x "$6" \
+    '{step_index:$i, source:$s, type:$t, status:$st, created_at:"2020-01-01T00:00:00Z"} + {($f):$x}'
+}
+q9_repo() { # <dir>
+  mkdir -p "$1/.planning"
+  git -C "$1" init -q
+  git -C "$1" config user.email "t@test.local"
+  git -C "$1" config user.name "Tester"
+  printf 'v1\n' > "$1/README.md"
+  git -C "$1" add README.md
+  git -C "$1" commit -qm "init" --no-verify
+}
+q9_stop() { # <repo> <conversation id> <transcript or ""> [extra Stop payload members as one JSON object]
+  local extra="${4:-}"
+  [ -n "$extra" ] || extra='{}'
+  jq -cn --arg c "$2" --arg d "$1" --arg t "$3" --argjson x "$extra" \
+    '{conversationId:$c, cwd:$d} + (if $t == "" then {} else {transcriptPath:$t} end) + $x' \
+    | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" HEIMDALL_RATE_LIMIT_STATE="$Q9_NO_RL" \
+      "$BIN/heimdall-agy-hook" Stop >/dev/null 2>&1
+}
+q9_subagent() { # <repo> <orchestrator conversation> <call id> <subagent conversation uuid>
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+    <<<"{\"conversationId\":\"$2\",\"cwd\":\"$1\",\"toolCall\":{\"id\":\"$3\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"Q9\",\"Model\":\"flash\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PostToolUse \
+    <<<"{\"conversationId\":\"$2\",\"cwd\":\"$1\",\"toolCall\":{\"id\":\"$3\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\"}},\"toolResponse\":\"conversationId: $4\"}" >/dev/null 2>&1
+}
+
+# Nothing but QUOTING: a tool output, a failed tool's own error, model prose, a brief, a typed turn.
+Q9_TR_QUOTED="$Q9/quoted.jsonl"
+{
+  q9_step 1 USER_INPUT USER_EXPLICIT DONE content "read the quota doc and tell me what it says"
+  q9_step 2 GENERIC MODEL DONE content "$Q9_ERR"
+  q9_step 3 GENERIC MODEL ERROR error "$Q9_ERR"
+  q9_step 4 PLANNER_RESPONSE MODEL DONE content "The doc says: $Q9_ERR"
+  q9_step 5 SYSTEM_MESSAGE SYSTEM_SDK DONE content "The subagent coder-1 encountered an error and has either stopped or failed to start execution: $Q9_ERR"
+} > "$Q9_TR_QUOTED"
+
+# Armed trap: the shared TEXT classifier calls the quoted message a quota stop, so a text-only scan would have
+# fired on every fixture below; a green verdict is the record check refusing it, not a fixture that was never
+# limit-shaped.
+printf '%s' "$Q9_ERR" | python3 "$BIN/lib/quota_stop.py" classify >/dev/null; Q9_ARMED=$?
+if [ "$Q9_ARMED" -eq 0 ]; then
+  ok "armed trap: the text classifier calls the quoted agy limit message a quota stop (rc=0)"
+else
+  bad "armed trap: the section 9 fixture text is not limit-shaped (classify rc=$Q9_ARMED)"
+fi
+
+# 9a. Orchestrator Stop over a transcript that only QUOTES the limit: no QUOTA-STOP.json.
+Q9_R_QUOTED="$WORK/q9-repo-quoted"
+q9_repo "$Q9_R_QUOTED"
+q9_stop "$Q9_R_QUOTED" conv-q9-quoted "$Q9_TR_QUOTED"
+if [ ! -e "$Q9_R_QUOTED/.planning/QUOTA-STOP.json" ]; then
+  ok "9a: Stop writes no QUOTA-STOP.json when the limit text sits only in tool output, a failed tool's error, prose and a brief"
+else
+  bad "9a: a quoted limit message was recorded as a quota stop" "$(cat "$Q9_R_QUOTED/.planning/QUOTA-STOP.json")"
+fi
+
+# 9b. The cut-off first line of the 64KB tail is a fragment of ONE record (here a huge tool output ending in the
+# message), not a record of its own.
+Q9_TR_PARTIAL="$Q9/partial-first-line.jsonl"
+python3 - "$Q9_TR_PARTIAL" "$Q9_ERR" <<'PY'
+import json
+import sys
+
+path, err = sys.argv[1:3]
+step = {"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+        "created_at": "2020-01-01T00:00:00Z", "content": "x" * 70000 + err + "y" * 200}
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(step) + "\n")
+PY
+Q9_R_PARTIAL="$WORK/q9-repo-partial"
+q9_repo "$Q9_R_PARTIAL"
+q9_stop "$Q9_R_PARTIAL" conv-q9-partial "$Q9_TR_PARTIAL"
+if [ ! -e "$Q9_R_PARTIAL/.planning/QUOTA-STOP.json" ]; then
+  ok "9b: Stop writes no QUOTA-STOP.json for limit text inside the cut-off first line of the transcript tail"
+else
+  bad "9b: a fragment of a tool output was recorded as a quota stop" "$(cat "$Q9_R_PARTIAL/.planning/QUOTA-STOP.json")"
+fi
+
+# 9c. Payload members that are not Stop input fields (agy sends executionNum, terminationReason, error,
+# fullyIdle, continuationActive + the common fields) cannot make a stop, whatever they quote.
+Q9_R_PAYLOAD="$WORK/q9-repo-payload"
+q9_repo "$Q9_R_PAYLOAD"
+Q9_QUOTE_PAYLOAD="$(jq -cn --arg x "$Q9_ERR" '{reason:$x, stopReason:$x, errorMessage:$x, lastUserInput:$x}')"
+q9_stop "$Q9_R_PAYLOAD" conv-q9-payload "" "$Q9_QUOTE_PAYLOAD"
+if [ ! -e "$Q9_R_PAYLOAD/.planning/QUOTA-STOP.json" ]; then
+  ok "9c: Stop writes no QUOTA-STOP.json for limit text in reason / stopReason / errorMessage / lastUserInput"
+else
+  bad "9c: a payload member that is not an agy Stop input field was recorded as a quota stop" "$(cat "$Q9_R_PAYLOAD/.planning/QUOTA-STOP.json")"
+fi
+
+# 9d. A genuine agy ERROR_MESSAGE as the last record, behind the same quoting records, still stops.
+Q9_TR_GENUINE="$Q9/genuine.jsonl"
+{
+  cat "$Q9_TR_QUOTED"
+  q9_step 6 ERROR_MESSAGE SYSTEM DONE error "$Q9_ERR"
+} > "$Q9_TR_GENUINE"
+Q9_R_GENUINE="$WORK/q9-repo-genuine"
+q9_repo "$Q9_R_GENUINE"
+q9_stop "$Q9_R_GENUINE" conv-q9-genuine "$Q9_TR_GENUINE"
+QS9D="$Q9_R_GENUINE/.planning/QUOTA-STOP.json"
+if [ -f "$QS9D" ] \
+   && [ "$(jq -r '.status' "$QS9D")" = "waiting" ] \
+   && [ "$(jq -r '.resolved' "$QS9D")" = "true" ] \
+   && [ "$(jq -r '.reset_epoch' "$QS9D")" -ge $((NOW_BASE + 9000)) ] \
+   && [ "$(jq -r '.reset_epoch' "$QS9D")" -le $((NOW_BASE + 10500)) ]; then
+  ok "9d: Stop still records QUOTA-STOP.json for a genuine agy ERROR_MESSAGE (reset ~2h44m out)"
+else
+  bad "9d: a genuine agy ERROR_MESSAGE no longer records a quota stop" "$(cat "$QS9D" 2>/dev/null || echo 'no QUOTA-STOP.json')"
+fi
+
+# 9e. The documented Stop payload field `error` still stops (the harness reporting its own failure).
+Q9_R_ERRFIELD="$WORK/q9-repo-errfield"
+q9_repo "$Q9_R_ERRFIELD"
+Q9_ERR_PAYLOAD="$(jq -cn --arg x "$Q9_ERR" '{terminationReason:"ERROR", error:$x}')"
+q9_stop "$Q9_R_ERRFIELD" conv-q9-errfield "" "$Q9_ERR_PAYLOAD"
+QS9E="$Q9_R_ERRFIELD/.planning/QUOTA-STOP.json"
+if [ -f "$QS9E" ] \
+   && [ "$(jq -r '.status' "$QS9E")" = "waiting" ] \
+   && [ "$(jq -r '.reset_epoch' "$QS9E")" -ge $((NOW_BASE + 9000)) ]; then
+  ok "9e: Stop still records QUOTA-STOP.json for the documented payload field error"
+else
+  bad "9e: the Stop payload's error field no longer records a quota stop" "$(cat "$QS9E" 2>/dev/null || echo 'no QUOTA-STOP.json')"
+fi
+
+# 9f. A tracked subagent: quoting does not mark it interrupted; a genuine quota ERROR_MESSAGE does, with the
+# reset epoch; a genuine non-quota ERROR_MESSAGE (HTTP 503) still marks it interrupted_error.
+Q9_R_SUB="$WORK/q9-repo-sub"
+q9_repo "$Q9_R_SUB"
+Q9_SUB_QUOTED="aaaaaaaa-0000-4000-8000-000000000001"
+Q9_SUB_QUOTA="aaaaaaaa-0000-4000-8000-000000000002"
+Q9_SUB_503="aaaaaaaa-0000-4000-8000-000000000003"
+q9_subagent "$Q9_R_SUB" conv-q9-orch call-q9-quoted "$Q9_SUB_QUOTED"
+q9_subagent "$Q9_R_SUB" conv-q9-orch call-q9-quota "$Q9_SUB_QUOTA"
+q9_subagent "$Q9_R_SUB" conv-q9-orch call-q9-503 "$Q9_SUB_503"
+Q9_TR_503="$Q9/error-503.jsonl"
+{
+  cat "$Q9_TR_QUOTED"
+  q9_step 6 ERROR_MESSAGE SYSTEM DONE error "$Q9_ERR_503"
+} > "$Q9_TR_503"
+q9_stop "$Q9_R_SUB" "$Q9_SUB_QUOTED" "$Q9_TR_QUOTED"
+q9_stop "$Q9_R_SUB" "$Q9_SUB_QUOTA" "$Q9_TR_GENUINE"
+q9_stop "$Q9_R_SUB" "$Q9_SUB_503" "$Q9_TR_503"
+Q9_REC_QUOTED="$HEIMDALL_HOME/agy-subagents/call-q9-quoted.json"
+Q9_REC_QUOTA="$HEIMDALL_HOME/agy-subagents/call-q9-quota.json"
+Q9_REC_503="$HEIMDALL_HOME/agy-subagents/call-q9-503.json"
+if [ ! -f "$Q9_REC_QUOTED" ] || ! jq -e '.status | startswith("interrupted")' "$Q9_REC_QUOTED" >/dev/null 2>&1; then
+  ok "9f: a subagent whose transcript only quotes the limit is not marked interrupted"
+else
+  bad "9f: a quoting transcript marked a subagent interrupted" "$(cat "$Q9_REC_QUOTED")"
+fi
+if [ -f "$Q9_REC_QUOTA" ] \
+   && [ "$(jq -r '.status' "$Q9_REC_QUOTA")" = "interrupted_quota" ] \
+   && [ "$(jq -r '.reset_epoch // 0' "$Q9_REC_QUOTA")" -ge $((NOW_BASE + 9000)) ]; then
+  ok "9f: a subagent whose transcript ends in a genuine quota ERROR_MESSAGE is marked interrupted_quota with its reset epoch"
+else
+  bad "9f: a genuine quota ERROR_MESSAGE did not mark the subagent interrupted_quota" "$(cat "$Q9_REC_QUOTA" 2>/dev/null || echo 'no record')"
+fi
+if [ -f "$Q9_REC_503" ] && [ "$(jq -r '.status' "$Q9_REC_503")" = "interrupted_error" ]; then
+  ok "9f: a genuine non-quota ERROR_MESSAGE (HTTP 503) marks the subagent interrupted_error, not interrupted_quota"
+else
+  bad "9f: a genuine HTTP 503 ERROR_MESSAGE was misclassified" "$(cat "$Q9_REC_503" 2>/dev/null || echo 'no record')"
+fi
+
 echo
 echo "── agy-quota-continue: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ]
