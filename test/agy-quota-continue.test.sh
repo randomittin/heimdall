@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test/agy-quota-continue.test.sh — hermetic tests for Layer 3:
 #   1. agy-subagents persistence across quota errors + Stop (TTL 21600s, preserved past 900s, worktree preserved)
-#   2. heimdall-agy-hook Stop recording QUOTA-STOP.json on agy RESOURCE_EXHAUSTED + exhausted rate-limits.json
+#   2. heimdall-agy-hook Stop recording QUOTA-STOP.json on a genuine agy quota error; the shared rate-limits.json is no
+#      stop signal, it only lends a reset time to one (and only when the file itself says the window is agy's)
 #   3. heimdall-agy-hook PreInvocation injecting re-initiation plan on auto_woken -> resumed
 #   4. heimdall-agy-sidecar daemon --once claiming wait & invoking HMD_AGY_BIN --conversation <sid> -p ...
 #   5. hmd-claude-retry / hmd-exec --backend agy + session-fork --wait-on-limit & session-fork resume
@@ -126,7 +127,7 @@ else
   bad "_prune_agy_subagents TTL handling wrong" "KEEP_22K=$KEEP_22K DROP_90K=$DROP_90K"
 fi
 
-echo "── 2. Stop records QUOTA-STOP.json on agy RESOURCE_EXHAUSTED & rate-limits ─────"
+echo "── 2. Stop records QUOTA-STOP.json on a genuine agy quota error; rate-limits.json is no stop ──"
 R2="$WORK/repo2"
 mkdir -p "$R2/.planning"
 git -C "$R2" init -q
@@ -160,31 +161,110 @@ else
   bad "Stop failed to record QUOTA-STOP.json on agy error" "$(cat "$QS2" 2>/dev/null || true)"
 fi
 
-# Test 2b: Stop records QUOTA-STOP.json on exhausted rate-limits.json even without transcript quota text
-R2B="$WORK/repo2b"
-mkdir -p "$R2B/.planning"
-git -C "$R2B" init -q
-git -C "$R2B" config user.email "t@test.local"
-git -C "$R2B" config user.name "Tester"
-printf 'v1\n' > "$R2B/README.md"
-git -C "$R2B" add README.md
-git -C "$R2B" commit -qm "init" --no-verify
-
-RL_FILE="$WORK/rate-limits-exhausted.json"
+# Tests 2b-2d: ~/.heimdall/rate-limits.json is the SHARED 5h snapshot. Claude Code's statusline writes it (Anthropic
+# usage) and the agy statusline overwrites it, so a window at 99%+ does not say that THIS agy turn hit a limit. A Stop
+# was once recorded as a quota stop off that file alone: a user out of Claude quota who switched to `hmd via agy` got a
+# false QUOTA-STOP.json on every turn-end and "quota reset — continue previous work" typed into the session at Claude's
+# reset. Only a genuine quota error in the Stop signal itself is a quota stop. The snapshot may then lend that stop a
+# reset time its error lacks, and only when the file itself says the window is agy's (a top-level source / backend
+# member, every one present naming agy); no writer emits such a member today.
+# Own HEIMDALL_HOME: the stops these cases record must not leak into the sidecar sections that follow.
+RL_HOME="$WORK/hmd-home-rl"
 RL_RESET=$((NOW_BASE + 14400))
-printf '{"five_hour":{"used_percentage":100,"resets_at":%d}}\n' "$RL_RESET" > "$RL_FILE"
-HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" \
-  HEIMDALL_RATE_LIMIT_STATE="$RL_FILE" \
-  "$BIN/heimdall-agy-hook" Stop <<<"{\"conversationId\":\"conv-orch-2b\",\"cwd\":\"$R2B\"}" >/dev/null 2>&1
+mkdir -p "$RL_HOME"
+q2_repo() { # <dir>: a one-commit repo
+  mkdir -p "$1/.planning"
+  git -C "$1" init -q
+  git -C "$1" config user.email "t@test.local"
+  git -C "$1" config user.name "Tester"
+  printf 'v1\n' > "$1/README.md"
+  git -C "$1" add README.md
+  git -C "$1" commit -qm "init" --no-verify
+}
+q2_window() { # <file> [extra top-level members as one JSON object]: a five_hour window at 100% that resets at RL_RESET
+  local extra="${2:-}"
+  [ -n "$extra" ] || extra='{}'
+  jq -cn --argjson ra "$RL_RESET" --argjson x "$extra" '{five_hour:{used_percentage:100, resets_at:$ra}} + $x' > "$1"
+}
+q2_stop() { # <repo> <conversation id> <rate-limits file> [Stop payload members as one JSON object]
+  local extra="${4:-}"
+  [ -n "$extra" ] || extra='{}'
+  jq -cn --arg c "$2" --arg d "$1" --argjson x "$extra" '{conversationId:$c, cwd:$d} + $x' \
+    | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_HOME="$RL_HOME" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" HEIMDALL_RATE_LIMIT_STATE="$3" \
+      "$BIN/heimdall-agy-hook" Stop >/dev/null 2>&1
+}
 
-QS2B="$R2B/.planning/QUOTA-STOP.json"
-if [ -f "$QS2B" ] \
-   && [ "$(jq -r '.status' "$QS2B")" = "waiting" ] \
-   && [ "$(jq -r '.reset_epoch' "$QS2B")" -eq "$RL_RESET" ]; then
-  ok "Stop records QUOTA-STOP.json from exhausted rate-limits.json"
+# 2b. A clean Stop (no error anywhere) over a window at 100% is no stop: not over a file with no source / backend
+# member (what every writer emits today), and not over one that says the window is agy's.
+q2_window "$WORK/rl-plain.json"
+q2_window "$WORK/rl-agy.json" '{"source":"agy"}'
+R2B="$WORK/repo2b"
+R2B_AGY="$WORK/repo2b-agy"
+q2_repo "$R2B"
+q2_repo "$R2B_AGY"
+q2_stop "$R2B" conv-orch-2b "$WORK/rl-plain.json"
+q2_stop "$R2B_AGY" conv-orch-2b-agy "$WORK/rl-agy.json"
+if [ ! -e "$R2B/.planning/QUOTA-STOP.json" ]; then
+  ok "2b: a clean Stop over an exhausted rate-limits.json records no QUOTA-STOP.json"
 else
-  bad "Stop failed to record QUOTA-STOP.json from rate-limits.json" "$(cat "$QS2B" 2>/dev/null || true)"
+  bad "2b: an exhausted shared rate-limits.json made an ordinary turn-end a quota stop" "$(cat "$R2B/.planning/QUOTA-STOP.json")"
 fi
+if [ ! -e "$R2B_AGY/.planning/QUOTA-STOP.json" ]; then
+  ok "2b: a clean Stop records none even when the file says the window is agy's (source agy)"
+else
+  bad "2b: an agy-attributed rate-limits.json made an ordinary turn-end a quota stop" "$(cat "$R2B_AGY/.planning/QUOTA-STOP.json")"
+fi
+
+# 2c. A genuine quota error (the documented Stop payload field `error`) still records a stop, with the reset the error
+# itself carries (5h30m) and never the shared file's.
+R2C="$WORK/repo2c"
+q2_repo "$R2C"
+q2_stop "$R2C" conv-orch-2c "$WORK/rl-plain.json" \
+  '{"terminationReason":"ERROR","error":"RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Resets in 5h30m."}'
+QS2C="$R2C/.planning/QUOTA-STOP.json"
+if [ -f "$QS2C" ] \
+   && [ "$(jq -r '.status' "$QS2C")" = "waiting" ] \
+   && [ "$(jq -r '.reset_epoch' "$QS2C")" -ge $((NOW_BASE + 19000)) ] \
+   && [ "$(jq -r '.reset_epoch' "$QS2C")" -le $((NOW_BASE + 20500)) ]; then
+  ok "2c: a genuine agy quota error still records QUOTA-STOP.json, with its own reset (5h30m) and not the file's"
+else
+  bad "2c: a genuine agy quota error did not record a stop with its own reset" "$(cat "$QS2C" 2>/dev/null || echo 'no QUOTA-STOP.json')"
+fi
+
+# 2d. A genuine quota error that names no reset time may borrow the snapshot's, only from a file that itself says the
+# window is agy's: every source / backend member present must name agy. No member, another backend and a disagreement
+# leave the stop unrecorded (there is no reset to wait for); source agy and backend agy lend theirs, and the stop goes
+# through heimdall-quota-resume like any other (its record carries the subagents list the wake plan reads).
+Q2_NO_RESET='{"terminationReason":"ERROR","error":"429 RESOURCE_EXHAUSTED: quota exceeded for this model"}'
+Q2_ROWS=(
+  'no-member|{}|ignored'
+  'source-claude|{"source":"claude"}|ignored'
+  'source-agy-backend-claude|{"source":"agy","backend":"claude"}|ignored'
+  'source-agy|{"source":"agy"}|lent'
+  'backend-agy|{"backend":"agy"}|lent'
+)
+for Q2_ROW in "${Q2_ROWS[@]}"; do
+  IFS='|' read -r Q2_NAME Q2_MEMBERS Q2_WANT <<<"$Q2_ROW"
+  Q2_REPO="$WORK/repo2d-$Q2_NAME"
+  q2_repo "$Q2_REPO"
+  q2_window "$WORK/rl-2d-$Q2_NAME.json" "$Q2_MEMBERS"
+  q2_stop "$Q2_REPO" "conv-2d-$Q2_NAME" "$WORK/rl-2d-$Q2_NAME.json" "$Q2_NO_RESET"
+  QS2D="$Q2_REPO/.planning/QUOTA-STOP.json"
+  if [ "$Q2_WANT" = lent ]; then
+    if [ -f "$QS2D" ] \
+       && [ "$(jq -r '.status' "$QS2D")" = "waiting" ] \
+       && [ "$(jq -r '.reset_epoch' "$QS2D")" -eq "$RL_RESET" ] \
+       && jq -e 'has("subagents")' "$QS2D" >/dev/null 2>&1; then
+      ok "2d ($Q2_NAME): a genuine quota error with no reset time takes the reset of the agy window, recorded through heimdall-quota-resume"
+    else
+      bad "2d ($Q2_NAME): the agy window's reset was not lent to a genuine quota error" "$(cat "$QS2D" 2>/dev/null || echo 'no QUOTA-STOP.json')"
+    fi
+  elif [ ! -e "$QS2D" ]; then
+    ok "2d ($Q2_NAME): a genuine quota error with no reset time borrows nothing from a window the file does not say is agy's"
+  else
+    bad "2d ($Q2_NAME): a window the file does not say is agy's supplied a reset" "$(cat "$QS2D")"
+  fi
+done
 
 echo "── 3 & 4. Sidecar daemon --once claim-wake + PreInvocation re-initiation ───────"
 # Ensure sidecar wakes R2 when HEIMDALL_QUOTA_NOW_EPOCH >= reset_epoch + grace

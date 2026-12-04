@@ -1292,7 +1292,14 @@ def _parse_agy_reset_info(text, now_ep, repo_dir, env):
     return None
 
 
-def _rate_limits_exhausted(env, now_ep):
+def _agy_rate_limits_reset(env, now_ep):
+    """The reset time of agy's own exhausted 5h window, for a quota stop that is ALREADY classified, else None.
+
+    ~/.heimdall/rate-limits.json is the shared account snapshot: Claude Code's statusline writes it (Anthropic usage)
+    and the agy statusline overwrites it, so a window at 99%+ is not evidence that an agy turn hit a limit and never
+    makes a stop on its own (handle_stop decides that from the stop signal). It may only lend a stop a reset time, and
+    only when the file itself says whose window it is: a top-level `source` / `backend` member, every one present
+    naming agy. A file with no such member (no writer emits one yet) or one naming anything else is ignored."""
     src = env if env is not None else os.environ
     rl_path = src.get("HEIMDALL_RATE_LIMIT_STATE") or os.path.join(heimdall_home(src), "rate-limits.json")
     if not rl_path:
@@ -1300,6 +1307,9 @@ def _rate_limits_exhausted(env, now_ep):
     try:
         saved = _safe_read_json(rl_path)
         if not isinstance(saved, dict):
+            return None
+        owners = [saved[k] for k in ("source", "backend") if k in saved]
+        if not owners or not all(isinstance(o, str) and o.strip().lower() == "agy" for o in owners):
             return None
         fh_win = saved.get("five_hour")
         if not isinstance(fh_win, dict):
@@ -1323,6 +1333,7 @@ def _rate_limits_exhausted(env, now_ep):
                 "reset_local": reset_iso,
                 "reset_tz": "UTC",
                 "used_percentage": float(up),
+                "path": os.path.abspath(rl_path),
             }
     except Exception:
         _ = None
@@ -2238,7 +2249,11 @@ def _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env
     qr_args = ["record", "--repo", repo_dir]
     if sid:
         qr_args += ["--session", sid]
-    qr_args += ["--backend", "agy", "--from-rate-limits"]
+    qr_args += ["--backend", "agy"]
+    if rl_info is not None:
+        # rl_info exists only for a window _agy_rate_limits_reset vouched for as agy's: heimdall-quota-resume reads
+        # exactly that file, and only for a reset time the error text lacks (it classifies the text first).
+        qr_args += ["--from-rate-limits", rl_info["path"]]
     if raw_text:
         qr_args += ["--text", raw_text]
     rc, _, _, _ = run_bin("bin/heimdall-quota-resume", qr_args, cwd=repo_dir, env=env, timeout_s=12)
@@ -2255,7 +2270,7 @@ def _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env
                         "detected_at": ts_iso,
                         "detected_epoch": int(now_ep),
                         "stopped_epoch": int(now_ep),
-                        "raw_text": (raw_text or "rate-limits.json five_hour exhausted")[:500],
+                        "raw_text": (raw_text or "")[:500],
                         "reset_local": rinfo.get("reset_local"),
                         "reset_tz": rinfo.get("reset_tz"),
                         "resolved": bool(rinfo.get("resolved")),
@@ -2434,9 +2449,10 @@ def handle_stop(payload, repo_dir, env):
                 _prune_agy_subagents(stop_conv_id=sid)
         elif not is_subagent:
             _prune_agy_subagents()
-            rl_info = _rate_limits_exhausted(env, now_ep)
-            if kind == "quota" or rl_info is not None:
-                _record_quota_stop_and_sidecar(base_repo, sid, raw_text, rl_info, now_ep, env)
+            # Only a genuine quota error in the stop signal is a quota stop. The shared rate-limits snapshot can sit at
+            # 99% for Claude's own usage and says nothing about this turn; at most it lends the stop a reset time.
+            if kind == "quota":
+                _record_quota_stop_and_sidecar(base_repo, sid, raw_text, _agy_rate_limits_reset(env, now_ep), now_ep, env)
     except Exception:
         _ = None
 
