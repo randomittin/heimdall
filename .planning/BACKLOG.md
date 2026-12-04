@@ -129,3 +129,15 @@
 - quota-resume test 12f: 3s wall-clock alarm (flake risk)
 - LOW (2026-12-04, worktree-trust): hmd_worktree_trust git wrapper neutralises core.fsmonitor/hooksPath but not filter.<x>.clean/smudge or diff.external from worktree-private config; add `-c` overrides or `--no-filters` where possible.
 - MEDIUM (2026-12-04, quota false-positive follow-up): agy-hook `_update_agy_subagent_post` (~l.1767) and Tier 1 string-`error` match in hooks/heimdall-429-detect.sh still text-match; no recency check on a recovered error inside last 40 lines.
+
+## Deferred findings (2026-12-04)
+
+- [ ] MEDIUM: heimdall-statusline-agy normalizes agy .quota into rate_limits.five_hour and base statusline persists it to GLOBAL ~/.heimdall/rate-limits.json, cross-contaminating Claude statusline/session-usage/429 fallbacks. Fix: export HEIMDALL_RATE_LIMIT_STATE to an agy-specific path in the wrapper (bin/heimdall-statusline-agy:153; review; release after v2.4.18)
+- [ ] MEDIUM: QUOTA-STOP wake has no staleness bound (only reset-stopped<=max_wait); a stale or repo-committed .planning/QUOTA-STOP.json (not gitignored in client repos) with status=waiting fires an autonomous wake any later time. Fix: also require now-reset<=max_wait; gitignore QUOTA-STOP.json/.lock (bin/heimdall-agy-sidecar:739; review; release after v2.4.18)
+- [ ] MEDIUM: QUOTA-STOP.json fields (branch, uncommitted_files, reset_local) injected unsanitized into Claude additionalContext; a repo-supplied file becomes prompt injection labelled [heimdall]. Fix: _safe_token/_sanitize_text as inbox-wake/agy-hook do (bin/heimdall-inbox-deliver:1475; review; release after v2.4.18)
+- [ ] LOW: _is_agy_quota_text matches bare 429/quota anywhere (request ids, prose) so error stops get mislabelled interrupted_quota. Fix: reuse quota_stop.classify or word-bounded anchors (bin/heimdall-agy-hook:1203; review; release after v2.4.18)
+- [ ] LOW: agy preserve commit lacks hmd Co-Authored-By trailer (core.hooksPath neutralised so prepare-commit-msg never runs), unlike watchdog. Fix: add -m trailer (bin/heimdall-agy-hook:2130; review; release after v2.4.18)
+- [ ] LOW: /hmd:resume skill falls back to PLUGIN_ROOT=. and runs ./bin/lib/hmd_agy_context.py from the user workspace when stage missing. Fix: print an error instead of cwd fallback (bin/heimdall-render-agy:406; review; release after v2.4.18)
+- [ ] LOW: Claude inbox-wake claims QUOTA-STOP regardless of backend (agy-recorded stop can wake a Claude pane); sidecar filters backend, claim-wake does not. Fix: check backend in claim-wake (bin/heimdall-inbox-wake:577; review; release after v2.4.18)
+- [ ] LOW: safe_read_json refuses any symlinked ancestor except /tmp,/var,/etc: repos under symlinked dirs silently lose quota auto-continue. Fix: realpath repo at entry or log the refusal (bin/lib/quota_stop.py:163; review; release after v2.4.18)
+- [ ] LOW: agy-error branch accepts a top-level error dict with code 429 on ANY record type (e.g. tool step hitting a website 429) as a genuine stop. Fix: restrict to ERROR_MESSAGE/untyped records (bin/lib/quota_stop.py:742; review; release after v2.4.18)
