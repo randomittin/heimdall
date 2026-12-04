@@ -58,7 +58,10 @@ TRANSCRIPT RECORDS — TEXT HAS NO PROVENANCE
     `"type":"user"` tool_result line and the auto-continue machinery fired for
     a limit that never happened.) Anything that scans a transcript therefore
     asks WHICH RECORD first and WHAT THE TEXT SAYS second:
-    transcript_record_stop_text() / the `transcript-record` command below.
+    transcript_record_stop_text() / the `transcript-record` command below. One
+    allowlist serves every consumer: hooks/heimdall-429-detect.sh (Tier 3),
+    bin/heimdall-agy-hook (its Stop scan, via last_stop_record) and
+    bin/heimdall-quota-resume (record --transcript, via `transcript-scan`).
 
 CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
     classify    read text from --text/--file/stdin, print JSON classification,
@@ -73,12 +76,18 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 read ONE transcript JSONL line from --text/--file/stdin; print
                 {"genuine","source","text","class"}: genuine = the RECORD is a
                 carrier of an API-failure message (an isApiErrorMessage
-                assistant record or a failed task-notification), not a record
-                that merely quotes one; source = "api-error" |
-                "task-notification" | null; text = that record's own error
-                text (feed it to detect), "" when not genuine; class =
-                classify(text). Text alone is never a record.
+                assistant record, a failed task-notification, an agy
+                ERROR_MESSAGE step), not a record that merely quotes one;
+                source = "api-error" | "task-notification" | "agy-error" |
+                null; text = that record's own error text (feed it to
+                detect), "" when not genuine; class = classify(text). Text
+                alone is never a record.
                 exit 0=genuine quota stop 1=anything else 64=usage error
+    transcript-scan
+                stream a transcript JSONL file (--file); print the NEWEST
+                genuine record whose own text classifies as quota, in the
+                transcript-record shape.
+                exit 0=found 1=none found or file unreadable (fails closed)
 
 Nothing here touches git, the filesystem (beyond reading --file), or the
 network. Pure text in, JSON out.
@@ -676,10 +685,10 @@ def _message_text(message):
 
 def transcript_record_stop_text(record):
     """Return (source, text) when `record` -- ONE parsed transcript JSONL line --
-    is a record Claude Code writes when an API failure stops work, else
+    is a record an agent runtime writes when an API failure stops work, else
     (None, "") however limit-shaped its text.
 
-    An allowlist, not a denylist: exactly two shapes carry a genuine stop, and
+    An allowlist, not a denylist: only these shapes carry a genuine stop, and
     only their TOP-LEVEL keys are consulted, so text embedded in any other
     field cannot forge one.
       api-error          an assistant record Claude Code itself flags
@@ -689,10 +698,28 @@ def transcript_record_stop_text(record):
       task-notification  a `queue-operation` record whose `content` is a
                          <task-notification> envelope with <status>failed</status>;
                          the text is its <summary>, never its <result>.
+      agy-error          an Antigravity (agy) transcript step -- a different
+                         record family (measured 2026-12-04 over 60 transcripts,
+                         7511 records): `type`, `source`, `status`, and per kind
+                         `content` or `error`. A failed API call is its own step,
+                         type ERROR_MESSAGE, whose top-level string `error` is
+                         the API's message ("API error (attempt 2): transport
+                         error (ResourceExhausted, HTTP 429): ..."); the text is
+                         that string. The synthetic shape older fixtures use is
+                         a top-level `error` OBJECT (an API error body) with code
+                         429 or status RESOURCE_EXHAUSTED, the same structural
+                         test hooks/heimdall-429-detect.sh Tier 1 applies; its
+                         text is "<code> <status> <message>".
     Everything else -- user tool_results, toolUseResult, typed user turns, the
     model's prose and tool inputs, attachments, hook output, completed
-    notifications -- is a record that merely MENTIONS a limit, not one that
-    HIT it. A subagent's death reaches the orchestrator only as the second
+    notifications, agy tool output (a GENERIC step, text in `content`; a failed
+    tool's OWN string `error` can quote anything), PLANNER_RESPONSE prose,
+    SYSTEM_MESSAGE briefs -- is a record that merely MENTIONS a limit, not one
+    that HIT it. That includes the agy SYSTEM_MESSAGE reporting that a SUBAGENT
+    "encountered an error and has either stopped or failed to start execution":
+    agy quota can be per model, so a subagent's death is not the orchestrator's
+    stop, and the orchestrator's own ERROR_MESSAGE is the one that is. A Claude
+    subagent's death, by contrast, reaches the orchestrator only as the second
     shape (measured 2026-09-06), so Tier 3 of hooks/heimdall-429-detect.sh
     depends on it.
     """
@@ -709,6 +736,13 @@ def transcript_record_stop_text(record):
             summary = _TN_SUMMARY_RE.search(header)
             if status and status.group(1).lower() == "failed" and summary:
                 return "task-notification", summary.group(1).strip()
+    err = record.get("error")
+    if rtype == "ERROR_MESSAGE" and isinstance(err, str) and err.strip():
+        return "agy-error", err.strip()
+    if isinstance(err, dict) and (
+        str(err.get("code")) == "429" or str(err.get("status")).upper() == "RESOURCE_EXHAUSTED"
+    ):
+        return "agy-error", " ".join(str(err[k]) for k in ("code", "status", "message") if err.get(k))
     return None, ""
 
 
@@ -729,6 +763,20 @@ def classify_transcript_record(line):
         "text": text,
         "class": classify(text)["class"],
     }
+
+
+def last_stop_record(lines, quota_only=False):
+    """The NEWEST genuine stop record among `lines` (transcript JSONL lines,
+    oldest first), in classify_transcript_record()'s shape, or None. With
+    quota_only only a record whose own text classifies as a quota stop counts.
+    A line that is not a complete JSON record -- including the cut-off first
+    line of a tail read -- is never genuine, so it cannot count."""
+    found = None
+    for line in lines:
+        out = classify_transcript_record(line)
+        if out["genuine"] and (out["class"] == "quota" or not quota_only):
+            found = out
+    return found
 
 
 def _read_text(args):
@@ -765,6 +813,9 @@ def _cli(argv):
     ptr = sub.add_parser("transcript-record")
     ptr.add_argument("--text", default=None)
     ptr.add_argument("--file", default=None)
+
+    pts = sub.add_parser("transcript-scan")
+    pts.add_argument("--file", required=True)
 
     prl = sub.add_parser("rate-limits")
     prl.add_argument("--file", default=None)
@@ -803,6 +854,18 @@ def _cli(argv):
         out = classify_transcript_record(_read_text(args))
         print(json.dumps(out, sort_keys=True))
         return 0 if (out["genuine"] and out["class"] == "quota") else 1
+
+    if args.cmd == "transcript-scan":
+        try:
+            with open(args.file, "r", encoding="utf-8", errors="replace") as fh:
+                found = last_stop_record(fh, quota_only=True)
+        except OSError as exc:
+            print("quota_stop.py: transcript-scan: %s" % exc, file=sys.stderr)
+            return 1
+        if found is None:
+            return 1
+        print(json.dumps(found, sort_keys=True))
+        return 0
 
     if args.cmd == "rate-limits":
         import os

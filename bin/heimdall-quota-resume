@@ -195,9 +195,12 @@ cmd_record() {
   elif [ -n "$file" ]; then
     text="$(cat "$file" 2>/dev/null)"
   elif [ -n "$transcript" ]; then
-    # Best-effort JSONL scan: takes the LAST match (most recent). No match ->
-    # empty text -> classifies "unknown" below -> record refuses.
-    text="$(grep -E 'hit your [a-zA-Z0-9 -]{0,24}limit|RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|quota will reset' "$transcript" 2>/dev/null | tail -1)"
+    # The RECORD decides, never the words: quota_stop.py transcript-scan returns the newest transcript record that
+    # is itself an API-failure carrier (an agy ERROR_MESSAGE step, an isApiErrorMessage assistant record, a failed
+    # task-notification) whose own text classifies as quota. A tool output, a file's contents or prose that merely
+    # QUOTES the limit message is not one (the raw grep this replaced recorded a stop off exactly that). Nothing
+    # found -> empty text -> no detect output below -> record refuses.
+    text="$("$QS_PY" "$QS_LIB_DIR/quota_stop.py" transcript-scan --file "$transcript" 2>/dev/null | jq -r '.text // empty' 2>/dev/null)"
   elif [ "$from_rate_limits" = 1 ] && [ -t 0 ]; then
     text=""
   else

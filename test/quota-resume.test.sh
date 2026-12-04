@@ -758,6 +758,183 @@ cw_slow="$(HEIMDALL_HOME="$HH_SLOW" HMD_WATCHDOG_BIN="$BLOCK_WD" timeout 120 \
   && ok "claim-wake completes without ever invoking HMD_WATCHDOG_BIN (record does, so a blocking watchdog cannot stall claim-wake)" \
   || bad "claim-wake invoked or blocked on the watchdog" "rc=$rc_slow fast=$([ -e "$FAST_MARK" ] && echo y || echo n) block=$([ -e "$BLOCK_MARK" ] && echo y || echo n) out=$cw_slow"
 
+echo "== section 13: record --transcript trusts the RECORD, never the words in it =="
+
+# The raw `grep` this flag used to run took the last LINE that merely CONTAINED limit words, so a tool output, a
+# file's contents, the model's prose or a brief that QUOTES the message passed for hitting the limit (the flaw
+# 88471ac4 fixed in hooks/heimdall-429-detect.sh). The rule is now quota_stop.py transcript-scan: only a record
+# that is itself an API-failure carrier counts. The shapes are the real ones. agy (measured over 60 transcripts,
+# 7511 records): a failed API call is its own step (type ERROR_MESSAGE, source SYSTEM, the message in a top-level
+# string `error`); tool output is a GENERIC step with its text in `content`, and a failed tool puts ITS message
+# in `error`; the model's words are PLANNER_RESPONSE, briefs SYSTEM_MESSAGE. Claude Code: a genuine stop is an
+# assistant record flagged isApiErrorMessage (or a failed task-notification); a tool_result quoting the message
+# is a `user` record.
+T13="$WORK/t13"
+mkdir -p "$T13"
+AGY_API_ERR="API error (attempt 2): transport error (ResourceExhausted, HTTP 429): $AGY_MSG_2"
+AGY_API_ERR_LATER="API error (attempt 3): transport error (ResourceExhausted, HTTP 429): $AGY_MSG_3"
+AGY_API_503="API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-hydro"
+AGY_API_NORESET="API error (attempt 2): transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429): Individual quota reached."
+
+agy_step() { # <step_index> <type> <source> <status> <field> <text>: one real-shape agy step
+  jq -cn --argjson i "$1" --arg t "$2" --arg s "$3" --arg st "$4" --arg f "$5" --arg x "$6" \
+    '{step_index:$i, source:$s, type:$t, status:$st, created_at:"2026-12-04T10:00:00Z"} + {($f):$x}'
+}
+claude_quote_noise() { # <text>: the two Claude Code records that QUOTE a limit message without hitting one
+  jq -cn --arg x "$1" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_1", content:$x}]}, toolUseResult:{stdout:$x}}'
+  jq -cn --arg x "$1" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:("The log says: " + $x)}]}}'
+}
+qr_record_transcript() { # <tag> <transcript>: record into a fresh repo; sets REPO_T and RC_T
+  REPO_T="$WORK/repo13-$1"
+  mkdir -p "$REPO_T"
+  git -C "$REPO_T" init -q -b main >/dev/null 2>&1
+  git -C "$REPO_T" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  HEIMDALL_HOME="$WORK/.hh-13-$1" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" \
+    "$CLI" record --repo "$REPO_T" --transcript "$2" >"$T13/$1.out" 2>"$T13/$1.err"; RC_T=$?
+}
+
+# 13a. Nothing but QUOTING: a tool output, a failed tool's own error, the model's prose, a brief, a typed turn
+# and the Claude shapes. Not one is the API failing.
+TR_QUOTED="$T13/quoted.jsonl"
+{
+  agy_step 1 USER_INPUT USER_EXPLICIT DONE content "read the quota doc and tell me what it says"
+  agy_step 2 GENERIC MODEL DONE content "$AGY_API_ERR"
+  agy_step 3 GENERIC MODEL ERROR error "$AGY_API_ERR"
+  agy_step 4 PLANNER_RESPONSE MODEL DONE content "The doc says: $AGY_API_ERR"
+  agy_step 5 SYSTEM_MESSAGE SYSTEM_SDK DONE content "The subagent coder-1 encountered an error and has either stopped or failed to start execution: $AGY_API_ERR"
+  claude_quote_noise "$REAL_MSG_3"
+} > "$TR_QUOTED"
+
+# Armed trap: the OLD behaviour (the grep this flag ran) takes a quoting line off this very fixture and its text
+# classifies as a quota stop, so a green result below is the record check refusing it, not a fixture that was
+# never limit-shaped.
+LEGACY_RE='hit your [a-zA-Z0-9 -]{0,24}limit|RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|quota will reset'
+legacy_line="$(grep -E "$LEGACY_RE" "$TR_QUOTED" | tail -1)"
+printf '%s' "$legacy_line" | "$PY_BIN" "$LIB" classify >/dev/null; rc_armed=$?
+[ -n "$legacy_line" ] && [ "$rc_armed" = 0 ] \
+  && ok "armed trap: the legacy grep takes a quoting line off the 13a fixture and its text classifies quota" \
+  || bad "armed trap: 13a fixture is not limit-shaped (rc=$rc_armed line=$legacy_line)"
+
+qr_record_transcript 13a "$TR_QUOTED"
+[ "$RC_T" != 0 ] && [ ! -e "$REPO_T/.planning/QUOTA-STOP.json" ] && grep -q "refusing to record" "$T13/13a.err" \
+  && ok "13a: record --transcript REFUSES a transcript whose limit text sits only in tool output, a failed tool's error, prose, a brief and quoted Claude records" \
+  || bad "13a: a quoted limit message was recorded as a stop — rc=$RC_T state=$(cat "$REPO_T/.planning/QUOTA-STOP.json" 2>/dev/null) err=$(cat "$T13/13a.err")"
+
+# 13b. A genuine agy ERROR_MESSAGE still records; its OWN text is what is classified (not the raw JSON line),
+# and a LATER step quoting a different limit does not displace it.
+TR_AGY_GENUINE="$T13/agy-genuine.jsonl"
+{
+  cat "$TR_QUOTED"
+  agy_step 6 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_ERR"
+  agy_step 7 GENERIC MODEL DONE content "$AGY_MSG_1"
+} > "$TR_AGY_GENUINE"
+qr_record_transcript 13b "$TR_AGY_GENUINE"
+QS13B="$REPO_T/.planning/QUOTA-STOP.json"
+[ "$RC_T" = 0 ] && [ "$(jq -r '.status' "$QS13B" 2>/dev/null)" = "waiting" ] \
+  && [ "$(jq -r '.resolved' "$QS13B")" = "true" ] \
+  && [ "$(jq -r '.reset_epoch' "$QS13B")" = "$((NOW_2A + 9840))" ] \
+  && [ "$(jq -r '.raw_text' "$QS13B")" = "$AGY_API_ERR" ] \
+  && ok "13b: a genuine agy ERROR_MESSAGE records from its own error text (reset +2h44m), not from a later step quoting another limit" \
+  || bad "13b: genuine agy ERROR_MESSAGE — rc=$RC_T state=$(cat "$QS13B" 2>/dev/null) err=$(cat "$T13/13b.err")"
+
+# 13c. Several genuine errors: the NEWEST one wins.
+TR_LATEST="$T13/latest.jsonl"
+{
+  agy_step 1 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_ERR"
+  agy_step 2 PLANNER_RESPONSE MODEL DONE content "retrying"
+  agy_step 3 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_ERR_LATER"
+} > "$TR_LATEST"
+qr_record_transcript 13c "$TR_LATEST"
+QS13C="$REPO_T/.planning/QUOTA-STOP.json"
+[ "$RC_T" = 0 ] && [ "$(jq -r '.reset_epoch' "$QS13C" 2>/dev/null)" = "$((NOW_2A + 4805))" ] \
+  && ok "13c: with several genuine agy errors the newest one is recorded (reset +1h20m5s)" \
+  || bad "13c: newest genuine error not recorded — rc=$RC_T state=$(cat "$QS13C" 2>/dev/null)"
+
+# 13d. Claude Code shapes: an isApiErrorMessage assistant record, and a failed task-notification (its <summary>,
+# never its <result>), each behind a transcript full of quoting records.
+TR_CLAUDE_API="$T13/claude-api.jsonl"
+{
+  claude_quote_noise "$REAL_MSG_3"
+  jq -cn --arg x "$REAL_MSG_2" '{type:"assistant", isApiErrorMessage:true, error:"rate_limit", apiErrorStatus:429, message:{role:"assistant", content:[{type:"text", text:$x}]}}'
+} > "$TR_CLAUDE_API"
+qr_record_transcript 13d-api "$TR_CLAUDE_API"
+QS13D="$REPO_T/.planning/QUOTA-STOP.json"
+[ "$RC_T" = 0 ] && [ "$(jq -r '.raw_text' "$QS13D" 2>/dev/null)" = "$REAL_MSG_2" ] \
+  && [ "$(jq -r '.reset_epoch' "$QS13D")" = "$(epoch_for 2026 1 15 17 40 Asia/Calcutta)" ] \
+  && ok "13d: a Claude isApiErrorMessage assistant record records from its message text" \
+  || bad "13d: isApiErrorMessage record — rc=$RC_T state=$(cat "$QS13D" 2>/dev/null) err=$(cat "$T13/13d-api.err")"
+
+TR_CLAUDE_TASK="$T13/claude-task.jsonl"
+{
+  claude_quote_noise "$REAL_MSG_3"
+  jq -cn --arg x "$REAL_MSG_2" '{type:"queue-operation", operation:"enqueue", content:("<task-notification>\n<task-id>a1</task-id>\n<status>failed</status>\n<summary>" + $x + "</summary>\n<result>You have not hit your usage limit yet. It resets 1pm (Asia/Calcutta)</result>\n</task-notification>")}'
+} > "$TR_CLAUDE_TASK"
+qr_record_transcript 13d-task "$TR_CLAUDE_TASK"
+QS13DT="$REPO_T/.planning/QUOTA-STOP.json"
+[ "$RC_T" = 0 ] && [ "$(jq -r '.raw_text' "$QS13DT" 2>/dev/null)" = "$REAL_MSG_2" ] \
+  && ok "13d: a failed task-notification records from its <summary>, never its <result>" \
+  || bad "13d: failed task-notification — rc=$RC_T state=$(cat "$QS13DT" 2>/dev/null) err=$(cat "$T13/13d-task.err")"
+
+# 13e. A genuine error that is NOT a quota stop (HTTP 503), and a genuine 429 with no reset clause, still refuse:
+# the record gate adds to the classifier, it does not replace it.
+TR_503="$T13/503.jsonl"
+agy_step 1 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_503" > "$TR_503"
+qr_record_transcript 13e-503 "$TR_503"
+rc_503="$RC_T"; state_503="$REPO_T/.planning/QUOTA-STOP.json"
+TR_NORESET="$T13/noreset.jsonl"
+agy_step 1 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_NORESET" > "$TR_NORESET"
+qr_record_transcript 13e-noreset "$TR_NORESET"
+[ "$rc_503" != 0 ] && [ ! -e "$state_503" ] && [ "$RC_T" != 0 ] && [ ! -e "$REPO_T/.planning/QUOTA-STOP.json" ] \
+  && ok "13e: a genuine non-quota error (HTTP 503) and a genuine 429 without a reset clause both still REFUSE" \
+  || bad "13e: genuine-but-not-quota transcripts — rc_503=$rc_503 rc_noreset=$RC_T"
+
+# 13f. The shared check at the CLI, record by record (what heimdall-agy-hook's Stop scan reuses): transcript-scan
+# on a whole file, transcript-record on one line, each with its falsifier.
+out="$("$PY_BIN" "$LIB" transcript-scan --file "$TR_QUOTED")"; rc=$?
+[ "$rc" = 1 ] && [ -z "$out" ] \
+  && ok "13f: transcript-scan on a file that only quotes the limit -> exit 1, nothing printed" \
+  || bad "13f: transcript-scan on quoting-only file — rc=$rc out=$out"
+
+out="$("$PY_BIN" "$LIB" transcript-scan --file "$TR_AGY_GENUINE")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.genuine')" = "true" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.source')" = "agy-error" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.text')" = "$AGY_API_ERR" ] \
+  && ok "13f: transcript-scan returns the newest genuine quota record (source agy-error, its own text)" \
+  || bad "13f: transcript-scan on a genuine transcript — rc=$rc out=$out"
+
+out="$("$PY_BIN" "$LIB" transcript-scan --file "$T13/does-not-exist.jsonl" 2>/dev/null)"; rc=$?
+[ "$rc" = 1 ] && [ -z "$out" ] \
+  && ok "13f: transcript-scan on an unreadable file -> exit 1, nothing printed (fails closed)" \
+  || bad "13f: transcript-scan on a missing file — rc=$rc out=$out"
+
+REC_AGY_ERR="$(agy_step 9 ERROR_MESSAGE SYSTEM DONE error "$AGY_API_ERR")"
+out="$(printf '%s' "$REC_AGY_ERR" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.source')" = "agy-error" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.text')" = "$AGY_API_ERR" ] \
+  && ok "13f: transcript-record on an agy ERROR_MESSAGE step -> exit 0, source agy-error, the error text" \
+  || bad "13f: transcript-record on ERROR_MESSAGE — rc=$rc out=$out"
+
+for case_spec in \
+  "GENERIC tool output|$(agy_step 9 GENERIC MODEL DONE content "$AGY_API_ERR")" \
+  "GENERIC failed tool (its own string error)|$(agy_step 9 GENERIC MODEL ERROR error "$AGY_API_ERR")" \
+  "PLANNER_RESPONSE prose|$(agy_step 9 PLANNER_RESPONSE MODEL DONE content "$AGY_API_ERR")" \
+  "ERROR_MESSAGE whose text sits in content, not error|$(agy_step 9 ERROR_MESSAGE SYSTEM DONE content "$AGY_API_ERR")" \
+  "ERROR_MESSAGE with an empty error|$(agy_step 9 ERROR_MESSAGE SYSTEM DONE error "")" \
+  "object error that is neither 429 nor RESOURCE_EXHAUSTED|$(jq -cn --arg x "$AGY_MSG_2" '{created_at:"2026-12-04T10:00:00Z", error:{code:500, status:"INTERNAL", message:$x}}')"; do
+  out="$(printf '%s' "${case_spec#*|}" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
+  [ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.genuine')" = "false" ] && [ "$(printf '%s' "$out" | jq -r '.text')" = "" ] \
+    && ok "13f FALSIFIER: ${case_spec%%|*} is not a stop record -> exit 1, genuine=false, no text" \
+    || bad "13f FALSIFIER: ${case_spec%%|*} passed for a stop — rc=$rc out=$out"
+done
+
+REC_OBJ_ERR="$(jq -cn '{created_at:"2026-12-04T10:00:00Z", error:{code:429, status:"RESOURCE_EXHAUSTED", message:"You have exhausted your capacity on this model. Resets in 1h30m"}}')"
+out="$(printf '%s' "$REC_OBJ_ERR" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.source')" = "agy-error" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.text')" = "429 RESOURCE_EXHAUSTED You have exhausted your capacity on this model. Resets in 1h30m" ] \
+  && ok "13f: transcript-record on a top-level error OBJECT (code 429 / RESOURCE_EXHAUSTED) -> exit 0, source agy-error" \
+  || bad "13f: transcript-record on the object-error shape — rc=$rc out=$out"
+
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

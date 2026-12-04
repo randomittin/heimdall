@@ -2023,57 +2023,37 @@ def _find_tracked_subagents_by_conv(sid):
 
 
 def _inspect_stop_signal(tp, payload):
-    for key in ("error", "errorMessage"):
-        val = payload.get(key)
-        if val:
-            txt = json.dumps(val) if isinstance(val, (dict, list)) else str(val)
-            if txt.strip():
-                return ("quota" if _is_agy_quota_text(txt) else "error"), txt.strip()
-    for key in ("stopReason", "reason"):
-        val = payload.get(key)
-        if isinstance(val, str) and val.strip() and _is_agy_quota_text(val):
-            return "quota", val.strip()
+    """(kind, text) for a Stop; kind is "quota", "error" or "clean". Two things count and only two: the Stop
+    payload's documented `error` member (agy hooks.md: "present if stopped due to error"), and a genuine
+    API-error record in the transcript tail, which bin/lib/quota_stop.py last_stop_record picks by the RECORD's
+    shape, never by what its text says. Tool output, model prose, briefs, any other payload member and the
+    cut-off first line of the tail read can all QUOTE a limit message without the limit having been hit."""
+    val = payload.get("error")
+    if val:
+        txt = json.dumps(val) if isinstance(val, (dict, list)) else str(val)
+        if txt.strip():
+            return ("quota" if _is_agy_quota_text(txt) else "error"), txt.strip()
 
-    if tp and os.path.isfile(tp):
-        try:
-            with open(tp, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                sz = fh.tell()
-                fh.seek(max(0, sz - 65536))
-                tail_text = fh.read().decode("utf-8", "replace")
-            lines = [ln.strip() for ln in tail_text.splitlines() if ln.strip()]
-            for line in reversed(lines[-40:]):
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    rec = None
-                if isinstance(rec, dict):
-                    err_obj = rec.get("error")
-                    if (
-                        rec.get("isApiErrorMessage") is True
-                        or bool(err_obj)
-                        or rec.get("apiErrorStatus") == 429
-                        or rec.get("statusCode") == 429
-                    ):
-                        if isinstance(err_obj, dict):
-                            msg = " ".join(str(err_obj.get(k) or "") for k in ("code", "status", "message") if err_obj.get(k)).strip() or line
-                        elif err_obj:
-                            msg = str(err_obj)
-                        else:
-                            msg = line
-                        return ("quota" if _is_agy_quota_text(msg) else "error"), msg
-                    for fld in ("message", "content", "text", "lastAssistantMessage"):
-                        v = rec.get(fld)
-                        if isinstance(v, str) and _is_agy_quota_text(v) and (
-                            re.search(r"resets?\s+", v, re.IGNORECASE) or "RESOURCE_EXHAUSTED" in v or "ERROR_MESSAGE" in v
-                        ):
-                            return "quota", v
-                else:
-                    if re.search(r"(?:RESOURCE_EXHAUSTED|ERROR_MESSAGE|hit your [a-z0-9\- ]{0,24}limit.*resets)", line, re.IGNORECASE):
-                        return ("quota" if _is_agy_quota_text(line) else "error"), line
-        except Exception:
-            _ = None
-    return "clean", ""
+    if not tp or not os.path.isfile(tp):
+        return "clean", ""
+    scan = getattr(_quota_stop, "last_stop_record", None)
+    if scan is None:
+        sys.stderr.write("heimdall-agy-hook: quota_stop.last_stop_record unavailable — Stop transcript not scanned\n")
+        return "clean", ""
+    try:
+        with open(tp, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            sz = fh.tell()
+            fh.seek(max(0, sz - 65536))
+            tail_text = fh.read().decode("utf-8", "replace")
+        lines = [ln.strip() for ln in tail_text.splitlines() if ln.strip()]
+        rec = scan(lines[-40:])
+    except Exception as exc:
+        sys.stderr.write("heimdall-agy-hook: Stop transcript scan failed (%s) — treated as clean\n" % exc)
+        return "clean", ""
+    if rec is None:
+        return "clean", ""
+    return ("quota" if _is_agy_quota_text(rec["text"]) else "error"), rec["text"]
 
 
 def _extract_transcript_cwd(tp):
