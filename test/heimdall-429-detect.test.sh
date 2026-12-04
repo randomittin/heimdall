@@ -86,6 +86,41 @@
 #     unrelated fresh PROSE 429 in the same transcript marks via Tier 1
 #     (reason has no -prose suffix) -- tier order is real, not incidental.
 #
+# PROVENANCE (2026-12-04): WHERE a limit message sits decides whether it is a
+# limit. INCIDENT 2026-12-03: .planning/QUOTA-STOP.json (reset_tz
+# "Not/ARealZone") was written from a `"type":"user"` transcript line -- a Bash
+# tool_result ("LINT-OK") whose toolUseResult.bashEditDiff carried the fixture
+# text test/quota-resume.test.sh and test/heimdall-quota-advisor.test.sh both
+# hold. The session had only cat/grep/diffed those files; Tier 3 classified
+# every raw transcript line containing the phrase, so READING a file was
+# indistinguishable from HITTING the limit and the auto-continue machinery
+# fired. Real transcripts (measured 2026-12-04 over ~1,900 phrase-bearing
+# records) carry the phrase in user tool_results, toolUseResults, user turns,
+# the model's own prose and tool inputs, attachments and hook output -- and
+# only in two shapes that are a genuine stop: an assistant record Claude Code
+# itself flags `isApiErrorMessage:true`, and a `status=failed`
+# task-notification whose <summary> carries it.
+# 34-44. each NON-genuine record shape bearing a fresh, well-formed limit
+#     message writes NO marker and NO QUOTA-STOP.json: the incident's own
+#     user/tool_result replay (34), a cat'd file (35), a Read result (36), a
+#     typed user turn (37), assistant prose quoting it (38), a Write tool_use
+#     input (39), a hook-output attachment (40), a user message queued
+#     mid-turn (41), a COMPLETED task-notification quoting it (42), a FAILED
+#     one quoting it outside <summary> (43), and the bare agy-shaped assistant
+#     record case 31 used to treat as a stop (44).
+# 45. a GENUINE API-error record in its REAL shape (message is an object whose
+#     content[] holds the text) marks AND records QUOTA-STOP.json with the
+#     reset parsed -- Tier 1 used to reduce such a record to the bare word
+#     "rate_limit", so the stop never carried its reset time.
+# 46. a GENUINE failed task-notification still marks (Tier 3) and records the
+#     <summary> text, not the raw JSONL line.
+# 47. spurious lines after the genuine notification cannot crowd it out of
+#     Tier 3's bounded candidate window.
+# 48-51. bin/lib/quota_stop.py `transcript-record` (the shared matcher's
+#     record-provenance contract): genuine API-error and failed notification
+#     -> exit 0 with the extracted text; a user tool_result and non-JSON
+#     input -> exit 1, genuine=false.
+#
 # Usage: bash test/heimdall-429-detect.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
 
@@ -712,12 +747,20 @@ else
   bad "HMD_AUTO_CONTINUE_RECORD=0 guard failed"
 fi
 
-# 31. Tier 3 prose scan with created_at and 'exhausted your capacity' -> marks and records
+# 31. Tier 3 prose scan with created_at and 'exhausted your capacity' -> marks and records.
+# The prose rides in a FAILED task-notification's <summary> (the one prose carrier that is
+# evidence, see PROVENANCE above); it used to be a bare assistant record
+# {type:"assistant", created_at, content:"You have exhausted your capacity ..."}, which is
+# exactly the shape of the model QUOTING the message and now writes nothing (case 44 below).
+# What this case pins is unchanged: the created_at timestamp key, the agy anchor and the
+# duration-style reset all work through Tier 3.
 reset_marker
 rm -rf "$AGY_PROJ/.planning"
 AGY_PROSE_TR="$TRANSCRIPTS/agy-prose.jsonl"
-jq -nc --arg ts "$PROSE_FRESH_TS" \
-  '{type:"assistant", created_at:$ts, content:"You have exhausted your capacity on this model. Resets in 2h44m."}' > "$AGY_PROSE_TR"
+AGY_PROSE_BODY="$(printf '<task-notification>\n<task-id>task-agy-prose-31</task-id>\n<status>failed</status>\n<summary>%s</summary>\n<note>A task-notification fires each time this agent stops.</note>' \
+  "Agent terminated early due to an API error: You have exhausted your capacity on this model. Resets in 2h44m.")"
+jq -nc --arg c "$AGY_PROSE_BODY" --arg ts "$PROSE_FRESH_TS" \
+  '{type:"queue-operation", operation:"enqueue", created_at:$ts, content:$c}' > "$AGY_PROSE_TR"
 PAYLOAD=$(jq -cn --arg tp "$AGY_PROSE_TR" '{hook_event_name:"Stop", session_id:"sess-prose-31", transcript_path:$tp}')
 (
   cd "$SANDBOX" || exit 1
@@ -773,6 +816,198 @@ if ! marker_exists && [ ! -f "$AGY_PROJ/.planning/QUOTA-STOP.json" ]; then
   ok "stale agy created_at ERROR_MESSAGE writes no marker and no QUOTA-STOP.json"
 else
   bad "stale agy ERROR_MESSAGE leaked — marker=$(marker_exists && echo yes || echo no)"
+fi
+
+# --- 34-51: PROVENANCE -- the record a limit message sits in decides whether it is a limit ---
+# See the PROVENANCE block in this file's header for the 2026-12-03 incident.
+PROV_HOME="$SANDBOX/prov-home"
+mkdir -p "$PROV_HOME"
+PROV_TS=$(iso_ts_offset -10)
+PROV_STATE="$AGY_PROJ/.planning/QUOTA-STOP.json"
+# The very strings test/quota-resume.test.sh, test/heimdall-quota-advisor.test.sh and
+# test/agy-quota-continue.test.sh carry as fixtures -- what a session that merely READS them sees.
+LIMIT_MSG_BADTZ="You've hit your session limit · resets 5:40pm (Not/ARealZone)"
+LIMIT_MSG_REAL="You've hit your session limit · resets 5:40pm (Asia/Calcutta)"
+LIMIT_MSG_AGY="You have exhausted your capacity on this model. Resets in 2h44m."
+
+prov_run_stop() {
+  # $1 = transcript. The Stop wrapper over a git-initialised sandbox repo, auto-record ON, a
+  # HEIMDALL_HOME with no rate-limits.json (so the rate-limits fallback cannot record for it).
+  local payload
+  payload=$(jq -cn --arg tp "$1" '{hook_event_name:"Stop", session_id:"sess-provenance", transcript_path:$tp}')
+  (
+    cd "$SANDBOX" || exit 1
+    export HEIMDALL_HOME="$PROV_HOME" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER"
+    printf '%s' "$payload" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
+  )
+}
+
+prov_notification() {
+  # $1 = status, $2 = summary, $3 = result -- the task-notification envelope as real transcripts carry it.
+  printf '<task-notification>\n<task-id>task-prov</task-id>\n<tool-use-id>toolu_01FixtureToolUseId00</tool-use-id>\n<output-file>%s/task-prov.output</output-file>\n<status>%s</status>\n<summary>%s</summary>\n<result>%s</result>\n<note>A task-notification fires each time this agent stops.</note>' \
+    "$TRANSCRIPTS" "$1" "$2" "$3"
+}
+
+prov_fixture() {
+  # $1 = record shape. Prints ONE transcript JSONL line holding a FRESH, well-formed limit message
+  # (anchor AND reset clause), so the text classifier alone cannot tell it from the real thing --
+  # only the record it sits in can.
+  local notif
+  case "$1" in
+    user-bash-incident-replay)
+      jq -nc --arg ts "$PROV_TS" --arg fx "$LIMIT_MSG_BADTZ" '{
+        parentUuid:"00000000-0000-4000-8000-0000000000a1", isSidechain:false, type:"user",
+        message:{role:"user", content:[{tool_use_id:"toolu_prov_replay", type:"tool_result", content:"LINT-OK", is_error:false}]},
+        uuid:"00000000-0000-4000-8000-0000000000a2", timestamp:$ts,
+        toolUseResult:{stdout:"LINT-OK", stderr:"", interrupted:false, isImage:false, noOutputExpected:false,
+          bashEditDiff:{files:[{filePath:"test/quota-resume.test.sh", hunks:[{lines:["+  MSG=\"\($fx)\""]}]}]}}}' ;;
+    user-tool-result-cat)
+      jq -nc --arg ts "$PROV_TS" --arg t "test/quota-resume.test.sh:242:  MSG=\"$LIMIT_MSG_REAL\"" '{
+        type:"user", timestamp:$ts,
+        message:{role:"user", content:[{tool_use_id:"toolu_prov_cat", type:"tool_result", content:$t, is_error:false}]},
+        toolUseResult:{stdout:$t, stderr:"", interrupted:false}}' ;;
+    user-read-file-result)
+      jq -nc --arg ts "$PROV_TS" --arg t "   242  MSG=\"$LIMIT_MSG_REAL\"" '{
+        type:"user", timestamp:$ts,
+        message:{role:"user", content:[{tool_use_id:"toolu_prov_read", type:"tool_result", content:$t}]},
+        toolUseResult:{type:"text", file:{filePath:"test/quota-resume.test.sh", content:$t, numLines:1, startLine:242, totalLines:900}}}' ;;
+    user-typed-text)
+      jq -nc --arg ts "$PROV_TS" --arg t "the hook flagged this, is it real? $LIMIT_MSG_REAL" \
+        '{type:"user", timestamp:$ts, message:{role:"user", content:$t}}' ;;
+    assistant-prose)
+      jq -nc --arg ts "$PROV_TS" --arg t "The fixture on line 242 reads: $LIMIT_MSG_REAL" \
+        '{type:"assistant", timestamp:$ts, message:{model:"claude-sonnet-5-5", role:"assistant", type:"message", content:[{type:"text", text:$t}]}}' ;;
+    assistant-tool-use-write)
+      jq -nc --arg ts "$PROV_TS" --arg t "MSG=\"$LIMIT_MSG_REAL\"" \
+        '{type:"assistant", timestamp:$ts, message:{model:"claude-sonnet-5-5", role:"assistant", type:"message", content:[{type:"tool_use", id:"toolu_prov_write", name:"Write", input:{file_path:"/tmp/fixture.sh", content:$t}}]}}' ;;
+    attachment-hook-stdout)
+      jq -nc --arg ts "$PROV_TS" --arg t "$LIMIT_MSG_REAL" \
+        '{type:"attachment", timestamp:$ts, attachment:{type:"hook_success", hookName:"Stop", stdout:$t, stderr:""}}' ;;
+    queue-op-user-typed)
+      jq -nc --arg ts "$PROV_TS" --arg t "while you work, does this look real? $LIMIT_MSG_REAL" \
+        '{type:"queue-operation", operation:"enqueue", timestamp:$ts, sessionId:"sess-provenance", content:$t}' ;;
+    queue-op-completed-result)
+      notif="$(prov_notification completed 'Agent "fixture-reader" finished' "Found at test/quota-resume.test.sh:242: $LIMIT_MSG_REAL")"
+      jq -nc --arg ts "$PROV_TS" --arg c "$notif" \
+        '{type:"queue-operation", operation:"enqueue", timestamp:$ts, sessionId:"sess-provenance", content:$c}' ;;
+    queue-op-failed-phrase-outside-summary)
+      notif="$(prov_notification failed 'Agent "fixture-reader" failed: tool crashed' "partial output: $LIMIT_MSG_REAL")"
+      jq -nc --arg ts "$PROV_TS" --arg c "$notif" \
+        '{type:"queue-operation", operation:"enqueue", timestamp:$ts, sessionId:"sess-provenance", content:$c}' ;;
+    agy-assistant-prose)
+      jq -nc --arg ts "$PROV_TS" --arg t "$LIMIT_MSG_AGY" \
+        '{type:"assistant", created_at:$ts, content:$t}' ;;
+  esac
+}
+
+prov_genuine_api_error() {
+  # A GENUINE Claude Code usage-limit stop, shape for shape as measured in real transcripts
+  # (CLI 2.1.x): a synthetic assistant record flagged isApiErrorMessage, the text in
+  # message.content[] -- `message` is an OBJECT, not the bare string older fixtures used.
+  jq -nc --arg ts "$PROV_TS" --arg txt "$LIMIT_MSG_REAL" '{
+    parentUuid:"00000000-0000-4000-8000-0000000000b1", isSidechain:false, type:"assistant",
+    uuid:"00000000-0000-4000-8000-0000000000b2", timestamp:$ts,
+    message:{id:"00000000-0000-4000-8000-0000000000b3", model:"<synthetic>", role:"assistant",
+             stop_reason:"stop_sequence", type:"message", content:[{type:"text", text:$txt}]},
+    requestId:"req_test_provenance_real_shape", apiError:"usage_limit_reached",
+    quotaLimits:{status:"rejected", rateLimitType:"five_hour", resetsAt:1793085000},
+    error:"rate_limit", isApiErrorMessage:true, apiErrorStatus:429,
+    sessionId:"sess-provenance", version:"2.1.310"}'
+}
+
+# 34-44: every non-genuine shape, fixture proven to be a faithful trap first.
+PROV_N=34
+for SHAPE in user-bash-incident-replay user-tool-result-cat user-read-file-result user-typed-text \
+             assistant-prose assistant-tool-use-write attachment-hook-stdout queue-op-user-typed \
+             queue-op-completed-result queue-op-failed-phrase-outside-summary agy-assistant-prose; do
+  PROV_TR="$TRANSCRIPTS/prov-$SHAPE.jsonl"
+  prov_fixture "$SHAPE" > "$PROV_TR"
+  # The trap must be ARMED: the text classifier alone calls this very line a quota stop. If it
+  # did not, "writes nothing" below would pass vacuously on a malformed fixture.
+  if ! python3 "$QUOTA_STOP_SRC" classify < "$PROV_TR" >/dev/null 2>&1; then
+    bad "$PROV_N. $SHAPE fixture is not a faithful trap (the text classifier does not call it a quota stop)"
+    PROV_N=$((PROV_N + 1))
+    continue
+  fi
+  reset_marker; rm -rf "$AGY_PROJ/.planning"
+  prov_run_stop "$PROV_TR"
+  if marker_exists || [ -f "$PROV_STATE" ]; then
+    bad "$PROV_N. $SHAPE bearing a fresh limit message was treated as a quota stop -- marker=$(marker_exists && echo "yes($(marker_reason))" || echo no) state=$(jq -c '{status,reset_tz}' "$PROV_STATE" 2>/dev/null || echo none)"
+  else
+    ok "$PROV_N. $SHAPE bearing a fresh limit message writes no marker and no QUOTA-STOP.json"
+  fi
+  PROV_N=$((PROV_N + 1))
+done
+
+# 45. GENUINE API-error record, real shape (noise line first) -> marks via Tier 1 AND records the
+# stop with the reset parsed from message.content[] -- the genuine reset (Asia/Calcutta), not the
+# noise line's (Not/ARealZone).
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+PROV_TR="$TRANSCRIPTS/prov-genuine-api-error.jsonl"
+{ prov_fixture user-bash-incident-replay; prov_genuine_api_error; } > "$PROV_TR"
+prov_run_stop "$PROV_TR"
+if marker_exists && [ "$(marker_reason)" = "stop-transcript-429" ] && [ -f "$PROV_STATE" ] \
+   && [ "$(jq -r '.status' "$PROV_STATE")" = "waiting" ] \
+   && [ "$(jq -r '.reset_local' "$PROV_STATE")" = "5:40pm" ] \
+   && [ "$(jq -r '.reset_tz' "$PROV_STATE")" = "Asia/Calcutta" ] \
+   && [ "$(jq -r '.session_id' "$PROV_STATE")" = "sess-provenance" ]; then
+  ok "45. genuine API-error record (real shape, text in message.content[]) marks AND records QUOTA-STOP.json with its reset"
+else
+  bad "45. genuine API-error record did not produce a complete stop -- marker=$(marker_exists && echo "yes($(marker_reason))" || echo no) state=$(jq -c '{status,reset_local,reset_tz,session_id}' "$PROV_STATE" 2>/dev/null || echo none)"
+fi
+
+# 46. GENUINE failed task-notification -> marks via Tier 3 AND records the <summary> text, never
+# the raw JSONL line (the incident's raw_text was a transcript line).
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+PROV_TR="$TRANSCRIPTS/prov-genuine-notification.jsonl"
+write_prose_transcript "$PROV_TR" "$PROV_TS" "$FRESH_PROSE_429_SUMMARY" "task-prov-genuine"
+prov_run_stop "$PROV_TR"
+if marker_exists && [ "$(marker_reason)" = "stop-prose-transcript-429" ] && [ -f "$PROV_STATE" ] \
+   && [ "$(jq -r '.reset_local' "$PROV_STATE")" = "2pm" ] \
+   && [ "$(jq -r '.raw_text' "$PROV_STATE")" = "$FRESH_PROSE_429_SUMMARY" ]; then
+  ok "46. genuine failed task-notification marks via Tier 3 and records its <summary> text as raw_text"
+else
+  bad "46. genuine failed task-notification: marker=$(marker_exists && echo "yes($(marker_reason))" || echo no) raw_text=$(jq -r '.raw_text // "none"' "$PROV_STATE" 2>/dev/null | cut -c1-80)"
+fi
+
+# 47. 25 spurious fresh lines AFTER the genuine notification (more than Tier 3's 20-line candidate
+# window) cannot crowd it out: it still marks, from the genuine summary.
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+PROV_TR="$TRANSCRIPTS/prov-crowd-out.jsonl"
+write_prose_transcript "$PROV_TR" "$PROV_TS" "$FRESH_PROSE_429_SUMMARY" "task-prov-crowd"
+for _i in $(seq 1 25); do prov_fixture user-tool-result-cat >> "$PROV_TR"; done
+prov_run_stop "$PROV_TR"
+if marker_exists && [ "$(marker_reason)" = "stop-prose-transcript-429" ] && [ -f "$PROV_STATE" ] \
+   && [ "$(jq -r '.raw_text' "$PROV_STATE")" = "$FRESH_PROSE_429_SUMMARY" ]; then
+  ok "47. genuine notification followed by 25 spurious limit-bearing lines still marks, from the genuine summary"
+else
+  bad "47. spurious lines crowded the genuine notification out of Tier 3 -- marker=$(marker_exists && echo "yes($(marker_reason))" || echo no) raw_text=$(jq -r '.raw_text // "none"' "$PROV_STATE" 2>/dev/null | cut -c1-80)"
+fi
+
+# 48-51. the shared matcher's record-provenance contract, direct.
+OUT="$(prov_genuine_api_error | python3 "$QUOTA_STOP_SRC" transcript-record 2>/dev/null)"; RC=$?
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e --arg m "$LIMIT_MSG_REAL" '.genuine == true and .source == "api-error" and .class == "quota" and .text == $m' >/dev/null 2>&1; then
+  ok "48. transcript-record: a genuine API-error record -> exit 0, source api-error, the message text extracted"
+else
+  bad "48. transcript-record on a genuine API-error record: rc=$RC out=$OUT"
+fi
+OUT="$(head -n 1 "$FRESH_PROSE_429_TRANSCRIPT" | python3 "$QUOTA_STOP_SRC" transcript-record 2>/dev/null)"; RC=$?
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e --arg m "$FRESH_PROSE_429_SUMMARY" '.genuine == true and .source == "task-notification" and .class == "quota" and .text == $m' >/dev/null 2>&1; then
+  ok "49. transcript-record: a failed task-notification -> exit 0, source task-notification, exactly its <summary> text"
+else
+  bad "49. transcript-record on a failed task-notification: rc=$RC out=$OUT"
+fi
+OUT="$(prov_fixture user-bash-incident-replay | python3 "$QUOTA_STOP_SRC" transcript-record 2>/dev/null)"; RC=$?
+if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | jq -e '.genuine == false and .class == "unknown" and .text == ""' >/dev/null 2>&1; then
+  ok "50. transcript-record: the incident's user tool_result record -> exit 1, genuine=false, no text"
+else
+  bad "50. transcript-record on the incident's user tool_result record: rc=$RC out=$OUT"
+fi
+OUT="$(printf '%s' "not json {{{ $LIMIT_MSG_REAL" | python3 "$QUOTA_STOP_SRC" transcript-record 2>/dev/null)"; RC=$?
+if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | jq -e '.genuine == false and .class == "unknown"' >/dev/null 2>&1; then
+  ok "51. transcript-record: non-JSON text carrying a limit message -> exit 1, genuine=false (text alone is never a record)"
+else
+  bad "51. transcript-record on non-JSON input: rc=$RC out=$OUT"
 fi
 
 echo "--------------------------------------------------------------------"

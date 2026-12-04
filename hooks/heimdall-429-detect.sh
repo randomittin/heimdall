@@ -58,13 +58,30 @@
 # task-notification's <summary>, in the ORCHESTRATOR's own Stop-triggered
 # transcript (180 accumulated occurrences confirmed via a direct grep
 # against a real session jsonl). Tier 3 below (Stop path only) scans for
-# that prose, but the classification decision is never a bash/jq substring
-# match -- it runs through the SAME conservative, two-signal (anchor phrase
-# AND wall-clock reset clause) bin/lib/quota_stop.py classifier every other
-# quota-detection tool in this repo already uses, never a second
-# implementation of it. A bare "hit your ... limit" substring alone, or a
-# 529/overload string, still never marks -- see the Tier 3 block for the
-# recency and classification gates that make this true.
+# that prose, but the decision is never a bash/jq substring match and never
+# a verdict on a line's TEXT alone: bin/lib/quota_stop.py `transcript-record`
+# first asks WHICH RECORD the line is -- only an isApiErrorMessage assistant
+# record or a `status=failed` task-notification (its <summary>, never its
+# <result>) can be a stop -- and only then runs the SAME conservative,
+# two-signal (anchor phrase AND wall-clock reset clause) classifier every
+# other quota-detection tool in this repo already uses, on that record's own
+# error text, never a second implementation of it. A bare "hit your ...
+# limit" substring alone, or a 529/overload string, still never marks -- see
+# the Tier 3 block for the recency and classification gates that make this
+# true.
+#
+# WHERE THE WORDS SIT DECIDES WHETHER IT IS A LIMIT (2026-12-04). Classifying
+# raw transcript lines by their text alone mistook READING the limit message
+# for HITTING it. On 2026-12-03 a session that merely cat/grep/diffed
+# test/quota-resume.test.sh (it holds the message as a fixture) carried those
+# words in its own `"type":"user"` tool_result and toolUseResult records, and
+# Tier 3 wrote .planning/QUOTA-STOP.json (reset_tz "Not/ARealZone") from one
+# of them: a stop that never happened, with auto-continue armed behind it.
+# Real transcripts carry the phrase in user tool_results, typed user turns,
+# the model's own prose and tool inputs, attachments and hook output (measured
+# 2026-12-04 over ~1,900 phrase-bearing records) -- none of those is a stop.
+# Tier 3 reads the phrase only out of the two shapes that are, and records
+# that record's error text, never the raw line.
 #
 # RECENCY-BOUNDED, on purpose. A transcript can be long-lived; an old,
 # already-recovered-from 429 sitting in history must never re-mark a session
@@ -389,13 +406,38 @@ case "$window_secs" in ''|*[!0-9]*) window_secs=300 ;; esac
 tail_bytes="${HMD_429_DETECT_TRANSCRIPT_TAIL_BYTES:-262144}"
 case "$tail_bytes" in ''|*[!0-9]*) tail_bytes=262144 ;; esac
 
+# jq defs Tier 1 and Tier 2 share: the TEXT a structural limit record carries,
+# which is what the auto-continue record (bin/heimdall-quota-resume record ->
+# quota_stop.py detect) parses its reset time from. `message` is a bare string
+# in older fixtures and an OBJECT ({role, content:[{type:"text", text}]}) in
+# real Claude Code transcripts; only text blocks count. (Tier 1 used to take
+# `message` only when it was a string, so a real-shape record -- error
+# "rate_limit", message an object -- reduced to the bare word "rate_limit" and
+# a genuine stop never recorded its own reset time.) Defs only, so jq 1.5 runs it.
+_JQ_RECORD_TEXT='
+  def msg_text:
+    (.message? // empty)
+    | if type == "string" then .
+      elif type == "object" then
+        (.content? // empty
+         | if type == "string" then .
+           elif type == "array" then ([.[] | objects | select(.type == "text") | .text? | strings] | join("\n"))
+           else empty end)
+      else empty end
+    | select(. != "");
+  def record_text:
+    if (.error? | type) == "string" then ([.error, msg_text] | join(" "))
+    elif (.error? | type) == "object" then (.error.message? // msg_text // tojson)
+    else (msg_text // tojson) end;
+'
+
 _trace_tier1_examined=1
 match_ts=""
 matched_text=""
 # Bounded-tail read, structural-only match, recency-bounded. try/catch
 # discards any single malformed line without aborting the whole scan.
 _t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
-  | jq -R -c --argjson window "$window_secs" '
+  | jq -R -c --argjson window "$window_secs" "$_JQ_RECORD_TEXT"'
       try (
         (. | fromjson) as $r
         | select(
@@ -411,15 +453,7 @@ _t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
         | select($age >= 0 and $age <= $window)
         | {
             ts: ($ts | tostring),
-            text: (
-              if ($r.error? | type) == "string" then
-                ([$r.error, (if ($r.message? | type) == "string" then $r.message else empty end)] | join(" "))
-              elif ($r.error? | type) == "object" then
-                ($r.error.message? // $r.message? // ($r | tojson))
-              else
-                ($r.message? // ($r | tojson))
-              end
-            )
+            text: ($r | record_text)
           }
       ) catch empty
     ' 2>/dev/null | tail -1 || true)"
@@ -434,7 +468,7 @@ if [ -z "$match_ts" ] && [ -n "$sibling_paths" ]; then
     _trace_tier2_examined=$((_trace_tier2_examined + 1))
     [ -f "$_sp" ] && [ -r "$_sp" ] || continue
     _t2_match="$(tail -c "$tail_bytes" "$_sp" 2>/dev/null \
-      | jq -R -c --argjson window "$window_secs" '
+      | jq -R -c --argjson window "$window_secs" "$_JQ_RECORD_TEXT"'
           try (
             (. | fromjson) as $r
             | select($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
@@ -445,15 +479,7 @@ if [ -z "$match_ts" ] && [ -n "$sibling_paths" ]; then
             | select($age >= 0 and $age <= $window)
             | {
                 ts: ($ts | tostring),
-                text: (
-                  if ($r.error? | type) == "string" then
-                    ([$r.error, (if ($r.message? | type) == "string" then $r.message else empty end)] | join(" "))
-                  elif ($r.error? | type) == "object" then
-                    ($r.error.message? // $r.message? // ($r | tojson))
-                  else
-                    ($r.message? // ($r | tojson))
-                  end
-                )
+                text: ($r | record_text)
               }
           ) catch empty
         ' 2>/dev/null | tail -1 || true)"
@@ -465,14 +491,22 @@ if [ -z "$match_ts" ] && [ -n "$sibling_paths" ]; then
   done
 fi
 
-# Tier 3 (2026-09-06): the FINAL fallback -- scan for PROSE, never
-# structural, evidence of a 429.
+# Tier 3 (2026-09-06): the FINAL fallback -- the PROSE evidence of a 429 a
+# dying subagent leaves in the orchestrator's transcript. Since 2026-12-04 it
+# is read ONLY out of the record shapes that are a stop (see WHERE THE WORDS
+# SIT DECIDES WHETHER IT IS A LIMIT in the header), never off a line's text.
 if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
   _prose_max="${HMD_429_DETECT_MAX_PROSE_LINES:-20}"
   case "$_prose_max" in ''|*[!0-9]*) _prose_max=20 ;; esac
   if [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
+    # Two cheap prefilters ahead of the bounded candidate window: the limit phrase, THEN
+    # a record kind that can carry a stop at all (a queue-operation task-notification or
+    # an isApiErrorMessage record). The second keeps the window from filling with the
+    # session's own tool_results quoting the message -- which transcript-record below
+    # would reject one by one, after crowding the genuine record out of the last N.
     _prose_candidates="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
-      | grep -a -i -F -e 'hit your' -e 'RESOURCE_EXHAUSTED' -e 'exhausted your capacity' -e 'quota reached' -e 'quota will reset' 2>/dev/null | tail -n "$_prose_max" || true)"
+      | grep -a -i -F -e 'hit your' -e 'RESOURCE_EXHAUSTED' -e 'exhausted your capacity' -e 'quota reached' -e 'quota will reset' 2>/dev/null \
+      | grep -a -F -e 'queue-operation' -e 'isApiErrorMessage' 2>/dev/null | tail -n "$_prose_max" || true)"
     if [ -n "$_prose_candidates" ]; then
       _prose_marked=0
       while IFS= read -r _prose_line; do
@@ -490,11 +524,17 @@ if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
             ) catch empty
           ' 2>/dev/null || true)"
         [ -n "$_prose_ts" ] || continue
-        _prose_class="$(printf '%s' "$_prose_line" | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" classify 2>/dev/null \
-          | jq -r '.class // empty' 2>/dev/null || true)"
+        # WHICH RECORD first, WHAT IT SAYS second. transcript-record is true only for the two
+        # shapes Claude Code writes when an API failure stops work, and hands back that
+        # record's OWN error text; a line that merely quotes a limit (a user tool_result, a
+        # toolUseResult, a typed turn, a file's contents) is never classified at all. An empty
+        # answer (an older quota_stop.py without the subcommand, a crash) fails closed: no match.
+        _prose_rec="$(printf '%s' "$_prose_line" | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" transcript-record 2>/dev/null || true)"
+        _prose_class="$(printf '%s' "$_prose_rec" \
+          | jq -r 'if .genuine == true then (.class // empty) else empty end' 2>/dev/null || true)"
         if [ "$_prose_class" = "quota" ]; then
           match_ts="$_prose_ts"
-          matched_text="$_prose_line"
+          matched_text="$(printf '%s' "$_prose_rec" | jq -r '.text // empty' 2>/dev/null || true)"
           if [ "$_prose_marked" = "0" ]; then
             safe_event="${safe_event}-prose"
             _prose_marked=1
