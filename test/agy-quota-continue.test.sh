@@ -1263,6 +1263,110 @@ else
   bad "9f: a genuine HTTP 503 ERROR_MESSAGE was misclassified" "$(cat "$Q9_REC_503" 2>/dev/null || echo 'no record')"
 fi
 
+echo "── 10. The limit label comes from the error and its anchors; the preserve commit carries the hmd trailer ──"
+# Follow-ups to section 9, through the hook's own events. 10a: only an ERROR that says a limit was hit is labelled
+# interrupted_quota; one that merely CONTAINS 429 (a request id, a file:line), "quota" (a tool's "disk quota exceeded") or
+# "rate_limits.json" is interrupted_error. 10b: a subagent's OUTPUT can quote a limit message (a doc it summarised); only
+# the call's own `error` member says the call hit one. 10c: the preserve commit runs with core.hooksPath neutralised, so
+# the generated prepare-commit-msg hook never stamps the hmd trailer: the commit has to carry it itself.
+Q10="$WORK/q10"
+mkdir -p "$Q10"
+Q10_R="$WORK/q10-repo"
+q9_repo "$Q10_R"
+Q10_N=0
+q10_stop_status() { # <call id> <record|field|object> <error text>: a tracked subagent Stops with that error, carried by a genuine
+  # ERROR_MESSAGE record (behind the quoting ones), by the Stop payload's `error` member (a string, or for object the
+  # JSON object the text spells); prints its record's status
+  local call="$1" uuid tr="" extra='{}'
+  Q10_N=$((Q10_N + 1))
+  uuid="$(printf 'bbbbbbbb-0000-4000-8000-%012d' "$Q10_N")"
+  if [ "$2" = record ]; then
+    tr="$Q10/$call.jsonl"
+    { cat "$Q9_TR_QUOTED"; q9_step 6 ERROR_MESSAGE SYSTEM DONE error "$3"; } > "$tr"
+  elif [ "$2" = object ]; then
+    extra="$(jq -cn --argjson x "$3" '{terminationReason:"ERROR", error:$x}')"
+  else
+    extra="$(jq -cn --arg x "$3" '{terminationReason:"ERROR", error:$x}')"
+  fi
+  q9_subagent "$Q10_R" conv-q10-orch "$call" "$uuid"
+  q9_stop "$Q10_R" "$uuid" "$tr" "$extra"
+  jq -r '.status // "none"' "$HEIMDALL_HOME/agy-subagents/$call.json" 2>/dev/null || echo "no record"
+}
+q10_post_status() { # <call id> <toolResponse text> [error text]: a tracked invoke_subagent call finishes; prints its record's status
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+    <<<"{\"conversationId\":\"conv-q10-orch\",\"cwd\":\"$Q10_R\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"Q10\",\"Model\":\"flash\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+  jq -cn --arg c "$1" --arg d "$Q10_R" --arg r "$2" --arg e "${3:-}" \
+    '{conversationId:"conv-q10-orch", cwd:$d, toolCall:{id:$c, name:"invoke_subagent", args:{TypeName:"coder"}}, toolResponse:$r}
+     + (if $e == "" then {} else {error:$e} end)' \
+    | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>&1
+  jq -r '.status // "none"' "$HEIMDALL_HOME/agy-subagents/$1.json" 2>/dev/null || echo "no record"
+}
+
+# 10a. The first five rows are errors that are NOT limits (the old text match called every one a quota stop); the last
+# four are limits that must stay labelled: a status form (HTTP 429), an anchor phrase from quota_stop, a text that LEADS
+# with the code (what quota_stop renders for a bare {"code": 429} error record) and an error OBJECT, which the hook reads
+# as its JSON dump ("code": 429).
+Q10_ROWS=(
+  'id-429|record|interrupted_error|API error (attempt 1): transport error (Unavailable, HTTP 503): upstream unavailable (request id 4291a8f0-77c2-4f00-9c1d, trace 7f429e1a)'
+  'id-429-field|field|interrupted_error|upstream failure, request id 4291a8f0 rejected'
+  'file-line|record|interrupted_error|API error (attempt 1): transport error (Internal, HTTP 500): panic at router.go:429: nil map write'
+  'disk-quota|record|interrupted_error|API error (attempt 1): transport error (Internal, HTTP 500): write /var/tmp/session.db: disk quota exceeded'
+  'rate-limits-path|record|interrupted_error|API error (attempt 1): transport error (Internal, HTTP 500): could not parse rate_limits.json'
+  'http-status|record|interrupted_quota|API error (attempt 2): transport error (Unknown, HTTP 429): slow down'
+  'anchor-phrase|record|interrupted_quota|API error (attempt 3): Your quota will reset after 1h20m5s'
+  'leading-429|field|interrupted_quota|429 slow down'
+  'json-code|object|interrupted_quota|{"code": 429, "message": "slow down"}'
+)
+for Q10_ROW in "${Q10_ROWS[@]}"; do
+  IFS='|' read -r Q10_NAME Q10_CARRIER Q10_WANT Q10_TEXT <<<"$Q10_ROW"
+  Q10_GOT="$(q10_stop_status "call-q10a-$Q10_NAME" "$Q10_CARRIER" "$Q10_TEXT")"
+  if [ "$Q10_GOT" = "$Q10_WANT" ]; then
+    ok "10a ($Q10_NAME): a subagent Stop whose $Q10_CARRIER error reads '${Q10_TEXT:0:72}' is marked $Q10_WANT"
+  else
+    bad "10a ($Q10_NAME): marked $Q10_GOT, wanted $Q10_WANT" "$Q10_TEXT"
+  fi
+done
+
+# 10b. PostToolUse: the response quotes a genuine limit message (armed trap: section 9 proved classify calls Q9_ERR a
+# quota stop). Beside an HTTP 503 error it is no limit; beside a genuine limit error the call is still interrupted_quota;
+# a call with no error at all is not interrupted whatever its output quotes.
+Q10_SUMMARY="Summary of the doc you asked for: $Q9_ERR"
+Q10_B_QUOTED="$(q10_post_status call-q10b-quoted "$Q10_SUMMARY" "$Q9_ERR_503")"
+Q10_B_LIMIT="$(q10_post_status call-q10b-limit "$Q10_SUMMARY" "$Q9_ERR")"
+Q10_B_OK="$(q10_post_status call-q10b-ok "$Q10_SUMMARY")"
+if [ "$Q10_B_QUOTED" = interrupted_error ]; then
+  ok "10b: a failed subagent call whose error is an HTTP 503 and whose output quotes a limit message is interrupted_error"
+else
+  bad "10b: limit text quoted in the subagent's output made a 503 failure ($Q10_B_QUOTED)" "$(cat "$HEIMDALL_HOME/agy-subagents/call-q10b-quoted.json" 2>/dev/null)"
+fi
+if [ "$Q10_B_LIMIT" = interrupted_quota ]; then
+  ok "10b: a failed subagent call whose own error is a genuine limit message is still interrupted_quota"
+else
+  bad "10b: a genuine limit error no longer marks the call interrupted_quota ($Q10_B_LIMIT)" "$(cat "$HEIMDALL_HOME/agy-subagents/call-q10b-limit.json" 2>/dev/null)"
+fi
+if [ "$Q10_B_OK" = active ]; then
+  ok "10b: a subagent call with no error stays active whatever its output quotes"
+else
+  bad "10b: quoted limit text in the output of a call with no error marked it $Q10_B_OK" "$(cat "$HEIMDALL_HOME/agy-subagents/call-q10b-ok.json" 2>/dev/null)"
+fi
+
+# 10c. A dirty registered linked worktree is preserved through PostToolUse (no watchdog in this path): the commit is the
+# hook's own, so it is the only place the trailer can come from. The trailer is its own paragraph (git parses it) and the
+# subject is the one section 7c pins.
+Q10_WT="$WORK/wt-q10-trailer"
+git -C "$R_PI" worktree add -q -b wt/q10-trailer "$Q10_WT"
+printf 'partial\n' > "$Q10_WT/partial.txt"
+pi_subagent call-q10-trailer
+pi_post call-q10-trailer struct "$Q10_WT"
+Q10_TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
+if [ -z "$("${SAFE_GIT[@]}" -C "$Q10_WT" status --porcelain)" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$Q10_WT" log -1 --format=%s)" = "wip: preserve interrupted agy subagent (call-q10-trailer)" ] \
+   && [ "$("${SAFE_GIT[@]}" -C "$Q10_WT" log -1 --format=%B | "${SAFE_GIT[@]}" interpret-trailers --parse)" = "$Q10_TRAILER" ]; then
+  ok "10c: the preserve commit of a dirty linked worktree carries the hmd Co-Authored-By trailer as its own trailer"
+else
+  bad "10c: the preserve commit has no hmd trailer" "status=$("${SAFE_GIT[@]}" -C "$Q10_WT" status --porcelain) message=$("${SAFE_GIT[@]}" -C "$Q10_WT" log -1 --format=%B 2>/dev/null)"
+fi
+
 echo
 echo "── agy-quota-continue: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ]
