@@ -1,6 +1,6 @@
 {
   "name": "runhmd",
-  "version": "2.4.18",
+  "version": "2.4.19",
   "description": "Front door to hmd: `npx runhmd <path>` runs `hmd attack <path>`, any other hmd subcommand passes through. Installs the pinned, sha256-verified hmd first when it is missing or too old. Nothing ships unproven.",
   "bin": {
     "runhmd": "bin/runhmd.js"
@@ -37,9 +37,9 @@
   "license": "MIT",
   "author": "Heimdall",
   "heimdall": {
-    "tag": "v2.4.18",
-    "installScriptUrl": "https://raw.githubusercontent.com/randomittin/heimdall/v2.4.18/install.sh",
-    "sha256": "dbdf461307b3f880f0d78e1b788ebcc478929451f0209831d59194c82299dcf7",
+    "tag": "v2.4.19",
+    "installScriptUrl": "https://raw.githubusercontent.com/randomittin/heimdall/v2.4.19/install.sh",
+    "sha256": "95663fc0477d863cd3c0406eab4bdb0ece49539f2ec1e0d50d20664354c33980",
     "defaultCommand": "attack"
   }
 }
