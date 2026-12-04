@@ -1200,16 +1200,30 @@ def _pid_alive(pid):
         return False
 
 
+# The STATUS form of a limit. quota_stop.classify knows the phrases a limit message uses; agy's transport layer also
+# reports one by status ("transport error (ResourceExhausted, HTTP 429): ..."), an error object dumps as {"code": 429,
+# ...} and quota_stop renders a bare {"code": 429} error record as "429 <message>". The 429 must follow HTTP / status /
+# code or lead the text: a request id, hex digest, port or "router.go:429" location that merely CONTAINS it is no limit.
+_AGY_LIMIT_STATUS_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])(?:HTTP(?:/[0-9.]+)?|status(?:code)?|code)\W{0,4}|\A\s*)429(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
 def _is_agy_quota_text(text):
+    """True when `text`, an error message its record or field already vouched for, says a usage limit was hit.
+
+    Evidence is quota_stop.classify's anchor phrases (RESOURCE_EXHAUSTED, "exhausted your capacity", "quota reached",
+    "quota will reset", "hit your ... limit": the one shared definition of what a limit message says) or an HTTP 429
+    status (_AGY_LIMIT_STATUS_RE). A bare "quota", "rate limit" or 429 is not: they sit in a tool's "disk quota
+    exceeded", a rate_limits.json path or a request id, and none of those is a limit hit."""
     if not text:
         return False
-    return bool(
-        re.search(
-            r"(?:429|RESOURCE_EXHAUSTED|quota|exhausted your capacity|hit your [a-z0-9\- ]{0,32}limit|rate[_ -]?limit)",
-            str(text),
-            re.IGNORECASE,
-        )
-    )
+    text = str(text)
+    classify = getattr(_quota_stop, "classify", None) if _quota_stop is not None else None
+    if callable(classify) and classify(text).get("anchor_matched"):
+        return True
+    return bool(_AGY_LIMIT_STATUS_RE.search(text))
 
 
 def _git_head_branch(repo_dir):
@@ -1781,7 +1795,9 @@ def _update_agy_subagent_post(tool_call, payload, sid):
 
     if err:
         now_ep = _now_epoch()
-        rec["status"] = "interrupted_quota" if _is_agy_quota_text(err_text + "\n" + resp_text) else "interrupted_error"
+        # The call's own `error` member says whether it hit a limit, never the response: a subagent's OUTPUT can quote a
+        # limit message (a doc it summarised, a log it read) without the subagent having hit one.
+        rec["status"] = "interrupted_quota" if _is_agy_quota_text(err_text) else "interrupted_error"
         rec["error"] = err_text[:1000]
         rec["stopped_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         rec["stopped_epoch"] = now_ep
@@ -2117,6 +2133,10 @@ def _resolve_worktree_info(cand_dir, repo_dir):
     return wt_real, (br.stdout.strip() if br.returncode == 0 else "")
 
 
+# Same literal as HMD_TRAILER in bin/heimdall-wip-commit and _WD_TRAILER in bin/heimdall-agent-watchdog.
+HMD_TRAILER = "Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>"
+
+
 def _preserve_subagent_worktree(rec, tp, repo_dir, env):
     cand = rec.get("worktree_path") or _extract_transcript_cwd(tp)
     wt_real, wt_branch = _resolve_worktree_info(cand, repo_dir)
@@ -2137,8 +2157,14 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
         st = subprocess.run(_wt_trust.GIT_NO_EXEC + ["-C", wt_real, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
         if st.returncode == 0 and st.stdout.strip():
             subprocess.run(_wt_trust.GIT_NO_EXEC + ["-C", wt_real, "add", "-A", "--", "."], capture_output=True, timeout=5)
+            # GIT_NO_EXEC turns core.hooksPath off, so the generated prepare-commit-msg hook never runs here: the commit
+            # stamps the hmd trailer itself, as bin/heimdall-agent-watchdog's preserve commit does.
             subprocess.run(
-                _wt_trust.GIT_NO_EXEC + ["-C", wt_real, "commit", "-q", "--no-verify", "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})"],
+                _wt_trust.GIT_NO_EXEC + [
+                    "-C", wt_real, "commit", "-q", "--no-verify",
+                    "-m", f"wip: preserve interrupted agy subagent ({rec.get('id') or 'sub'})",
+                    "-m", HMD_TRAILER,
+                ],
                 capture_output=True,
                 timeout=5,
             )
