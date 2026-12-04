@@ -5,6 +5,11 @@ Shared context/history collector reused by both `bin/heimdall-agy-hook` (standal
 Antigravity `SessionStart` hooks) and `bin/heimdall` (`hmd via agy`, `--resume`),
 so agy receives the project/checkpoint/memory/history continuity Claude Code gets.
 
+This workspace's sessions are read from every backend whose on-disk format hmd can verify:
+Claude Code (here), and Cursor CLI and Antigravity (hmd_backend_sessions.py). Each session id is
+tagged `<backend>:<id>` (claude:, cursor:, agy:) so ids never collide across backends. Codex and
+Grok sessions are not readable yet: no on-disk format has been verified for them.
+
 Python 3.7+, stdlib only. Secret-scrubbed and symlink-safe.
 """
 import argparse
@@ -25,7 +30,21 @@ try:
 except Exception:
     sr = None
 
+try:
+    import hmd_backend_sessions as bs  # noqa: E402
+
+    BACKEND_LOAD_ERROR = ""
+except Exception as exc:  # a missing sqlite3 or module file must not take the Claude reader down with it
+    bs = None
+    BACKEND_LOAD_ERROR = f"{type(exc).__name__}: {exc}"
+
 DEFAULT_MAX_BYTES = 16384
+CLAUDE_BACKEND = "claude"
+SUPPORTED_BACKENDS = (CLAUDE_BACKEND,) + (bs.BACKENDS if bs is not None else ())
+UNSUPPORTED_BACKENDS_NOTE = (
+    "Codex and Grok sessions are not readable yet (no verified on-disk format); "
+    "use .planning/CONTINUE.md or CHECKPOINT.md to carry work over from them."
+)
 
 _SECRET_PATTERNS = (
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED-PRIVATE-KEY]"),
@@ -506,16 +525,20 @@ def _summarize_claude_jsonl(path):
     parsed = _parse_jsonl_head_tail(head_lines, tail_lines, collect_exchanges=False)
     topic = parsed["last_prompt"] or (parsed["recent_users"][-1] if parsed["recent_users"] else parsed["first_prompt"])
     return {
-        "id": os.path.basename(path)[:-6],
+        "backend": CLAUDE_BACKEND,
+        "native_id": os.path.basename(path)[:-6],
         "path": path,
         "size": size,
         "mtime": mtime,
+        "steps": 0,
         "entrypoint": parsed["entrypoint"],
         "branch": parsed["branch"],
         "topic": redact_secrets(topic),
         "compact_summary": redact_secrets(parsed["compact_summary"]),
         "first_prompt": redact_secrets(parsed["first_prompt"]),
+        "title": "",
         "is_sdk": parsed["entrypoint"].startswith("sdk"),
+        "unreadable": False,
     }
 
 
@@ -532,8 +555,8 @@ def _format_size_label(size_bytes):
     return f"{sz_mb:.1f}MB" if sz_mb >= 1.0 else f"{max(1, size_bytes // 1024)}KB"
 
 
-def _discover_claude_session_paths(repo_dir, env=None):
-    """Return non-symlink top-level Claude Code .jsonl session paths sorted newest first."""
+def _discover_claude_sessions(repo_dir, env=None):
+    """Return (mtime, path) for non-symlink top-level Claude Code .jsonl sessions, newest first."""
     seen = set()
     candidates = []
     for pdir in _claude_project_dirs(repo_dir, env):
@@ -557,65 +580,158 @@ def _discover_claude_session_paths(repo_dir, env=None):
         except OSError:
             continue
     candidates.sort(key=lambda pair: pair[0], reverse=True)
-    return [path for _, path in candidates]
+    return candidates
 
 
-def list_sessions(repo_dir, env=None, limit=15):
-    """Discover and summarize Claude Code .jsonl sessions for repo_dir, sorted newest first."""
+def _backend_call(fn, *args, default=None):
+    """Call a hmd_backend_sessions function, reporting (not raising) a reader bug.
+
+    list/resume run from the agy SessionStart hook, so a fault while reading Cursor or
+    Antigravity data must not take the Claude listing down with it. It goes to stderr.
+    """
+    try:
+        return fn(*args)
+    except Exception as exc:  # noqa: BLE001 - deliberate boundary around the optional readers
+        sys.stderr.write(f"hmd_agy_context: {fn.__name__} failed: {type(exc).__name__}: {exc}\n")
+        return default
+
+
+def _discover_sessions(repo_dir, env=None, backends=None):
+    """(mtime, backend, native_id, handle) for every readable backend, newest first.
+
+    handle is the transcript path for Claude and the hmd_backend_sessions candidate dict otherwise.
+    """
+    wanted = set(backends or SUPPORTED_BACKENDS)
+    found = []
+    if CLAUDE_BACKEND in wanted:
+        found.extend(
+            (mtime, CLAUDE_BACKEND, os.path.basename(path)[:-6], path)
+            for mtime, path in _discover_claude_sessions(repo_dir, env)
+        )
+    if bs is not None and wanted - {CLAUDE_BACKEND}:
+        found.extend(
+            (cand["mtime"], cand["backend"], cand["native_id"], cand)
+            for cand in _backend_call(bs.discover, repo_dir, env, default=[])
+            if cand["backend"] in wanted
+        )
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found
+
+
+def _priority_order(found, cap):
+    """Newest first, except each backend's newest few lead so one busy backend cannot hide the others."""
+    floor = max(1, min(3, cap // max(1, len({item[1] for item in found}))))
+    seen = {}
+    lead, rest = [], []
+    for item in found:
+        seen[item[1]] = seen.get(item[1], 0) + 1
+        (lead if seen[item[1]] <= floor else rest).append(item)
+    return lead + rest
+
+
+def session_tag(backend, native_id):
+    return f"{backend}:{native_id}"
+
+
+def _summarize_session(backend, handle):
+    info = _summarize_claude_jsonl(handle) if backend == CLAUDE_BACKEND else _backend_call(bs.summarize, handle)
+    if info:
+        info["id"] = session_tag(info["backend"], info["native_id"])
+    return info
+
+
+def list_sessions(repo_dir, env=None, limit=15, backends=None):
+    """Summarize this repo's sessions from every readable backend, newest first, ids tagged <backend>:<id>."""
     if not repo_dir or not os.path.isdir(repo_dir):
         return []
     cap = 15 if limit is None else max(0, int(limit))
     if cap == 0:
         return []
     parsed = []
-    for path in _discover_claude_session_paths(repo_dir, env=env):
-        info = _summarize_claude_jsonl(path)
+    for _mtime, backend, _native_id, handle in _priority_order(_discover_sessions(repo_dir, env, backends), cap):
+        info = _summarize_session(backend, handle)
         if info:
             parsed.append(info)
             if len(parsed) >= cap:
                 break
+    parsed.sort(key=lambda s: s["mtime"], reverse=True)
     return parsed
 
 
+def _session_extent(s):
+    """Size label for a session: agy counts steps, a prompt-only record has no transcript, the rest show bytes."""
+    if s.get("steps"):
+        return f"{s['steps']} steps"
+    if not s["size"]:
+        return "prompts only"
+    return _format_size_label(s["size"])
+
+
 def format_session_list(repo_dir, env=None, limit=15):
-    """Return a concise readable list of older Claude sessions for repo_dir, or ''."""
+    """Return a concise readable list of this repo's sessions from every readable backend, or ''."""
     sessions = list_sessions(repo_dir, env=env, limit=limit)
     if not sessions:
         return ""
     lines = []
     for s in sessions:
         ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(s["mtime"]))
-        sz_lbl = _format_size_label(s["size"])
         kind = "headless" if s["is_sdk"] else "interactive"
         br = f" branch={s['branch']}" if s["branch"] else ""
-        line = f"- {s['id']} ({ts_str}, {kind}, {sz_lbl}{br})"
+        line = f"- {s['id']} ({ts_str}, {kind}, {_session_extent(s)}{br})"
+        if s["unreadable"]:
+            line += " | transcript unreadable"
         if s["first_prompt"] and s["first_prompt"] != s["topic"]:
             line += f" | first: {s['first_prompt']}"
         if s["topic"]:
             line += f" | last: {s['topic']}"
+        if s["title"]:
+            line += f" | title: {s['title']}"
         if s["compact_summary"]:
             line += f" | summary: {s['compact_summary']}"
         lines.append(line)
     return "\n".join(lines)
 
 
-def _resolve_claude_session_path(repo_dir, session_ref, env=None):
-    """Resolve an exact Claude session ID or unique prefix (len >= 4) to (sid, path)."""
+def backend_notes():
+    """Lines saying which backends this build cannot read, for the end of a session list."""
+    notes = []
+    if bs is None:
+        notes.append(f"Cursor CLI and Antigravity sessions are unavailable ({BACKEND_LOAD_ERROR}).")
+    notes.append(UNSUPPORTED_BACKENDS_NOTE)
+    return notes
+
+
+def parse_session_ref(session_ref):
+    """(backend, id_or_prefix) for '<backend>:<id>' or a bare id ('' backend); (None, None) when malformed."""
     if not isinstance(session_ref, str):
         return None, None
     ref = session_ref.strip()
-    if not ref or ref in (".", "..") or "/" in ref or "\\" in ref or not re.fullmatch(r"[A-Za-z0-9._-]+", ref):
+    if not ref or len(ref) > 160 or not re.fullmatch(r"[A-Za-z0-9._:-]+", ref):
         return None, None
+    backend, sep, native = ref.partition(":")
+    if not sep:
+        backend, native = "", ref
+    if not native or ":" in native or native in (".", ".."):
+        return None, None
+    return backend.lower(), native
+
+
+def _resolve_session(repo_dir, session_ref, env=None):
+    """Resolve '<backend>:<id>' (or a bare id) to (backend, native_id, handle).
+
+    An id may be abbreviated to a unique prefix of 4+ characters. A bare id is looked up in every
+    backend and must match exactly one session. (None, None, None) when nothing, or more than one, matches.
+    """
+    backend, wanted = parse_session_ref(session_ref)
+    if wanted is None or (backend and backend not in SUPPORTED_BACKENDS):
+        return None, None, None
     matches = []
-    for path in _discover_claude_session_paths(repo_dir, env=env):
-        sid = os.path.basename(path)[:-6]
-        if sid == ref:
-            return sid, path
-        if len(ref) >= 4 and sid.startswith(ref):
-            matches.append((sid, path))
-    if len(matches) == 1:
-        return matches[0]
-    return None, None
+    for _mtime, found_backend, native_id, handle in _discover_sessions(repo_dir, env, [backend] if backend else None):
+        if native_id == wanted:
+            return found_backend, native_id, handle
+        if len(wanted) >= 4 and native_id.startswith(wanted):
+            matches.append((found_backend, native_id, handle))
+    return matches[0] if len(matches) == 1 else (None, None, None)
 
 
 def _cap_utf8(text, max_bytes):
@@ -629,13 +745,8 @@ def _cap_utf8(text, max_bytes):
     return raw[: max_bytes - len(sb)].decode("utf-8", "ignore").rstrip() + suffix
 
 
-def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
-    """Render a secret-scrubbed resume detail block for a matched Claude session ID or prefix."""
-    if not repo_dir or not os.path.isdir(repo_dir):
-        return ""
-    sid, path = _resolve_claude_session_path(repo_dir, session_ref, env=env)
-    if not path:
-        return ""
+def _claude_session_detail(sid, path, max_bytes):
+    """Resume block for a Claude Code session transcript."""
     read_res = _read_jsonl_head_tail(path, head_bytes=32768, tail_bytes=262144)
     if read_res is None:
         return ""
@@ -648,7 +759,7 @@ def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
     br = f", branch={parsed['branch']}" if parsed["branch"] else ""
     lines = [
         f"[CLAUDE SESSION RESUME: {sid}]",
-        f"Session: {sid} ({ts_str}, {kind}, {sz_lbl}{br})",
+        f"Session: {session_tag(CLAUDE_BACKEND, sid)} ({ts_str}, {kind}, {sz_lbl}{br})",
         f"Transcript: {path}",
     ]
     if parsed["first_prompt"]:
@@ -657,10 +768,54 @@ def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
         lines.append(f"Last prompt: {redact_secrets(parsed['last_prompt'])}")
     if parsed["compact_summary"]:
         lines.append(f"Compact summary: {redact_secrets(parsed['compact_summary'])}")
+    return _assemble_detail(lines, parsed["exchanges"], max_bytes)
 
+
+def _backend_session_detail(cand, max_bytes):
+    """Resume block for a Cursor CLI or Antigravity session."""
+    detail = _backend_call(bs.detail, cand)
+    if not detail:
+        return ""
+    backend, native_id = cand["backend"], cand["native_id"]
+    ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(cand["mtime"]))
+    lines = [
+        f"[{backend.upper()} SESSION RESUME: {native_id}]",
+        f"Session: {session_tag(backend, native_id)} ({ts_str}, interactive, {_session_extent(cand)})",
+    ]
+    if cand["path"]:
+        lines.append(f"Transcript: {cand['path']}")
+    if detail["unreadable"]:
+        lines.append("Note: this transcript could not be read (corrupt, or over the size cap): nothing to restore from it.")
+    if detail["title"]:
+        lines.append(f"Title: {detail['title']}")
+    if detail["first_prompt"]:
+        lines.append(f"First prompt: {detail['first_prompt']}")
+    if detail["last_prompt"]:
+        lines.append(f"Last prompt: {detail['last_prompt']}")
+    if backend == "agy":
+        lines.append(
+            "Note: agy keeps its own replies in a binary format Heimdall does not read, so only the user's prompts are "
+            f"shown. Resume the full conversation with `hmd via agy --resume {native_id}`."
+        )
+    return _assemble_detail(lines, [(role.capitalize(), text) for role, text in detail["turns"]], max_bytes)
+
+
+def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
+    """Render a secret-scrubbed resume detail block for '<backend>:<id>' (or a bare id or unique prefix)."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return ""
+    backend, native_id, handle = _resolve_session(repo_dir, session_ref, env=env)
+    if backend is None:
+        return ""
+    if backend == CLAUDE_BACKEND:
+        return _claude_session_detail(native_id, handle, max_bytes)
+    return _backend_session_detail(handle, max_bytes)
+
+
+def _assemble_detail(lines, exchanges, max_bytes):
+    """Header lines plus as many of the newest exchanges as fit in max_bytes, secret-scrubbed."""
     base = redact_secrets("\n".join(lines))
     cap = max(256, int(max_bytes))
-    exchanges = parsed["exchanges"]
     if exchanges:
         ex_header = "--- RECENT EXCHANGES ---"
         base_cost = len((base + "\n\n" + ex_header).encode("utf-8"))
@@ -684,12 +839,12 @@ def format_session_detail(repo_dir, session_ref, env=None, max_bytes=12000):
 
 
 def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
-    """List recent older Claude Code transcripts and prior agy sessions for this repo."""
+    """List recent older Claude Code transcripts, prior agy sessions and other-backend sessions for this repo."""
     env = env or os.environ
     sections = []
 
     # 1. Claude Code sessions under ~/.claude/projects/<slug>/*.jsonl
-    parsed = list_sessions(repo_dir, env=env, limit=18)
+    parsed = list_sessions(repo_dir, env=env, limit=18, backends=(CLAUDE_BACKEND,))
     # Show interactive CLI sessions first, then newest remaining sessions.
     interactive = [s for s in parsed if not s["is_sdk"]]
     headless = [s for s in parsed if s["is_sdk"]]
@@ -701,7 +856,7 @@ def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
             sz_lbl = _format_size_label(s["size"])
             kind = "headless" if s["is_sdk"] else "interactive"
             br = f" branch={s['branch']}" if s["branch"] else ""
-            line = f"- Claude {s['id'][:8]} ({ts_str}, {kind}, {sz_lbl}{br})"
+            line = f"- Claude {s['native_id'][:8]} ({ts_str}, {kind}, {sz_lbl}{br})"
             if s["topic"]:
                 line += f" | last: {s['topic']}"
             if s["compact_summary"]:
@@ -714,6 +869,7 @@ def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
     hhome = _heimdall_home(env)
     real_root = os.path.realpath(repo_dir)
     agy_dir = os.path.join(hhome, "agy-sessions")
+    listed_agy_ids = set()
     if os.path.isdir(agy_dir) and not os.path.islink(agy_dir):
         prior_agy = []
         for fn in glob.glob(os.path.join(agy_dir, "*.json")):
@@ -737,9 +893,31 @@ def format_older_sessions(repo_dir, env=None, exclude_session_id=""):
         if prior_agy:
             alines = []
             for started, sid, tp in prior_agy[:4]:
+                listed_agy_ids.add(sid)
                 tp_note = f" [{tp}]" if tp else ""
                 alines.append(f"- agy {sid[:12]} (started {started or '?'}){tp_note}")
             sections.append("--- PRIOR AGY SESSIONS ---\n" + "\n".join(alines))
+
+    # 3. Cursor CLI / Antigravity sessions for this repo that hmd did not launch (the current agy one excluded)
+    other_backends = [b for b in SUPPORTED_BACKENDS if b != CLAUDE_BACKEND]
+    others = []
+    if other_backends:
+        others = [
+            s
+            for s in list_sessions(repo_dir, env=env, limit=4, backends=other_backends)
+            if s["native_id"] != exclude_session_id and s["native_id"] not in listed_agy_ids
+        ]
+    if others:
+        olines = []
+        for s in others:
+            ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(s["mtime"]))
+            line = f"- {session_tag(s['backend'], s['native_id'][:8])} ({ts_str}, {_session_extent(s)})"
+            if s["topic"]:
+                line += f" | last: {s['topic']}"
+            olines.append(line)
+        sections.append(
+            "--- OTHER BACKEND SESSIONS (/hmd:resume <backend>:<id> loads one into this session) ---\n" + "\n".join(olines)
+        )
 
     return "\n\n".join(sections)
 
@@ -864,8 +1042,16 @@ def main(argv=None):
     p.add_argument("--no-checkpoint", action="store_true")
     p.add_argument("--no-external", action="store_true")
     p.add_argument("--exclude-session", default="")
-    p.add_argument("--list-sessions", action="store_true", help="List older Claude Code sessions for the workspace")
-    p.add_argument("--session", default="", help="Render detailed context for a Claude session ID or prefix")
+    p.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="List the workspace's sessions from every readable backend (ids tagged claude:, cursor:, agy:)",
+    )
+    p.add_argument(
+        "--session",
+        default="",
+        help="Render detailed context for one session: <backend>:<id>, or a bare id or unique prefix",
+    )
     p.add_argument("--limit", type=int, default=15, help="Max sessions for --list-sessions")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON for --list-sessions")
     args = p.parse_args(argv)
@@ -875,13 +1061,21 @@ def main(argv=None):
         else:
             txt = format_session_list(args.repo, limit=args.limit)
             if txt:
-                sys.stdout.write(txt + "\n")
+                sys.stdout.write(txt + "\n" + "".join(f"({note})\n" for note in backend_notes()))
         return 0
     if args.session:
         txt = format_session_detail(args.repo, args.session, max_bytes=max(512, args.max_bytes))
         if txt:
             sys.stdout.write(txt + "\n")
             return 0
+        backend, _ = parse_session_ref(args.session)
+        if backend in ("codex", "grok"):
+            sys.stderr.write(UNSUPPORTED_BACKENDS_NOTE + "\n")
+        else:
+            sys.stderr.write(
+                f"No session matching {args.session!r} in this workspace. "
+                "List ids with --list-sessions (claude:<id>, cursor:<id>, agy:<id>).\n"
+            )
         return 1
     txt = render_context(
         args.repo,

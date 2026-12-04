@@ -353,6 +353,21 @@ def _convert_agent_body_for_agy(text, agent_name=""):
     return text
 
 
+def _agy_skill_frontmatter(name, desc, disable_model_invocation=False):
+    """YAML frontmatter shared by every staged agy skill.
+
+    agy exposes a plugin skill as /<plugin>:<name> (here /hmd:<name>) and lists it with
+    `/skills`; the quoted one-line description is what it ranks and shows. Every staged
+    skill, including the generated /hmd:resume, goes through here so they stay discoverable
+    in exactly the same form.
+    """
+    lines = ["---", f"name: {name}", f"description: {json.dumps(desc)}"]
+    if disable_model_invocation:
+        lines.append("disable-model-invocation: true")
+    lines.append("---")
+    return "\n".join(lines) + "\n\n"
+
+
 def _convert_command_to_agy_skill(text, stem):
     """Convert commands/<stem>.md into an Antigravity plugin skill (exposed as /hmd:<stem>)."""
     meta = parse_frontmatter(text)
@@ -366,21 +381,69 @@ def _convert_command_to_agy_skill(text, stem):
 
     desc = meta.get("description") or f"Heimdall /{stem} workflow"
     hint = meta.get("argument-hint", "").strip()
-    fm_lines = [
-        "---",
-        f"name: {stem}",
-        f"description: {json.dumps(desc)}",
-    ]
-    if str(meta.get("disable-model-invocation", "")).strip().lower() == "true":
-        fm_lines.append("disable-model-invocation: true")
-    fm_lines.append("---")
+    frontmatter = _agy_skill_frontmatter(
+        stem,
+        desc,
+        disable_model_invocation=str(meta.get("disable-model-invocation", "")).strip().lower() == "true",
+    )
 
     body = body.replace("${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}", "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}}")
     body = body.replace("${CLAUDE_PLUGIN_ROOT}", "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}}")
     body = re.sub(r"\$ARGUMENTS\b", f"(arguments supplied after /hmd:{stem})", body)
     if hint and f"/hmd:{stem}" not in body[:200]:
         body = f"<!-- argument-hint: {hint} -->\n\n" + body
-    return "\n".join(fm_lines) + "\n\n" + body
+    return frontmatter + body
+
+
+def _resume_step_block(loader_args):
+    """One fenced shell block for the resume skill.
+
+    Each block re-resolves PLUGIN_ROOT (the staged plugin, else the checkout the skill runs
+    from) because `run_command` starts a fresh shell per call.
+    """
+    lines = (
+        'PLUGIN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin"',
+        '[ -f "$PLUGIN_ROOT/bin/lib/hmd_agy_context.py" ] || PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-.}"',
+        f'python3 -I -B "$PLUGIN_ROOT/bin/lib/hmd_agy_context.py" {loader_args}',
+    )
+    return "   ```bash\n" + "".join(f"   {ln}\n" for ln in lines) + "   ```\n"
+
+
+def render_resume_skill():
+    """SKILL.md for /hmd:resume: restore this workspace's sessions from every readable backend.
+
+    Generated, never copied from the repo, so it cannot be shadowed or left stale. agy has its
+    own native /resume (aliases /switch and /conversation) that lists only agy conversations;
+    this one is namespaced (/hmd:resume), so the two never collide.
+    """
+    desc = (
+        "Resume or restore a previous session in Antigravity: lists this workspace's Claude Code, "
+        "Cursor CLI and Antigravity sessions (ids tagged claude:<id>, cursor:<id>, agy:<id>), loads "
+        "one, and adds the Heimdall checkpoint and CONTINUE.md handoff. Use for /hmd:resume, or when "
+        "the native /resume shows only agy conversations."
+    )
+    body = (
+        "# /hmd:resume — Restore a session from any backend\n\n"
+        "Native `/resume` (aliases `/switch`, `/conversation`) lists only Antigravity conversations. "
+        "`/hmd:resume` also reads this workspace's Claude Code and Cursor CLI sessions and the Heimdall checkpoint.\n\n"
+        "Session ids are tagged by backend so they never collide: `claude:<id>`, `cursor:<id>`, `agy:<id>`. "
+        "A bare id or a unique prefix of 4+ characters also works. Codex and Grok sessions are not readable yet "
+        "(their on-disk formats are unverified): for those, use the checkpoint in step 3.\n\n"
+        "Run each step with `run_command`:\n\n"
+        "1. List this workspace's sessions from every backend, newest first:\n"
+        + _resume_step_block("--list-sessions --repo .")
+        + "   Show the list to the user and ask which one to restore, unless they already named one "
+        "(for example `/hmd:resume cursor:ab12cd34`).\n"
+        "2. Load the chosen session (`<backend>:<id>`):\n"
+        + _resume_step_block("--repo . --session <backend>:<id>")
+        + "   An `agy:` session shows your prompts only: agy keeps its own replies in a format Heimdall does not read, "
+        "so resume that conversation in full with `hmd via agy --resume <id>`.\n"
+        "3. Load the combined checkpoint (`CONTINUE.md` / `CHECKPOINT.md` / `STATE.md`) and recent-session context:\n"
+        + _resume_step_block("--repo .")
+        + "4. Summarize the active goal, the checkpoint, the restored session and the latest changes concisely, "
+        "then continue from where that session stopped.\n"
+    )
+    return _agy_skill_frontmatter("resume", desc) + body
 
 
 def _copy_tree_no_symlinks(src, dst):
@@ -466,34 +529,12 @@ def stage_plugin_bundle(repo_dir, stage_dir):
             with open(skill_md, "w", encoding="utf-8") as fh:
                 fh.write(_convert_command_to_agy_skill(cmd_text, stem))
 
-    # Stage /hmd:resume skill for agy so users can inspect/resume older Claude Code sessions too.
+    # /hmd:resume is generated, and written LAST and unconditionally: a repo skills/resume/ or
+    # commands/resume.md staged above can neither shadow it nor leave a stale copy behind.
     resume_skill_dir = os.path.join(stage_dir, "skills", "resume")
-    resume_skill_md = os.path.join(resume_skill_dir, "SKILL.md")
-    if not os.path.exists(resume_skill_md):
-        os.makedirs(resume_skill_dir, exist_ok=True)
-        with open(resume_skill_md, "w", encoding="utf-8") as fh:
-            fh.write(
-                "---\n"
-                "name: resume\n"
-                "description: Show and load context from older Claude Code sessions, checkpoints, CONTINUE.md, and Antigravity conversations for the current workspace.\n"
-                "---\n\n"
-                "# /hmd:resume — Load Older Claude & Project Context\n\n"
-                "When invoked inside an Antigravity (`agy`) session (for example when `/resume` only showed `agy` conversations):\n\n"
-                "1. List available older Claude Code sessions and recent `agy` conversations for this workspace using `run_command`:\n"
-                "   ```bash\n"
-                "   PLUGIN_ROOT=\"${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin\"\n"
-                "   [ -f \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" ] || PLUGIN_ROOT=\"${CLAUDE_PLUGIN_ROOT:-.}\"\n"
-                "   python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --list-sessions --repo .\n"
-                "   agy conversations list --limit 10 2>/dev/null || true\n"
-                "   ```\n"
-                "2. Load the full combined project + older Claude Code session context (or a specific `<session-id>` requested by the user):\n"
-                "   ```bash\n"
-                "   python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --repo .\n"
-                "   # Or for a specific older Claude session ID/prefix:\n"
-                "   # python3 -I -B \"$PLUGIN_ROOT/bin/lib/hmd_agy_context.py\" --repo . --session <id>\n"
-                "   ```\n"
-                "3. Summarize the active goal, recent checkpoint (`CONTINUE.md` / `CHECKPOINT.md` / `STATE.md`), older Claude Code sessions, and latest changes concisely, then continue from where the prior session stopped.\n"
-            )
+    os.makedirs(resume_skill_dir, exist_ok=True)
+    with open(os.path.join(resume_skill_dir, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write(render_resume_skill())
 
     # Stage all agents/*.md with Antigravity-compatible YAML frontmatter.
     src_agents = os.path.join(repo_dir, "agents")

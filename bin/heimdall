@@ -190,8 +190,12 @@ _hmd_agy_ensure_plugin() {
   [ -x "$render" ] || return 0
   local stage_dir="${HEIMDALL_HOME_DIR:-$HOME/.heimdall}/.agy-plugin"
   local stamp="$stage_dir/.rendered-version"
-  local cur_ver="" want_ver=""
+  local cur_ver="" want_ver="" fingerprint=""
   [ -f "$PLUGIN_DIR/VERSION" ] && want_ver="$(cat "$PLUGIN_DIR/VERSION" 2>/dev/null || true)"
+  # The stage is a function of the render script and the loader modules it copies. Stamp their checksum
+  # beside VERSION so an update that changes the generated /hmd:resume restages even when VERSION did not move.
+  fingerprint="$(cat "$render" "$PLUGIN_DIR/bin/lib/hmd_agy_context.py" "$PLUGIN_DIR/bin/lib/hmd_backend_sessions.py" 2>/dev/null | cksum | cut -d' ' -f1)"
+  want_ver="${want_ver}+${fingerprint}"
   [ -f "$stamp" ] && cur_ver="$(cat "$stamp" 2>/dev/null || true)"
   if [ ! -f "$stage_dir/hooks.json" ] || [ ! -d "$stage_dir/agents" ] || [ ! -f "$stage_dir/skills/save/SKILL.md" ] || [ "$cur_ver" != "$want_ver" ]; then
     "$render" --repo "$PLUGIN_DIR" --stage "$stage_dir" >/dev/null 2>&1 || return 0
@@ -4758,9 +4762,10 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
     _hmd_list_ctx="$PLUGIN_DIR/bin/lib/hmd_agy_context.py"
     _hmd_list_printed=0
     if [ -f "$_hmd_list_ctx" ] && command -v python3 >/dev/null 2>&1; then
-      _hmd_claude_sessions="$(python3 -I -B "$_hmd_list_ctx" --list-sessions --repo "$WORK_DIR" 2>/dev/null || true)"
-      if [ -n "$_hmd_claude_sessions" ]; then
-        printf '%s\n' "$_hmd_claude_sessions"
+      # This workspace's Claude Code, Cursor CLI and Antigravity sessions, ids tagged <backend>:<id>.
+      _hmd_backend_sessions="$(python3 -I -B "$_hmd_list_ctx" --list-sessions --repo "$WORK_DIR" 2>/dev/null || true)"
+      if [ -n "$_hmd_backend_sessions" ]; then
+        printf '%s\n' "$_hmd_backend_sessions"
         _hmd_list_printed=1
       fi
     fi
@@ -4768,11 +4773,12 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
       _hmd_agy_sessions="$(agy conversations list --limit 10 2>/dev/null || true)"
       if [ -n "$_hmd_agy_sessions" ]; then
         [ "$_hmd_list_printed" = "1" ] && printf '\n'
+        printf '%s\n' "Native agy conversations (every workspace; resume one with: hmd via agy --resume <id>):"
         printf '%s\n' "$_hmd_agy_sessions"
         _hmd_list_printed=1
       fi
     fi
-    [ "$_hmd_list_printed" = "1" ] || printf '%s\n' "No Claude or Antigravity sessions found for $WORK_DIR."
+    [ "$_hmd_list_printed" = "1" ] || printf '%s\n' "No Claude Code, Cursor CLI or Antigravity sessions found for $WORK_DIR. (Codex and Grok sessions are not readable yet.)"
     exit 0
   fi
   ensure_node_path
@@ -4888,6 +4894,10 @@ except: pass
   if _hmd_is_external_backend; then
     _hmd_resume_arg="${2:-}"
     _hmd_use_native="${HMD_HANDOFF_USE_NATIVE:-1}"
+    # `--resume --list` tags an agy conversation agy:<id>; agy's own --resume wants the bare id.
+    if _hmd_is_agy_backend; then
+      _hmd_resume_arg="${_hmd_resume_arg#agy:}"
+    fi
     if _hmd_is_agy_backend \
        && [ -z "${RESTART_SID:-}" ] \
        && [ -n "$_hmd_resume_arg" ] \
@@ -4895,10 +4905,11 @@ except: pass
        && [ ! -e "${HOME}/.gemini/antigravity-cli/conversations/${_hmd_resume_arg}.db" ] \
        && [ -f "$PLUGIN_DIR/bin/lib/hmd_agy_context.py" ] \
        && command -v python3 >/dev/null 2>&1; then
-      _hmd_claude_sess_ctx="$(python3 -I -B "$PLUGIN_DIR/bin/lib/hmd_agy_context.py" --session "$_hmd_resume_arg" --repo "$WORK_DIR" 2>/dev/null || true)"
-      if [ -n "$_hmd_claude_sess_ctx" ]; then
-        printf '\n%s\n' "$_hmd_claude_sess_ctx" >> "$RESUME_PREAMBLE_FILE"
-        [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Loading Claude session %s into agy\033[0m\n" "$_hmd_resume_arg"
+      # <backend>:<id> (claude:, cursor:) or a bare id/prefix: the loader reads that session's transcript into the preamble.
+      _hmd_session_ctx="$(python3 -I -B "$PLUGIN_DIR/bin/lib/hmd_agy_context.py" --session "$_hmd_resume_arg" --repo "$WORK_DIR" 2>/dev/null || true)"
+      if [ -n "$_hmd_session_ctx" ]; then
+        printf '\n%s\n' "$_hmd_session_ctx" >> "$RESUME_PREAMBLE_FILE"
+        [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;0;212;255m▸ Loading session %s into agy\033[0m\n" "$_hmd_resume_arg"
         _hmd_resume_arg=""
         _hmd_use_native=0
       fi
@@ -5057,7 +5068,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall                  Interactive Claude session with heimdall powers"
   echo "  heimdall --resume [id]    Resume last session (conversation + .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
-  echo "  heimdall --resume --list        List recent Claude and Antigravity sessions for this directory"
+  echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
+  echo "  hmd via agy --resume <id>       Resume an agy conversation, or load a claude:<id> / cursor:<id> session into agy"
   echo "  heimdall --auto           Use auto-mode (safer alternative to skip-permissions)"
   echo "  heimdall -b|--backend <claude-code|agy|cursor-cli|codex|grok> [...]  Choose CLI backend (default: claude-code)"
   echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
