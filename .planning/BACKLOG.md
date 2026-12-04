@@ -128,3 +128,4 @@
 - session-fork: bound foreign-pid poll
 - quota-resume test 12f: 3s wall-clock alarm (flake risk)
 - LOW (2026-12-04, worktree-trust): hmd_worktree_trust git wrapper neutralises core.fsmonitor/hooksPath but not filter.<x>.clean/smudge or diff.external from worktree-private config; add `-c` overrides or `--no-filters` where possible.
+- MEDIUM (2026-12-04, quota false-positive follow-up): agy-hook `_update_agy_subagent_post` (~l.1767) and Tier 1 string-`error` match in hooks/heimdall-429-detect.sh still text-match; no recency check on a recovered error inside last 40 lines.
