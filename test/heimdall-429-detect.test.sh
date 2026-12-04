@@ -256,6 +256,11 @@ chmod +x "$PLUGIN/hooks/heimdall-429-detect.sh" "$PLUGIN/bin/heimdall-429-mark"
 
 MARKER="$SANDBOX/429-marker.json"
 
+# The hook labels a recorded stop with HMD_BACKEND when it is set (an hmd session exports claude-code) and only otherwise
+# detects the backend from the payload; the snapshot enrichment of cases 29 and 55-58 is vetted against that label. An
+# ambient value would decide every case, so it is cleared, and the cases that need one set it themselves.
+unset HMD_BACKEND
+
 iso_ts_offset() {
   # $1 = signed seconds offset from now (e.g. -10 = 10s ago). Delegates to
   # python3 exactly like test/heimdall-429-mark.test.sh's own case 9/12
@@ -1026,7 +1031,8 @@ T1_TS_LATER=$(iso_ts_offset -5)
 PROV_TS="$T1_TS"
 
 t1_run_stop() {
-  # $1 = transcript, $2 = claude|agy payload style, $3 = HEIMDALL_HOME (default: the provenance home, no rate-limits.json).
+  # $1 = transcript, $2 = claude|agy payload style, $3 = HEIMDALL_HOME (default: the provenance home, no rate-limits.json),
+  # $4 = HMD_BACKEND (default: unset, so the hook detects the backend itself).
   local payload
   case "$2" in
     agy) payload=$(jq -cn --arg tp "$1" '{hookEventName:"Stop", conversationId:"conv-t1", transcriptPath:$tp}') ;;
@@ -1035,6 +1041,7 @@ t1_run_stop() {
   (
     cd "$SANDBOX" || exit 1
     export HEIMDALL_HOME="${3:-$PROV_HOME}" CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$AGY_PROJ" HEIMDALL_429_MARKER_FILE="$MARKER" HEIMDALL_QUOTA_NOW_EPOCH="$T1_NOW"
+    [ -n "${4:-}" ] && export HMD_BACKEND="$4"
     printf '%s' "$payload" | bash "$STOP_CMD_FILE" >/dev/null 2>&1
   )
 }
@@ -1074,6 +1081,27 @@ for VARIANT in recovered other-thread synthetic no-model; do
     bad "52. a Claude 429 followed by a '$VARIANT' assistant record: wanted '$WANT', got '$GOT'"
   fi
 done
+
+# 52. Tier 3a: the older message-only API-error shape (no structural triple) is still a stop, under the same recovery rule.
+T1_TEXT_ONLY="$(jq -nc --arg ts "$T1_TS" --arg x "$LIMIT_MSG_REAL" '{type:"assistant", timestamp:$ts, isApiErrorMessage:true, message:{role:"assistant", content:[{type:"text", text:$x}]}}')"
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-text-only.jsonl"
+printf '%s\n' "$T1_TEXT_ONLY" > "$T1_TR"
+t1_run_stop "$T1_TR" claude
+GOT="$(t1_outcome)"
+if [ "$GOT" = "marker=yes state=yes" ] && [ "$(marker_reason)" = "stop-prose-transcript-429" ]; then
+  ok "52. a message-only API-error record (no structural triple) still marks, through Tier 3a (reason stop-prose-transcript-429)"
+else
+  bad "52. message-only API-error record: wanted marker+state via the -prose tier, got '$GOT' reason=$(marker_reason)"
+fi
+reset_marker; rm -rf "$AGY_PROJ/.planning"
+T1_TR="$TRANSCRIPTS/t1-text-only-recovered.jsonl"
+{ printf '%s\n' "$T1_TEXT_ONLY"; t1_turn "$T1_TS_LATER"; } > "$T1_TR"
+t1_run_stop "$T1_TR" claude
+GOT="$(t1_outcome)"
+[ "$GOT" = "marker=no state=no" ] \
+  && ok "52. a message-only API-error record followed by a real turn of the same thread is recovered (Tier 3a honours the rule too)" \
+  || bad "52. recovered message-only API-error record still marked: '$GOT'"
 
 # 53. agy: [ERROR_MESSAGE, PLANNER_RESPONSE] is recovered; [PLANNER_RESPONSE, ERROR_MESSAGE] is a stop and records its reset.
 reset_marker; rm -rf "$AGY_PROJ/.planning"
@@ -1127,7 +1155,7 @@ t1_enrich() { # <label> <claude|agy> <transcript-line> <stamp-json> <wanted-outc
   t1_rl_home "$home" "$4"
   printf '%s\n' "$3" > "$tr"
   reset_marker; rm -rf "$AGY_PROJ/.planning"
-  t1_run_stop "$tr" "$2" "$home"
+  t1_run_stop "$tr" "$2" "$home" "${T1_BACKEND_ENV:-}"
   got="$(t1_outcome)"
   if [ "$got" = "$5" ] && { [ -z "${6:-}" ] || [ "$(jq -r '.reset_epoch' "$PROV_STATE" 2>/dev/null)" = "$6" ]; }; then
     ok "$1 -> $5${6:+ (reset taken from the snapshot)}"
@@ -1148,6 +1176,11 @@ t1_enrich "57. FALSIFIER: agy 429 + stamps that disagree (every source/backend m
 # 58. No genuine stop (a quoting record only) + an exhausted snapshot: nothing to enrich, and the file alone never creates one.
 t1_enrich "58. an exhausted snapshot over a transcript with NO stop record (quoting only) creates neither marker nor state" claude "$(prov_fixture assistant-prose)" '{}' "marker=no state=no"
 t1_enrich "58. an exhausted agy-stamped snapshot over an agy transcript with NO stop record creates neither marker nor state" agy "$(t1_agy_plan "$T1_TS")" '{"source":"agy"}' "marker=no state=no"
+# 55/56 again under the label an hmd session really exports: HMD_BACKEND=claude-code is the Claude backend, not a foreign one.
+T1_BACKEND_ENV=claude-code
+t1_enrich "55. HMD_BACKEND=claude-code (the product's own name for the Claude backend) + Claude 429 with no reset text + an UNSTAMPED snapshot" claude "$T1_BARE_429" '{}' "marker=yes state=yes" "$T1_RESET"
+t1_enrich "56. FALSIFIER: HMD_BACKEND=claude-code + a snapshot stamped agy" claude "$T1_BARE_429" '{"source":"agy"}' "marker=yes state=no"
+T1_BACKEND_ENV=
 
 echo "--------------------------------------------------------------------"
 echo ""

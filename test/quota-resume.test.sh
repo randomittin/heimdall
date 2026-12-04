@@ -1177,10 +1177,42 @@ rl14_check "a snapshot stamped claude is not agy's" claude agy 1
 rl14_check "stamps that disagree (every one must name the backend)" disagree agy 1
 rl14_check "stamps that disagree" disagree claude 1
 rl14_check "a stamp compared after strip and lower-casing" spaced agy 0
+# The hook names the Claude backend `claude` (its fallback) or `claude-code` (HMD_BACKEND, the product's name): one backend.
+rl14 cc '{"source":"claude-code"}'
+rl14_check "an unstamped snapshot under the product's own backend name" unstamped claude-code 0
+rl14_check "a snapshot stamped claude is claude-code's" claude claude-code 0
+rl14_check "a snapshot stamped claude-code is Claude's" cc claude 0
+rl14_check "a snapshot stamped agy is not claude-code's" agy claude-code 1
+rl14_check "a snapshot stamped claude-code is not agy's" cc agy 1
 out="$("$PY_BIN" "$LIB" rate-limits --file "$T14/rl-agy.json" --now "$NOW_2A" 2>/dev/null)"; rc=$?
 [ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
   && ok "14j: without --backend the snapshot is read as before (record --from-rate-limits keeps working)" \
   || bad "14j: rate-limits without --backend changed — rc=$rc out=$out"
+
+# 14k. --by-text (the hook's Tier 3a): an API-error record that lacks the structural triple (the older message-only shape) is
+# judged by what its own text says, under the SAME recovery rule; without the flag it is no stop.
+c14_text_only() { # <ts>: an API-error record that carries only the message
+  jq -cn --arg ts "$1" --arg x "$REAL_MSG_2" '{type:"assistant", timestamp:$ts, isApiErrorMessage:true, message:{role:"assistant", content:[{type:"text", text:$x}]}}'
+}
+ts14_text() { # <file>: transcript-stop --by-text at the pinned instant; sets OUT14 and RC14
+  OUT14="$("$PY_BIN" "$LIB" transcript-stop --by-text --file "$1" --window 300 --now "$NOW14" 2>/dev/null)"; RC14=$?
+}
+c14_text_only "$T14_0" > "$T14/text-only.jsonl"
+ts14_text "$T14/text-only.jsonl"
+[ "$RC14" = 0 ] && [ "$(printf '%s' "$OUT14" | jq -r '.source')" = "api-error" ] && [ "$(printf '%s' "$OUT14" | jq -r '.text')" = "$REAL_MSG_2" ] \
+  && ok "14k: --by-text takes an API-error record with no structural triple when its own text is a usage-limit message" \
+  || bad "14k: --by-text on a message-only API-error record — rc=$RC14 out=$OUT14"
+t14_none "14k FALSIFIER: without --by-text the same message-only record is no stop (the structural triple is missing)" "$T14/text-only.jsonl"
+{ c14_text_only "$T14_0"; c14_turn "$T14_1"; } > "$T14/text-only-recovered.jsonl"
+ts14_text "$T14/text-only-recovered.jsonl"
+[ "$RC14" = 1 ] && [ -z "$OUT14" ] \
+  && ok "14k: --by-text honours the recovery rule: a message-only record a later same-thread turn answered is no stop" \
+  || bad "14k: --by-text ignored a later real turn — rc=$RC14 out=$OUT14"
+jq -cn --arg ts "$T14_0" --arg x "$REAL_MSG_2" '{type:"user", timestamp:$ts, message:{role:"user", content:[{type:"tool_result", tool_use_id:"t1", content:$x}]}}' > "$T14/text-quoted.jsonl"
+ts14_text "$T14/text-quoted.jsonl"
+[ "$RC14" = 1 ] && [ -z "$OUT14" ] \
+  && ok "14k FALSIFIER: --by-text still needs a stop RECORD: a tool_result quoting the message is no stop" \
+  || bad "14k: --by-text took a quoting tool_result — rc=$RC14 out=$OUT14"
 
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"

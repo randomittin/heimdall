@@ -65,6 +65,9 @@
 # (agy writes a PLANNER_RESPONSE after 67 of 77 ERROR_MESSAGE steps, measured
 # 2026-12-05). What it cannot prove -- an older quota_stop.py without the
 # subcommand, a crash, an odd answer -- is "no match", and Tier 2/3 still run.
+# Tier 3 (Stop path) reads the older message-only API-error shape through the
+# same call (`--by-text`, 3a), so a recovered one is no stop there either; its
+# per-line scan decides only failed task-notifications.
 #
 # TIER 3 IS THE ONE EXCEPTION, AND IT IS NOT THAT NAIVE SEARCH. Measured
 # 2026-09-06 across seven real subagent-death 429s: none left a structural
@@ -503,6 +506,16 @@ if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
   _prose_max="${HMD_429_DETECT_MAX_PROSE_LINES:-20}"
   case "$_prose_max" in ''|*[!0-9]*) _prose_max=20 ;; esac
   if [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
+    # Tier 3a: an API-error record Tier 1 did not take because it lacks the structural triple (the older shape
+    # that carries only the message). Judged by its own text and by the SAME recovery rule as Tier 1 (--by-text):
+    # a stop its thread answered after is not one, which the per-line scan below could never see.
+    _t3a_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
+      | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" transcript-stop --by-text --window "$window_secs" 2>/dev/null || true)"
+    if [ -n "$_t3a_match" ]; then
+      match_ts="$(printf '%s' "$_t3a_match" | jq -r '.ts // empty' 2>/dev/null || true)"
+      matched_text="$(printf '%s' "$_t3a_match" | jq -r '.text // empty' 2>/dev/null || true)"
+      [ -n "$match_ts" ] && safe_event="${safe_event}-prose"
+    fi
     # Two cheap prefilters ahead of the bounded candidate window: the limit phrase, THEN
     # a record kind that can carry a stop at all (a queue-operation task-notification or
     # an isApiErrorMessage record). The second keeps the window from filling with the
@@ -511,7 +524,7 @@ if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
     _prose_candidates="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
       | grep -a -i -F -e 'hit your' -e 'RESOURCE_EXHAUSTED' -e 'exhausted your capacity' -e 'quota reached' -e 'quota will reset' 2>/dev/null \
       | grep -a -F -e 'queue-operation' -e 'isApiErrorMessage' 2>/dev/null | tail -n "$_prose_max" || true)"
-    if [ -n "$_prose_candidates" ]; then
+    if [ -z "$match_ts" ] && [ -n "$_prose_candidates" ]; then
       _prose_marked=0
       while IFS= read -r _prose_line; do
         [ -n "$_prose_line" ] || continue
@@ -536,6 +549,9 @@ if [ -z "$match_ts" ] && [ -z "$agent_tp" ]; then
         _prose_rec="$(printf '%s' "$_prose_line" | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" transcript-record 2>/dev/null || true)"
         _prose_class="$(printf '%s' "$_prose_rec" \
           | jq -r 'if .genuine == true then (.class // empty) else empty end' 2>/dev/null || true)"
+        # An API-error record was judged, recovery rule included, by Tier 3a above: only a failed task-notification
+        # (a subagent's death, which the orchestrator answering never "recovers") is decided here.
+        [ "$(printf '%s' "$_prose_rec" | jq -r '.source // empty' 2>/dev/null || true)" = "api-error" ] && continue
         if [ "$_prose_class" = "quota" ]; then
           match_ts="$_prose_ts"
           matched_text="$(printf '%s' "$_prose_rec" | jq -r '.text // empty' 2>/dev/null || true)"

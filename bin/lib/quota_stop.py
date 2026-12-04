@@ -96,13 +96,16 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 shape plus "ts". Only an API-error record or an agy
                 ERROR_MESSAGE step (or untyped error object) can be one, never a
                 task-notification (that is Tier 3's). What
-                hooks/heimdall-429-detect.sh Tier 1 asks.
+                hooks/heimdall-429-detect.sh Tier 1 asks. --by-text judges an
+                API-error record by its own text (class quota) instead of the
+                structural triple: the older message-only shape Tier 3 reads.
                 exit 0=found 1=none found or input unreadable (fails closed)
     rate-limits read a rate-limits.json snapshot (--file, default
                 $HEIMDALL_HOME/rate-limits.json; --now) and print the detect
                 shape. --backend NAME accepts it only when it provably belongs
-                to that backend: an unstamped snapshot is Claude's, any other
-                backend needs its own `source`/`backend` stamp.
+                to that backend: an unstamped snapshot is Claude's (`claude`
+                and `claude-code` name the same backend), any other backend
+                needs its own `source`/`backend` stamp.
                 exit 0=quota+resolved 1=anything else
 
 Nothing here touches git, the filesystem (beyond reading --file), or the
@@ -630,14 +633,19 @@ def _now_epoch(now_epoch):
     return int(datetime.now(timezone.utc).timestamp())
 
 
+# The hook names the Claude Code backend `claude` (its own fallback) or `claude-code` (HMD_BACKEND, the product's name for it).
+_CLAUDE_BACKEND_NAMES = frozenset(("claude", "claude-code"))
+
+
 def _rate_limits_owned_by(payload, backend):
     """Whether a rate-limits snapshot provably belongs to `backend`: every top-level `source` / `backend` member names it
     (compared after strip and lower-casing). The file is the ACCOUNT-wide snapshot Claude Code's statusline writes, so a
-    snapshot with no stamp at all is the Claude account's: Claude accepts it, every other backend needs its own stamp."""
+    snapshot with no stamp at all is the Claude account's: the Claude backend (either of its names) accepts it, every
+    other backend needs its own stamp."""
     want = str(backend).strip().lower()
     owners = [str(payload[key]).strip().lower() for key in ("source", "backend") if key in payload]
-    if want == "claude":
-        return all(owner == "claude" for owner in owners)
+    if want in _CLAUDE_BACKEND_NAMES:
+        return all(owner in _CLAUDE_BACKEND_NAMES for owner in owners)
     return bool(owners) and all(owner == want for owner in owners)
 
 
@@ -889,10 +897,14 @@ def _stamp_epoch(stamp):
     return None
 
 
-def _is_rate_limit_stop(record, out):
+def _is_rate_limit_stop(record, out, by_text=False):
     """Whether a genuine api-error / agy-error carrier is a RATE-LIMIT stop. Claude Code's is the closed structural triple
-    (a 529 overload or a 403 is a stop of another kind and must never read as this one); agy's has only free text."""
+    (a 529 overload or a 403 is a stop of another kind and must never read as this one); agy's has only free text.
+    `by_text` judges an api-error record by what its own text says (class quota) instead: the older shape that carries
+    only the message, which Tier 3 of the hook reads."""
     if out["source"] == "api-error":
+        if by_text:
+            return out["class"] == "quota"
         return record.get("error") == "rate_limit" and record.get("apiErrorStatus") == 429
     if out["source"] == "agy-error":
         return _RATE_LIMIT_TEXT_RE.search(out["text"]) is not None
@@ -919,7 +931,7 @@ def _is_recovery(record):
     return False
 
 
-def last_unrecovered_stop(lines, now_epoch, window_secs):
+def last_unrecovered_stop(lines, now_epoch, window_secs, by_text=False):
     """The NEWEST rate-limit stop record among `lines` (transcript JSONL lines, oldest first) that is fresh -- stamped within
     `window_secs` before `now_epoch` -- and that no LATER record of the same thread recovered from; classify_transcript_
     record()'s shape plus "ts" (the record's own timestamp value). None when there is none.
@@ -929,7 +941,7 @@ def last_unrecovered_stop(lines, now_epoch, window_secs):
     error the model answered after is one the session recovered from: marking it routed a working session's traffic away.
     A thread is (isSidechain, agentId): an inline subagent's turns never recover the orchestrator's error, and the
     orchestrator's never recover a subagent's death. A line that is not a complete JSON record (the cut-off first line of a
-    tail read) is skipped."""
+    tail read) is skipped. `by_text` is _is_rate_limit_stop's: judge an API-error record by its own text."""
     pending = []
     for line in lines:
         try:
@@ -943,7 +955,7 @@ def last_unrecovered_stop(lines, now_epoch, window_secs):
             pending = [item for item in pending if item[0] != thread]
             continue
         out = _classify_record(record)
-        if not _is_rate_limit_stop(record, out):
+        if not _is_rate_limit_stop(record, out, by_text):
             continue
         stamp = _record_stamp(record)
         epoch = _stamp_epoch(stamp)
@@ -996,6 +1008,7 @@ def _cli(argv):
     pst.add_argument("--file", default=None)
     pst.add_argument("--window", type=int, default=300)
     pst.add_argument("--now", dest="now_epoch", default=None)
+    pst.add_argument("--by-text", action="store_true")
 
     prl = sub.add_parser("rate-limits")
     prl.add_argument("--file", default=None)
@@ -1059,7 +1072,7 @@ def _cli(argv):
             print("quota_stop.py: transcript-stop: %s" % exc, file=sys.stderr)
             return 1
         lines = raw.decode("utf-8", errors="replace").split("\n")
-        found = last_unrecovered_stop(lines, _now_epoch(args.now_epoch), args.window)
+        found = last_unrecovered_stop(lines, _now_epoch(args.now_epoch), args.window, by_text=args.by_text)
         if found is None:
             return 1
         print(json.dumps(found, sort_keys=True))
