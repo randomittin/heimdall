@@ -590,16 +590,20 @@ jq -n --argjson ra "$RL_RESET" --argjson obs "$NOW_2A" \
   '{observed_at:$obs, five_hour:{used_percentage:99.9, resets_at:$ra}}' > "$RL_SYM_TARGET"
 RL_SYM_LINK="$WORK/rl-symlink.json"
 ln -s "$RL_SYM_TARGET" "$RL_SYM_LINK"
-out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_SYM_LINK" --now "$NOW_2A")"; rc=$?
+out="$("$PY_BIN" "$LIB" rate-limits --file "$RL_SYM_LINK" --now "$NOW_2A" 2>"$WORK/rl-sym.err")"; rc=$?
 [ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
   && ok "detect_rate_limits refuses symlinked rate-limits.json" \
   || bad "detect_rate_limits trusted symlinked file — rc=$rc out=$out"
+# A refusal is never silent: one stderr line names the path and the reason.
+grep -qF "quota_stop.py: refused $RL_SYM_LINK: symlink_in_path" "$WORK/rl-sym.err" \
+  && ok "12a: the refusal is LOGGED on stderr (path and reason), not swallowed" \
+  || bad "12a: refusing a symlinked rate-limits.json logged nothing — stderr=$(cat "$WORK/rl-sym.err")"
 
 RL_DIR_TARGET="$WORK/rl-dir-real"
 mkdir -p "$RL_DIR_TARGET"
 cp "$RL_SYM_TARGET" "$RL_DIR_TARGET/rate-limits.json"
 ln -s "$RL_DIR_TARGET" "$WORK/rl-dir-sym"
-out="$("$PY_BIN" "$LIB" rate-limits --file "$WORK/rl-dir-sym/rate-limits.json" --now "$NOW_2A")"; rc=$?
+out="$("$PY_BIN" "$LIB" rate-limits --file "$WORK/rl-dir-sym/rate-limits.json" --now "$NOW_2A" 2>/dev/null)"; rc=$?
 [ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "unknown" ] \
   && ok "detect_rate_limits refuses symlinked parent directory" \
   || bad "detect_rate_limits trusted symlinked parent dir — rc=$rc out=$out"
@@ -757,6 +761,87 @@ cw_slow="$(HEIMDALL_HOME="$HH_SLOW" HMD_WATCHDOG_BIN="$BLOCK_WD" timeout 120 \
   && [ -e "$FAST_MARK" ] && [ ! -e "$BLOCK_MARK" ] \
   && ok "claim-wake completes without ever invoking HMD_WATCHDOG_BIN (record does, so a blocking watchdog cannot stall claim-wake)" \
   || bad "claim-wake invoked or blocked on the watchdog" "rc=$rc_slow fast=$([ -e "$FAST_MARK" ] && echo y || echo n) block=$([ -e "$BLOCK_MARK" ] && echo y || echo n) out=$cw_slow"
+
+# 12g-12i. A repo reached through a SYMLINKED ANCESTOR (~/code -> /mnt/code, /Users -> /data/Users) is an ordinary layout, not an
+# attack. The safe-IO layer used to refuse every symlinked ancestor except /tmp, /var and /etc, so `record` lost the quota stop
+# (the Stop hook discards its stderr) and auto-continue never armed. The repo root above `.planning` is now resolved with
+# realpath ONCE, at the entry of the layer; `.planning` itself and the leaf under it stay no-follow, so 12c/12d/12e keep refusing.
+REAL_PARENT="$WORK/real-parent"
+LINK_PARENT="$WORK/link-parent"
+mkdir -p "$REAL_PARENT"
+ln -s "$REAL_PARENT" "$LINK_PARENT"
+for r12 in repo-ok repo-sym-planning; do
+  mkdir -p "$REAL_PARENT/$r12"
+  git -C "$REAL_PARENT/$r12" init -q -b main >/dev/null 2>&1
+  git -C "$REAL_PARENT/$r12" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+done
+
+HEIMDALL_HOME="$WORK/.hh-link" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$LINK_PARENT/repo-ok" --text "$REAL_MSG_2" >"$WORK/link-rec.out" 2>"$WORK/link-rec.err"; rc_rec=$?
+QS_LINK="$REAL_PARENT/repo-ok/.planning/QUOTA-STOP.json"
+[ "$rc_rec" = 0 ] && [ "$(jq -r '.status' "$QS_LINK" 2>/dev/null)" = "waiting" ] \
+  && [ "$(jq -r '.reset_epoch' "$QS_LINK")" = "$((NOW_2A + 2400))" ] \
+  && ok "12g: record --repo under a symlinked parent directory writes QUOTA-STOP.json (the repo root is resolved with realpath, not refused)" \
+  || bad "12g: record under a symlinked ancestor lost the stop — rc=$rc_rec err=$(cat "$WORK/link-rec.err")"
+
+LINK_RST="$(jq -r '.reset_epoch' "$QS_LINK" 2>/dev/null)"
+cw_link="$(HEIMDALL_HOME="$WORK/.hh-link" "$CLI" claim-wake --repo "$LINK_PARENT/repo-ok" --now "$((LINK_RST + 20))" --grace 10 --json 2>/dev/null)"; rc_cw=$?
+[ "$rc_cw" = 0 ] && [ "$(printf '%s' "$cw_link" | jq -r '.should_wake')" = "true" ] \
+  && [ "$(jq -r '.status' "$QS_LINK" 2>/dev/null)" = "auto_woken" ] \
+  && ok "12g: claim-wake under a symlinked parent claims the stop under the lock (auto_woken)" \
+  || bad "12g: claim-wake under a symlinked ancestor — rc=$rc_cw out=$cw_link status=$(jq -r '.status' "$QS_LINK" 2>/dev/null)"
+HEIMDALL_HOME="$WORK/.hh-link" "$CLI" clear --repo "$LINK_PARENT/repo-ok" >/dev/null 2>&1; rc_clr=$?
+[ "$rc_clr" = 0 ] && [ "$(jq -r '.status' "$QS_LINK" 2>/dev/null)" = "cleared" ] \
+  && ok "12g: clear under a symlinked parent updates the record under the lock (cleared)" \
+  || bad "12g: clear under a symlinked ancestor — rc=$rc_clr status=$(jq -r '.status' "$QS_LINK" 2>/dev/null)"
+
+# 12h. The relaxation stops at the repo root: a symlinked .planning below a symlinked root is STILL refused, nothing inside
+# it is touched, and the refusal is on stderr.
+VICTIM_H="$WORK/victim-planning-h"
+mkdir -p "$VICTIM_H"
+ln -s "$VICTIM_H" "$REAL_PARENT/repo-sym-planning/.planning"
+HEIMDALL_HOME="$WORK/.hh-link2" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$LINK_PARENT/repo-sym-planning" --text "$REAL_MSG_2" >/dev/null 2>"$WORK/link-sym.err"; rc_rec=$?
+[ "$rc_rec" != 0 ] && [ ! -e "$VICTIM_H/QUOTA-STOP.json" ] && [ ! -e "$VICTIM_H/QUOTA-STOP.lock" ] \
+  && grep -qF "refused unsafe state path: symlink_in_path" "$WORK/link-sym.err" \
+  && ok "12h: a symlinked .planning below a symlinked root is STILL refused (never followed), target untouched, refusal logged on stderr" \
+  || bad "12h: symlinked .planning under a symlinked root — rc=$rc_rec victim=$(ls "$VICTIM_H") err=$(cat "$WORK/link-sym.err")"
+
+# 12i. The same at the library: read/write work under a symlinked repo root, but only for `<repo>/.planning/<file>`; any other
+# path keeps the full ancestor walk, and its refusal is logged.
+helper_link="$("$PY_BIN" - "$ROOT/bin/lib" "$WORK" <<'PY'
+import io
+import json
+import os
+import sys
+from contextlib import redirect_stderr
+
+sys.path.insert(0, sys.argv[1])
+import quota_stop
+
+work = sys.argv[2]
+real = os.path.join(work, "qs-link-real")
+os.makedirs(os.path.join(real, "repo", ".planning"))
+link = os.path.join(work, "qs-link")
+os.symlink(real, link)
+
+state = os.path.join(link, "repo", ".planning", "QUOTA-STOP.json")
+quota_stop.safe_write_json(state, {"ok": 1})
+obj, err = quota_stop.safe_read_json(state)
+assert err is None and obj == {"ok": 1}, "read/write under a symlinked repo root: %r %r" % (obj, err)
+
+elsewhere = os.path.join(link, "repo", "elsewhere.json")
+with open(os.path.join(real, "repo", "elsewhere.json"), "w") as fh:
+    json.dump({"x": 1}, fh)
+buf = io.StringIO()
+with redirect_stderr(buf):
+    obj2, err2 = quota_stop.safe_read_json(elsewhere)
+assert obj2 is None and err2 == "symlink_in_path", "a symlinked ancestor outside .planning must stay refused: %r %r" % (obj2, err2)
+assert "refused" in buf.getvalue() and "symlink_in_path" in buf.getvalue(), "refusal not logged: %r" % buf.getvalue()
+print("OK")
+PY
+)"
+[ "$helper_link" = "OK" ] \
+  && ok "12i: safe_read_json/safe_write_json accept <symlinked repo>/.planning/<file> and still refuse a symlinked ancestor of any other path (logged)" \
+  || bad "12i: symlinked repo root at the library — got: $helper_link"
 
 echo "== section 13: record --transcript trusts the RECORD, never the words in it =="
 
@@ -934,6 +1019,168 @@ out="$(printf '%s' "$REC_OBJ_ERR" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
   && [ "$(printf '%s' "$out" | jq -r '.text')" = "429 RESOURCE_EXHAUSTED You have exhausted your capacity on this model. Resets in 1h30m" ] \
   && ok "13f: transcript-record on a top-level error OBJECT (code 429 / RESOURCE_EXHAUSTED) -> exit 0, source agy-error" \
   || bad "13f: transcript-record on the object-error shape — rc=$rc out=$out"
+
+echo "== section 14: Tier 1 reads RECORDS (transcript-stop), a recovered 429 is no stop, an error OBJECT needs its record type, rate-limits needs provenance =="
+
+# transcript-stop is what hooks/heimdall-429-detect.sh Tier 1 asks: the newest FRESH rate-limit stop record of the primary
+# transcript that nothing recovered from. Every fixture shape is the real one (Claude Code 2.1.x: a synthetic assistant record
+# flagged isApiErrorMessage, a later assistant turn carries a real message.model; agy: ERROR_MESSAGE then PLANNER_RESPONSE).
+T14="$WORK/t14"
+mkdir -p "$T14"
+E14="$(epoch_for 2026 12 4 10 0 UTC)"
+NOW14=$((E14 + 10))
+T14_0="2026-12-04T10:00:00Z"
+T14_1="2026-12-04T10:00:05Z"
+T14_2="2026-12-04T10:00:08Z"
+
+c14_err() { # <ts> [agent]: a genuine Claude Code 429 record; [agent] makes it an inline subagent's (sidechain) record
+  jq -cn --arg ts "$1" --arg a "${2:-}" --arg x "$REAL_MSG_2" \
+    '{type:"assistant", timestamp:$ts, isSidechain:($a != ""), error:"rate_limit", apiErrorStatus:429, isApiErrorMessage:true, message:{model:"<synthetic>", role:"assistant", content:[{type:"text", text:$x}]}} + (if $a != "" then {agentId:$a} else {} end)'
+}
+c14_turn() { # <ts> [agent] [model]: an assistant turn ([model] "" = none); [agent] makes it an inline subagent's
+  jq -cn --arg ts "$1" --arg a "${2:-}" --arg m "${3-claude-sonnet-5-5}" \
+    '{type:"assistant", timestamp:$ts, isSidechain:($a != ""), message:({role:"assistant", content:[{type:"text", text:"carrying on"}]} + (if $m != "" then {model:$m} else {} end))} + (if $a != "" then {agentId:$a} else {} end)'
+}
+a14_err() { # <ts> <text>: an agy ERROR_MESSAGE step
+  jq -cn --arg ts "$1" --arg x "$2" '{step_index:1, source:"SYSTEM", type:"ERROR_MESSAGE", status:"DONE", created_at:$ts, error:$x}'
+}
+a14_plan() { # <ts>: an agy PLANNER_RESPONSE step (the model answered)
+  jq -cn --arg ts "$1" '{step_index:2, source:"MODEL", type:"PLANNER_RESPONSE", status:"DONE", created_at:$ts, content:"carrying on"}'
+}
+ts14() { # <file> [window]: transcript-stop at the pinned instant; sets OUT14 and RC14
+  OUT14="$("$PY_BIN" "$LIB" transcript-stop --file "$1" --window "${2:-300}" --now "$NOW14" 2>/dev/null)"; RC14=$?
+}
+t14_stop() { # <label> <file>: the transcript ends in a stop
+  ts14 "$2"
+  [ "$RC14" = 0 ] && [ "$(printf '%s' "$OUT14" | jq -r '.genuine')" = "true" ] \
+    && ok "14: $1 -> a stop (exit 0)" \
+    || bad "14: $1 should be a stop — rc=$RC14 out=$OUT14"
+}
+t14_none() { # <label> <file> [window]: the transcript does NOT end in a stop
+  ts14 "$2" "${3:-300}"
+  [ "$RC14" = 1 ] && [ -z "$OUT14" ] \
+    && ok "14: $1 -> not a stop (exit 1, nothing printed)" \
+    || bad "14: $1 should NOT be a stop — rc=$RC14 out=$OUT14"
+}
+
+c14_err "$T14_0" > "$T14/stop.jsonl"
+ts14 "$T14/stop.jsonl"
+[ "$RC14" = 0 ] && [ "$(printf '%s' "$OUT14" | jq -r '.source')" = "api-error" ] \
+  && [ "$(printf '%s' "$OUT14" | jq -r '.text')" = "$REAL_MSG_2" ] \
+  && [ "$(printf '%s' "$OUT14" | jq -r '.class')" = "quota" ] \
+  && [ "$(printf '%s' "$OUT14" | jq -r '.ts')" = "$T14_0" ] \
+  && ok "14a: transcript-stop returns a fresh, unrecovered Claude 429 record: source api-error, its own message text, its timestamp" \
+  || bad "14a: transcript-stop on a fresh 429 — rc=$RC14 out=$OUT14"
+
+{ c14_err "$T14_0"; c14_turn "$T14_1"; } > "$T14/recovered.jsonl"
+t14_none "14b: a real assistant turn of the SAME thread after the 429 (the session recovered)" "$T14/recovered.jsonl"
+
+# 14c. FALSIFIERS of 14b: none of these is evidence that THIS thread went on working, so the 429 stays a stop.
+{ c14_err "$T14_0"; c14_turn "$T14_1" agent-other; } > "$T14/other-thread.jsonl"
+t14_stop "14c: a turn of ANOTHER thread (an inline subagent's sidechain record) after the 429 does not recover it" "$T14/other-thread.jsonl"
+{ c14_err "$T14_0"; c14_turn "$T14_1" "" "<synthetic>"; } > "$T14/synthetic.jsonl"
+t14_stop "14c: a <synthetic> assistant record after the 429 does not recover it" "$T14/synthetic.jsonl"
+{ c14_err "$T14_0"; c14_turn "$T14_1" "" ""; } > "$T14/no-model.jsonl"
+t14_stop "14c: an assistant record with no message.model after the 429 does not recover it" "$T14/no-model.jsonl"
+{ c14_err "$T14_0"; jq -cn --arg ts "$T14_1" '{type:"user", timestamp:$ts, message:{role:"user", content:"carry on"}}'; } > "$T14/user-turn.jsonl"
+t14_stop "14c: a user turn after the 429 does not recover it" "$T14/user-turn.jsonl"
+
+# 14d. The NEWEST unrecovered stop wins; a subagent's death is recovered only by that same agent.
+{ c14_err "$T14_0"; c14_turn "$T14_1"; c14_err "$T14_2"; } > "$T14/second.jsonl"
+ts14 "$T14/second.jsonl"
+[ "$RC14" = 0 ] && [ "$(printf '%s' "$OUT14" | jq -r '.ts')" = "$T14_2" ] \
+  && ok "14d: a 429 AFTER the recovery is a stop again (the newest unrecovered record wins)" \
+  || bad "14d: second 429 after a recovery — rc=$RC14 out=$OUT14"
+{ c14_err "$T14_0" agent-a; c14_turn "$T14_1" agent-a; } > "$T14/sub-recovered.jsonl"
+t14_none "14d: a subagent's 429 followed by a real turn of the SAME subagent" "$T14/sub-recovered.jsonl"
+{ c14_err "$T14_0" agent-a; c14_turn "$T14_1"; } > "$T14/sub-dead.jsonl"
+t14_stop "14d: a subagent's 429 followed only by a MAIN-thread turn (the subagent died)" "$T14/sub-dead.jsonl"
+
+# 14e. Freshness and shape: the window bounds the age both ways, and only the rate-limit triple counts.
+c14_err "2026-12-04T09:00:00Z" > "$T14/stale.jsonl"
+t14_none "14e: a 429 older than the window" "$T14/stale.jsonl"
+c14_err "2026-12-04T11:00:00Z" > "$T14/future.jsonl"
+t14_none "14e: a 429 dated in the future" "$T14/future.jsonl"
+jq -cn --arg ts "$T14_0" '{type:"assistant", timestamp:$ts, isApiErrorMessage:true, error:"server_error", apiErrorStatus:529, message:{model:"<synthetic>", role:"assistant", content:[{type:"text", text:"Overloaded"}]}}' > "$T14/529.jsonl"
+t14_none "14e: a genuine API-error record that is a 529, not a rate limit" "$T14/529.jsonl"
+c14_err "$T14_0" | jq -c 'del(.timestamp)' > "$T14/no-ts.jsonl"
+t14_none "14e: a 429 record with no timestamp at all" "$T14/no-ts.jsonl"
+c14_err "$T14_0" | jq -c --argjson ms "$((E14 * 1000))" '.timestamp = $ms' > "$T14/ms.jsonl"
+t14_stop "14e: a 429 whose timestamp is epoch MILLISECONDS" "$T14/ms.jsonl"
+
+# 14f. agy: the model answering after an ERROR_MESSAGE is a recovery (67 of 77 real agy errors were followed by one);
+# a failed tool's own error, a website's status code and a 503 are no stop.
+{ a14_err "$T14_0" "$AGY_API_ERR"; a14_plan "$T14_1"; } > "$T14/agy-recovered.jsonl"
+t14_none "14f: an agy ERROR_MESSAGE followed by a PLANNER_RESPONSE" "$T14/agy-recovered.jsonl"
+{ a14_plan "$T14_0"; a14_err "$T14_1" "$AGY_API_ERR"; } > "$T14/agy-stop.jsonl"
+ts14 "$T14/agy-stop.jsonl"
+[ "$RC14" = 0 ] && [ "$(printf '%s' "$OUT14" | jq -r '.source')" = "agy-error" ] && [ "$(printf '%s' "$OUT14" | jq -r '.text')" = "$AGY_API_ERR" ] \
+  && ok "14f: a PLANNER_RESPONSE BEFORE the ERROR_MESSAGE is no recovery: the error is the stop (source agy-error, its own text)" \
+  || bad "14f: agy ERROR_MESSAGE last — rc=$RC14 out=$OUT14"
+a14_err "$T14_0" "$AGY_API_503" > "$T14/agy-503.jsonl"
+t14_none "14f: an agy ERROR_MESSAGE that is an HTTP 503 (no capacity), not a rate limit" "$T14/agy-503.jsonl"
+jq -cn --arg ts "$T14_0" '{type:"GENERIC", source:"MODEL", status:"ERROR", created_at:$ts, error:"fetch https://example.com failed: HTTP 429 Too Many Requests (quota reached)"}' > "$T14/generic-string.jsonl"
+t14_none "14f: a GENERIC tool step whose own string error mentions 429 / quota reached" "$T14/generic-string.jsonl"
+jq -cn --arg ts "$T14_0" '{type:"GENERIC", source:"MODEL", status:"DONE", created_at:$ts, statusCode:429, content:"a website said 429"}' > "$T14/generic-status.jsonl"
+t14_none "14f: a GENERIC step carrying statusCode 429" "$T14/generic-status.jsonl"
+
+# 14g. A failed task-notification is Tier 3's record (the orchestrator's prose scan), not Tier 1's.
+jq -cn --arg ts "$T14_0" --arg x "$REAL_MSG_2" '{type:"queue-operation", operation:"enqueue", timestamp:$ts, content:("<task-notification>\n<task-id>a1</task-id>\n<status>failed</status>\n<summary>" + $x + "</summary>\n<result>r</result>\n</task-notification>")}' > "$T14/notification.jsonl"
+t14_none "14g: a failed task-notification (Tier 3 owns it, so its reason and tier order stay)" "$T14/notification.jsonl"
+
+# 14h. A cut-off first line (a tail read) is skipped; stdin works like --file (what the hook pipes).
+{ printf 'partial {"type":"assistant","isApiErr\n'; c14_err "$T14_0"; } > "$T14/cut-off.jsonl"
+t14_stop "14h: a transcript tail whose first line is cut off" "$T14/cut-off.jsonl"
+out="$(c14_err "$T14_0" | "$PY_BIN" "$LIB" transcript-stop --window 300 --now "$NOW14")"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.text')" = "$REAL_MSG_2" ] \
+  && ok "14h: transcript-stop reads the transcript from stdin when no --file is given" \
+  || bad "14h: transcript-stop on stdin — rc=$rc out=$out"
+
+# 14i. An error OBJECT (code 429 / RESOURCE_EXHAUSTED) is a stop record only on an untyped record or an ERROR_MESSAGE step: a
+# GENERIC tool step hitting a WEBSITE's 429 is not the agent's quota (the old branch accepted ANY record type).
+GEN_OBJ="$(jq -cn --arg ts "$T14_0" '{type:"GENERIC", source:"MODEL", status:"ERROR", created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"the website you fetched answered 429 Too Many Requests"}}')"
+out="$(printf '%s' "$GEN_OBJ" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
+[ "$rc" = 1 ] && [ "$(printf '%s' "$out" | jq -r '.genuine')" = "false" ] && [ "$(printf '%s' "$out" | jq -r '.text')" = "" ] \
+  && ok "14i FALSIFIER: a GENERIC step with an error OBJECT carrying code 429 is not a stop record" \
+  || bad "14i FALSIFIER: a tool step's error object passed for a stop — rc=$rc out=$out"
+TYPED_OBJ="$(jq -cn --arg ts "$T14_0" '{type:"ERROR_MESSAGE", source:"SYSTEM", status:"DONE", created_at:$ts, error:{code:429, status:"RESOURCE_EXHAUSTED", message:"You have exhausted your capacity on this model. Resets in 1h30m"}}')"
+out="$(printf '%s' "$TYPED_OBJ" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.source')" = "agy-error" ] \
+  && ok "14i: an ERROR_MESSAGE step with an error OBJECT (429 / RESOURCE_EXHAUSTED) is still a stop record" \
+  || bad "14i: typed ERROR_MESSAGE with an error object — rc=$rc out=$out"
+
+# 14j. rate-limits.json is the account-wide Claude statusline snapshot: it may enrich a stop of ITS OWN backend only. Claude
+# accepts an unstamped file (the statusline's legacy shape) but never one stamped for another backend; agy needs its own
+# stamp (an unstamped file is the Claude snapshot). Every top-level `source`/`backend` member must name the backend.
+rl14() { # <name> <extra-json>: the section-10 snapshot (99.5% used, resets +600s) plus extra top-level members
+  jq -n --argjson ra "$RL_RESET" --argjson obs "$NOW_2A" --argjson x "$2" \
+    '{observed_at:$obs, five_hour:{used_percentage:99.5, resets_at:$ra}} + $x' > "$T14/rl-$1.json"
+}
+rl14_check() { # <label> <name> <backend> <want-exit>
+  local out rc
+  out="$("$PY_BIN" "$LIB" rate-limits --file "$T14/rl-$2.json" --now "$NOW_2A" --backend "$3" 2>/dev/null)"; rc=$?
+  [ "$rc" = "$4" ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "$([ "$4" = 0 ] && echo quota || echo unknown)" ] \
+    && ok "14j: $1 (--backend $3) -> exit $4" \
+    || bad "14j: $1 (--backend $3) wanted exit $4 — rc=$rc out=$out"
+}
+rl14 unstamped '{}'
+rl14 agy '{"source":"agy"}'
+rl14 claude '{"source":"claude","backend":"claude"}'
+rl14 disagree '{"source":"agy","backend":"claude"}'
+rl14 spaced '{"source":" AGY "}'
+rl14_check "an unstamped snapshot" unstamped claude 0
+rl14_check "an unstamped snapshot is the Claude one, never agy's" unstamped agy 1
+rl14_check "a snapshot stamped agy" agy agy 0
+rl14_check "a snapshot stamped agy is not Claude's" agy claude 1
+rl14_check "a snapshot stamped claude" claude claude 0
+rl14_check "a snapshot stamped claude is not agy's" claude agy 1
+rl14_check "stamps that disagree (every one must name the backend)" disagree agy 1
+rl14_check "stamps that disagree" disagree claude 1
+rl14_check "a stamp compared after strip and lower-casing" spaced agy 0
+out="$("$PY_BIN" "$LIB" rate-limits --file "$T14/rl-agy.json" --now "$NOW_2A" 2>/dev/null)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$out" | jq -r '.class')" = "quota" ] \
+  && ok "14j: without --backend the snapshot is read as before (record --from-rate-limits keeps working)" \
+  || bad "14j: rate-limits without --backend changed — rc=$rc out=$out"
 
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
