@@ -10,12 +10,12 @@
     "app/api/reviews/**"
   ],
   "haid": "haid:rj.rishabhs-macbook-air-46d5",
-  "head_sha": "68f93deb",
+  "head_sha": "7930890f",
   "human": "rj",
   "phase": "unknown",
   "progress_pct": 100,
   "resumable": true,
   "schema": "team_checkpoint_v1",
   "task_ref": "read-endpoints-and-jobs (Wave 2) (via heimdall-ledger-mcp:haid:rj.rishabhs-macbook-air-46d5/claude-code)",
-  "updated_at": "2026-12-04T10:53:13Z"
+  "updated_at": "2026-12-04T11:12:13Z"
 }
