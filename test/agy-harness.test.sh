@@ -40,6 +40,8 @@ cleanup() { rm -rf "$WORK" 2>/dev/null || true; }
 trap cleanup EXIT
 
 unset HEIMDALL_AGY_PREAMBLE_FILE HMD_LAUNCHER_PID HMD_SUPERVISED HMD_SUPERVISED_BACKEND HMD_RUN_ID 2>/dev/null || true
+# A session hmd restarted exports these (bin/lib/hmd_supervise.sh); inherited, 7d's fake launcher takes its first start for a relaunch.
+unset HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HMD_RESTART_DIR HMD_AUTO_RESTART HMD_RESTART_FALLBACK 2>/dev/null || true
 # Host self-report vars: the host_env column of bin/heimdall-ai-select's BACKENDS table (bin/heimdall's first-launch chooser reads the same four). Launched from
 # inside Claude Code, an inherited CLAUDECODE=1 outranks agy in table order, so `default` named claude-code instead of the ANTIGRAVITY_AGENT host the case sets itself.
 unset CLAUDECODE CODEX_CI GROK_CLI ANTIGRAVITY_AGENT 2>/dev/null || true

@@ -380,6 +380,10 @@ suite_timeout() {
     # under a 180s default, a timeout means something genuinely hung.
     # measured 56s solo / 102s under --jobs 6 — the closest suite to the old 120s cliff.
     heimdall-context-capsule.test.sh) override=300 ;;
+    # agy-harness: dozens of real launcher/render/hook runs (supervised-launch e2e, cross-backend session loaders, plugin
+    # restage + installed-copy refresh). Measured 2026-12-05: 243s SOLO (99 passed, 0 failed) at load ~8; 600s keeps the
+    # ~1.8x parallel-contention factor inside the budget. Past 180s it was a passing suite turned into a TIMEOUT.
+    agy-harness.test.sh)             override=600 ;;
     # quick-ask: every mutant of test/quick-ask.test.sh re-runs the whole in-process driver (a model-child spawn per check), and the e2e
     # re-runs the real relay client through the fake relay once per wiring mutant -- minutes of honest work, not a hang. Measured
     # 2026-10-06 beside other suites: quick-ask.test.sh 331s (60 passed, 0 failed), quick-ask-e2e.test.sh about 140s.
@@ -1096,7 +1100,11 @@ unset HMD_BACKEND HMD_EXEC_BACKEND HMD_SUPERVISED HMD_SUPERVISED_BACKEND \
 # every suite starts harness-neutral; a suite that needs one sets it itself. Credentials and tuning vars
 # (CLAUDE_CODE_OAUTH_TOKEN, *_API_KEY, *_BIN, CLAUDE_CODE_AUTO_COMPACT_WINDOW...) are NOT in the list.
 HARNESS_ENV_VARS="CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_EXECPATH
-  CODEX_CI CODEX_THREAD_ID GROK_CLI GROK_SESSION_ID CURSOR_SESSION_ID CURSOR_TRACE_ID"
+  CODEX_CI CODEX_THREAD_ID GROK_CLI GROK_SESSION_ID CURSOR_SESSION_ID CURSOR_TRACE_ID
+  HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HMD_RESTART_DIR HMD_AUTO_RESTART HMD_RESTART_FALLBACK"
+# The HMD_RESTART*/HMD_RESUME_SESSION_ID/HMD_RELAUNCHED group is what the supervised launcher exports into a RESTARTED session:
+# a sweep started from a Claude Code session hmd restarted once carried HMD_RESUME_SESSION_ID=<that session>, and every fake
+# launcher in the suites read it as "I am a relaunch" (agy-harness 7d printed RELAUNCHED:<live session id> and exited).
 # shellcheck disable=SC2086  # word-split on purpose: one name per word
 unset $HARNESS_ENV_VARS 2>/dev/null || true
 case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
