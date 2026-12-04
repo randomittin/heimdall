@@ -162,6 +162,14 @@ else
   bad "Stop failed to record QUOTA-STOP.json on agy error" "$(cat "$QS2" 2>/dev/null || true)"
 fi
 
+# A client repo commits its .planning/, and this record is one operator session's runtime state: recording it (through
+# heimdall-quota-resume) also keeps the file and its lock out of every blanket `git add` via the repo's LOCAL exclude.
+if git -C "$R2" check-ignore -q .planning/QUOTA-STOP.json && git -C "$R2" check-ignore -q .planning/QUOTA-STOP.lock; then
+  ok "Stop's record keeps QUOTA-STOP.json and QUOTA-STOP.lock out of the repo's commits (.git/info/exclude)"
+else
+  bad "QUOTA-STOP.json / QUOTA-STOP.lock are not ignored after the Stop recorded them" "$(cat "$R2/.git/info/exclude" 2>/dev/null || true)"
+fi
+
 # Tests 2b-2d: what a Stop does with a rate-limits snapshot. Two files exist and only one is agy's:
 #   $HEIMDALL_HOME/rate-limits.json       the account-wide snapshot Claude Code's statusline writes (Anthropic usage), the file
 #                                         HEIMDALL_RATE_LIMIT_STATE names. It says nothing about agy and is never read here.
@@ -883,6 +891,54 @@ else
   bad "PreInvocation created a stray QUOTA-STOP.lock" "$(ls -A "$R_NOQ/.planning")"
 fi
 
+# 6i. A STALE record never wakes: a stop whose reset passed longer ago than max_wait (a copy committed to a repo, or one a session
+# left long ago) must not fire an autonomous wake at any later time. The sidecar logs it and leaves the file alone; the window is
+# still open AT max_wait past the reset. Own repo and HEIMDALL_HOME so no earlier section's records take part.
+R_STALE="$WORK/repo-stale"
+mkdir -p "$R_STALE/.planning"
+git -C "$R_STALE" init -q
+STALE_RESET=$((NOW_BASE + 100))
+cat > "$R_STALE/.planning/QUOTA-STOP.json" <<EOF
+{
+  "schema": "hmd-quota-stop@1",
+  "repo": "$R_STALE",
+  "backend": "agy",
+  "session_id": "conv-stale-1",
+  "status": "waiting",
+  "resolved": true,
+  "stopped_epoch": $NOW_BASE,
+  "detected_epoch": $NOW_BASE,
+  "reset_epoch": $STALE_RESET,
+  "reset_local": "in 2m",
+  "reset_tz": "UTC"
+}
+EOF
+HH_STALE="$WORK/hmd-home-stale"
+mkdir -p "$HH_STALE/agy-sessions"
+printf '{"conversation_id":"conv-stale-1","repo":"%s","ppid":%d}\n' "$R_STALE" "$$" > "$HH_STALE/agy-sessions/conv-stale-1.json"
+rm -f "$MOCK_AGY_LOG"
+HEIMDALL_HOME="$HH_STALE" HMD_AGY_BIN="$MOCK_AGY" HMD_LIMIT_WAKE_GRACE_S=10 HMD_AUTO_CONTINUE_MAX_WAIT_S=600 \
+  HEIMDALL_QUOTA_NOW_EPOCH=$((STALE_RESET + 601)) \
+  python3 "$BIN/heimdall-agy-sidecar" daemon --once >/dev/null 2>"$WORK/stale.err"
+if [ ! -f "$MOCK_AGY_LOG" ] \
+   && [ "$(jq -r '.status' "$R_STALE/.planning/QUOTA-STOP.json")" = "waiting" ] \
+   && grep -qi 'stale' "$WORK/stale.err"; then
+  ok "6i: agy-sidecar never wakes a stop whose reset passed longer ago than max_wait; it logs it as stale"
+else
+  bad "6i: agy-sidecar woke a stale stop, or did not log it" "LOG=$(cat "$MOCK_AGY_LOG" 2>/dev/null || true) ST=$(jq -r '.status' "$R_STALE/.planning/QUOTA-STOP.json") ERR=$(cat "$WORK/stale.err")"
+fi
+rm -f "$MOCK_AGY_LOG"
+HEIMDALL_HOME="$HH_STALE" HMD_AGY_BIN="$MOCK_AGY" HMD_LIMIT_WAKE_GRACE_S=10 HMD_AUTO_CONTINUE_MAX_WAIT_S=600 \
+  HEIMDALL_QUOTA_NOW_EPOCH=$((STALE_RESET + 600)) \
+  python3 "$BIN/heimdall-agy-sidecar" daemon --once >/dev/null 2>&1
+if [ -f "$MOCK_AGY_LOG" ] \
+   && grep -q -- '--conversation conv-stale-1 -p ' "$MOCK_AGY_LOG" \
+   && [ "$(jq -r '.status' "$R_STALE/.planning/QUOTA-STOP.json")" = "auto_woken" ]; then
+  ok "6i: agy-sidecar still wakes at exactly max_wait past the reset (the window closes only after it)"
+else
+  bad "6i: agy-sidecar missed the last second of the wake window" "LOG=$(cat "$MOCK_AGY_LOG" 2>/dev/null || true) ST=$(jq -r '.status' "$R_STALE/.planning/QUOTA-STOP.json")"
+fi
+
 echo "── 7. Path injection on quota stop: only a registered linked worktree is ever preserved ──"
 # Untrusted text (tool output, a subagent's own transcript cwd) must never choose which repo gets `git add -A` + a
 # commit. A path counts only if the NUL-delimited `git worktree list` of the repo recorded at PreToolUse names it and the
@@ -1063,8 +1119,10 @@ R_SEC="$WORK/repo-sec"
 mkdir -p "$R_SEC/.planning"
 git -C "$R_SEC" init -q
 SEC_TOKEN="ghp""_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
-jq -n --arg t "429 RESOURCE_EXHAUSTED token=$SEC_TOKEN resets in 1h" \
-  '{status:"auto_woken",branch:$t,head_sha:"abc123",uncommitted_count:0,raw_text:$t}' > "$R_SEC/.planning/QUOTA-STOP.json"
+# The branch is the bare token: heimdall-inbox-deliver quotes a record field only when it is a plain token (a branch with spaces or '='
+# is dropped), and this one is, so the quota text either consumer builds carries the secret and the hook's redaction has to catch it.
+jq -n --arg t "429 RESOURCE_EXHAUSTED token=$SEC_TOKEN resets in 1h" --arg b "$SEC_TOKEN" \
+  '{status:"auto_woken",branch:$b,head_sha:"abc123",uncommitted_count:0,raw_text:$t}' > "$R_SEC/.planning/QUOTA-STOP.json"
 SEC_OUT="$(HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreInvocation \
   <<<"{\"conversationId\":\"conv-sec-1\",\"cwd\":\"$R_SEC\",\"invocationNum\":1,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
 if printf '%s' "$SEC_OUT" | grep -q 'quota auto-continue' \

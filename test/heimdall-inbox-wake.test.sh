@@ -521,6 +521,38 @@ quiet_wake && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] 
   && ok "quota wake stays silent when (reset_epoch - detected_epoch) exceeds max_wait" \
   || bad "max_wait exceeded still woke: rc=$RC out=$OUT"
 
+# A STALE record never wakes: reset_epoch more than max_wait in the past (a copy committed to a repo, or a stop a session left long
+# ago) must not fire an autonomous wake at any later time. The watcher says so on stderr, once, and leaves the file alone.
+# max_wait 800 from reset 1100 closes the window at 1900: the window is still open AT 1900, stale from 1901.
+qproj; qwrite "waiting" 1000 1100
+qwatch 1901 1 HMD_QUOTA_WAKE_GRACE_S=10 HMD_AUTO_CONTINUE_MAX_WAIT_S=800
+[ "$RC" -eq 0 ] && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && ! printf '%s' "$OUT" | grep -q "Quota limit window has reset" \
+  && [ "$(printf '%s\n' "$OUT" | grep -ci 'stale')" -eq 1 ] \
+  && ok "quota wake never fires for a stale record (reset more than max_wait ago): file untouched, ONE stale line logged" \
+  || bad "stale record woke or was not logged exactly once: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+qproj; qwrite "waiting" 1000 1100
+qwatch 1900 5 HMD_QUOTA_WAKE_GRACE_S=10 HMD_AUTO_CONTINUE_MAX_WAIT_S=800
+[ "$RC" -eq 2 ] && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+  && ok "quota wake still fires at exactly max_wait past the reset (the window closes only after it)" \
+  || bad "wake at the last second of the window failed: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+
+# A stop another backend recorded is not this Claude pane's to wake (bin/heimdall-agy-sidecar filters the same way). A record with no
+# backend (the case above), "claude" and "claude-code" (what hmd records under its claude-code backend) are this pane's.
+qbackend() { jq --arg b "$1" '.backend = $b' "$D/.planning/QUOTA-STOP.json" > "$D/.planning/q.tmp" && mv "$D/.planning/q.tmp" "$D/.planning/QUOTA-STOP.json"; }
+qproj; qwrite "waiting" 1000 1100; qbackend agy
+qwatch 1120 1 HMD_QUOTA_WAKE_GRACE_S=10
+quiet_wake && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "waiting" ] \
+  && ok "an agy-recorded stop never wakes a Claude pane (file untouched)" \
+  || bad "agy-recorded stop woke a Claude pane: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+for BE in claude claude-code; do
+  qproj; qwrite "waiting" 1000 1100; qbackend "$BE"
+  qwatch 1120 5 HMD_QUOTA_WAKE_GRACE_S=10
+  [ "$RC" -eq 2 ] && [ "$(jq -r .status "$D/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+    && ok "a stop recorded by backend '$BE' still wakes its Claude pane" \
+    || bad "backend '$BE' stop did not wake: rc=$RC status=$(jq -r .status "$D/.planning/QUOTA-STOP.json") out=$OUT"
+done
+
 # Symlink at QUOTA-STOP.json or .planning -> refused, target untouched
 qproj; newvictim; qwrite "waiting" 1000 1100
 mv "$D/.planning/QUOTA-STOP.json" "$V/q.json"; ln -s "$V/q.json" "$D/.planning/QUOTA-STOP.json"
