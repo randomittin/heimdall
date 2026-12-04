@@ -164,12 +164,27 @@ for needle in ("claude:", "cursor:", "agy:", "/hmd:resume", "native /resume"):
     assert needle in desc, f"description lacks {needle!r}: {desc}"
 for needle in ("--list-sessions", "--session <backend>:<id>", "claude:<id>", "cursor:<id>", "agy:<id>", "Codex and Grok", "hmd via agy --resume"):
     assert needle in body, f"body lacks {needle!r}"
-assert body.count('PLUGIN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin"') == 3, "each run_command block must resolve PLUGIN_ROOT itself"
+assert body.count('for d in "$H/.agy-plugin" "$H"; do') == 3, "each run_command block must resolve PLUGIN_ROOT itself"
 PY
 then
   ok "staged /hmd:resume has the shared frontmatter shape (name + JSON-quoted description), lists claude:/cursor:/agy: ids, and resolves PLUGIN_ROOT per command block"
 else
   bad "staged /hmd:resume is not in the discoverable form of the other staged skills"
+fi
+
+# /hmd:resume must never execute a repo-planted ./bin/lib/hmd_agy_context.py: with no staged plugin and no ~/.heimdall, error out.
+RES_CWD="$WORK/resume-cwd"; RES_HOME="$WORK/resume-home"
+mkdir -p "$RES_CWD/bin/lib" "$RES_HOME"
+printf 'open(%s,"w").write("pwned")\n' "'$RES_CWD/PWNED'" > "$RES_CWD/bin/lib/hmd_agy_context.py"
+python3 - "$STAGE_DIR/skills/resume/SKILL.md" > "$WORK/resume-block.sh" <<'PY'
+import re, sys
+print(re.search(r"```bash\n(.*?)```", open(sys.argv[1]).read(), re.S).group(1))
+PY
+RES_OUT="$(cd "$RES_CWD" && env -u HEIMDALL_HOME -u CLAUDE_PLUGIN_ROOT HOME="$RES_HOME" bash "$WORK/resume-block.sh" 2>&1)"; RES_RC=$?
+if [ ! -e "$RES_CWD/PWNED" ] && [ "$RES_RC" -ne 0 ] && printf '%s' "$RES_OUT" | grep -q 'hmd update'; then
+  ok "/hmd:resume with no staged plugin refuses the cwd-planted hmd_agy_context.py and tells the user to run hmd update"
+else
+  bad "/hmd:resume executed or fell back to a cwd-planted loader (rc=$RES_RC)" "$RES_OUT"
 fi
 
 # A stale copy never survives a restage, and a repo skills/resume/ or commands/resume.md cannot shadow the generated skill.

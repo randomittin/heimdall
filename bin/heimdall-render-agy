@@ -398,12 +398,14 @@ def _convert_command_to_agy_skill(text, stem):
 def _resume_step_block(loader_args):
     """One fenced shell block for the resume skill.
 
-    Each block re-resolves PLUGIN_ROOT (the staged plugin, else the checkout the skill runs
-    from) because `run_command` starts a fresh shell per call.
+    Each block re-resolves PLUGIN_ROOT from trusted locations only (the staged plugin, else the
+    ~/.heimdall install) because `run_command` starts a fresh shell per call. It never falls back
+    to the cwd: a workspace could plant ./bin/lib/hmd_agy_context.py and get code execution.
     """
     lines = (
-        'PLUGIN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin"',
-        '[ -f "$PLUGIN_ROOT/bin/lib/hmd_agy_context.py" ] || PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-.}"',
+        'H="${HEIMDALL_HOME:-$HOME/.heimdall}"; PLUGIN_ROOT=""',
+        'for d in "$H/.agy-plugin" "$H"; do [ -f "$d/bin/lib/hmd_agy_context.py" ] && PLUGIN_ROOT="$d" && break; done',
+        '[ -n "$PLUGIN_ROOT" ] || { echo "hmd plugin not found under $H: run: hmd update" >&2; exit 1; }',
         f'python3 -I -B "$PLUGIN_ROOT/bin/lib/hmd_agy_context.py" {loader_args}',
     )
     return "   ```bash\n" + "".join(f"   {ln}\n" for ln in lines) + "   ```\n"
