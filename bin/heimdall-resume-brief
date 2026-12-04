@@ -56,12 +56,15 @@ if [ ! -d "$WT" ]; then
   echo "heimdall-resume-brief: not a directory: $WT" >&2
   exit 2
 fi
-if ! git -C "$WT" rev-parse --git-dir >/dev/null 2>&1; then
+# The worktree may have come out of an agent record (bin/heimdall-agent-resume vets it first): its own git config must
+# never execute from here, so core.fsmonitor and core.hooksPath are neutralised for every git call below.
+GIT=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
+if ! "${GIT[@]}" -C "$WT" rev-parse --git-dir >/dev/null 2>&1; then
   echo "heimdall-resume-brief: not a git repo/worktree: $WT" >&2
   exit 2
 fi
 
-g() { git -C "$WT" "$@"; }
+g() { "${GIT[@]}" -C "$WT" "$@"; }
 
 BRANCH="$(g rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
 HEAD_SHA="$(g rev-parse --short HEAD 2>/dev/null || echo "?")"

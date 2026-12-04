@@ -218,6 +218,23 @@
 #   OPEN, not resolved — see
 #   .planning/skills/subagent-stop-delivery-scope.md.
 #
+# TRUST BOUNDARY: every worktree path this tool acts on comes out of a record
+# it does not control (an agent's meta.json `worktreePath`, an
+# agy-subagents/*.json `worktree_path`), and git executes config-defined code
+# in whatever directory it is pointed at (core.fsmonitor on an index refresh,
+# hooks, core.hooksPath). Writing <worktree>/.planning/RESUME-ATTEMPTS.json
+# is a write primitive too. So a recorded path is briefed or written into
+# only after bin/lib/hmd_worktree_trust.py (the one gate, shared with
+# bin/heimdall-agy-hook and bin/heimdall-agent-watchdog) proves git itself
+# lists it as a linked worktree of THIS repo sharing its git common dir. A
+# refused path is logged on stderr and treated as having no usable worktree
+# (resume_brief.available=false, no retry bookkeeping, no live brief), and
+# every git call made in an accepted one runs with core.fsmonitor and
+# core.hooksPath neutralised, because a registered worktree can still carry
+# a private config (extensions.worktreeConfig). Not covered: clean/smudge
+# filter drivers and diff.external, and `report --run-tests` runs the vetted
+# worktree's own test files (that is what the flag is for).
+#
 # USAGE
 #   heimdall-agent-resume list   [--json] [--repo DIR] [--states s1,s2,...]
 #   heimdall-agent-resume report [--json] [--repo DIR] [--states ...]
@@ -261,6 +278,9 @@ PRESSURE_BIN="${HMD_AGENT_RESUME_PRESSURE_BIN:-$AR_BIN_DIR/heimdall-pressure}"
 AR_PY="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
 
 command -v jq >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 2; }
+
+# shellcheck source=lib/hmd_worktree_trust.sh disable=SC1091  # the path is derived from this script's own location at runtime
+. "$AR_LIB_DIR/hmd_worktree_trust.sh" 2>/dev/null || { echo "error: cannot read $AR_LIB_DIR/hmd_worktree_trust.sh" >&2; exit 2; }
 
 DEFAULT_STATES="failed,killed,orphaned,hung"
 
@@ -334,7 +354,8 @@ _CTXOVERFLOW_RE='prompt is too long|context window|maximum context length|contex
 # hiccup — this is advisory bookkeeping, not a safety gate.
 _resume_attempts_bump() {
   local wt="$1" cls="$2" f head prev_head prev_attempts new_attempts
-  head="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+  # This WRITES into <wt>: cmd_report passes only a path hmd_worktree_trust_check vetted (TRUST BOUNDARY in the header).
+  head="$(hmd_worktree_trust_git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$head" ] || { echo 0; return 0; }
   f="$wt/.planning/RESUME-ATTEMPTS.json"
 
@@ -496,7 +517,7 @@ _notif_summary_for() {
 #    recorded worktreePath may have been reaped since spawn) ─────────────────
 _worktree_exists() {
   local p="$1"
-  [ -n "$p" ] && [ -d "$p" ] && git -C "$p" rev-parse --git-dir >/dev/null 2>&1
+  [ -n "$p" ] && [ -d "$p" ] && hmd_worktree_trust_git -C "$p" rev-parse --git-dir >/dev/null 2>&1
 }
 
 # ── the interrupted-agent inventory: heimdall-agents list --json, filtered ───
@@ -643,11 +664,19 @@ cmd_report() {
     done
   fi
 
-  local combined_all="" obj id wt qtext qjson qsuspected cause brief combined payload
+  local combined_all="" obj id wt_rec wt wt_refused qtext qjson qsuspected cause brief combined payload
   while IFS= read -r obj; do
     [ -n "$obj" ] || continue
     id="$(printf '%s' "$obj" | jq -r '.id')"
-    wt="$(printf '%s' "$obj" | jq -r '.worktree_path // ""')"
+    wt_rec="$(printf '%s' "$obj" | jq -r '.worktree_path // ""')"
+
+    # TRUST BOUNDARY (header): wt_rec came out of a record. Only the realpath the gate vets (wt, "" when refused or absent)
+    # reaches _classify_cause (which writes <wt>/.planning/RESUME-ATTEMPTS.json) and the brief (which runs git). The
+    # refusal is logged on stderr.
+    wt=""; wt_refused=""
+    if [ -n "$wt_rec" ] && _worktree_exists "$wt_rec"; then
+      wt="$(hmd_worktree_trust_check heimdall-agent-resume "$repo" "$wt_rec")" || { wt=""; wt_refused=1; }
+    fi
 
     qtext="$(_notif_summary_for "$id" "$parents")"
     qjson="$(_classify_text "$qtext")"
@@ -655,9 +684,11 @@ cmd_report() {
     cause="$(_classify_cause "$qtext" "$qsuspected" "$wt")"
     _record_pressure_if_fresh_overload "$cause" "$repo" "$qtext"
 
-    if [ -n "$wt" ] && _worktree_exists "$wt"; then
+    if [ -n "$wt" ]; then
       brief="$(_brief_json "$wt" "$base" "$run_tests")"
-    elif [ -n "$wt" ]; then
+    elif [ -n "$wt_refused" ]; then
+      brief='{"available":false,"reason":"worktree path recorded but is not a registered linked worktree of this repo (refused)"}'
+    elif [ -n "$wt_rec" ]; then
       brief='{"available":false,"reason":"worktree path recorded but no longer exists on disk (likely reaped)"}'
     else
       brief='null'
@@ -794,11 +825,20 @@ cmd_reinitiate_plan() {
   printf '%s' "$claude_json" > "$tmp_claude"
   printf '%s' "$agy_json" > "$tmp_agy"
 
-  "$AR_PY" - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" <<'PY'
-import json, os, stat, subprocess, sys
+  "$AR_PY" - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
+import importlib.util, json, os, stat, subprocess, sys
 
-repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s = sys.argv[1:8]
+repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s, lib_dir = sys.argv[1:9]
 as_json = as_json_s == "1"
+
+# The gate for a worktree path taken from a record (TRUST BOUNDARY in the shell header above), loaded by file path: this
+# script is read from stdin, so sys.path starts at the current directory and a plain import could pick up a file there.
+try:
+    _spec = importlib.util.spec_from_file_location("hmd_worktree_trust", os.path.join(lib_dir, "hmd_worktree_trust.py"))
+    _wt_trust = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_wt_trust)
+except Exception:
+    _wt_trust = None
 try:
     now_f = float(now_s)
 except Exception:
@@ -827,11 +867,19 @@ def safe_read_qstop(repo_dir):
         return None
 
 def live_brief(wt):
-    if not wt or not os.path.isdir(wt) or not os.path.isfile(brief_bin) or not os.access(brief_bin, os.X_OK):
+    if not wt or not isinstance(wt, str) or not os.path.isdir(wt) or not os.path.isfile(brief_bin) or not os.access(brief_bin, os.X_OK):
+        return None
+    # wt came out of an agy record: the brief (git status and friends) runs only in a worktree the gate vets. A refusal is
+    # logged on stderr and the record's own fields stand, exactly as for a reaped worktree.
+    if _wt_trust is None:
+        sys.stderr.write("heimdall-agent-resume: refusing %r: bin/lib/hmd_worktree_trust.py could not be loaded\n" % (wt,))
+        return None
+    vetted = _wt_trust.trusted_worktree(wt, repo, "heimdall-agent-resume")
+    if not vetted:
         return None
     try:
         done = subprocess.run(
-            [brief_bin, wt, "--base", base, "--json"],
+            [brief_bin, vetted, "--base", base, "--json"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5
         )
         if done.returncode != 0:
