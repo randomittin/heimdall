@@ -266,6 +266,20 @@ printf 'd="$(mktemp -d)"; trap '"'"'rm -rf "$d"'"'"' EXIT\necho "tidy: 1 passed,
 fx_run HMD_TEST_STRICT_TMP=1 HMD_TEST_TMP_WATCH="$T/watch2"; RC=$?
 if [ "$RC" -eq 0 ] && grep -qE '^tmp dirs: +clean' "$T/fx.out" && grep -qE '^tmp outside: +none' "$T/fx.out" && jq -e '.tmp_leaks == [] and .tmp_outside == []' "$RCPT" >/dev/null 2>&1; then ok "a tidy suite passes even strict: summary says clean/none, receipt arrays are empty"; else bad "tidy sweep rc=$RC: $(tail -20 "$T/fx.out")"; fi
 
+# Harness-neutral env: a sweep started inside a Claude Code / codex / grok / agy session must not leak that session's markers into the suites (agy-harness and agy-quota-continue each had to unset them locally).
+rm -f "$FX"/test/*.test.sh
+cat > "$FX/test/envscrub.test.sh" <<'EOF'
+leaked=""
+for v in CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT HMD_SUPERVISED HMD_SUPERVISED_BACKEND HMD_LAUNCHER_PID CODEX_CI GROK_CLI ANTIGRAVITY_AGENT; do
+  [ -n "$(printenv "$v")" ] && leaked="$leaked $v"
+done
+if [ -z "$leaked" ]; then echo "envscrub: 1 passed, 0 failed."; else echo "envscrub: 0 passed, 1 failed. (leaked:$leaked)"; exit 1; fi
+EOF
+fx_run CLAUDECODE=1 CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_ENTRYPOINT=cli HMD_SUPERVISED=1 HMD_SUPERVISED_BACKEND=claude HMD_LAUNCHER_PID=1 CODEX_CI=1 GROK_CLI=1 ANTIGRAVITY_AGENT=1; RC=$?
+if [ "$RC" -eq 0 ] && grep -q 'RUN GREEN' "$T/fx.out"; then ok "run-all.sh scrubs harness env vars (CLAUDECODE, CODEX_CI, GROK_CLI, ANTIGRAVITY_AGENT, HMD_SUPERVISED*...) before any suite: the suite saw them all unset"; else bad "harness env leaked into a suite, rc=$RC: $(grep -E 'leaked|envscrub' "$T/fx.out")"; fi
+rm -f "$FX"/test/*.test.sh
+printf 'd="$(mktemp -d)"; trap '"'"'rm -rf "$d"'"'"' EXIT\necho "tidy: 1 passed, 0 failed."\n' > "$FX/test/tidy.test.sh"  # section 8 sweeps this fixture again
+
 echo "-- 8. disk-space preflight: a sweep on a nearly full volume is REFUSED before anything exists (HMD_TEST_MIN_FREE_GB, default 5) --"
 mkdir -p "$T/dfshim"
 cat > "$T/dfshim/df" <<'DFEOF'
