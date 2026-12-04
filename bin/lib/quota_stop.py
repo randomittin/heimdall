@@ -1092,5 +1092,56 @@ def _cli(argv):
     return 64
 
 
+# ---- what a consumer may quote of a QUOTA-STOP.json record or an agy subagent row to a model ---------------------------------------
+# QUOTA-STOP.json sits in the checkout and a committed .planning/ can carry one nobody here wrote, yet the consumers that wake a session
+# quote it to the model under a [heimdall] label (bin/heimdall-inbox-deliver, bin/heimdall-agy-sidecar, bin/heimdall-agy-hook). A field
+# goes in only in the shape its recorder gives it (bin/heimdall-quota-resume's git facts, classify's reset_local / reset_tz) and is left
+# out otherwise, the file list capped. Free text (raw_text, a subagent row's description and prompt) has no shape to check, so nothing
+# quotes it. The same whitelist idea bin/heimdall-inbox-wake applies to this record (SAFE_TOKEN_RE), tighter where a field has a shape.
+QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
+QUOTA_RESET_RE = re.compile(r"[0-9]{1,2}(?::[0-9]{2})?[ap]m|in (?:[0-9]{1,6}[dhms]){1,4}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+QUOTA_TZ_RE = re.compile(r"[A-Za-z0-9_+/-]{2,64}")
+QUOTA_FILES_MAX = 20
+QUOTA_COUNT_MAX = 999999
+
+
+def quota_field(val, pattern, fallback=""):
+    """val, stripped, when it is a string that is exactly one <pattern> match; else fallback."""
+    s = val.strip() if isinstance(val, str) else ""
+    return s if pattern.fullmatch(s) else fallback
+
+
+def quota_count(val):
+    """val when it is an int (not a bool) in 0..QUOTA_COUNT_MAX; else 0."""
+    return val if isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= QUOTA_COUNT_MAX else 0
+
+
+def quote_record(rec):
+    """The fields of a QUOTA-STOP.json record that may be quoted to a model, each only in its recorded shape, with the defaults the
+    consumers print: branch, head, base, ahead, uncommitted, reset_local, reset_tz, files."""
+    rec = rec if isinstance(rec, dict) else {}
+    ufiles = rec.get("uncommitted_files")
+    names = [n for n in (quota_field(x, QUOTA_TOKEN_RE) for x in ufiles[:QUOTA_FILES_MAX]) if n] if isinstance(ufiles, list) else []
+    return {
+        "branch": quota_field(rec.get("branch"), QUOTA_TOKEN_RE, "unknown"),
+        "head": quota_field(rec.get("head_sha"), QUOTA_TOKEN_RE, "unknown"),
+        "base": quota_field(rec.get("base_branch"), QUOTA_TOKEN_RE, "main"),
+        "ahead": quota_count(rec.get("commits_ahead_of_main")),
+        "uncommitted": quota_count(rec.get("uncommitted_count")),
+        "reset_local": quota_field(rec.get("reset_local"), QUOTA_RESET_RE),
+        "reset_tz": quota_field(rec.get("reset_tz"), QUOTA_TZ_RE),
+        "files": names,
+    }
+
+
+def quote_subagent(row):
+    """The same for one agy subagent registry row ($HEIMDALL_HOME/agy-subagents/*.json): its identifiers, role, status, workspace and
+    git position, each only as a token. Its description and prompt are free text and are never quoted."""
+    row = row if isinstance(row, dict) else {}
+    keys = (("id", "id"), ("conversation_id", "subagent_conversation_id"), ("role", "role"), ("status", "status"),
+            ("workspace", "workspace"), ("branch", "git_branch"), ("head", "git_head"))
+    return {out: quota_field(row.get(src), QUOTA_TOKEN_RE) for out, src in keys}
+
+
 if __name__ == "__main__":
     sys.exit(_cli(sys.argv[1:]))
