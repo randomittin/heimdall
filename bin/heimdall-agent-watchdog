@@ -112,6 +112,24 @@
 # of failing. Never guesses: no cwd field found on any line -> no preserve
 # attempt, exit 0, silent.
 #
+# TRUST BOUNDARY: every worktree path this tool acts on comes out of a record
+# it does not control (an agent's meta.json `worktreePath`, the transcript's
+# top-level "cwd", a .claude/worktrees/agent-* directory), and git executes
+# config-defined code in whatever directory it is pointed at (core.fsmonitor
+# on an index refresh, hooks, core.hooksPath) while `git add -A` + `git
+# commit` in the wrong repository is a write primitive. So a path is acted on
+# only after bin/lib/hmd_worktree_trust.py (the one gate, shared with
+# bin/heimdall-agy-hook and bin/heimdall-agent-resume) proves git itself
+# lists it as a linked worktree of THIS repo sharing its git common dir. A
+# refused path is skipped and logged on stderr (preserve reason
+# `not_a_registered_worktree`), and every git call made in an accepted one
+# runs with core.fsmonitor and core.hooksPath neutralised, because a
+# registered worktree can still carry a private config
+# (extensions.worktreeConfig). With core.hooksPath off the generated
+# prepare-commit-msg hook no longer runs, so the preserve commit stamps the
+# hmd trailer itself. Not covered: clean/smudge filter drivers and
+# diff.external, which the neutralisation above does not reach.
+#
 # USAGE
 #   heimdall-agent-watchdog run  [--repo DIR] [--states s1,s2,...]
 #                                [--base REF] [--id ID] [--json] [--no-preserve]
@@ -140,6 +158,12 @@ RESUME_BIN="${HMD_AGENT_WATCHDOG_RESUME_BIN:-$WD_BIN_DIR/heimdall-agent-resume}"
 
 command -v jq >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 2; }
 
+# shellcheck source=lib/hmd_worktree_trust.sh disable=SC1091  # the path is derived from this script's own location at runtime
+. "$WD_BIN_DIR/lib/hmd_worktree_trust.sh" 2>/dev/null || { echo "error: cannot read $WD_BIN_DIR/lib/hmd_worktree_trust.sh" >&2; exit 2; }
+
+# Same literal as HMD_TRAILER in bin/heimdall-wip-commit.
+_WD_TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
+
 DEFAULT_STATES="failed,killed,orphaned,hung"
 
 usage() { sed -n '2,${/^[^#]/q;p;}' "$0" | sed 's/^# \{0,1\}//'; }
@@ -151,7 +175,7 @@ usage() { sed -n '2,${/^[^#]/q;p;}' "$0" | sed 's/^# \{0,1\}//'; }
 # three-line, side-effect-free predicate.
 _wd_worktree_exists() {
   local p="$1"
-  [ -n "$p" ] && [ -d "$p" ] && git -C "$p" rev-parse --git-dir >/dev/null 2>&1
+  [ -n "$p" ] && [ -d "$p" ] && hmd_worktree_trust_git -C "$p" rev-parse --git-dir >/dev/null 2>&1
 }
 
 # _wd_realpath <path> — portable realpath (macOS ships no `realpath` on some
@@ -167,7 +191,9 @@ _wd_realpath() {
 # as a real git worktree, and refuses (same_as_repo) if it resolves to the
 # exact path this tool was told is the caller's own repo — belt-and-braces
 # on top of the fact that only a worktree-bearing agent record can reach
-# this function at all.
+# this function at all. And refuses (not_a_registered_worktree) any path git
+# itself does not list as a linked worktree of the repo (TRUST BOUNDARY in
+# the header); every git call below goes through hmd_worktree_trust_git.
 _wd_preserve() {
   local wt="$1" repo_real="$2" id="$3"
 
@@ -188,9 +214,16 @@ _wd_preserve() {
     jq -n '{attempted:false, reason:"not_a_git_worktree", committed:false, commit_sha:null, before_dirty:0, after_dirty:0, error:null}'
     return 0
   fi
+  # <wt> came out of a record: only the realpath the gate vets is ever handed to git below. The refusal goes to stderr.
+  local vetted
+  if ! vetted="$(hmd_worktree_trust_check heimdall-agent-watchdog "$repo_real" "$wt")"; then
+    jq -n '{attempted:false, reason:"not_a_registered_worktree", committed:false, commit_sha:null, before_dirty:0, after_dirty:0, error:null}'
+    return 0
+  fi
+  wt="$vetted"
 
   local before before_n
-  before="$(git -C "$wt" status --porcelain 2>/dev/null)"
+  before="$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"
   before_n="$(printf '%s\n' "$before" | grep -c . 2>/dev/null || true)"
   [ -n "$before_n" ] || before_n=0
 
@@ -201,7 +234,7 @@ _wd_preserve() {
   fi
 
   local add_err rc
-  add_err="$(git -C "$wt" add -A -- . 2>&1)"; rc=$?
+  add_err="$(hmd_worktree_trust_git -C "$wt" add -A -- . 2>&1)"; rc=$?
   if [ "$rc" -ne 0 ]; then
     jq -n --argjson bn "$before_n" --arg e "$add_err" \
       '{attempted:true, reason:"dirty", committed:false, commit_sha:null, before_dirty:$bn, after_dirty:$bn, error:("git add failed: " + $e)}'
@@ -209,10 +242,10 @@ _wd_preserve() {
   fi
 
   local commit_err
-  commit_err="$(git -C "$wt" commit -q --no-verify -m "wip: preserve interrupted agent work ($id) [heimdall-agent-watchdog]" 2>&1)"; rc=$?
+  commit_err="$(hmd_worktree_trust_git -C "$wt" commit -q --no-verify -m "wip: preserve interrupted agent work ($id) [heimdall-agent-watchdog]" -m "$_WD_TRAILER" 2>&1)"; rc=$?
 
   local after after_n
-  after="$(git -C "$wt" status --porcelain 2>/dev/null)"
+  after="$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"
   after_n="$(printf '%s\n' "$after" | grep -c . 2>/dev/null || true)"
   [ -n "$after_n" ] || after_n=0
 
@@ -223,7 +256,7 @@ _wd_preserve() {
   fi
 
   local sha
-  sha="$(git -C "$wt" rev-parse HEAD 2>/dev/null || echo "")"
+  sha="$(hmd_worktree_trust_git -C "$wt" rev-parse HEAD 2>/dev/null || echo "")"
   if [ -z "$sha" ]; then
     jq -n --argjson bn "$before_n" --argjson an "$after_n" \
       '{attempted:true, reason:"dirty", committed:true, commit_sha:null, before_dirty:$bn, after_dirty:$an, error:"commit succeeded but HEAD could not be read"}'
@@ -368,7 +401,9 @@ cmd_run() {
 # side-effecting command. Fails open, silently, on every branch: no
 # payload, no agent_transcript_path, no readable transcript, no top-level
 # "cwd" field on any line, or a cwd that does not resolve to a real git
-# worktree all degrade to "do nothing", never a guess. ALWAYS exits 0.
+# worktree all degrade to "do nothing", never a guess. A cwd that is not a
+# linked worktree of this repo is refused by the trust gate (TRUST BOUNDARY
+# in the header) and logged on stderr. ALWAYS exits 0.
 # ── cmd_sweep — BROAD preservation, independent of the interrupted list ──────
 # WHY THIS EXISTS, measured 2026-08-30: cmd_run above iterates ONLY the rows
 # heimdall-agent-resume reports, and that tool lists only agents recorded as
@@ -418,8 +453,11 @@ cmd_sweep() {
   for wt in "$repo"/.claude/worktrees/agent-*; do
     [ -d "$wt" ] || continue
     _wd_worktree_exists "$wt" || continue
+    # A stray agent-* directory can be any repository, and `git status` alone runs its core.fsmonitor: only a worktree git
+    # lists for this repo is looked at (TRUST BOUNDARY in the header); the refusal is logged on stderr.
+    hmd_worktree_trust_check heimdall-agent-watchdog "$repo_real" "$wt" >/dev/null || continue
     # dirty?
-    [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || continue
+    [ -n "$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)" ] || continue
     id="$(basename "$wt")"; id="${id#agent-}"
     # staleness: newest mtime of any tracked-or-untracked file in the worktree
     newest="$(find "$wt" -type f -not -path '*/.git/*' -newermt "@$(( now - stale ))" -print -quit 2>/dev/null)"
@@ -497,7 +535,8 @@ cmd_stop_hook() {
 
   local agent_id
   agent_id="$(printf '%s' "$input" | jq -r '.agent_type // "unknown"' 2>/dev/null)"
-  _wd_preserve "$wt" "$repo_real" "$agent_id" >/dev/null 2>&1
+  # stderr stays open on purpose: a cwd the trust gate refuses is logged there (the JSON on stdout is of no use to a hook).
+  _wd_preserve "$wt" "$repo_real" "$agent_id" >/dev/null
   return 0
 }
 

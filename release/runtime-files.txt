@@ -442,6 +442,8 @@ bin/lib/hmd_ui_procs.py
 bin/lib/hmd_update_pending.py
 bin/lib/hmd_use_case_receipt.py
 bin/lib/hmd_wait_guard.py
+bin/lib/hmd_worktree_trust.py
+bin/lib/hmd_worktree_trust.sh
 bin/lib/holdout.py
 bin/lib/hook-enabled.sh
 bin/lib/hook-owned-path.sh

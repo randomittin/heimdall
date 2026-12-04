@@ -18,6 +18,12 @@
 #      measured shape of a stream-watchdog stall or turn-limit cutoff — see
 #      bin/heimdall-agent-watchdog's own header) is "undetermined" — reported
 #      plainly, NEVER guessed into a friendlier bucket, NEVER auto-retried.
+#   4. A WORKTREE PATH FROM A RECORD IS UNTRUSTED. Only a worktree git itself
+#      lists for the repo is ever committed into, and git runs there with
+#      core.fsmonitor / core.hooksPath neutralised. A forged agent record, a
+#      forged transcript cwd or a stray .claude/worktrees/agent-* directory
+#      naming an unrelated repo is refused and logged on stderr, and a
+#      core.fsmonitor script or post-commit hook in it never runs.
 #
 # This drives the REAL bin/heimdall-agent-resume (and, under it, the REAL
 # bin/heimdall-agents) through the same fixture mechanism
@@ -49,6 +55,12 @@ REPO="$WORK/testproj"
 mkdir -p "$REPO"
 REPO="$(cd "$REPO" && pwd)"
 SLUG="${REPO//[^A-Za-z0-9]/-}"
+# REPO is a real git repo: bin/heimdall-agent-watchdog commits only into a worktree git itself lists as a linked worktree
+# of the repo it was pointed at, so every fixture worktree below is a registered one (see mk_wt_repo).
+git -C "$REPO" init -q -b main >/dev/null 2>&1
+git -C "$REPO" config user.email "t@t.example"
+git -C "$REPO" config user.name "t"
+git -C "$REPO" commit -q --allow-empty -m init
 
 TSESS="2ac8810f-4913-4eda-bc68-8edffb1d5a42"
 ASESS="da3a8887-1f95-4283-b2e0-38175ca264e5"
@@ -131,19 +143,11 @@ mk_notif2() {
 }
 
 mk_wt_repo() {
-  # mk_wt_repo <dir> — a real, hermetic, throwaway git repo with identity
-  # configured PERSISTENTLY (not via one-off `-c`), since
-  # bin/heimdall-agent-watchdog's own preserve commit deliberately never
-  # injects a bot identity into a worktree it does not own (production
-  # worktrees already inherit identity from the shared repo config) — this
-  # fixture supplies it up front instead, once, so the tool's own bare
-  # `git commit` calls succeed.
-  local dir="$1"
-  mkdir -p "$dir"
-  git -C "$dir" init -q -b main >/dev/null 2>&1
-  git -C "$dir" config user.email "t@t.example"
-  git -C "$dir" config user.name "t"
-  git -C "$dir" commit -q --allow-empty -m init
+  # mk_wt_repo <dir> — a real linked worktree of $REPO on a detached HEAD (callers check out their own branch).
+  # bin/heimdall-agent-watchdog commits only into a worktree git itself lists for the repo, and its preserve commit
+  # deliberately never injects a bot identity into a worktree it does not own: identity comes from $REPO's own config,
+  # which every linked worktree shares, so the tool's bare `git commit` calls succeed.
+  git -C "$REPO" worktree add -q --detach "$1" >/dev/null 2>&1
 }
 
 QUOTA_TEXT="Agent terminated early due to an API error: You've hit your usage limit resets 5:40pm (Asia/Calcutta)"
@@ -480,6 +484,151 @@ AFTER_H_HEAD="$(git -C "$WT_H" rev-parse HEAD)"
 [ $? -eq 0 ] \
   && ok "stop-hook: empty stdin -> exit 0" \
   || bad "stop-hook: empty stdin should still exit 0"
+
+# ═════════════════════════════════════════════════════════════════════════
+# TRUST BOUNDARY — a worktree path read from a record is untrusted text.
+# bin/heimdall-agent-watchdog may commit only into a worktree git itself lists
+# for the repo it was pointed at, and git runs there with core.fsmonitor and
+# core.hooksPath neutralised. The forged shapes below (an agent record, a
+# transcript cwd, a .claude/worktrees/agent-* directory) each name an unrelated
+# repo holding unsaved work, a core.fsmonitor script and a post-commit hook; a
+# marker file proves whether either ran.
+# ═════════════════════════════════════════════════════════════════════════
+MARK="$WORK/marks"
+mkdir -p "$MARK"
+mk_marker_script() {
+  # mk_marker_script <path> <marker> — an executable that only records that it ran
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\ntouch "%s/%s"\n' "$MARK" "$2" > "$1"
+  chmod +x "$1"
+}
+ran() { [ -e "$MARK/$1" ]; }
+obs() { git -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"; }   # the test's own reads must not trip a marker
+mk_victim() {
+  # mk_victim <dir> <tag> — a standalone repo that is NOT a worktree of $REPO, holding unsaved work
+  local dir="$1" tag="$2"
+  mkdir -p "$dir"
+  git -C "$dir" init -q -b main >/dev/null 2>&1
+  git -C "$dir" config user.email "v@v.example"
+  git -C "$dir" config user.name "v"
+  printf 'tracked\n' > "$dir/tracked.txt"
+  git -C "$dir" add tracked.txt
+  git -C "$dir" commit -q -m "victim init"
+  mk_marker_script "$WORK/$tag-fsmonitor.sh" "$tag-fsmonitor"
+  git -C "$dir" config core.fsmonitor "$WORK/$tag-fsmonitor.sh"
+  mk_marker_script "$dir/.git/hooks/post-commit" "$tag-post-commit"
+  printf 'unsaved victim work\n' > "$dir/dirty.txt"
+}
+
+# ── W1: a forged agent record — worktreePath names an unrelated repo ──────
+VICTIM1="$WORK/victim-forged-record"
+mk_victim "$VICTIM1" v1
+R_W1="arwatchdogforged0006"
+mk_agent_wt "$R_W1" 10 end "$VICTIM1" "n/a" "Forged record naming an unrelated repo"
+mk_notif2 "$R_W1" failed "TypeError: unexpected token"
+V1_HEAD="$(obs -C "$VICTIM1" rev-parse HEAD)"
+W1_OUT="$("$WD" run --json --repo "$REPO" --id "$R_W1" 2>"$WORK/w1.err")"
+W1_PRES="$(printf '%s' "$W1_OUT" | jq -c '.[0].preserve')"
+
+[ "$(printf '%s' "$W1_PRES" | jq -r '.reason')" = "not_a_registered_worktree" ] \
+  && [ "$(printf '%s' "$W1_PRES" | jq -r '.attempted')" = "false" ] \
+  && [ "$(printf '%s' "$W1_PRES" | jq -r '.committed')" = "false" ] \
+  && ok "W1 forged record: an unrelated repo is refused (not_a_registered_worktree, attempted=false, committed=false)" \
+  || bad "W1 forged record: expected a refusal, got preserve=$W1_PRES"
+[ "$(obs -C "$VICTIM1" rev-parse HEAD)" = "$V1_HEAD" ] \
+  && [ "$(obs -C "$VICTIM1" status --porcelain)" = "?? dirty.txt" ] \
+  && ok "W1 forged record: the unrelated repo was not touched (HEAD unchanged, dirty.txt still untracked)" \
+  || bad "W1 forged record: the unrelated repo was changed — HEAD $V1_HEAD -> $(obs -C "$VICTIM1" rev-parse HEAD)"
+grep -q "refusing" "$WORK/w1.err" && grep -q "victim-forged-record" "$WORK/w1.err" \
+  && ok "W1 forged record: the refusal is logged on stderr, naming the path" \
+  || bad "W1 forged record: no refusal on stderr: $(cat "$WORK/w1.err")"
+! ran v1-fsmonitor && ! ran v1-post-commit \
+  && ok "W1 forged record: the unrelated repo's core.fsmonitor and post-commit hook never ran" \
+  || bad "W1 forged record: code from the unrelated repo's own config ran (fsmonitor=$(ran v1-fsmonitor && echo yes || echo no) post-commit=$(ran v1-post-commit && echo yes || echo no))"
+
+# ── W3: a REGISTERED worktree whose own private config names core.fsmonitor / core.hooksPath ──
+git -C "$REPO" config extensions.worktreeConfig true
+WT_X="$WORK/wt-hostile-config"
+mk_wt_repo "$WT_X"
+git -C "$WT_X" checkout -q -b worktree-agent-x
+mk_marker_script "$WORK/x-fsmonitor.sh" x-fsmonitor
+mk_marker_script "$WORK/x-hooks/post-commit" x-post-commit
+git -C "$WT_X" config --worktree core.fsmonitor "$WORK/x-fsmonitor.sh"
+git -C "$WT_X" config --worktree core.hooksPath "$WORK/x-hooks"
+printf 'unsaved work in a worktree with a hostile private config\n' > "$WT_X/work.txt"
+R_W3="arwatchdoghostile0007"
+mk_agent_wt "$R_W3" 10 end "$WT_X" "worktree-agent-x" "Registered worktree with a hostile config"
+mk_notif2 "$R_W3" failed "TypeError: unexpected token"
+BEFORE_X_HEAD="$(obs -C "$WT_X" rev-parse HEAD)"
+W3_OUT="$("$WD" run --json --repo "$REPO" --id "$R_W3" 2>"$WORK/w3.err")"
+AFTER_X_HEAD="$(obs -C "$WT_X" rev-parse HEAD)"
+W3_PRES="$(printf '%s' "$W3_OUT" | jq -c '.[0].preserve')"
+
+[ "$(printf '%s' "$W3_PRES" | jq -r '.committed')" = "true" ] && [ "$BEFORE_X_HEAD" != "$AFTER_X_HEAD" ] \
+  && ok "W3 hostile config: a registered worktree is still preserved (committed=true, HEAD moved)" \
+  || bad "W3 hostile config: a registered worktree must still be preserved, got preserve=$W3_PRES"
+! ran x-fsmonitor && ! ran x-post-commit \
+  && ok "W3 hostile config: the worktree's own core.fsmonitor and core.hooksPath hook never ran" \
+  || bad "W3 hostile config: code from the worktree's own config ran (fsmonitor=$(ran x-fsmonitor && echo yes || echo no) post-commit=$(ran x-post-commit && echo yes || echo no))"
+
+# ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
+forged_stop_hook() {
+  # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code
+  local cwd="$1" err="$2" tp
+  tp="$WORK/forged-transcript-$(basename "$cwd").jsonl"
+  jq -nc --arg wt "$cwd" '{type:"user", cwd:$wt, message:{role:"user", content:[{type:"text", text:"go"}]}}' > "$tp"
+  jq -n --arg tp "$tp" '{agent_type:"hmd:coder", agent_transcript_path:$tp}' | "$WD" stop-hook --repo "$REPO" >/dev/null 2>"$err"
+  echo $?
+}
+VICTIM4="$WORK/victim-stophook"
+mk_victim "$VICTIM4" v4
+V4_HEAD="$(obs -C "$VICTIM4" rev-parse HEAD)"
+W4_RC="$(forged_stop_hook "$VICTIM4" "$WORK/w4.err")"
+[ "$W4_RC" = "0" ] && [ "$(obs -C "$VICTIM4" rev-parse HEAD)" = "$V4_HEAD" ] \
+  && ok "W4 stop-hook: a transcript cwd naming an unrelated repo is refused (exit 0, HEAD unchanged)" \
+  || bad "W4 stop-hook: a forged transcript cwd was acted on — rc=$W4_RC HEAD $V4_HEAD -> $(obs -C "$VICTIM4" rev-parse HEAD)"
+grep -q "refusing" "$WORK/w4.err" \
+  && ok "W4 stop-hook: the refusal is logged on stderr" \
+  || bad "W4 stop-hook: no refusal on stderr: $(cat "$WORK/w4.err")"
+! ran v4-fsmonitor && ! ran v4-post-commit \
+  && ok "W4 stop-hook: the unrelated repo's core.fsmonitor and post-commit hook never ran" \
+  || bad "W4 stop-hook: code from the unrelated repo's own config ran"
+
+mkdir -p "$REPO/pkg"
+printf 'unsaved work in a subdirectory of the main checkout\n' > "$REPO/pkg/in-main.txt"
+REPO_HEAD="$(obs -C "$REPO" rev-parse HEAD)"
+W4B_RC="$(forged_stop_hook "$REPO/pkg" "$WORK/w4b.err")"
+[ "$W4B_RC" = "0" ] && [ "$(obs -C "$REPO" rev-parse HEAD)" = "$REPO_HEAD" ] \
+  && ok "W4 stop-hook: a transcript cwd inside the MAIN checkout is refused — nothing is committed into it" \
+  || bad "W4 stop-hook: a subdirectory of the main checkout was committed into — rc=$W4B_RC HEAD $REPO_HEAD -> $(obs -C "$REPO" rev-parse HEAD)"
+
+# ── W5: sweep — a .claude/worktrees/agent-* directory is swept only when git lists it ──
+mkdir -p "$REPO/.claude/worktrees"
+VICTIM5="$REPO/.claude/worktrees/agent-forgedsweep5"
+mk_victim "$VICTIM5" v5
+REAL5="$REPO/.claude/worktrees/agent-realsweep5"
+mk_wt_repo "$REAL5"
+printf 'unsaved real work\n' > "$REAL5/real.txt"
+# nothing in either directory was modified inside the staleness window, so only the trust gate decides
+find "$VICTIM5" "$REAL5" -type f -not -path '*/.git/*' | while IFS= read -r f; do set_mtime "$f" 1000000000; done
+V5_HEAD="$(obs -C "$VICTIM5" rev-parse HEAD)"
+REAL5_HEAD="$(obs -C "$REAL5" rev-parse HEAD)"
+W5_OUT="$("$WD" sweep --json --repo "$REPO" 2>"$WORK/w5.err")"
+
+[ "$(printf '%s' "$W5_OUT" | jq -r '[.[] | select(.id == "realsweep5")][0].swept')" = "true" ] \
+  && [ "$(obs -C "$REAL5" rev-parse HEAD)" != "$REAL5_HEAD" ] \
+  && ok "W5 sweep: a registered, stale worktree holding unsaved work is still preserved (swept=true, HEAD moved)" \
+  || bad "W5 sweep: the registered worktree was not preserved: $W5_OUT"
+[ "$(obs -C "$VICTIM5" rev-parse HEAD)" = "$V5_HEAD" ] \
+  && [ "$(printf '%s' "$W5_OUT" | jq -r '[.[] | select(.id == "forgedsweep5")] | length')" = "0" ] \
+  && ok "W5 sweep: an unrelated repo parked under .claude/worktrees/agent-* is refused, not swept (HEAD unchanged)" \
+  || bad "W5 sweep: an unrelated repo was swept — HEAD $V5_HEAD -> $(obs -C "$VICTIM5" rev-parse HEAD)"
+grep -q "refusing" "$WORK/w5.err" \
+  && ok "W5 sweep: the refusal is logged on stderr" \
+  || bad "W5 sweep: no refusal on stderr: $(cat "$WORK/w5.err")"
+! ran v5-fsmonitor && ! ran v5-post-commit \
+  && ok "W5 sweep: the unrelated repo's core.fsmonitor and post-commit hook never ran" \
+  || bad "W5 sweep: code from the unrelated repo's own config ran"
 
 # ── regression: heimdall-agent-resume's own suite must still pass ────────
 # THIS NESTED CALL IS A WHOLE SIBLING SUITE, run bare/unmodified with no

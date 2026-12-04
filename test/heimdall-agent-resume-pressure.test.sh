@@ -66,6 +66,14 @@ REPO="$WORK/testproj"
 mkdir -p "$REPO/.planning"
 REPO="$(cd "$REPO" && pwd)"
 SLUG="${REPO//[^A-Za-z0-9]/-}"
+# REPO is a real git repo: bin/heimdall-agent-resume reads git state only from a worktree git itself lists for it, so
+# mk_worktree below makes registered linked worktrees. .planning/* is ignored so retry bookkeeping never counts as dirty.
+git -C "$REPO" init -q -b main >/dev/null 2>&1
+git -C "$REPO" config user.email "t@t.example"
+git -C "$REPO" config user.name "t"
+printf '.planning/*\n' > "$REPO/.gitignore"
+git -C "$REPO" add .gitignore
+git -C "$REPO" commit -q -m init
 
 TSESS="2ac8810f-4913-4eda-bc68-8edffb1d5a42"
 ASESS="da3a8887-1f95-4283-b2e0-38175ca264e5"
@@ -150,18 +158,11 @@ mk_notif2() {
       timestamp:"2026-08-20T16:00:00.000Z", sessionId:$s, content:$c}' >> "$PARENT"
 }
 
-# mk_worktree <path> <branch> — mirrors test/heimdall-agent-resume.test.sh's
-# own WT2 (the overload fixture's worktree) exactly: a real git repo with
-# .planning/* gitignored, so RESUME-ATTEMPTS.json never shows up as a dirty
-# file, and a checked-out branch matching the meta.json's worktreeBranch.
+# mk_worktree <path> <branch> — a registered linked worktree of $REPO on a new branch matching the meta.json's
+# worktreeBranch. The .gitignore in $REPO's first commit keeps RESUME-ATTEMPTS.json out of the worktree's dirty count.
 mk_worktree() {
   local wt="$1" br="$2"
-  mkdir -p "$wt"
-  git -C "$wt" init -q -b main >/dev/null 2>&1
-  printf '.planning/*\n' > "$wt/.gitignore"
-  git -C "$wt" add .gitignore
-  git -C "$wt" -c user.email=t@t -c user.name=t commit -q -m init
-  git -C "$wt" checkout -q -b "$br" >/dev/null 2>&1
+  git -C "$REPO" worktree add -q -b "$br" "$wt" >/dev/null 2>&1
 }
 
 OVERLOAD_TEXT='Agent terminated early due to an API error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
