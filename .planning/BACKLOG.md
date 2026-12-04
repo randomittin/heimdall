@@ -127,3 +127,4 @@
 - agy-hook PostToolUse: validate branch string
 - session-fork: bound foreign-pid poll
 - quota-resume test 12f: 3s wall-clock alarm (flake risk)
+- LOW (2026-12-04, worktree-trust): hmd_worktree_trust git wrapper neutralises core.fsmonitor/hooksPath but not filter.<x>.clean/smudge or diff.external from worktree-private config; add `-c` overrides or `--no-filters` where possible.
