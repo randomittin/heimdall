@@ -721,35 +721,42 @@ HEIMDALL_HOME="$WORK/.hh-sym3" "$CLI" clear --repo "$REPO_SYM3" >/dev/null 2>&1;
   && ok "symlinked .planning dir causes record, claim-wake, and clear to refuse with target untouched" \
   || bad "symlinked .planning dir — rc_rec=$rc_rec cw=$cw_sym3 rc_clr=$rc_clr lock_exists=$([ -e "$VICTIM_DIR/QUOTA-STOP.lock" ] && echo yes || echo no)"
 
-# 12f. Slow watchdog (sleep 20) does NOT block claim-wake (bounded by 3s alarm)
+# 12f. claim-wake never invokes the watchdog (a blocking one cannot stall it) -- structural, no wall-clock budget.
+# Control: `record` DOES honor HMD_WATCHDOG_BIN (FAST_WD leaves a marker), so the BLOCK_WD marker's absence
+# after claim-wake is meaningful. BLOCK_WD would block forever if invoked; the generous timeout is only a
+# ceiling that turns a regression into a failure instead of a hang.
 REPO_SLOW="$WORK/repo-slow-wd"
 mkdir -p "$REPO_SLOW"
 git -C "$REPO_SLOW" init -q -b main >/dev/null 2>&1
 git -C "$REPO_SLOW" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 HH_SLOW="$WORK/.hh-slow"
+FAST_MARK="$WORK/fast-wd.invoked"
+BLOCK_MARK="$WORK/block-wd.invoked"
 FAST_WD="$WORK/fast-wd.sh"
-cat > "$FAST_WD" <<'EOF'
+cat > "$FAST_WD" <<EOF
 #!/usr/bin/env bash
+: > "$FAST_MARK"
 exit 0
 EOF
 chmod +x "$FAST_WD"
-SLOW_WD="$WORK/slow-wd.sh"
-cat > "$SLOW_WD" <<'EOF'
+BLOCK_WD="$WORK/block-wd.sh"
+cat > "$BLOCK_WD" <<EOF
 #!/usr/bin/env bash
-sleep 20
-exit 0
+: > "$BLOCK_MARK"
+exec sleep 600
 EOF
-chmod +x "$SLOW_WD"
+chmod +x "$BLOCK_WD"
 
 HEIMDALL_HOME="$HH_SLOW" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" HMD_WATCHDOG_BIN="$FAST_WD" \
   "$CLI" record --repo "$REPO_SLOW" --text "$REAL_MSG_2" >/dev/null 2>&1
 SLOW_RST="$(jq -r '.reset_epoch' "$REPO_SLOW/.planning/QUOTA-STOP.json")"
-cw_slow="$(HEIMDALL_HOME="$HH_SLOW" HMD_WATCHDOG_BIN="$SLOW_WD" perl -e 'alarm 3; exec @ARGV' -- \
+cw_slow="$(HEIMDALL_HOME="$HH_SLOW" HMD_WATCHDOG_BIN="$BLOCK_WD" timeout 120 \
   "$CLI" claim-wake --repo "$REPO_SLOW" --now "$((SLOW_RST + 20))" --grace 10 --json 2>/dev/null)"; rc_slow=$?
 [ "$rc_slow" = 0 ] && [ "$(printf '%s' "$cw_slow" | jq -r '.should_wake')" = "true" ] \
   && [ "$(jq -r '.status' "$REPO_SLOW/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
-  && ok "claim-wake succeeds fast (<3s) even when HMD_WATCHDOG_BIN would sleep 20s" \
-  || bad "claim-wake blocked on slow watchdog — rc=$rc_slow out=$cw_slow"
+  && [ -e "$FAST_MARK" ] && [ ! -e "$BLOCK_MARK" ] \
+  && ok "claim-wake completes without ever invoking HMD_WATCHDOG_BIN (record does, so a blocking watchdog cannot stall claim-wake)" \
+  || bad "claim-wake invoked or blocked on the watchdog" "rc=$rc_slow fast=$([ -e "$FAST_MARK" ] && echo y || echo n) block=$([ -e "$BLOCK_MARK" ] && echo y || echo n) out=$cw_slow"
 
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
