@@ -2035,8 +2035,9 @@ def _find_tracked_subagents_by_conv(sid):
 def _inspect_stop_signal(tp, payload):
     """(kind, text) for a Stop; kind is "quota", "error" or "clean". Two things count and only two: the Stop
     payload's documented `error` member (agy hooks.md: "present if stopped due to error"), and a genuine
-    API-error record in the transcript tail, which bin/lib/quota_stop.py last_stop_record picks by the RECORD's
-    shape, never by what its text says. Tool output, model prose, briefs, any other payload member and the
+    API-error record in the transcript tail, which bin/lib/quota_stop.py last_unrecovered_record picks by the RECORD's
+    shape, never by what its text says, minus any a later model turn of the same thread recovered from (a 429 agy got past
+    is no stop; the rule Claude's Tier 1 uses). Tool output, model prose, briefs, any other payload member and the
     cut-off first line of the tail read can all QUOTE a limit message without the limit having been hit."""
     val = payload.get("error")
     if val:
@@ -2046,9 +2047,9 @@ def _inspect_stop_signal(tp, payload):
 
     if not tp or not os.path.isfile(tp):
         return "clean", ""
-    scan = getattr(_quota_stop, "last_stop_record", None)
+    scan = getattr(_quota_stop, "last_unrecovered_record", None)
     if scan is None:
-        sys.stderr.write("heimdall-agy-hook: quota_stop.last_stop_record unavailable — Stop transcript not scanned\n")
+        sys.stderr.write("heimdall-agy-hook: quota_stop.last_unrecovered_record unavailable — Stop transcript not scanned\n")
         return "clean", ""
     try:
         with open(tp, "rb") as fh:

@@ -858,6 +858,28 @@ def last_stop_record(lines, quota_only=False):
     return found
 
 
+def last_unrecovered_record(lines):
+    """last_stop_record()'s newest genuine stop record (any class: a 503 is a stop too), minus the ones a LATER record of the
+    same thread recovered from (last_unrecovered_stop's rule, _is_recovery): an error the model answered after is one the
+    session went on from. No freshness window and no rate-limit filter: that is the caller's to add."""
+    pending = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        thread = _thread_of(record)
+        if _is_recovery(record):
+            pending = [item for item in pending if item[0] != thread]
+            continue
+        out = classify_transcript_record(line)
+        if out["genuine"]:
+            pending.append((thread, out))
+    return pending[-1][1] if pending else None
+
+
 # What an agy carrier's own free-text error says when it is a RATE limit (the 503 "No capacity" and the network errors
 # that fill most real agy ERROR_MESSAGE steps say none of it). Claude Code's carrier is judged by the closed structural
 # triple instead -- never by words.
