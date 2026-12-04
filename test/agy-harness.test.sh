@@ -140,6 +140,61 @@ else
   bad "staged agy command skill rendering failed"
 fi
 
+# /hmd:resume must be discoverable the way every other staged skill is: agy lists a plugin skill as hmd:<frontmatter name>
+# and ranks it by its one-line JSON-quoted description. Parse both frontmatters and compare their shape, not just a grep.
+if python3 - "$STAGE_DIR" <<'PY'
+import json, re, sys
+def frontmatter(path):
+    text = open(path, encoding="utf-8").read()
+    m = re.match(r"---\n(.*?)\n---\n\n", text, re.S)
+    assert m, f"{path}: no frontmatter block"
+    fields = {}
+    for line in m.group(1).splitlines():
+        key, _, value = line.partition(": ")
+        fields[key] = value
+    return fields, text[m.end():]
+resume, body = frontmatter(sys.argv[1] + "/skills/resume/SKILL.md")
+save, _ = frontmatter(sys.argv[1] + "/skills/save/SKILL.md")
+assert resume["name"] == "resume", resume
+assert set(resume) == {"name", "description"}, f"model-invocable skill expected, got {sorted(resume)}"
+desc = json.loads(resume["description"])          # JSON-quoted exactly like the command skills
+assert isinstance(json.loads(save["description"]), str)
+assert "\n" not in desc and 40 < len(desc) < 600, len(desc)
+for needle in ("claude:", "cursor:", "agy:", "/hmd:resume", "native /resume"):
+    assert needle in desc, f"description lacks {needle!r}: {desc}"
+for needle in ("--list-sessions", "--session <backend>:<id>", "claude:<id>", "cursor:<id>", "agy:<id>", "Codex and Grok", "hmd via agy --resume"):
+    assert needle in body, f"body lacks {needle!r}"
+assert body.count('PLUGIN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/.agy-plugin"') == 3, "each run_command block must resolve PLUGIN_ROOT itself"
+PY
+then
+  ok "staged /hmd:resume has the shared frontmatter shape (name + JSON-quoted description), lists claude:/cursor:/agy: ids, and resolves PLUGIN_ROOT per command block"
+else
+  bad "staged /hmd:resume is not in the discoverable form of the other staged skills"
+fi
+
+# A stale copy never survives a restage, and a repo skills/resume/ or commands/resume.md cannot shadow the generated skill.
+STALE_STAGE="$WORK/agy-stage-stale"
+"$BIN/heimdall-render-agy" --stage "$STALE_STAGE" >/dev/null 2>&1
+printf -- '---\nname: resume\ndescription: "STALE-STAGED-DESC"\n---\nSTALE-STAGED-BODY\n' > "$STALE_STAGE/skills/resume/SKILL.md"
+"$BIN/heimdall-render-agy" --stage "$STALE_STAGE" >/dev/null 2>&1
+SHADOW_REPO="$WORK/repo-shadow"
+mkdir -p "$SHADOW_REPO/.claude-plugin" "$SHADOW_REPO/commands" "$SHADOW_REPO/skills/resume"
+cp "$REPO/.claude-plugin/plugin.json" "$SHADOW_REPO/.claude-plugin/plugin.json"
+cp "$REPO/.mcp.json" "$SHADOW_REPO/.mcp.json"
+cp "$REPO/commands/status.md" "$SHADOW_REPO/commands/status.md"
+printf -- '---\ndescription: STALE-COMMAND-RESUME\n---\nSTALE-COMMAND-BODY\n' > "$SHADOW_REPO/commands/resume.md"
+printf -- '---\nname: resume\ndescription: STALE-REPO-SKILL\n---\nSTALE-REPO-SKILL-BODY\n' > "$SHADOW_REPO/skills/resume/SKILL.md"
+SHADOW_STAGE="$WORK/agy-stage-shadow"
+"$BIN/heimdall-render-agy" --repo "$SHADOW_REPO" --stage "$SHADOW_STAGE" >/dev/null 2>&1
+if ! grep -q 'STALE-STAGED' "$STALE_STAGE/skills/resume/SKILL.md" && grep -q 'claude:<id>' "$STALE_STAGE/skills/resume/SKILL.md" \
+   && ! grep -q 'STALE-' "$SHADOW_STAGE/skills/resume/SKILL.md" && grep -q 'claude:<id>' "$SHADOW_STAGE/skills/resume/SKILL.md" \
+   && grep -q 'STALE-COMMAND-BODY' "$SHADOW_STAGE/skills/hmd-commands/commands/resume.md" \
+   && cmp -s "$STALE_STAGE/skills/resume/SKILL.md" "$SHADOW_STAGE/skills/resume/SKILL.md"; then
+  ok "render --stage rewrites /hmd:resume unconditionally: a stale staged copy, a repo skills/resume/ and a repo commands/resume.md all lose to the generated skill"
+else
+  bad "stale or shadowing resume skill survived staging" "STALE_STAGE=$(head -c 160 "$STALE_STAGE/skills/resume/SKILL.md") SHADOW=$(head -c 160 "$SHADOW_STAGE/skills/resume/SKILL.md")"
+fi
+
 if python3 - "$STAGE_DIR/agents" "$REPO/hooks.json" <<'PY'
 import glob, json, os, sys
 valid = {
@@ -1082,7 +1137,7 @@ fi
 LIST_OUT="$(cd "$LG_WS" && env -i PATH="$CB_STUB:$PATH" HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" TERM=dumb \
   HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
   HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" "$BIN/heimdall" via agy --resume --list 2>/dev/null || true)"
-CLAUDE_SID_PREFIX="$(HOME="$LG_HOME" python3 -I -B "$BIN/lib/hmd_agy_context.py" --list-sessions --repo "$LG_WS" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"][:8] if d else "")' 2>/dev/null || true)"
+CLAUDE_SID_PREFIX="$(HOME="$LG_HOME" python3 -I -B "$BIN/lib/hmd_agy_context.py" --list-sessions --repo "$LG_WS" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["native_id"][:8] if d else "")' 2>/dev/null || true)"
 : > "$CB_ALOG"; rm -f "${CB_ALOG}.preamble"
 (
   cd "$LG_WS" && \
@@ -1090,7 +1145,7 @@ CLAUDE_SID_PREFIX="$(HOME="$LG_HOME" python3 -I -B "$BIN/lib/hmd_agy_context.py"
     HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
     HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
     HMD_SKIP_CREDS=1 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" \
-    CB_ALOG="$CB_ALOG" "$BIN/heimdall" via agy --resume "${CLAUDE_SID_PREFIX}" >/dev/null 2>&1 || true
+    CB_ALOG="$CB_ALOG" "$BIN/heimdall" via agy --resume "claude:${CLAUDE_SID_PREFIX}" >/dev/null 2>&1 || true
 )
 if printf '%s' "$LIST_OUT" | grep -q "${CLAUDE_SID_PREFIX:-__missing__}" \
    && printf '%s' "$LIST_OUT" | grep -q 'LEGACY-LAST-PROMPT-101' \
@@ -1101,6 +1156,418 @@ if printf '%s' "$LIST_OUT" | grep -q "${CLAUDE_SID_PREFIX:-__missing__}" \
 else
   bad "Claude session listing/targeting in hmd --resume failed" "PRE=$CLAUDE_SID_PREFIX LIST=$LIST_OUT ALOG=$(cat "$CB_ALOG" 2>/dev/null)"
 fi
+
+echo "── 8d. This repo's sessions from every backend: Claude Code + Cursor CLI + Antigravity ──"
+# Fixtures for each backend live under a fake HOME; the real ~/.claude, ~/.cursor, ~/.gemini and ~/.codex are never read.
+# Cursor and agy formats are the ones verified on real files (see bin/lib/hmd_backend_sessions.py). Codex and Grok have no
+# verified format, so they are skipped and the loader must say so.
+MB_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hmd-multi-backend.XXXXXX")"
+MB_HOME="$MB_ROOT/home"
+MB_HH="$MB_ROOT/hhome"
+MB_REPO="$MB_ROOT/repo"
+MB_OTHER="$MB_ROOT/other-repo"
+MB_SPACED="$MB_ROOT/spaced dir"
+MB_STUB="$MB_ROOT/stubs"
+MB_ALOG="$MB_ROOT/agy.log"
+mkdir -p "$MB_HOME" "$MB_HH" "$MB_ROOT/tmp" "$MB_REPO" "$MB_OTHER" "$MB_SPACED" "$MB_STUB"
+touch "$MB_HH/setup-done"
+git -C "$MB_REPO" init -q
+git -C "$MB_REPO" config user.email "mb@test.local"
+git -C "$MB_REPO" config user.name "MB Test"
+printf 'hello\n' > "$MB_REPO/README.md"
+git -C "$MB_REPO" add README.md
+git -C "$MB_REPO" commit -qm "init" --no-verify
+cat > "$MB_STUB/agy" <<'EOF'
+#!/bin/sh
+{ printf 'ARGV:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "${MB_ALOG:-/dev/null}"
+[ -n "${HEIMDALL_AGY_PREAMBLE_FILE:-}" ] && [ -f "${HEIMDALL_AGY_PREAMBLE_FILE}" ] && cp "${HEIMDALL_AGY_PREAMBLE_FILE}" "${MB_ALOG}.preamble"
+[ "$1" = "conversations" ] && [ "$2" = "list" ] && echo "NATIVE-AGY-LIST-STUB-ROW"
+exit 0
+EOF
+chmod +x "$MB_STUB/agy"
+
+python3 -I - "$MB_ROOT" "$MB_HOME" "$MB_REPO" "$MB_OTHER" "$MB_SPACED" <<'PY'
+import hashlib, json, os, re, shutil, sqlite3, sys, time
+
+root, home, repo, other, spaced = sys.argv[1:6]
+T0 = 1796000000
+SECRET = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+ID = {
+    "claude": "6a6a6a6a-1111-4111-8111-aaaaaaaaaaaa",
+    "claude_foreign": "6b6b6b6b-1111-4111-8111-aaaaaaaaaaaa",
+    "cursor_wal": "c0c0c0c0-2222-4222-8222-bbbbbbbbbbbb",
+    "cursor_plain": "c1c1c1c1-2222-4222-8222-bbbbbbbbbbbb",
+    "cursor_noconv": "c2c2c2c2-2222-4222-8222-bbbbbbbbbbbb",
+    "cursor_collide": "c3c3c3c3-2222-4222-8222-bbbbbbbbbbbb",
+    "cursor_symlink": "c4c4c4c4-2222-4222-8222-bbbbbbbbbbbb",
+    "cursor_foreign": "c5c5c5c5-2222-4222-8222-bbbbbbbbbbbb",
+    "agy_a": "a1a1a1a1-3333-4333-8333-cccccccccccc",
+    "agy_sub": "a2a2a2a2-3333-4333-8333-cccccccccccc",
+    "agy_foreign": "a3a3a3a3-3333-4333-8333-cccccccccccc",
+    "agy_hist": "6a6a6a6a-9999-4999-8999-ffffffffffff",  # shares the 8-character prefix of the Claude id on purpose
+    "agy_spaced": "a5a5a5a5-3333-4333-8333-cccccccccccc",
+}
+
+
+def varint(n):
+    out = bytearray()
+    while True:
+        low = n & 0x7F
+        n >>= 7
+        out.append(low | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def md5_dir(path):
+    return hashlib.md5(os.path.realpath(path).encode()).hexdigest()
+
+
+def blob(role, content):
+    return json.dumps({"role": role, "content": content}, separators=(",", ":")).encode()
+
+
+def user_turn(text):
+    return blob("user", [{"type": "text", "text": "<timestamp>Tue</timestamp>\n<user_query>\n%s\n</user_query>" % text}])
+
+
+def reply(text):
+    return blob("assistant", [{"type": "text", "text": text}])
+
+
+def conversation(first, middle, last, final):
+    return [
+        blob("system", "You are a coding assistant."),
+        blob("user", "<user_info>OS darwin</user_info>"),
+        user_turn(first),
+        blob("assistant", [{"type": "redacted-reasoning", "data": "xx"}, {"type": "tool-call", "toolCallId": "t1", "toolName": "Read", "args": {}}]),
+        blob("tool", [{"type": "tool-result", "toolCallId": "t1", "result": "TOOL-RESULT-SHOULD-NOT-APPEAR"}]),
+        reply(middle),
+        user_turn(last),
+        reply(final),
+    ]
+
+
+def build_store(chat_dir, messages, wal):
+    scratch = os.path.join(root, "build-" + os.path.basename(chat_dir))
+    os.makedirs(scratch)
+    db = os.path.join(scratch, "store.db")
+    con = sqlite3.connect(db)
+    if wal:  # keep every row in the -wal, as a live Cursor session does until its next checkpoint
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)")
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    ids = []
+    for data in messages:
+        ids.append(hashlib.sha256(data).hexdigest())
+        con.execute("INSERT OR REPLACE INTO blobs VALUES (?, ?)", (ids[-1], data))
+    uri = ("file://" + repo).encode()
+    root_blob = (
+        b"".join(b"\x0a\x20" + bytes.fromhex(i) for i in ids)  # field 1: one sha256 per message, in order
+        + b"\x2a" + varint(302) + b"p" * 302                    # field 5: a two-byte length must parse
+        + b"\x4a" + varint(len(uri)) + uri                      # field 9: workspace uri
+        + b"\xd0\x01" + varint(T0 * 1000)                       # field 26: varint timestamp
+    )
+    root_id = hashlib.sha256(root_blob).hexdigest()
+    con.execute("INSERT INTO blobs VALUES (?, ?)", (root_id, root_blob))
+    old_root = b"\x0a\x20" + hashlib.sha256(b"older root").digest()  # a root the store no longer points at
+    con.execute("INSERT INTO blobs VALUES (?, ?)", (hashlib.sha256(old_root).hexdigest(), old_root))
+    meta = {"agentId": os.path.basename(chat_dir), "latestRootBlobId": root_id, "name": "New Agent", "mode": "default", "createdAt": T0 * 1000}
+    con.execute("INSERT INTO meta VALUES ('0', ?)", (json.dumps(meta).encode().hex(),))
+    con.commit()
+    if wal:
+        for suffix in ("", "-wal"):
+            shutil.copy(db + suffix, os.path.join(chat_dir, "store.db" + suffix))
+        assert os.path.getsize(os.path.join(chat_dir, "store.db-wal")) > 0, "WAL fixture must hold uncheckpointed rows"
+    con.close()
+    if not wal:
+        shutil.copy(db, os.path.join(chat_dir, "store.db"))
+
+
+def write_chat(base, chat_id, cwd, messages=None, updated=T0, has_conversation=True, wal=False):
+    chat_dir = os.path.join(base, chat_id)
+    os.makedirs(chat_dir)
+    meta = {"schemaVersion": 1, "createdAtMs": int((updated - 60) * 1000), "hasConversation": has_conversation, "updatedAtMs": int(updated * 1000), "cwd": cwd}
+    with open(os.path.join(chat_dir, "meta.json"), "w") as fh:
+        json.dump(meta, fh)
+    if messages is not None:
+        build_store(chat_dir, messages, wal)
+    return chat_dir
+
+
+def write_claude(project, sid, first, last, mtime):
+    project_dir = os.path.join(home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(project)))
+    os.makedirs(project_dir, exist_ok=True)
+    path = os.path.join(project_dir, sid + ".jsonl")
+    with open(path, "w") as fh:
+        for rec in (
+            {"type": "user", "entrypoint": "cli", "gitBranch": "main", "message": {"role": "user", "content": first}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "CLAUDE-REPLY-102"}]}},
+            {"type": "last-prompt", "lastPrompt": last},
+        ):
+            fh.write(json.dumps(rec) + "\n")
+    os.utime(path, (mtime, mtime))
+
+
+# Claude Code: this repo's session and a foreign repo's
+write_claude(repo, ID["claude"], "CLAUDE-FIRST-PROMPT-101", "CLAUDE-LAST-PROMPT-103", T0 + 400)
+write_claude(other, ID["claude_foreign"], "FOREIGN-CLAUDE-PROMPT-199", "FOREIGN-CLAUDE-LAST-199", T0 + 410)
+
+# Cursor CLI: ~/.cursor/chats/<md5(realpath cwd)>/<chat-uuid>/{meta.json,store.db}
+mine = os.path.join(home, ".cursor", "chats", md5_dir(repo))
+theirs = os.path.join(home, ".cursor", "chats", md5_dir(other))
+os.makedirs(mine)
+os.makedirs(theirs)
+wal_chat = write_chat(mine, ID["cursor_wal"], repo, conversation("CURSOR-FIRST-PROMPT-201", "CURSOR-REPLY-202", "CURSOR-LAST-PROMPT-203 API_TOKEN=" + SECRET, "CURSOR-FINAL-REPLY-204"), updated=T0 + 300, wal=True)
+write_chat(mine, ID["cursor_plain"], repo, conversation("CURSOR-PLAIN-FIRST-211", "CURSOR-PLAIN-REPLY-212", "CURSOR-PLAIN-LAST-213", "CURSOR-PLAIN-FINAL-214"), updated=T0 + 250)
+write_chat(mine, ID["cursor_noconv"], repo, has_conversation=False, updated=T0 + 500)  # started, never talked: no store.db
+write_chat(mine, ID["cursor_collide"], other, conversation("COLLIDE-PROMPT-299", "x", "COLLIDE-LAST-299", "y"), updated=T0 + 600)  # meta.cwd is another repo
+linked = write_chat(mine, ID["cursor_symlink"], repo, updated=T0 + 700)
+os.symlink(os.path.join(wal_chat, "store.db"), os.path.join(linked, "store.db"))  # a symlinked store must never be followed
+write_chat(theirs, ID["cursor_foreign"], other, conversation("FOREIGN-CURSOR-PROMPT-298", "x", "FOREIGN-CURSOR-LAST-298", "y"), updated=T0 + 800)
+
+# Antigravity: ~/.gemini/antigravity-cli/{conversation_summaries.db,history.jsonl,conversations/<id>.db}
+agy = os.path.join(home, ".gemini", "antigravity-cli")
+os.makedirs(os.path.join(agy, "conversations"))
+con = sqlite3.connect(os.path.join(agy, "conversation_summaries.db"))
+con.execute(
+    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER, "
+    "last_modified_time datetime, workspace_uris TEXT, status TEXT, source TEXT, project_id TEXT, agent_name TEXT, "
+    "parent_conversation_id TEXT, nesting_depth INTEGER, battle_id TEXT, winning_conversation_id TEXT, not_fully_idle numeric, "
+    "killed numeric, last_user_input_time datetime, last_user_input_step_index INTEGER, app_data_dir TEXT, raw_summary BLOB, group_id TEXT)"
+)
+
+
+def summary_row(cid, title, steps, epoch, workspace, parent="", depth=0, agent=""):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch)) + ".123456+00:00"
+    uri = "file://" + workspace.replace(" ", "%20")
+    con.execute(
+        "INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, "
+        "source, agent_name, parent_conversation_id, nesting_depth, last_user_input_time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (cid, title, title, steps, stamp, json.dumps([uri]), "CASCADE_RUN_STATUS_IDLE", "", agent, parent, depth, "0001-01-01 00:00:00+00:00"),
+    )
+
+
+summary_row(ID["agy_a"], "AGY-TITLE-301", 42, T0 + 200, repo)
+summary_row(ID["agy_sub"], "", 9, T0 + 900, repo, parent=ID["agy_a"], depth=1, agent="coder")  # a sub-agent run, not a session
+summary_row(ID["agy_foreign"], "FOREIGN-AGY-TITLE-398", 7, T0 + 950, other)
+summary_row(ID["agy_spaced"], "AGY-SPACED-TITLE-306", 3, T0 + 50, spaced)  # file:///.../spaced%20dir
+con.commit()
+con.close()
+with open(os.path.join(agy, "conversations", ID["agy_a"] + ".db"), "wb") as fh:
+    fh.write(b"stub-conversation-db")
+history = [
+    {"display": "AGY-FIRST-PROMPT-302", "timestamp": (T0 + 100) * 1000, "workspace": repo, "conversationId": ID["agy_a"]},
+    {"display": "/resume", "timestamp": (T0 + 120) * 1000, "workspace": repo, "conversationId": ID["agy_a"], "type": "slash_command"},
+    "this line is not json",
+    {"display": "AGY-LAST-PROMPT-303 API_TOKEN=" + SECRET, "timestamp": (T0 + 190) * 1000, "workspace": repo, "conversationId": ID["agy_a"]},
+    {"display": "FOREIGN-AGY-PROMPT-397", "timestamp": (T0 + 960) * 1000, "workspace": other, "conversationId": ID["agy_foreign"]},
+    {"display": "AGY-HISTORY-ONLY-304", "timestamp": (T0 + 100) * 1000, "workspace": repo, "conversationId": ID["agy_hist"]},
+    {"display": "NO-CONV-ID-305", "timestamp": (T0 + 110) * 1000, "workspace": repo},
+]
+with open(os.path.join(agy, "history.jsonl"), "w") as fh:
+    for rec in history:
+        fh.write((rec if isinstance(rec, str) else json.dumps(rec)) + "\n")
+
+# A second HOME whose agy databases and Cursor chat directory are symlinks to the first: none may be followed.
+home2 = os.path.join(root, "home2")
+agy2 = os.path.join(home2, ".gemini", "antigravity-cli")
+os.makedirs(agy2)
+for name in ("conversation_summaries.db", "history.jsonl"):
+    os.symlink(os.path.join(agy, name), os.path.join(agy2, name))
+os.makedirs(os.path.join(home2, ".cursor", "chats"))
+os.symlink(mine, os.path.join(home2, ".cursor", "chats", md5_dir(repo)))
+
+with open(os.path.join(root, "manifest.json"), "w") as fh:
+    json.dump({"id": ID, "secret": SECRET, "repo": repo, "other": other, "spaced": spaced, "home": home, "home2": home2, "hhome": os.path.join(root, "hhome"), "tmp": os.path.join(root, "tmp")}, fh)
+PY
+
+cat > "$MB_ROOT/check.py" <<'PY'
+import hashlib, json, os, subprocess, sys
+
+manifest = json.load(open(sys.argv[1]))
+loader = sys.argv[2]
+ID, SECRET, repo, home = manifest["id"], manifest["secret"], manifest["repo"], manifest["home"]
+env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "HMD_AGENT_PROJECTS_DIR")}
+env.update({"HOME": home, "HEIMDALL_HOME": manifest["hhome"], "TMPDIR": manifest["tmp"]})
+
+
+def run(*args, home_dir=None):
+    e = dict(env)
+    if home_dir:
+        e["HOME"] = home_dir
+    p = subprocess.run([sys.executable, "-I", "-B", loader, *args], env=e, capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+def snapshot():
+    state = {}
+    for base in ("/.cursor", "/.gemini", "/.claude"):
+        for d, _, files in os.walk(home + base):
+            for f in files:
+                p = os.path.join(d, f)
+                state[p] = "link:" + os.readlink(p) if os.path.islink(p) else hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return state
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else " :: " + str(detail)[:600].replace("\n", " | ")))
+
+
+before = snapshot()
+
+rc, out, err = run("--list-sessions", "--repo", repo, "--json")
+entries = json.loads(out)
+want = ["claude:" + ID["claude"], "cursor:" + ID["cursor_wal"], "cursor:" + ID["cursor_plain"], "agy:" + ID["agy_a"], "agy:" + ID["agy_hist"]]
+check("list --json returns this repo's sessions from claude, cursor and agy, newest first, ids tagged <backend>:<id> (foreign repo, collided cwd, symlinked store, never-talked chat and sub-agent run excluded)", [e["id"] for e in entries] == want, [e["id"] for e in entries])
+by = {e["id"]: e for e in entries}
+check("list --json: backend and native_id agree with the tagged id", all(e["id"] == e["backend"] + ":" + e["native_id"] for e in entries))
+cur = by["cursor:" + ID["cursor_wal"]]
+check("cursor: a WAL-mode store whose newest rows are only in the -wal is read in full (first prompt, last prompt)", cur["first_prompt"] == "CURSOR-FIRST-PROMPT-201" and cur["topic"].startswith("CURSOR-LAST-PROMPT-203") and not cur["unreadable"], cur)
+check("cursor: a plain (checkpointed) store is read too", by["cursor:" + ID["cursor_plain"]]["topic"] == "CURSOR-PLAIN-LAST-213", by["cursor:" + ID["cursor_plain"]])
+agy_a = by["agy:" + ID["agy_a"]]
+check("agy: prompts from history.jsonl (slash commands dropped), title and step count from the summaries db", agy_a["first_prompt"] == "AGY-FIRST-PROMPT-302" and agy_a["topic"].startswith("AGY-LAST-PROMPT-303") and agy_a["title"] == "AGY-TITLE-301" and agy_a["steps"] == 42, agy_a)
+check("agy: a conversation only history.jsonl knows is listed", by["agy:" + ID["agy_hist"]]["first_prompt"] == "AGY-HISTORY-ONLY-304", by["agy:" + ID["agy_hist"]])
+check("list --json: secrets are redacted", SECRET not in out and "[REDACTED" in cur["topic"] and "[REDACTED" in agy_a["topic"], (cur["topic"], agy_a["topic"]))
+
+rc, text, err = run("--list-sessions", "--repo", repo)
+lines = [ln for ln in text.splitlines() if ln.startswith("- ")]
+check("text list: one line per session carrying the full tagged id", [ln.split(" ")[1] for ln in lines] == want, lines)
+check("text list: says Codex and Grok are not readable yet and redacts secrets", "Codex and Grok sessions are not readable yet" in text and SECRET not in text, text[-300:])
+rc, spaced_out, err = run("--list-sessions", "--repo", manifest["spaced"], "--json")
+check("agy: a workspace_uris value with a percent-encoded path (spaced%20dir) matches its directory", [e["id"] for e in json.loads(spaced_out)] == ["agy:" + ID["agy_spaced"]], spaced_out)
+
+rc, det, err = run("--session", "cursor:" + ID["cursor_wal"][:8], "--repo", repo)
+exchanges = det.split("--- RECENT EXCHANGES ---", 1)[-1]
+order = [exchanges.find(m) for m in ("CURSOR-FIRST-PROMPT-201", "CURSOR-REPLY-202", "CURSOR-LAST-PROMPT-203", "CURSOR-FINAL-REPLY-204")]
+check("--session cursor:<prefix>: header, exchanges in conversation order, no tool results, no secret", rc == 0 and det.startswith("[CURSOR SESSION RESUME: " + ID["cursor_wal"] + "]") and -1 not in order and order == sorted(order) and "TOOL-RESULT-SHOULD-NOT-APPEAR" not in det and SECRET not in det, det)
+rc, det, err = run("--session", "agy:" + ID["agy_a"], "--repo", repo)
+check("--session agy:<id>: prompts only (no slash commands), secret redacted, points at native agy resume", rc == 0 and det.startswith("[AGY SESSION RESUME: " + ID["agy_a"] + "]") and "AGY-FIRST-PROMPT-302" in det and "AGY-LAST-PROMPT-303" in det and "User: /resume" not in det and SECRET not in det and "hmd via agy --resume " + ID["agy_a"] in det, det)
+rc, det, err = run("--session", "claude:" + ID["claude"][:8], "--repo", repo)
+check("--session claude:<prefix> keeps the [CLAUDE SESSION RESUME: <id>] header", rc == 0 and det.startswith("[CLAUDE SESSION RESUME: " + ID["claude"] + "]") and "Session: claude:" + ID["claude"] in det and "CLAUDE-REPLY-102" in det, det)
+rc, det, err = run("--session", ID["cursor_plain"][:8], "--repo", repo)
+check("a bare id prefix still resolves when it is unique across backends", rc == 0 and det.startswith("[CURSOR SESSION RESUME: " + ID["cursor_plain"] + "]"), det)
+rc, det, err = run("--session", "6a6a6a6a", "--repo", repo)
+check("a bare prefix two backends share is refused, not guessed", rc == 1 and det == "", (rc, det))
+rc, a, _ = run("--session", "agy:6a6a6a6a", "--repo", repo)
+rc2, c, _ = run("--session", "claude:6a6a6a6a", "--repo", repo)
+check("the <backend>: tag disambiguates ids that share a prefix", a.startswith("[AGY SESSION RESUME: " + ID["agy_hist"] + "]") and c.startswith("[CLAUDE SESSION RESUME: " + ID["claude"] + "]"), (a[:80], c[:80]))
+
+for label, ref in (
+    ("a foreign repo's cursor chat", "cursor:" + ID["cursor_foreign"]),
+    ("a foreign repo's cursor chat by bare id", ID["cursor_foreign"]),
+    ("a cursor chat whose meta.cwd is another repo", "cursor:" + ID["cursor_collide"]),
+    ("a cursor chat whose store.db is a symlink", "cursor:" + ID["cursor_symlink"]),
+    ("a cursor chat that never had a conversation", "cursor:" + ID["cursor_noconv"]),
+    ("an agy sub-agent run", "agy:" + ID["agy_sub"]),
+    ("a foreign repo's agy conversation", "agy:" + ID["agy_foreign"]),
+    ("a foreign repo's claude session", "claude:" + ID["claude_foreign"]),
+    ("a cursor id under the agy tag", "agy:" + ID["cursor_wal"]),
+):
+    rc, out, err = run("--session", ref, "--repo", repo)
+    check("--session refuses " + label, rc == 1 and out == "" and "No session matching" in err, (rc, out[:100], err[:100]))
+for backend in ("codex", "grok"):
+    rc, out, err = run("--session", backend + ":abcd1234", "--repo", repo)
+    check("--session " + backend + ":<id> is refused with the not-readable-yet note", rc == 1 and out == "" and "not readable yet" in err, (rc, out, err))
+
+rc, small, err = run("--session", "cursor:" + ID["cursor_wal"], "--repo", repo, "--max-bytes", "600")
+check("--session output honours the byte cap", rc == 0 and 0 < len(small.encode()) <= 601, len(small.encode()))
+rc, ctx, err = run("--repo", repo, "--no-goal", "--no-checkpoint", "--max-bytes", "8000")
+check("the SessionStart context lists the other backends' sessions as <backend>:<id> for /hmd:resume, with no foreign repo and no secret", "OTHER BACKEND SESSIONS" in ctx and "cursor:" + ID["cursor_wal"][:8] in ctx and "agy:" + ID["agy_a"][:8] in ctx and "FOREIGN" not in ctx and SECRET not in ctx, ctx)
+rc, ctx2, err = run("--repo", repo, "--no-goal", "--no-checkpoint", "--exclude-session", ID["agy_a"])
+check("the SessionStart context leaves out the agy conversation it is running in", "agy:" + ID["agy_a"][:8] not in ctx2 and "cursor:" + ID["cursor_wal"][:8] in ctx2, ctx2)
+rc, out, err = run("--list-sessions", "--repo", repo, "--json", home_dir=manifest["home2"])
+check("symlinked agy databases and a symlinked cursor chat directory are never followed", rc == 0 and json.loads(out) == [], out)
+
+check("reading never modifies, adds or removes a file beside the agents' own databases (no -wal/-shm/journal appears)", snapshot() == before, sorted(set(snapshot().items()) ^ set(before.items()))[:4])
+check("the private snapshots are removed after every read", os.listdir(manifest["tmp"]) == [], os.listdir(manifest["tmp"]))
+PY
+MB_RESULTS="$(python3 -I "$MB_ROOT/check.py" "$MB_ROOT/manifest.json" "$BIN/lib/hmd_agy_context.py" 2>&1)"
+if [ -z "$MB_RESULTS" ]; then
+  bad "multi-backend session checks produced no output"
+fi
+while IFS= read -r MB_LINE; do
+  case "$MB_LINE" in
+    "PASS "*) ok "${MB_LINE#PASS }" ;;
+    "FAIL "*) bad "${MB_LINE#FAIL }" ;;
+    "") ;;
+    *) bad "multi-backend session checks crashed" "$MB_LINE" ;;
+  esac
+done <<< "$MB_RESULTS"
+
+# The launcher: tagged ids through `hmd via agy --resume`, the --list text, the plugin stamp, and --help.
+mb_get() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[sys.argv[2]] if sys.argv[2] in d else d["id"][sys.argv[2]])' "$MB_ROOT/manifest.json" "$1"; }
+mb_launch() {
+  ( cd "$MB_REPO" && env -i PATH="$MB_STUB:$PATH" HOME="$MB_HOME" HEIMDALL_HOME="$MB_HH" TERM=dumb \
+      HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 \
+      HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_NO_STATUSLINE=1 HMD_RELAUNCH_QUIET=1 \
+      HMD_SKIP_CREDS=1 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:1" MB_ALOG="$MB_ALOG" \
+      "$BIN/heimdall" via agy "$@" 2>/dev/null || true )
+}
+MB_CURSOR_ID="$(mb_get cursor_wal)"
+MB_AGY_ID="$(mb_get agy_a)"
+MB_SECRET="$(mb_get secret)"
+MB_STAGE="$MB_HH/.agy-plugin"   # the launcher stages the agy plugin under $HEIMDALL_HOME
+
+: > "$MB_ALOG"; rm -f "${MB_ALOG}.preamble"
+MB_LIST="$(mb_launch --resume --list)"
+if printf '%s\n' "$MB_LIST" | grep -q "^- claude:$(mb_get claude) " \
+   && printf '%s\n' "$MB_LIST" | grep -q "^- cursor:$MB_CURSOR_ID " \
+   && printf '%s\n' "$MB_LIST" | grep -q "^- agy:$MB_AGY_ID " \
+   && printf '%s\n' "$MB_LIST" | grep -q 'Codex and Grok sessions are not readable yet' \
+   && printf '%s\n' "$MB_LIST" | grep -q 'Native agy conversations (every workspace' \
+   && printf '%s\n' "$MB_LIST" | grep -q 'NATIVE-AGY-LIST-STUB-ROW' \
+   && ! printf '%s\n' "$MB_LIST" | grep -q "$MB_SECRET"; then
+  ok "hmd via agy --resume --list names every backend (claude:/cursor:/agy: ids), says Codex/Grok are unreadable, and keeps agy's own list under a heading"
+else
+  bad "hmd via agy --resume --list does not cover every backend" "$MB_LIST"
+fi
+# A real launch stages the plugin (--resume --list exits before that); the cursor: id loads a Cursor session.
+: > "$MB_ALOG"; rm -f "${MB_ALOG}.preamble"
+mb_launch --resume "cursor:${MB_CURSOR_ID:0:8}" >/dev/null
+if [ -s "$MB_ALOG" ] && [ -f "${MB_ALOG}.preamble" ] \
+   && grep -q 'CURSOR SESSION RESUME:' "${MB_ALOG}.preamble" \
+   && grep -q 'CURSOR-LAST-PROMPT-203' "${MB_ALOG}.preamble" \
+   && ! grep -q "$MB_SECRET" "${MB_ALOG}.preamble" \
+   && ! grep -q '\[--conversation\]' "$MB_ALOG"; then
+  ok "hmd via agy --resume cursor:<id> loads that Cursor session into the agy preamble (secret redacted) instead of a native resume"
+else
+  bad "hmd via agy --resume cursor:<id> did not load the Cursor session" "ALOG=$(cat "$MB_ALOG" 2>/dev/null) PRE=$(head -c 300 "${MB_ALOG}.preamble" 2>/dev/null)"
+fi
+
+if grep -Eq '^.+\+[0-9]+$' "$MB_STAGE/.rendered-version" 2>/dev/null && grep -q 'cursor:<id>' "$MB_STAGE/skills/resume/SKILL.md" 2>/dev/null; then
+  ok "the staged agy plugin carries the generated /hmd:resume and is stamped VERSION+content-checksum, so an update that does not bump VERSION still restages"
+else
+  bad "staged agy plugin has no generated /hmd:resume or a stamp that is not VERSION+checksum" "$(cat "$MB_STAGE/.rendered-version" 2>/dev/null || echo missing)"
+fi
+
+# A stage left by an older checkout (stamp = bare VERSION, stale /hmd:resume) is refreshed by the next launch (here, the agy:<id> one).
+printf -- '---\nname: resume\ndescription: "STALE"\n---\n\nSTALE-STAGED-AFTER-UPDATE\n' > "$MB_STAGE/skills/resume/SKILL.md"
+cp "$REPO/VERSION" "$MB_STAGE/.rendered-version"
+: > "$MB_ALOG"; rm -f "${MB_ALOG}.preamble"
+mb_launch --resume "agy:$MB_AGY_ID" >/dev/null
+if ! grep -q 'STALE-STAGED-AFTER-UPDATE' "$MB_STAGE/skills/resume/SKILL.md" \
+   && grep -q 'cursor:<id>' "$MB_STAGE/skills/resume/SKILL.md" \
+   && grep -Eq '^.+\+[0-9]+$' "$MB_STAGE/.rendered-version"; then
+  ok "a stale staged /hmd:resume left by an older checkout (same VERSION, old stamp) is regenerated on the next launch"
+else
+  bad "stale staged /hmd:resume survived a launch" "$(head -c 200 "$MB_STAGE/skills/resume/SKILL.md" 2>/dev/null)"
+fi
+if grep -q "\[$MB_AGY_ID\]" "$MB_ALOG" && ! grep -q '\[agy:' "$MB_ALOG"; then
+  ok "hmd via agy --resume agy:<id> hands agy its own bare conversation id for a native resume"
+else
+  bad "hmd via agy --resume agy:<id> did not resume natively with the bare id" "ALOG=$(cat "$MB_ALOG" 2>/dev/null)"
+fi
+
+MB_HELP="$(env -i PATH="$MB_STUB:$PATH" HOME="$MB_HOME" HEIMDALL_HOME="$MB_HH" TERM=dumb HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 "$BIN/heimdall" help 2>/dev/null || true)"
+if printf '%s\n' "$MB_HELP" | grep -q 'heimdall --resume --list .*Claude Code, Cursor CLI and Antigravity' \
+   && printf '%s\n' "$MB_HELP" | grep -q 'hmd via agy --resume <id> .*claude:<id> / cursor:<id>'; then
+  ok "hmd help describes --resume --list and hmd via agy --resume <id> across Claude Code, Cursor CLI and Antigravity"
+else
+  bad "hmd help does not mention every backend for --resume" "$(printf '%s\n' "$MB_HELP" | grep -- '--resume' | head -5)"
+fi
+rm -rf "$MB_ROOT" 2>/dev/null || true
 
 # Statusline normalizes agy .quota (remaining_percentage + RFC3339Nano reset_time) & unexpired rate-limits fallback -> 5h gauge
 # bin/heimdall-statusline derives its own colour flag from TERM/COLORTERM (our --no-color never reaches the renderer), so Row4's 5h segment is the coloured

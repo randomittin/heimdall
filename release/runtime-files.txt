@@ -404,6 +404,7 @@ bin/lib/hmd-route-claude
 bin/lib/hmd_agy_context.py
 bin/lib/hmd_api_backend.py
 bin/lib/hmd_app_code.py
+bin/lib/hmd_backend_sessions.py
 bin/lib/hmd_ci_guard.py
 bin/lib/hmd_continue.py
 bin/lib/hmd_devices.py
