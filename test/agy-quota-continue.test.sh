@@ -919,6 +919,55 @@ else
   bad "a repo swapped in at a registered worktree path was preserved" "err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_SWAP" 2>/dev/null)"
 fi
 
+# 8a. PreInvocation: the quota-continue text is secret-filtered (redacted) before it is injected
+R_SEC="$WORK/repo-sec"
+mkdir -p "$R_SEC/.planning"
+git -C "$R_SEC" init -q
+SEC_TOKEN="ghp""_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+jq -n --arg t "429 RESOURCE_EXHAUSTED token=$SEC_TOKEN resets in 1h" \
+  '{status:"auto_woken",branch:$t,head_sha:"abc123",uncommitted_count:0,raw_text:$t}' > "$R_SEC/.planning/QUOTA-STOP.json"
+SEC_OUT="$(HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreInvocation \
+  <<<"{\"conversationId\":\"conv-sec-1\",\"cwd\":\"$R_SEC\",\"invocationNum\":1,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
+if printf '%s' "$SEC_OUT" | grep -q 'quota auto-continue' \
+   && printf '%s' "$SEC_OUT" | grep -q 'REDACTED' \
+   && ! printf '%s' "$SEC_OUT" | grep -qF "$SEC_TOKEN"; then
+  ok "PreInvocation quota-continue text comes out secret-redacted"
+else
+  bad "PreInvocation quota-continue text leaked or lost its content" "$SEC_OUT"
+fi
+
+# 8b. PostToolUse: a branch string that git check-ref-format would refuse is never stored
+BR_SENTINEL="$WORK/br-injected"
+br_post() { # <call-id> <branch>
+  HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreToolUse \
+    <<<"{\"conversationId\":\"conv-pathinj\",\"cwd\":\"$R_PI\",\"toolCall\":{\"id\":\"$1\",\"name\":\"invoke_subagent\",\"args\":{\"TypeName\":\"coder\",\"Role\":\"Br\",\"Model\":\"flash\",\"Workspace\":\"branch\",\"Prompt\":\"Do work\"}}}" >/dev/null 2>&1
+  python3 - "$R_PI" "$1" "$2" <<'PY' | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 "$BIN/heimdall-agy-hook" PostToolUse >/dev/null 2>"$WORK/br-post.err"
+import json, sys
+repo, call_id, branch = sys.argv[1:4]
+print(json.dumps({
+    "conversationId": "conv-pathinj", "cwd": repo,
+    "toolCall": {"id": call_id, "name": "invoke_subagent", "args": {"TypeName": "coder"}},
+    "toolResponse": {"conversationId": "99999999-1111-2222-3333-444444444444", "branch": branch},
+    "error": "429 RESOURCE_EXHAUSTED resets in 1h",
+}))
+PY
+}
+BR_BAD_OK=1
+n=0
+for BAD in '-x' 'a..b' 'x$(touch '"$BR_SENTINEL"')' 'a b' 'a~1' 'a@{1}' 'x.lock' 'x/' "$(printf 'a%.0s' $(seq 1 300))"; do
+  n=$((n + 1))
+  br_post "call-br-bad-$n" "$BAD"
+  GOT="$(jq -r '.worktree_branch // ""' "$HEIMDALL_HOME/agy-subagents/call-br-bad-$n.json" 2>/dev/null || echo MISSING)"
+  [ -z "$GOT" ] || { BR_BAD_OK=0; bad "invalid branch stored: ${BAD:0:40}" "$GOT"; }
+done
+br_post call-br-good "feat/ok-1"
+if [ "$BR_BAD_OK" = 1 ] && [ ! -e "$BR_SENTINEL" ] \
+   && [ "$(jq -r '.worktree_branch // ""' "$HEIMDALL_HOME/agy-subagents/call-br-good.json")" = "feat/ok-1" ]; then
+  ok "PostToolUse refuses invalid branch names (-x, a..b, \$(...), space, ~, @{, .lock, trailing /, overlong) and keeps a valid one"
+else
+  bad "PostToolUse branch validation failed" "sentinel=$([ -e "$BR_SENTINEL" ] && echo yes || echo no)"
+fi
+
 echo
 echo "── agy-quota-continue: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ]
