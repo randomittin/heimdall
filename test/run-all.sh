@@ -1090,6 +1090,15 @@ unset HMD_BACKEND HMD_EXEC_BACKEND HMD_SUPERVISED HMD_SUPERVISED_BACKEND \
   HMD_LAUNCHER_PID HMD_LAUNCHER_START_HMD HMD_RESTART_DIR HMD_RESTART_TTY \
   ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_TRAJECTORY_ID \
   HEIMDALL_AGY_PREAMBLE_FILE 2>/dev/null || true
+# Harness-detection markers the code branches on ("running inside harness X"). A sweep started from a
+# Claude Code / codex / grok session inherits them and suites change behavior (agy-harness and
+# agy-quota-continue each had to unset them locally). Scrubbed once, here, before any suite launches, so
+# every suite starts harness-neutral; a suite that needs one sets it itself. Credentials and tuning vars
+# (CLAUDE_CODE_OAUTH_TOKEN, *_API_KEY, *_BIN, CLAUDE_CODE_AUTO_COMPACT_WINDOW...) are NOT in the list.
+HARNESS_ENV_VARS="CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_EXECPATH
+  CODEX_CI CODEX_THREAD_ID GROK_CLI GROK_SESSION_ID CURSOR_SESSION_ID CURSOR_TRACE_ID"
+# shellcheck disable=SC2086  # word-split on purpose: one name per word
+unset $HARNESS_ENV_VARS 2>/dev/null || true
 case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac
 
 # ── REPO INTEGRITY, BEFORE SIDE (guarantee #8 above) ────────────────────────────────────
