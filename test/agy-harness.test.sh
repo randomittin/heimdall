@@ -1592,6 +1592,115 @@ fi
 
 rm -rf "$LG_ROOT" "$CB_ROOT" 2>/dev/null || true
 
+echo "── 8e. A real-directory agy plugin copy (what install.sh's \`agy plugin install\` leaves) is refreshed when stale ──"
+# `agy plugin install <stage>` COPIES the stage into plugins/hmd as a real directory, dotfiles included, and a second install replaces it. install.sh runs it, so the copy keeps
+# what the release that installed it rendered: a v2.4.18 copy still declares Claude tool names and agy dies on it (`unknown component: tool "Agent" not found in registry`, no
+# /hmd:resume). _hmd_agy_ensure_plugin used to leave a real directory alone. It now re-runs `agy plugin install <stage>` when the copy's .rendered-version (the stage's stamp, a
+# dotfile the copy keeps) differs from the stage's or is missing; a symlink sees the live stage and is left as before. Driven as a library (HEIMDALL_LIB_ONLY=1) against a fake
+# agy that records its argv, with the stage and the agy config root in temp dirs: no real ~/.gemini or ~/.heimdall is read or written.
+RF_ROOT="$WORK/agy-copy-refresh"
+RF_HH="$RF_ROOT/hhome"; RF_STAGE="$RF_HH/.agy-plugin"       # HEIMDALL_HOME_DIR: the launcher renders the stage to $HEIMDALL_HOME_DIR/.agy-plugin
+RF_CFG="$RF_ROOT/agyconfig"; RF_COPY="$RF_CFG/plugins/hmd"  # HEIMDALL_AGY_CONFIG_ROOT: the copy `agy plugin install` makes
+RF_ARGV="$RF_ROOT/agy.argv"; RF_ERR="$RF_ROOT/stderr.txt"
+mkdir -p "$RF_ROOT/bin" "$RF_ROOT/home" "$RF_HH" "$RF_CFG/plugins"
+cat > "$RF_ROOT/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+# Fake agy: records its argv. `plugin install <stage>` replaces $HEIMDALL_AGY_CONFIG_ROOT/plugins/hmd with a copy of the stage, dotfiles included, as the real one does.
+printf '%s\n' "$*" >> "$RF_ARGV"
+[ -z "${RF_AGY_SLEEP:-}" ] || exec sleep "$RF_AGY_SLEEP"
+[ -z "${RF_AGY_EXIT:-}" ] || exit "$RF_AGY_EXIT"
+if [ "${1:-}" = plugin ] && [ "${2:-}" = install ]; then
+  rm -rf "$HEIMDALL_AGY_CONFIG_ROOT/plugins/hmd"
+  cp -R "$3" "$HEIMDALL_AGY_CONFIG_ROOT/plugins/hmd"
+fi
+EOF
+chmod +x "$RF_ROOT/bin/agy"
+# rf_ensure [VAR=value...]: source the launcher as a library with $0 = bin/heimdall (so PLUGIN_DIR is this checkout), call _hmd_agy_ensure_plugin once, print `rc=<n> staged=<0|1>`.
+rf_ensure() {
+  # shellcheck disable=SC2016  # the -c script is for the child shell: $0, $? and ${...} must expand there, not here
+  ( cd "$RF_ROOT" && env -i PATH="$RF_ROOT/bin:$PATH" HOME="$RF_ROOT/home" HEIMDALL_HOME="$RF_HH" TERM=dumb HEIMDALL_LIB_ONLY=1 \
+      HEIMDALL_AGY_CONFIG_ROOT="$RF_CFG" RF_ARGV="$RF_ARGV" "$@" \
+      bash -c 'source "$0" && set +e && HEIMDALL_HOME_DIR="$HEIMDALL_HOME" && _hmd_agy_ensure_plugin; echo "rc=$? staged=${_HMD_AGY_PLUGIN_STAGED:-unset}"' "$BIN/heimdall" 2>"$RF_ERR" | tail -n 1 )
+}
+rf_kind() { if [ -L "$RF_COPY" ]; then echo symlink; elif [ -d "$RF_COPY" ]; then echo dir; else echo missing; fi; }
+# rf_stale_copy [STAMP]: the shape a v2.4.18 install.sh left (a real directory, Claude tool names, no stamp), or the same carrying STAMP.
+rf_stale_copy() {
+  rm -rf "$RF_COPY"; mkdir -p "$RF_COPY/agents"
+  printf '{}\n' > "$RF_COPY/hooks.json"
+  printf -- '---\nname: coder\ntools: Agent, Read, Write, Bash\n---\nSTALE-V2418-COPY\n' > "$RF_COPY/agents/coder.md"
+  [ -z "${1:-}" ] || printf '%s\n' "$1" > "$RF_COPY/.rendered-version"
+}
+
+rf_stale_copy
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] \
+   && [ "$(cat "$RF_ARGV")" = "plugin install $RF_STAGE" ] \
+   && [ -d "$RF_COPY" ] && [ ! -L "$RF_COPY" ] \
+   && grep -q '^tools: \["invoke_subagent"' "$RF_COPY/agents/coder.md" && ! grep -q 'STALE-V2418-COPY' "$RF_COPY/agents/coder.md" \
+   && [ -s "$RF_STAGE/.rendered-version" ] && cmp -s "$RF_STAGE/.rendered-version" "$RF_COPY/.rendered-version"; then
+  ok "a stale real-directory agy copy (Claude tool names, no stamp) is re-installed with \`agy plugin install <stage>\`, stays a real directory, and now carries the stage's agents and stamp"
+else
+  bad "a stale real-directory agy copy was not refreshed" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] kind=$(rf_kind) tools=$(grep '^tools:' "$RF_COPY/agents/coder.md" 2>/dev/null) err=$(cat "$RF_ERR" 2>/dev/null)"
+fi
+
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ ! -s "$RF_ARGV" ] && [ -d "$RF_COPY" ] && [ ! -L "$RF_COPY" ]; then
+  ok "an up-to-date real-directory copy (same stamp as the stage) triggers no agy call"
+else
+  bad "an up-to-date real-directory agy copy was touched" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)]"
+fi
+
+printf '2.4.18+1\n' > "$RF_COPY/.rendered-version"
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ "$(cat "$RF_ARGV")" = "plugin install $RF_STAGE" ] && cmp -s "$RF_STAGE/.rendered-version" "$RF_COPY/.rendered-version"; then
+  ok "a copy stamped by an older release (2.4.18+1 against the stage's VERSION+checksum) is re-installed too"
+else
+  bad "a copy with an older stamp was not refreshed" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] copy=$(cat "$RF_COPY/.rendered-version" 2>/dev/null) stage=$(cat "$RF_STAGE/.rendered-version" 2>/dev/null)"
+fi
+
+rm -rf "$RF_COPY"; ln -s "$RF_STAGE" "$RF_COPY"
+printf 'older+1\n' > "$RF_STAGE/.rendered-version"   # the stage is re-rendered in this call, and a symlink sees it live
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ ! -s "$RF_ARGV" ] && [ -L "$RF_COPY" ] && [ "$(readlink "$RF_COPY")" = "$RF_STAGE" ] \
+   && [ "$(cat "$RF_STAGE/.rendered-version")" != "older+1" ]; then
+  ok "a symlinked copy keeps today's behavior: the stage is re-rendered, the link still points at it, and agy is never called"
+else
+  bad "a symlinked agy plugin copy behaved differently" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] link=$(readlink "$RF_COPY" 2>&1) stage-stamp=$(cat "$RF_STAGE/.rendered-version" 2>/dev/null)"
+fi
+
+rf_stale_copy "2.4.18+1"
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure RF_AGY_EXIT=1)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ "$(cat "$RF_ARGV")" = "plugin install $RF_STAGE" ] \
+   && [ "$(grep -c 'agy plugin' "$RF_ERR")" -eq 1 ] && grep -q "$RF_COPY" "$RF_ERR" && grep -q 'STALE-V2418-COPY' "$RF_COPY/agents/coder.md"; then
+  ok "a failing \`agy plugin install\` never blocks the launch: it returns 0, keeps the old copy, and names it in one stderr line"
+else
+  bad "a failing agy plugin install was not failed open" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] err=$(cat "$RF_ERR" 2>/dev/null)"
+fi
+
+rf_stale_copy "2.4.18+1"
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure RF_AGY_SLEEP=20 HMD_AGY_REFRESH_TIMEOUT_S=1)"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ "$(grep -c 'timed out after 1s' "$RF_ERR")" -eq 1 ] && grep -q 'STALE-V2418-COPY' "$RF_COPY/agents/coder.md"; then
+  ok "a hung \`agy plugin install\` is cut off at HMD_AGY_REFRESH_TIMEOUT_S (1 s here, the fake sleeps 20): the launch goes on with the old copy and one stderr line"
+else
+  bad "a hung agy plugin install was not cut off" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] err=$(cat "$RF_ERR" 2>/dev/null)"
+fi
+
+rf_stale_copy "2.4.18+1"
+: > "$RF_ARGV"
+RF_OUT="$(rf_ensure HMD_AGY_BIN="$RF_ROOT/no-such-agy")"
+if [ "$RF_OUT" = "rc=0 staged=1" ] && [ ! -s "$RF_ARGV" ] && ! grep -q 'agy plugin' "$RF_ERR" && grep -q 'STALE-V2418-COPY' "$RF_COPY/agents/coder.md"; then
+  ok "with no agy to run (HMD_AGY_BIN unusable) a stale copy is left alone, silently"
+else
+  bad "a stale copy was not left alone when agy is unavailable" "out=$RF_OUT calls=[$(cat "$RF_ARGV" 2>/dev/null)] err=$(cat "$RF_ERR" 2>/dev/null)"
+fi
+rm -rf "$RF_ROOT" 2>/dev/null || true
+
 echo "── 9. Hermetic guard: real user configs untouched ────────────────────────────"
 REAL_AGY_AFTER=""
 REAL_CLAUDE_AFTER=""
