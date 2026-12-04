@@ -40,9 +40,11 @@
 # lives in the DYING entity's own transcript -- agent_transcript_path /
 # transcript_path -- never the parent's.
 #
-# STRUCTURAL-FIRST, ALWAYS. Tier 1 (primary transcript) and Tier 2 (sibling
-# task-output files) match ONLY the closed, structural triple
-# (isApiErrorMessage==true AND error=="rate_limit" AND apiErrorStatus==429).
+# STRUCTURAL-FIRST, ALWAYS. Tier 2 (sibling task-output files) matches ONLY
+# the closed, structural triple (isApiErrorMessage==true AND
+# error=="rate_limit" AND apiErrorStatus==429); Tier 1 (primary transcript)
+# matches that triple too, through bin/lib/quota_stop.py `transcript-stop`
+# (see TIER 1 below), plus the agy shapes that are a stop.
 # Never a text/regex match on prose -- the sibling 2026-08-25 investigation
 # measured a naive text search producing 162 false positives and zero true
 # positives against this exact corpus -- and never any other `error` value:
@@ -50,6 +52,19 @@
 # rate-limit signals and must never mark (mirrors bin/heimdall-529-scan's own
 # deliberate exclusion of rate_limit from ITS classification -- the two
 # tools are each other's photographic negative, on purpose).
+#
+# TIER 1 IS RECORD-BASED AND RECOVERY-AWARE (2026-12-05). It used to jq-match
+# any record whose `error` field was a string saying "429", an object with
+# code 429, or a `statusCode` of 429, on ANY record type: a failed tool step
+# quoting a website's "HTTP 429" could mark a healthy session. `transcript-stop`
+# takes only what `transcript-record` takes (Claude Code's own API-error
+# record, or an agy ERROR_MESSAGE step / untyped error object whose own text is
+# a rate limit) and drops a stop that a LATER real turn of the SAME thread (the
+# orchestrator, or one inline subagent) answered: an error the model recovered
+# from did not halt the session, and marking it routed working traffic away
+# (agy writes a PLANNER_RESPONSE after 67 of 77 ERROR_MESSAGE steps, measured
+# 2026-12-05). What it cannot prove -- an older quota_stop.py without the
+# subcommand, a crash, an odd answer -- is "no match", and Tier 2/3 still run.
 #
 # TIER 3 IS THE ONE EXCEPTION, AND IT IS NOT THAT NAIVE SEARCH. Measured
 # 2026-09-06 across seven real subagent-death 429s: none left a structural
@@ -88,9 +103,10 @@
 # stopping now for an unrelated reason. Only a record whose own `timestamp`
 # falls within HMD_429_DETECT_WINDOW_SECS (default 300s, mirrors
 # bin/heimdall-529-scan's DEFAULT_WINDOW_SECS) of THIS hook's firing time
-# counts. Age math runs entirely inside jq (`now`, `fromdateiso8601`) rather
-# than shelling out to the system `date` binary, which forked GNU vs. BSD
-# behavior right when this repo needs it to be boring and portable.
+# counts. Age math runs inside jq (`now`, `fromdateiso8601`) or, for Tier 1,
+# quota_stop.py (the same wall clock), never the system `date` binary, which
+# forked GNU vs. BSD behavior right when this repo needs it to be boring and
+# portable.
 #
 # NEVER REIMPLEMENTS THE MARKER. Calls bin/heimdall-429-mark mark --reason
 # ... exactly as it already exists (TTL-bounded, atomic-write, fail-open) --
@@ -406,7 +422,8 @@ case "$window_secs" in ''|*[!0-9]*) window_secs=300 ;; esac
 tail_bytes="${HMD_429_DETECT_TRANSCRIPT_TAIL_BYTES:-262144}"
 case "$tail_bytes" in ''|*[!0-9]*) tail_bytes=262144 ;; esac
 
-# jq defs Tier 1 and Tier 2 share: the TEXT a structural limit record carries,
+# jq defs Tier 2 uses (Tier 1 gets the same text from quota_stop.py now): the
+# TEXT a structural limit record carries,
 # which is what the auto-continue record (bin/heimdall-quota-resume record ->
 # quota_stop.py detect) parses its reset time from. `message` is a bare string
 # in older fixtures and an OBJECT ({role, content:[{type:"text", text}]}) in
@@ -434,29 +451,16 @@ _JQ_RECORD_TEXT='
 _trace_tier1_examined=1
 match_ts=""
 matched_text=""
-# Bounded-tail read, structural-only match, recency-bounded. try/catch
-# discards any single malformed line without aborting the whole scan.
-_t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
-  | jq -R -c --argjson window "$window_secs" "$_JQ_RECORD_TEXT"'
-      try (
-        (. | fromjson) as $r
-        | select(
-            ($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
-            or (($r.error? | type) == "object" and (($r.error.code? // 0) == 429 or ($r.error.status? // "") == "RESOURCE_EXHAUSTED"))
-            or (($r.statusCode? // $r.apiErrorStatus? // 0) == 429)
-            or (($r.error? | type) == "string" and ($r.error | test("RESOURCE_EXHAUSTED|quota reached|exhausted your capacity|\\b429\\b"; "i")))
-          )
-        | ($r.timestamp // $r.ts // $r.created_at // empty) as $ts
-        | select($ts != "" and $ts != null)
-        | (if ($ts | type) == "number" then (if $ts > 1e12 then ($ts / 1000) else $ts end) else ($ts | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) end) as $ts_epoch
-        | (now - $ts_epoch) as $age
-        | select($age >= 0 and $age <= $window)
-        | {
-            ts: ($ts | tostring),
-            text: ($r | record_text)
-          }
-      ) catch empty
-    ' 2>/dev/null | tail -1 || true)"
+# Tier 1 asks quota_stop.py transcript-stop, the RECORD-based classifier Tier 3 uses too: the newest rate-limit
+# stop record inside the recency window that no later real turn of its thread recovered from (see TIER 1 in the
+# header). Same wall clock as the jq age math of Tiers 2/3, never HEIMDALL_QUOTA_NOW_EPOCH (that freezes the
+# RESET math below, not freshness). Fails closed: a missing or older quota_stop.py, a crash or an odd answer
+# leaves match_ts empty.
+_t1_match=""
+if [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
+  _t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
+    | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" transcript-stop --window "$window_secs" 2>/dev/null || true)"
+fi
 if [ -n "$_t1_match" ]; then
   match_ts="$(printf '%s' "$_t1_match" | jq -r '.ts // empty' 2>/dev/null || true)"
   matched_text="$(printf '%s' "$_t1_match" | jq -r '.text // empty' 2>/dev/null || true)"
@@ -607,9 +611,13 @@ elif [ "${HMD_AUTO_CONTINUE_RECORD:-1}" != "0" ] && [ -x "$QUOTA_RESUME_BIN" ] &
       printf '%s' "$matched_text" | "$QUOTA_RESUME_BIN" "${_rec_args[@]}" >/dev/null 2>&1 || true
     fi
   else
+    # ENRICH ONLY, NEVER CREATE: every path here already matched a genuine stop record (Tier 1/2/3);
+    # the account-wide rate-limits snapshot only dates ITS reset. `--backend` vets that the snapshot is
+    # THIS backend's (an unstamped one is Claude's, any other backend needs its own `source` stamp), so
+    # an exhausted Claude account never dates an agy stop, nor the reverse.
     _rl_file="${HEIMDALL_RATE_LIMIT_STATE:-${HEIMDALL_HOME:-$HOME/.heimdall}/rate-limits.json}"
     if [ -f "$_rl_file" ]; then
-      _rl_json="$("$PROSE_PY_BIN" "$QUOTA_STOP_PY" rate-limits --file "$_rl_file" ${_now_args[@]+"${_now_args[@]}"} 2>/dev/null || true)"
+      _rl_json="$("$PROSE_PY_BIN" "$QUOTA_STOP_PY" rate-limits --file "$_rl_file" --backend "$_backend" ${_now_args[@]+"${_now_args[@]}"} 2>/dev/null || true)"
       _rl_cls="$(printf '%s' "$_rl_json" | jq -r '.class // empty' 2>/dev/null || true)"
       _rl_in="$(printf '%s' "$_rl_json" | jq -r '.resets_in_secs // "0"' 2>/dev/null || echo 0)"
       case "$_rl_in" in ''|*[!0-9]*) _rl_in=0 ;; esac

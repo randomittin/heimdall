@@ -88,6 +88,22 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 genuine record whose own text classifies as quota, in the
                 transcript-record shape.
                 exit 0=found 1=none found or file unreadable (fails closed)
+    transcript-stop
+                read a transcript JSONL TAIL (--file, else stdin); print the
+                NEWEST rate-limit stop record that is fresh (stamped within
+                --window SECS, default 300, of --now) and that no later real
+                turn of the same thread recovered from: the transcript-record
+                shape plus "ts". Only an API-error record or an agy
+                ERROR_MESSAGE step (or untyped error object) can be one, never a
+                task-notification (that is Tier 3's). What
+                hooks/heimdall-429-detect.sh Tier 1 asks.
+                exit 0=found 1=none found or input unreadable (fails closed)
+    rate-limits read a rate-limits.json snapshot (--file, default
+                $HEIMDALL_HOME/rate-limits.json; --now) and print the detect
+                shape. --backend NAME accepts it only when it provably belongs
+                to that backend: an unstamped snapshot is Claude's, any other
+                backend needs its own `source`/`backend` stamp.
+                exit 0=quota+resolved 1=anything else
 
 Nothing here touches git, the filesystem (beyond reading --file), or the
 network. Pure text in, JSON out.
@@ -158,6 +174,24 @@ _UNSAFE_READ_ERRORS = frozenset((
     "writable_by_group_or_other",
     "unsafe_or_unreadable",
 ))
+# A repo's quota state is `<repo>/.planning/<leaf>`. The repo root is the user's own layout (a symlinked home, a
+# `~/code -> /mnt/code` link), not something to refuse, so it is resolved ONCE with realpath at the entry of the safe-IO
+# layer; `.planning` and the leaf below it stay no-follow, so a symlink inside the repo's state is still refused.
+_REPO_STATE_DIRNAME = ".planning"
+
+
+def _anchor_repo_root(abs_path):
+    """`abs_path` with the repo root above a `<repo>/.planning/<leaf>` state path resolved by realpath; any other path is
+    returned unchanged. `.planning` and the leaf are kept literal, never resolved, so the no-follow walk that comes next
+    still sees a symlinked `.planning` (or leaf) and refuses it."""
+    parent, leaf = os.path.split(abs_path)
+    if os.path.basename(parent) != _REPO_STATE_DIRNAME:
+        return abs_path
+    try:
+        real_root = os.path.realpath(os.path.dirname(parent))
+    except (OSError, ValueError):
+        return abs_path
+    return os.path.join(real_root, _REPO_STATE_DIRNAME, leaf)
 
 
 def _validate_ancestors(parent_dir, allow_missing_parent=False):
@@ -254,14 +288,11 @@ def _vet_existing_leaf(dir_fd, leaf, path):
         raise OSError("foreign_uid: %s" % path)
 
 
-def safe_read_json(path, max_bytes=DEFAULT_STATE_MAX_BYTES, strict=False):
-    """Safely read and parse JSON from path without following symlinks or trusting foreign UIDs.
-
-    Returns (obj, None) on success, or (None, reason) on refusal/error.
-    """
+def _read_json_nofollow(path, max_bytes, strict):
+    """safe_read_json without the stderr line: (obj, None) on success, else (None, reason)."""
     if not path or not isinstance(path, str):
         return (None, "empty_path")
-    abs_path = os.path.abspath(path)
+    abs_path = _anchor_repo_root(os.path.abspath(path))
     try:
         dir_fd, leaf = _open_safe_parent(abs_path, create_dir=False)
     except FileNotFoundError:
@@ -322,11 +353,24 @@ def safe_read_json(path, max_bytes=DEFAULT_STATE_MAX_BYTES, strict=False):
         return (None, "invalid_json")
 
 
+def safe_read_json(path, max_bytes=DEFAULT_STATE_MAX_BYTES, strict=False):
+    """Safely read and parse JSON from path without following symlinks or trusting foreign UIDs.
+
+    Returns (obj, None) on success, or (None, reason) on refusal/error. A refusal (a reason in _UNSAFE_READ_ERRORS) is
+    also logged on stderr, one line naming the path and the reason: callers that swallow the reason (the statusline, a
+    hook whose stderr is discarded) would otherwise lose the state with no trace.
+    """
+    obj, reason = _read_json_nofollow(path, max_bytes, strict)
+    if reason in _UNSAFE_READ_ERRORS:
+        sys.stderr.write("quota_stop.py: refused %s: %s\n" % (path, reason))
+    return (obj, reason)
+
+
 def safe_write_json(path, obj, create_dir=False):
     """Atomically write JSON to path (0600 temp file + fsync + replace), refusing symlinks/foreign UIDs."""
     if not path or not isinstance(path, str):
         raise OSError("empty_path")
-    abs_path = os.path.abspath(path)
+    abs_path = _anchor_repo_root(os.path.abspath(path))
     dir_fd, leaf = _open_safe_parent(abs_path, create_dir=create_dir)
     tmp = ".%s.%d.%s.tmp" % (leaf, os.getpid(), os.urandom(4).hex())
     tmp_created = False
@@ -359,8 +403,8 @@ def locked_update_json(state_path, lock_path, updater_fn, create_dir=False, max_
     """Acquire exclusive flock on vetted lock_path, read state_path, run updater_fn(cur), and write if non-None."""
     if not state_path or not lock_path:
         raise OSError("empty_path")
-    abs_state = os.path.abspath(state_path)
-    abs_lock = os.path.abspath(lock_path)
+    abs_state = _anchor_repo_root(os.path.abspath(state_path))
+    abs_lock = _anchor_repo_root(os.path.abspath(lock_path))
 
     lock_dir_fd, lock_leaf = _open_safe_parent(abs_lock, create_dir=create_dir)
     lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -388,7 +432,7 @@ def locked_update_json(state_path, lock_path, updater_fn, create_dir=False, max_
         state_dir_fd, _ = _open_safe_parent(abs_state, create_dir=create_dir)
         os.close(state_dir_fd)
 
-        cur, read_err = safe_read_json(abs_state, max_bytes=max_bytes)
+        cur, read_err = _read_json_nofollow(abs_state, max_bytes, False)
         if read_err in _UNSAFE_READ_ERRORS:
             raise OSError(read_err)
 
@@ -576,19 +620,38 @@ def detect(text, now_epoch=None, skew_tolerance=DEFAULT_SKEW_SECONDS):
     return out
 
 
-def detect_rate_limits(path, now_epoch=None):
+def _now_epoch(now_epoch):
+    """`now_epoch` (a number or numeric string) as whole seconds, the wall clock when it is absent or unreadable."""
+    if now_epoch is not None:
+        try:
+            return int(float(now_epoch))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return int(datetime.now(timezone.utc).timestamp())
+
+
+def _rate_limits_owned_by(payload, backend):
+    """Whether a rate-limits snapshot provably belongs to `backend`: every top-level `source` / `backend` member names it
+    (compared after strip and lower-casing). The file is the ACCOUNT-wide snapshot Claude Code's statusline writes, so a
+    snapshot with no stamp at all is the Claude account's: Claude accepts it, every other backend needs its own stamp."""
+    want = str(backend).strip().lower()
+    owners = [str(payload[key]).strip().lower() for key in ("source", "backend") if key in payload]
+    if want == "claude":
+        return all(owner == "claude" for owner in owners)
+    return bool(owners) and all(owner == want for owner in owners)
+
+
+def detect_rate_limits(path, now_epoch=None, backend=None):
     """Inspect a normalized rate-limits.json snapshot for an active 5h exhaustion.
 
     Requires five_hour.used_percentage >= 99.0 and resets_at > now_epoch.
     Returns a detect-shaped dict with class='quota' & resolved=True, else 'unknown'.
+
+    With `backend` the snapshot is used only when it provably belongs to that backend (_rate_limits_owned_by): the file
+    is shared across backends, so an exhausted Claude account must not date an agy stop, nor the reverse. Without it the
+    snapshot is read as it always was (bin/heimdall-quota-resume record --from-rate-limits).
     """
-    if now_epoch is None:
-        now_i = int(datetime.now(timezone.utc).timestamp())
-    else:
-        try:
-            now_i = int(float(now_epoch))
-        except (TypeError, ValueError, OSError):
-            now_i = int(datetime.now(timezone.utc).timestamp())
+    now_i = _now_epoch(now_epoch)
 
     unknown = {
         "class": "unknown",
@@ -610,6 +673,8 @@ def detect_rate_limits(path, now_epoch=None):
     payload, _err = safe_read_json(path, max_bytes=65536)
     if not isinstance(payload, dict):
         return unknown
+    if backend is not None and not _rate_limits_owned_by(payload, backend):
+        return dict(unknown, error="foreign_backend")
 
     five = payload.get("five_hour")
     if not isinstance(five, dict) and isinstance(payload.get("rate_limits"), dict):
@@ -707,9 +772,10 @@ def transcript_record_stop_text(record):
                          error (ResourceExhausted, HTTP 429): ..."); the text is
                          that string. The synthetic shape older fixtures use is
                          a top-level `error` OBJECT (an API error body) with code
-                         429 or status RESOURCE_EXHAUSTED, the same structural
-                         test hooks/heimdall-429-detect.sh Tier 1 applies; its
-                         text is "<code> <status> <message>".
+                         429 or status RESOURCE_EXHAUSTED on an UNTYPED record or
+                         an ERROR_MESSAGE step -- never on another type: a GENERIC
+                         tool step whose output is a WEBSITE's 429 is not the
+                         agent's own quota; its text is "<code> <status> <message>".
     Everything else -- user tool_results, toolUseResult, typed user turns, the
     model's prose and tool inputs, attachments, hook output, completed
     notifications, agy tool output (a GENERIC step, text in `content`; a failed
@@ -739,11 +805,22 @@ def transcript_record_stop_text(record):
     err = record.get("error")
     if rtype == "ERROR_MESSAGE" and isinstance(err, str) and err.strip():
         return "agy-error", err.strip()
-    if isinstance(err, dict) and (
+    if rtype in (None, "ERROR_MESSAGE") and isinstance(err, dict) and (
         str(err.get("code")) == "429" or str(err.get("status")).upper() == "RESOURCE_EXHAUSTED"
     ):
         return "agy-error", " ".join(str(err[k]) for k in ("code", "status", "message") if err.get(k))
     return None, ""
+
+
+def _classify_record(record):
+    """classify_transcript_record()'s output for an already parsed transcript record."""
+    source, text = transcript_record_stop_text(record)
+    return {
+        "genuine": source is not None,
+        "source": source,
+        "text": text,
+        "class": classify(text)["class"],
+    }
 
 
 def classify_transcript_record(line):
@@ -756,13 +833,7 @@ def classify_transcript_record(line):
         record = json.loads(line)
     except (ValueError, RecursionError, TypeError):
         record = None
-    source, text = transcript_record_stop_text(record)
-    return {
-        "genuine": source is not None,
-        "source": source,
-        "text": text,
-        "class": classify(text)["class"],
-    }
+    return _classify_record(record)
 
 
 def last_stop_record(lines, quota_only=False):
@@ -777,6 +848,110 @@ def last_stop_record(lines, quota_only=False):
         if out["genuine"] and (out["class"] == "quota" or not quota_only):
             found = out
     return found
+
+
+# What an agy carrier's own free-text error says when it is a RATE limit (the 503 "No capacity" and the network errors
+# that fill most real agy ERROR_MESSAGE steps say none of it). Claude Code's carrier is judged by the closed structural
+# triple instead -- never by words.
+_RATE_LIMIT_TEXT_RE = re.compile(
+    r"RESOURCE_?EXHAUSTED|quota\s+reached|exhausted\s+your\s+capacity|quota\s+will\s+reset|\b429\b",
+    re.IGNORECASE,
+)
+
+# The one timestamp string a transcript record carries (Claude Code and agy both write UTC): fractional seconds
+# optional, `Z` or `+00:00`. Anything else is not a time this module will age a record by.
+_ISO_UTC_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|\+00:00)\Z")
+
+
+def _record_stamp(record):
+    """The record's own timestamp value: the first non-null `timestamp` / `ts` / `created_at`, None when absent."""
+    for key in ("timestamp", "ts", "created_at"):
+        value = record.get(key)
+        if value is not None and value is not False:
+            return value
+    return None
+
+
+def _stamp_epoch(stamp):
+    """Epoch seconds of a record timestamp: a number is seconds (milliseconds above 1e12), a string is UTC ISO-8601.
+    None for anything else, so a time that cannot be read is never fresh."""
+    if isinstance(stamp, bool):
+        return None
+    if isinstance(stamp, (int, float)):
+        return stamp / 1000.0 if stamp > 1e12 else float(stamp)
+    if isinstance(stamp, str):
+        match = _ISO_UTC_RE.match(stamp)
+        if match:
+            try:
+                return datetime(*[int(g) for g in match.groups()], tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                return None
+    return None
+
+
+def _is_rate_limit_stop(record, out):
+    """Whether a genuine api-error / agy-error carrier is a RATE-LIMIT stop. Claude Code's is the closed structural triple
+    (a 529 overload or a 403 is a stop of another kind and must never read as this one); agy's has only free text."""
+    if out["source"] == "api-error":
+        return record.get("error") == "rate_limit" and record.get("apiErrorStatus") == 429
+    if out["source"] == "agy-error":
+        return _RATE_LIMIT_TEXT_RE.search(out["text"]) is not None
+    return False
+
+
+def _thread_of(record):
+    """Which conversation a record belongs to: the main thread, or one inline subagent (its sidechain records carry an
+    agentId). A transcript interleaves them."""
+    return (record.get("isSidechain") is True, record.get("agentId"))
+
+
+def _is_recovery(record):
+    """Whether `record` shows its thread going on working after an API error: Claude Code's assistant turn the model wrote
+    (a real message.model; the error records and the other synthetic ones say "<synthetic>"), or agy's PLANNER_RESPONSE
+    step the model finished. A user turn, a tool result or a bookkeeping record proves nothing."""
+    rtype = record.get("type")
+    if rtype == "assistant":
+        message = record.get("message")
+        model = message.get("model") if isinstance(message, dict) else None
+        return not record.get("isApiErrorMessage") and isinstance(model, str) and model not in ("", "<synthetic>")
+    if rtype == "PLANNER_RESPONSE":
+        return record.get("status") in (None, "DONE")
+    return False
+
+
+def last_unrecovered_stop(lines, now_epoch, window_secs):
+    """The NEWEST rate-limit stop record among `lines` (transcript JSONL lines, oldest first) that is fresh -- stamped within
+    `window_secs` before `now_epoch` -- and that no LATER record of the same thread recovered from; classify_transcript_
+    record()'s shape plus "ts" (the record's own timestamp value). None when there is none.
+
+    Only the two carriers an agent runtime writes when ITS OWN API call fails count: Claude Code's isApiErrorMessage record
+    and agy's ERROR_MESSAGE step (or untyped error object). A task-notification is the orchestrator's prose, Tier 3's. An
+    error the model answered after is one the session recovered from: marking it routed a working session's traffic away.
+    A thread is (isSidechain, agentId): an inline subagent's turns never recover the orchestrator's error, and the
+    orchestrator's never recover a subagent's death. A line that is not a complete JSON record (the cut-off first line of a
+    tail read) is skipped."""
+    pending = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        thread = _thread_of(record)
+        if _is_recovery(record):
+            pending = [item for item in pending if item[0] != thread]
+            continue
+        out = _classify_record(record)
+        if not _is_rate_limit_stop(record, out):
+            continue
+        stamp = _record_stamp(record)
+        epoch = _stamp_epoch(stamp)
+        if epoch is None or not 0 <= now_epoch - epoch <= window_secs:
+            continue
+        out["ts"] = stamp
+        pending.append((thread, out))
+    return pending[-1][1] if pending else None
 
 
 def _read_text(args):
@@ -817,9 +992,15 @@ def _cli(argv):
     pts = sub.add_parser("transcript-scan")
     pts.add_argument("--file", required=True)
 
+    pst = sub.add_parser("transcript-stop")
+    pst.add_argument("--file", default=None)
+    pst.add_argument("--window", type=int, default=300)
+    pst.add_argument("--now", dest="now_epoch", default=None)
+
     prl = sub.add_parser("rate-limits")
     prl.add_argument("--file", default=None)
     prl.add_argument("--now", dest="now_epoch", default=None)
+    prl.add_argument("--backend", default=None)
 
     args = p.parse_args(argv)
     if not args.cmd:
@@ -867,13 +1048,30 @@ def _cli(argv):
         print(json.dumps(found, sort_keys=True))
         return 0
 
+    if args.cmd == "transcript-stop":
+        try:
+            if args.file:
+                with open(args.file, "rb") as fh:
+                    raw = fh.read()
+            else:
+                raw = sys.stdin.buffer.read()
+        except (OSError, ValueError, AttributeError) as exc:
+            print("quota_stop.py: transcript-stop: %s" % exc, file=sys.stderr)
+            return 1
+        lines = raw.decode("utf-8", errors="replace").split("\n")
+        found = last_unrecovered_stop(lines, _now_epoch(args.now_epoch), args.window)
+        if found is None:
+            return 1
+        print(json.dumps(found, sort_keys=True))
+        return 0
+
     if args.cmd == "rate-limits":
         import os
         rl_path = args.file
         if not rl_path:
             home = os.environ.get("HEIMDALL_HOME") or os.path.join(os.path.expanduser("~"), ".heimdall")
             rl_path = os.path.join(home, "rate-limits.json")
-        out = detect_rate_limits(rl_path, now_epoch=args.now_epoch)
+        out = detect_rate_limits(rl_path, now_epoch=args.now_epoch, backend=args.backend)
         print(json.dumps(out, sort_keys=True))
         return 0 if (out["class"] == "quota" and out["resolved"]) else 1
 
