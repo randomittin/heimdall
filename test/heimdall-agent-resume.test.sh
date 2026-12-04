@@ -26,6 +26,11 @@
 #      record (its last tool call) are both older than HMD_AGENT_HUNG_SECS.
 #      SessionStart once printed "[hung]" for an agent that was making tool calls
 #      (docs/analysis/2026-11-20-finished-agents-still-listed.md, item 6).
+#   6. A WORKTREE PATH FROM A RECORD IS UNTRUSTED. Git state is read from, and
+#      retry bookkeeping written into, only a worktree git itself lists for the
+#      repo. A forged agent record or agy record naming an unrelated repo is
+#      refused and logged on stderr, and git runs with core.fsmonitor and
+#      core.hooksPath neutralised even in a registered worktree.
 #
 # Hermetic: mirrors test/heimdall-agents.test.sh's fixture shapes exactly
 # (this tool shells out to bin/heimdall-agents and must see the real thing),
@@ -61,6 +66,14 @@ REPO="$WORK/testproj"
 mkdir -p "$REPO"
 REPO="$(cd "$REPO" && pwd)"
 SLUG="${REPO//[^A-Za-z0-9]/-}"
+# REPO is a real git repo: bin/heimdall-agent-resume reads git state only from a worktree git itself lists for it, so the
+# fixture worktrees below are registered linked worktrees. .planning/* is ignored so retry bookkeeping never counts as dirty.
+git -C "$REPO" init -q -b main >/dev/null 2>&1
+git -C "$REPO" config user.email "t@t.example"
+git -C "$REPO" config user.name "t"
+printf '.planning/*\n' > "$REPO/.gitignore"
+git -C "$REPO" add .gitignore
+git -C "$REPO" commit -q -m init
 
 TSESS="2ac8810f-4913-4eda-bc68-8edffb1d5a42"
 ASESS="da3a8887-1f95-4283-b2e0-38175ca264e5"
@@ -274,13 +287,10 @@ R_ORPH="arorphanedstale0007"
 mk_agent "$R_ORPH" 5000 end     # old + no notif: 'stale' while alive, 'orphaned' once session is dead
 
 WT="$WORK/agent-worktree"
-mkdir -p "$WT"
-git -C "$WT" init -q -b main >/dev/null 2>&1
-git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-git -C "$WT" checkout -q -b worktree-agent-rwt
+git -C "$REPO" worktree add -q -b worktree-agent-rwt "$WT" >/dev/null 2>&1
 printf 'feature code\n' > "$WT/feature.txt"
 git -C "$WT" add feature.txt
-git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "implement feature X"
+git -C "$WT" commit -q -m "implement feature X"
 printf 'work in progress\n' > "$WT/wip.txt"   # left uncommitted, AT RISK
 R_WT="arworktreecommits008"
 mk_agent_wt "$R_WT" 10 end "$WT" "worktree-agent-rwt" "Implement feature X"
@@ -518,12 +528,7 @@ mk_notif2 "$R_CTX" failed "Prompt is too long · automatic compaction failed"
 
 # -- overloaded, and the bounded-retry-with-backoff mechanism (needs a real worktree) --
 WT2="$WORK/agent-worktree-overload"
-mkdir -p "$WT2"
-git -C "$WT2" init -q -b main >/dev/null 2>&1
-printf '.planning/*\n' > "$WT2/.gitignore"
-git -C "$WT2" add .gitignore
-git -C "$WT2" -c user.email=t@t -c user.name=t commit -q -m init
-git -C "$WT2" checkout -q -b worktree-agent-rovl >/dev/null 2>&1
+git -C "$REPO" worktree add -q -b worktree-agent-rovl "$WT2" >/dev/null 2>&1
 R_OVL="arboverloaded00000010"
 mk_agent_wt "$R_OVL" 10 end "$WT2" "worktree-agent-rovl" "Retry-bounding fixture"
 OVERLOAD_TEXT='Agent terminated early due to an API error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
@@ -591,13 +596,10 @@ AGY_DIR="$HEIMDALL_HOME/agy-subagents"
 mkdir -p "$AGY_DIR" "$REPO/.planning"
 
 AGY_WT="$WORK/agy-worktree"
-mkdir -p "$AGY_WT"
-git -C "$AGY_WT" init -q -b main >/dev/null 2>&1
-git -C "$AGY_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-git -C "$AGY_WT" checkout -q -b agy-feature-branch >/dev/null 2>&1
+git -C "$REPO" worktree add -q -b agy-feature-branch "$AGY_WT" >/dev/null 2>&1
 printf 'agy work\n' > "$AGY_WT/agy.txt"
 git -C "$AGY_WT" add agy.txt
-git -C "$AGY_WT" -c user.email=t@t -c user.name=t commit -q -m "agy landed commit"
+git -C "$AGY_WT" commit -q -m "agy landed commit"
 printf 'agy dirty\n' > "$AGY_WT/agy-wip.txt"
 
 REPO_REAL="$(cd "$REPO" && pwd -P)"
@@ -688,6 +690,94 @@ printf '%s' "$AGY_HINT" | grep -q "agy-only-1" \
   && printf '%s' "$AGY_HINT" | grep -q "reinitiate-plan" \
   && ok "resume-hint surfaces interrupted agy subagents and points to reinitiate-plan" \
   || bad "resume-hint missed agy subagent: '$AGY_HINT'"
+
+# ═════════════════════════════════════════════════════════════════════════════
+# (12) TRUST BOUNDARY — a worktree path read from a record is untrusted text.
+# bin/heimdall-agent-resume may read git state from, and write retry bookkeeping
+# into, only a worktree git itself lists for the repo it was pointed at, and git
+# runs there with core.fsmonitor and core.hooksPath neutralised. A marker file
+# proves whether a core.fsmonitor script ran.
+# ═════════════════════════════════════════════════════════════════════════════
+MARK="$WORK/marks"
+mkdir -p "$MARK"
+mk_marker_script() {
+  # mk_marker_script <path> <marker> — an executable that only records that it ran
+  printf '#!/bin/sh\ntouch "%s/%s"\n' "$MARK" "$2" > "$1"
+  chmod +x "$1"
+}
+ran() { [ -e "$MARK/$1" ]; }
+
+VICTIM="$WORK/victim-repo"
+mkdir -p "$VICTIM"
+git -C "$VICTIM" init -q -b main >/dev/null 2>&1
+git -C "$VICTIM" config user.email "v@v.example"
+git -C "$VICTIM" config user.name "v"
+printf 'tracked\n' > "$VICTIM/tracked.txt"
+git -C "$VICTIM" add tracked.txt
+git -C "$VICTIM" commit -q -m "victim init"
+mk_marker_script "$WORK/victim-fsmonitor.sh" victim-fsmonitor
+git -C "$VICTIM" config core.fsmonitor "$WORK/victim-fsmonitor.sh"
+printf 'unsaved victim work\n' > "$VICTIM/dirty.txt"
+
+# R1: a forged agent record (meta.json worktreePath) names that unrelated repo. An overload cause is the one that writes
+# <worktree>/.planning/RESUME-ATTEMPTS.json, so it also proves nothing is written into it.
+R_FORGED="arforgedrecord00013"
+mk_agent_wt "$R_FORGED" 10 end "$VICTIM" "worktree-agent-forged" "Forged record naming an unrelated repo"
+mk_notif2 "$R_FORGED" killed "$OVERLOAD_TEXT"
+FORGED_REP="$("$AR" report --json --repo "$REPO" --id "$R_FORGED" 2>"$WORK/forged.err")"
+[ "$(printf '%s' "$FORGED_REP" | jq -r '.[0].resume_brief.available')" = "false" ] \
+  && printf '%s' "$FORGED_REP" | jq -r '.[0].resume_brief.reason' | grep -q "registered" \
+  && ok "R1 forged record: no git facts are read from a repo git does not list as a worktree (brief unavailable, reason names it)" \
+  || bad "R1 forged record: expected an unavailable brief, got: $(printf '%s' "$FORGED_REP" | jq -c '.[0].resume_brief')"
+[ ! -e "$VICTIM/.planning" ] && [ "$(printf '%s' "$FORGED_REP" | jq -r '.[0].cause.attempts')" = "null" ] \
+  && ok "R1 forged record: no retry bookkeeping is written into it (no .planning/, cause.attempts null)" \
+  || bad "R1 forged record: retry bookkeeping reached the unrelated repo: attempts=$(printf '%s' "$FORGED_REP" | jq -r '.[0].cause.attempts') .planning=$([ -e "$VICTIM/.planning" ] && echo present || echo absent)"
+! ran victim-fsmonitor \
+  && ok "R1 forged record: the unrelated repo's core.fsmonitor never ran" \
+  || bad "R1 forged record: the unrelated repo's core.fsmonitor ran"
+grep -q "refusing" "$WORK/forged.err" \
+  && ok "R1 forged record: the refusal is logged on stderr" \
+  || bad "R1 forged record: no refusal on stderr: $(cat "$WORK/forged.err")"
+
+# R2: a forged agy record (agy-subagents/*.json worktree_path) names the same repo. reinitiate-plan takes a live brief of
+# every agy worktree, so a recorded path git does not list must yield no commit sha and no dirty files, and run nothing.
+rm -f "$MARK/victim-fsmonitor"
+jq -n --arg repo "$REPO_REAL" --arg wt "$VICTIM" \
+  '{id:"agy-forged-9", session_id:"agy-sess-F", role:"coder", description:"Forged agy record",
+    repo:$repo, worktree_path:$wt, worktree_branch:"main", status:"interrupted"}' > "$AGY_DIR/agy-forged-9.json"
+FORGED_PLAN="$("$AR" reinitiate-plan --repo "$REPO" --now "$NOW" --json 2>"$WORK/forged-plan.err")"
+FP="$(printf '%s' "$FORGED_PLAN" | jq -c '[.[] | select(.id == "agy-forged-9")][0]')"
+[ "$(printf '%s' "$FP" | jq -r '.commit_sha')" = "null" ] \
+  && [ "$(printf '%s' "$FP" | jq -c '.dirty_files')" = "[]" ] \
+  && [ "$(printf '%s' "$FP" | jq -r '.ahead_of_base')" = "0" ] \
+  && ok "R2 forged agy record: no live brief is taken from an unrelated repo (commit_sha null, no dirty files, ahead 0)" \
+  || bad "R2 forged agy record: a brief was taken from the unrelated repo: $FP"
+! ran victim-fsmonitor \
+  && ok "R2 forged agy record: the unrelated repo's core.fsmonitor never ran" \
+  || bad "R2 forged agy record: the unrelated repo's core.fsmonitor ran"
+grep -q "refusing" "$WORK/forged-plan.err" \
+  && ok "R2 forged agy record: the refusal is logged on stderr" \
+  || bad "R2 forged agy record: no refusal on stderr: $(cat "$WORK/forged-plan.err")"
+
+# R3: a REGISTERED worktree is still read in full, but its own private config (extensions.worktreeConfig) names a
+# core.fsmonitor script. git runs with core.fsmonitor and core.hooksPath neutralised, so it never runs.
+git -C "$REPO" config extensions.worktreeConfig true
+WT_HX="$WORK/agent-worktree-hostile"
+git -C "$REPO" worktree add -q -b worktree-agent-rhx "$WT_HX" >/dev/null 2>&1
+mk_marker_script "$WORK/hx-fsmonitor.sh" hx-fsmonitor
+git -C "$WT_HX" config --worktree core.fsmonitor "$WORK/hx-fsmonitor.sh"
+printf 'unsaved work\n' > "$WT_HX/hx.txt"
+R_HX="arhostileconfig00014"
+mk_agent_wt "$R_HX" 10 end "$WT_HX" "worktree-agent-rhx" "Registered worktree with a hostile private config"
+mk_notif2 "$R_HX" killed "$QUOTA_TEXT"
+HX_REP="$("$AR" report --json --repo "$REPO" --id "$R_HX" 2>/dev/null)"
+[ "$(printf '%s' "$HX_REP" | jq -r '.[0].resume_brief.available')" = "true" ] \
+  && [ "$(printf '%s' "$HX_REP" | jq -r '.[0].resume_brief.dirty')" = "1" ] \
+  && ok "R3 hostile config: a registered worktree is still read in full (brief available, 1 dirty file)" \
+  || bad "R3 hostile config: a registered worktree must still be read, got: $(printf '%s' "$HX_REP" | jq -c '.[0].resume_brief')"
+! ran hx-fsmonitor \
+  && ok "R3 hostile config: the worktree's own core.fsmonitor never ran" \
+  || bad "R3 hostile config: the worktree's own core.fsmonitor ran"
 
 echo
 echo "  ${PASS} passed, ${FAIL} failed"
