@@ -11,11 +11,12 @@ write primitive. A path passes this gate only when ALL of these hold:
   - the checkout found there shares the repo's git common dir (git keeps listing a registered path after its directory was
     swapped for some other repository);
   - git reports that exact path as its top level (a subdirectory, or a repository nested in it, never qualifies);
-  - its worktree-private config (config.worktree, which only that worktree controls) sets no key that makes git run a
-    command: filter.*.clean/smudge/process, diff.external, diff.*.textconv/command, core.pager/editor/sshCommand,
-    gpg.*program, credential.*helper and the like, and includes no other file. git's `-c` cannot unset a key by pattern
+  - its git config names no command git would run (scan_exec_key): the repo-shared config (writable from any linked
+    worktree) sets no filter.*.clean/smudge/process, diff.external/textconv, core.pager/editor/sshCommand, gpg program or
+    defaultKeyCommand, credential helper, include and the like; the worktree-private config (config.worktree) holds only
+    allowlisted keys (user.*, extensions.*, core.sparseCheckout*...). git's `-c` cannot unset a key by pattern
     (filter.<name> is arbitrary), so a list of overrides can never be complete: the gate reads the config git will use
-    and refuses (fail closed) instead. The repo-shared config is the operator's own and is not scanned.
+    and refuses (fail closed). safe_git repeats the scan right before each git call that may run a configured command.
 Every git call made here, and every git call a caller makes in a vetted path, runs with GIT_NO_EXEC so a worktree's own
 config (a registered worktree can carry a private one through extensions.worktreeConfig) executes nothing.
 
@@ -30,18 +31,27 @@ import re
 import subprocess
 import sys
 
-# A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir; neither may ever run.
-GIT_NO_EXEC = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
+# A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir, a signing program or a
+# filter; none of those may ever run. `-c` cannot unset a key by pattern, so what it can name is overridden here and the
+# rest is refused by scan_exec_key (below). GIT_CONFIG_NOSYSTEM drops /etc-level config (the user's own global stays).
+GIT_NO_EXEC = [
+    "env", "GIT_CONFIG_NOSYSTEM=1", "git",
+    "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+    "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.attributesFile=/dev/null",
+]
 
-
-# Config keys whose value git runs as a command (lowercased: git lowercases section and variable names). core.fsmonitor
-# and core.hooksPath are not here: GIT_NO_EXEC overrides them, so a worktree that sets them is still usable.
+# Keys whose value git runs as a command (lowercased: git lowercases section and variable names). core.fsmonitor and
+# core.hooksPath are not here: GIT_NO_EXEC overrides them, so a config that sets them is still usable.
 EXEC_KEY = re.compile(
     r"^(filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
     r"|(difftool|mergetool)\..+\.cmd|core\.(pager|editor|sshcommand|askpass|gitproxy)|pager\..+|sequence\.editor"
-    r"|gpg\.(.+\.)?program|credential\.(.+\.)?helper|uploadpack\.packobjectshook|remote\..+\.(uploadpack|receivepack|vcs)"
-    r"|(browser|man)\..+\.cmd|web\.browser|trailer\..+\.cmd|include\.path|includeif\..+\.path|alias\..+)$"
+    r"|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand|credential\.(.+\.)?helper|uploadpack\.packobjectshook"
+    r"|remote\..+\.(uploadpack|receivepack|vcs)|(browser|man)\..+\.cmd|web\.browser|trailer\..+\.cmd"
+    r"|include\.path|includeif\..+\.path|alias\..+)$"
 )
+# The only keys a worktree-private config (config.worktree) may hold. Anything else is refused, exec-capable or not:
+# an allowlist cannot miss a command key nobody has listed yet.
+WORKTREE_ALLOWED = re.compile(r"^(core\.sparsecheckout.*|core\.bare|core\.fsmonitor|core\.hookspath|user\..+|extensions\..+)$")
 
 
 def _git_out(args):
@@ -102,24 +112,51 @@ def trusted_worktree(cand_dir, repo_dir, tool):
     top = _git_out(["-C", wt_real, "rev-parse", "--show-toplevel"])
     if top is None or not top.strip() or os.path.realpath(top.strip()) != wt_real:
         return refuse("git does not report it as its own top level")
-    exec_key = private_exec_key(wt_real)
+    exec_key = scan_exec_key(wt_real)
     if exec_key:
-        return refuse("its worktree-private git config sets %s, which makes git run a command" % exec_key)
+        return refuse("its git config sets %s, which makes git run a command" % exec_key)
     return wt_real
 
 
-def private_exec_key(path):
-    """First exec-capable key in the worktree-private config of the checkout at path; "" when none, a marker when git cannot say."""
-    out = _git_out(["-C", path, "config", "--list", "--show-origin", "-z"])
+def scan_exec_key(path):
+    """First key that lets the config git reads for the checkout at path run code; "" when none.
+
+    Scopes scanned: the repo-shared config (local: .git/config, writable from any linked worktree, and every file it
+    includes) against EXEC_KEY, and the worktree-private config (config.worktree) against the WORKTREE_ALLOWED
+    allowlist. The user's own system and global config and -c overrides are not scanned. The real repo's local config
+    holds no EXEC_KEY, so this refuses nothing legitimate. An unreadable config is refused too ("<unreadable config>").
+    """
+    out = _git_out(["-C", path, "config", "--list", "--show-scope", "--show-origin", "-z"])
     if out is None:
         return "<unreadable config>"
-    # With -z and --show-origin every entry is "file:<path>" NUL "<key>\n<value>" NUL. Only config.worktree is private.
     fields = out.split("\0")
-    for origin, entry in zip(fields[0::2], fields[1::2]):
+    if fields and fields[-1] == "":
+        fields.pop()
+    if len(fields) % 3:
+        return "<unreadable config>"
+    for scope, origin, entry in zip(fields[0::3], fields[1::3], fields[2::3]):
         key = entry.split("\n", 1)[0].lower()
-        if origin.startswith("file:") and os.path.basename(origin[5:]) == "config.worktree" and EXEC_KEY.match(key):
+        if scope == "worktree" and not WORKTREE_ALLOWED.match(key):
+            return key
+        if scope == "local" and EXEC_KEY.match(key):
             return key
     return ""
+
+
+def safe_git(path, tool, args, **kw):
+    """Re-scan path's config, then run GIT_NO_EXEC git there; None (logged) when the scan refuses or git cannot run.
+
+    Closes the window between the gate in trusted_worktree and each git call that can run a configured command
+    (add, commit, status): an agent that is still alive could rewrite its config in between.
+    """
+    key = scan_exec_key(path)
+    if key:
+        sys.stderr.write("%s: refusing %r: its git config sets %s, which makes git run a command\n" % (tool, path, key))
+        return None
+    try:
+        return subprocess.run(GIT_NO_EXEC + ["-C", path] + list(args), **kw)
+    except Exception:
+        return None
 
 
 def _cli(argv):
@@ -131,7 +168,16 @@ def _cli(argv):
     chk.add_argument("--tool", required=True, help="name that prefixes the refusal line on stderr")
     chk.add_argument("--repo", required=True)
     chk.add_argument("path")
+    rs = sub.add_parser("rescan", help="exit 0 when the config of the checkout at PATH names no command git would run, else exit 1")
+    rs.add_argument("--tool", required=True)
+    rs.add_argument("path")
     args = ap.parse_args(argv)
+
+    if args.cmd == "rescan":
+        key = scan_exec_key(args.path)
+        if key:
+            sys.stderr.write("%s: refusing %r: its git config sets %s, which makes git run a command\n" % (args.tool, args.path, key))
+        return 1 if key else 0
 
     if not args.path or not os.path.isdir(args.path):
         sys.stderr.write("%s: refusing %r: not a directory\n" % (args.tool, args.path))

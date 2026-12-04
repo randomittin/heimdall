@@ -4,7 +4,7 @@
 # the same one bin/heimdall-agy-hook imports; its docstring lists what a path must prove.
 #
 #   hmd_worktree_trust_check <tool> <repo> <path>   vetted realpath on stdout and exit 0, or exit 1 with the refusal on stderr
-#   hmd_worktree_trust_git <git args...>            git with core.fsmonitor and core.hooksPath neutralised: run EVERY git call
+#   hmd_worktree_trust_git <git args...>            git with core.fsmonitor and core.hooksPath neutralised and the config re-scanned: run EVERY git call
 #                                                   that touches such a path through it, so the path's own config runs nothing
 #
 # Fails closed: no python, or any error, is a refusal. Names are namespaced hmd_worktree_trust_* (cf. bin/lib/hmd_disk_floor.sh).
@@ -20,4 +20,14 @@ hmd_worktree_trust_check() {
   "$py" "$_HMD_WT_TRUST_DIR/hmd_worktree_trust.py" check --tool "$tool" --repo "$repo" -- "$path"
 }
 
-hmd_worktree_trust_git() { git -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"; }
+# Re-scans the config of the checkout named by `-C <dir>` right before git runs there (an agent still alive could rewrite it
+# after the gate), except for rev-parse, which runs no configured command; a refusal is one stderr line and exit 1.
+hmd_worktree_trust_git() {
+  if [ "${1:-}" = "-C" ] && [ "${3:-}" != "rev-parse" ]; then
+    local py
+    py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+    [ -n "$py" ] && "$py" "$_HMD_WT_TRUST_DIR/hmd_worktree_trust.py" rescan --tool "${HMD_WT_TRUST_TOOL:-hmd_worktree_trust}" -- "$2" || return 1
+  fi
+  GIT_CONFIG_NOSYSTEM=1 git -c core.fsmonitor= -c core.hooksPath=/dev/null -c commit.gpgSign=false -c tag.gpgSign=false \
+    -c core.attributesFile=/dev/null "$@"
+}

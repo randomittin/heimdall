@@ -594,6 +594,58 @@ for exec_key in "filter.x.clean" "filter.x.smudge" "filter.x.process" "diff.exte
     || bad "W3b $exec_key: ran=$(ran "$tag" && echo yes || echo no) preserve=$F_PRES err=$(cat "$WORK/$tag.err")"
 done
 
+# ── W3c: the SHARED repo config (.git/config, writable from a linked worktree) names a command: same refusal ──
+for pair in "filter.x.clean|filter.x.clean" "gpg.ssh.defaultKeyCommand|gpg.ssh.defaultKeyCommand" "gpg.program|gpg.program"; do
+  exec_key="${pair%%|*}"
+  tag="w3c-${exec_key//./-}"
+  WT_S="$WORK/wt-$tag"
+  mk_wt_repo "$WT_S"
+  git -C "$WT_S" checkout -q -b "worktree-agent-$tag"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  git -C "$REPO" config "$exec_key" "$WORK/$tag.sh"
+  [ "$exec_key" = "gpg.program" ] && git -C "$REPO" config commit.gpgSign true
+  printf '* filter=x\n' > "$WT_S/.gitattributes"
+  printf 'unsaved work in a worktree whose shared config names a command\n' > "$WT_S/work.txt"
+  R_S="arwatchdog${tag//[^a-z0-9]/}"
+  mk_agent_wt "$R_S" 10 end "$WT_S" "worktree-agent-$tag" "Shared config sets $exec_key"
+  mk_notif2 "$R_S" failed "TypeError: unexpected token"
+  S_HEAD="$(obs -C "$WT_S" rev-parse HEAD)"
+  S_PRES="$("$WD" run --json --repo "$REPO" --id "$R_S" 2>"$WORK/$tag.err" | jq -c '.[0].preserve')"
+  git -C "$REPO" config --unset "$exec_key"
+  git -C "$REPO" config --unset commit.gpgSign 2>/dev/null
+  ! ran "$tag" && [ "$(obs -C "$WT_S" rev-parse HEAD)" = "$S_HEAD" ] \
+    && [ "$(printf '%s' "$S_PRES" | jq -r '.committed')" = "false" ] \
+    && grep -q "refusing" "$WORK/$tag.err" && grep -qi "$exec_key" "$WORK/$tag.err" \
+    && ok "W3c $exec_key in the shared config: refused, never ran, nothing committed" \
+    || bad "W3c $exec_key: ran=$(ran "$tag" && echo yes || echo no) preserve=$S_PRES err=$(cat "$WORK/$tag.err")"
+done
+
+# ── W3d: a private-config key outside the allowlist (here an unrelated section) is refused; an allowlisted one is not ──
+WT_A="$WORK/wt-w3d-allow"
+mk_wt_repo "$WT_A"
+git -C "$WT_A" checkout -q -b worktree-agent-w3d
+git -C "$WT_A" config --worktree user.name "private name"
+printf 'unsaved work, allowlisted private config\n' > "$WT_A/work.txt"
+R_A="arwatchdogw3dallow0009"
+mk_agent_wt "$R_A" 10 end "$WT_A" "worktree-agent-w3d" "Allowlisted private config"
+mk_notif2 "$R_A" failed "TypeError: unexpected token"
+A_PRES="$("$WD" run --json --repo "$REPO" --id "$R_A" 2>/dev/null | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$A_PRES" | jq -r '.committed')" = "true" ] \
+  && ok "W3d user.name in the private config (allowlisted): the worktree is still preserved" \
+  || bad "W3d allowlisted private config must still be preserved, got preserve=$A_PRES"
+WT_U="$WORK/wt-w3d-deny"
+mk_wt_repo "$WT_U"
+git -C "$WT_U" checkout -q -b worktree-agent-w3du
+git -C "$WT_U" config --worktree some.unknown.key "x"
+printf 'unsaved work, unlisted private config\n' > "$WT_U/work.txt"
+R_U="arwatchdogw3ddeny00010"
+mk_agent_wt "$R_U" 10 end "$WT_U" "worktree-agent-w3du" "Unlisted private config"
+mk_notif2 "$R_U" failed "TypeError: unexpected token"
+U_PRES="$("$WD" run --json --repo "$REPO" --id "$R_U" 2>"$WORK/w3du.err" | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$U_PRES" | jq -r '.committed')" = "false" ] && grep -q "some.unknown.key" "$WORK/w3du.err" \
+  && ok "W3d a private-config key outside the allowlist: refused (fail closed), one stderr line" \
+  || bad "W3d unlisted private key must be refused, got preserve=$U_PRES err=$(cat "$WORK/w3du.err")"
+
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {
   # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code
