@@ -81,6 +81,44 @@ except Exception:
     _quota_stop = None
 
 
+_secret_detect = None
+try:
+    from paste_secret_filter import detect as _secret_detect  # noqa: E402
+except Exception:
+    _secret_detect = None
+
+
+def _redact_secrets(text):
+    """Replace every credential-shaped value in injected text with [REDACTED:<shape>]. Fails closed: with no classifier
+    the text is withheld rather than injected unchecked."""
+    if _secret_detect is None:
+        sys.stderr.write("heimdall-agy-hook: secret classifier unavailable — quota continuation text withheld\n")
+        return "[heimdall] quota continuation text withheld: secret classifier unavailable."
+    try:
+        found = _secret_detect(text)
+    except Exception:
+        return "[heimdall] quota continuation text withheld: secret classifier failed."
+    for shape, value in sorted(found, key=lambda f: -len(f[1])):
+        text = text.replace(value, "[REDACTED:%s]" % shape)
+    return text
+
+
+def _valid_branch_name(name):
+    """Same rules as `git check-ref-format --branch`, applied before any branch string is stored or reaches git/a path."""
+    if not isinstance(name, str) or not name or len(name) > 255:
+        return False
+    if name.startswith("-") or name.startswith("/") or name.endswith("/") or name.endswith(".") or name.endswith(".lock"):
+        return False
+    if name == "@" or ".." in name or "@{" in name or "//" in name:
+        return False
+    if re.search(r"[\x00-\x20\x7f~^:?*\[\\]", name):
+        return False
+    for comp in name.split("/"):
+        if comp.startswith(".") or comp.endswith(".lock"):
+            return False
+    return True
+
+
 def _sanitize_text(val, max_len=160):
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(val or "")).strip()[:max_len]
 
@@ -841,12 +879,6 @@ def handle_pre_invocation(payload, repo_dir, env):
     }).encode("utf-8")
 
     steps = []
-    if user_input:
-        # Auto-continue / quota-reset re-initiation injection (runs even on repeated "continue" prompts)
-        quota_step = _maybe_quota_resume_step(repo_dir, sid, env)
-        if quota_step:
-            steps.append(system_step(quota_step))
-
     if new_turn and user_input:
         # 1. Secret paste filter — fails CLOSED on exit 2 before the model request runs.
         rc, _, err, status = run_bin(
@@ -898,7 +930,8 @@ def handle_pre_invocation(payload, repo_dir, env):
                 env=env,
                 timeout_s=5,
             )
-            steps.extend(system_step(c) for c in extract_additional_context(out))
+            # inbox-deliver also emits the quota auto-continue text (read from QUOTA-STOP.json): redact like the step above
+            steps.extend(system_step(_redact_secrets(c)) for c in extract_additional_context(out))
 
         if hook_enabled("phone-control-prompt") and os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")):
             run_bin("bin/heimdall-phone-control", ["prompt", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
@@ -913,6 +946,13 @@ def handle_pre_invocation(payload, repo_dir, env):
                 timeout_s=5,
             )
             steps.extend(system_step(c) for c in extract_additional_context(out))
+
+    if user_input:
+        # Auto-continue / quota-reset re-initiation injection (runs even on repeated "continue" prompts). It runs AFTER the
+        # secret-paste gate above (a refused prompt never consumes the wake) and its text is redacted before it is injected.
+        quota_step = _maybe_quota_resume_step(repo_dir, sid, env)
+        if quota_step:
+            steps.insert(0, system_step(_redact_secrets(quota_step)))
 
     # Every invocation: phone stop interrupt + mid-turn inbox + proactive PreCompact checkpoint
     if os.path.isfile(os.path.join(repo_dir, ".heimdall", "ui", "stop-request.json")) and hook_enabled("phone-control-pretool"):
@@ -1703,7 +1743,10 @@ def _update_agy_subagent_post(tool_call, payload, sid):
                 for k in ("worktree_branch", "worktreeBranch", "branch"):
                     v = src_obj.get(k)
                     if isinstance(v, str) and v.strip():
-                        wt_br_cand = v.strip()
+                        if _valid_branch_name(v.strip()):
+                            wt_br_cand = v.strip()
+                        else:
+                            sys.stderr.write("heimdall-agy-hook: refusing invalid branch name %r\n" % v.strip()[:80])
                         break
     if wt_cand:
         wt_real, wt_br = _resolve_worktree_info(wt_cand, rec.get("repo") or "")
@@ -1711,7 +1754,7 @@ def _update_agy_subagent_post(tool_call, payload, sid):
             if rec.get("worktree_path") != wt_real:
                 rec["worktree_path"] = wt_real
                 changed = True
-            resolved_br = wt_br or wt_br_cand
+            resolved_br = wt_br if _valid_branch_name(wt_br or "") else wt_br_cand
             if resolved_br and rec.get("worktree_branch") != resolved_br:
                 rec["worktree_branch"] = resolved_br
                 changed = True
