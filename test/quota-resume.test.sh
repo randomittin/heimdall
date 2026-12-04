@@ -533,6 +533,25 @@ cw_max="$(HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$(
   && ok "claim-wake enforces max-wait guard (exceeds_max_wait)" \
   || bad "claim-wake max-wait — rc=$rc out=$cw_max"
 
+# claim-wake: a STALE record (reset passed longer ago than max-wait: a copy committed to a repo, or one left long ago) is never
+# claimed, and stays waiting. The wait itself (9840s) is inside max-wait 10000, so only the staleness bound can refuse it.
+cw_stale="$(HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_AGY" --now "$((EXPECTED_AGY_RESET + 10001))" --grace 10 --max-wait 10000 --json)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$cw_stale" | jq -r '.should_wake')" = "false" ] \
+  && [ "$(printf '%s' "$cw_stale" | jq -r '.reason')" = "stale" ] \
+  && [ "$(jq -r '.status' "$state_agy")" = "waiting" ] \
+  && ok "claim-wake refuses a stale record (now - reset > max-wait): should_wake=false, reason stale, still waiting" \
+  || bad "claim-wake stale — rc=$rc out=$cw_stale"
+
+# ...but AT max-wait past the reset the window is still open (claimed on a copy, so the record the concurrency check needs stays waiting)
+REPO_BND="$WORK/repo-bnd"
+mkdir -p "$REPO_BND/.planning"
+cp "$state_agy" "$REPO_BND/.planning/QUOTA-STOP.json"
+cw_bnd="$(HEIMDALL_HOME="$HH_AGY" "$CLI" claim-wake --repo "$REPO_BND" --now "$((EXPECTED_AGY_RESET + 10000))" --grace 10 --max-wait 10000 --json)"; rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s' "$cw_bnd" | jq -r '.should_wake')" = "true" ] \
+  && [ "$(jq -r '.status' "$REPO_BND/.planning/QUOTA-STOP.json")" = "auto_woken" ] \
+  && ok "claim-wake still claims at exactly max-wait past the reset (the window closes only after it)" \
+  || bad "claim-wake at the last second of the window — rc=$rc out=$cw_bnd"
+
 # claim-wake: atomic concurrency check (two parallel callers -> exactly one wins)
 CW_OUT1="$WORK/cw1.json"
 CW_OUT2="$WORK/cw2.json"
@@ -934,6 +953,87 @@ out="$(printf '%s' "$REC_OBJ_ERR" | "$PY_BIN" "$LIB" transcript-record)"; rc=$?
   && [ "$(printf '%s' "$out" | jq -r '.text')" = "429 RESOURCE_EXHAUSTED You have exhausted your capacity on this model. Resets in 1h30m" ] \
   && ok "13f: transcript-record on a top-level error OBJECT (code 429 / RESOURCE_EXHAUSTED) -> exit 0, source agy-error" \
   || bad "13f: transcript-record on the object-error shape — rc=$rc out=$out"
+
+echo "== section 14: the recorded stop never rides along in a commit (.git/info/exclude) =="
+
+# A client repo commits its .planning/. QUOTA-STOP.json and its .lock are one operator session's runtime state: record keeps both out
+# of every blanket `git add` through the repo's LOCAL exclude (never the committed .gitignore). Idempotent, and fail-open.
+Q14_HOME="$WORK/.heimdall-home-q14"
+q14_repo() { # <dir>: a one-commit repo that commits its .planning/ the way a client repo does
+  mkdir -p "$1/.planning"
+  git -C "$1" init -q -b main >/dev/null 2>&1
+  printf 'plan\n' > "$1/.planning/STATE.md"
+  git -C "$1" add .planning/STATE.md
+  git -C "$1" -c user.email=t@t -c user.name=t commit -q -m init
+}
+q14_record() { # <repo>
+  HEIMDALL_HOME="$Q14_HOME" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_2A" "$CLI" record --repo "$1" --text "$REAL_MSG_1" >/dev/null 2>&1
+}
+Q14_JSON='**/.planning/QUOTA-STOP.json'
+Q14_LOCK='**/.planning/QUOTA-STOP.lock'
+
+Q14A="$WORK/repo-q14a"
+q14_repo "$Q14A"
+q14_record "$Q14A"; rc=$?
+git -C "$Q14A" add -A
+[ "$rc" = 0 ] && [ -f "$Q14A/.planning/QUOTA-STOP.json" ] \
+  && git -C "$Q14A" check-ignore -q .planning/QUOTA-STOP.json \
+  && git -C "$Q14A" check-ignore -q .planning/QUOTA-STOP.lock \
+  && ! git -C "$Q14A" diff --cached --name-only | grep -q 'QUOTA-STOP' \
+  && [ ! -e "$Q14A/.gitignore" ] \
+  && ok "14a: record excludes QUOTA-STOP.json and QUOTA-STOP.lock locally: git add -A stages neither, the committed .gitignore is never created" \
+  || bad "14a: the recorded stop is not kept out of commits — rc=$rc exclude=$(cat "$Q14A/.git/info/exclude" 2>/dev/null) staged=$(git -C "$Q14A" diff --cached --name-only | tr '\n' ' ')"
+
+# A refused record (text that is no quota stop) records nothing, so it adds nothing to the exclude either.
+Q14R="$WORK/repo-q14r"
+q14_repo "$Q14R"
+HEIMDALL_HOME="$Q14_HOME" "$CLI" record --repo "$Q14R" --text "some unrelated tool crashed with a stack trace" >/dev/null 2>&1; rc=$?
+[ "$rc" != 0 ] && ! grep -q 'QUOTA-STOP' "$Q14R/.git/info/exclude" 2>/dev/null \
+  && ok "14b: a refused record (not a quota stop) leaves the exclude alone" \
+  || bad "14b: a refused record touched the exclude — rc=$rc exclude=$(cat "$Q14R/.git/info/exclude" 2>/dev/null)"
+
+# Idempotent, and an operator's own exclude lines survive: a last line with no trailing newline stays a line of its own.
+Q14I="$WORK/repo-q14i"
+q14_repo "$Q14I"
+mkdir -p "$Q14I/.git/info"
+printf '# mine\nsecret.env' > "$Q14I/.git/info/exclude"
+q14_record "$Q14I"; q14_record "$Q14I"
+[ "$(grep -cxF "$Q14_JSON" "$Q14I/.git/info/exclude")" = 1 ] && [ "$(grep -cxF "$Q14_LOCK" "$Q14I/.git/info/exclude")" = 1 ] \
+  && grep -qxF '# mine' "$Q14I/.git/info/exclude" && grep -qxF 'secret.env' "$Q14I/.git/info/exclude" \
+  && ok "14c: recording twice adds each line once, and an operator's own exclude lines (even one with no trailing newline) stay intact" \
+  || bad "14c: exclude not idempotent or clobbered — $(cat "$Q14I/.git/info/exclude" 2>/dev/null)"
+
+# A linked worktree (its .git is a FILE; info/exclude lives in the main repo's git dir, shared by every worktree). The main repo has
+# never recorded a stop itself, so only a record made IN the worktree can have put the lines there.
+Q14M="$WORK/repo-q14m"
+Q14W="$WORK/wt-q14"
+q14_repo "$Q14M"
+git -C "$Q14M" worktree add -q -b wt-q14 "$Q14W" >/dev/null 2>&1
+q14_record "$Q14W"; rc=$?
+[ "$rc" = 0 ] && [ -f "$Q14W/.planning/QUOTA-STOP.json" ] \
+  && grep -qxF "$Q14_JSON" "$Q14M/.git/info/exclude" \
+  && git -C "$Q14W" check-ignore -q .planning/QUOTA-STOP.json \
+  && git -C "$Q14W" check-ignore -q .planning/QUOTA-STOP.lock \
+  && ok "14d: recording in a linked worktree excludes through the shared git dir" \
+  || bad "14d: linked worktree not excluded — rc=$rc exclude=$(cat "$Q14M/.git/info/exclude" 2>/dev/null)"
+
+# Fail-open: a directory that is no git repo still records; an exclude that is a LINK is never written through.
+Q14P="$WORK/plain-q14"
+mkdir -p "$Q14P"
+q14_record "$Q14P"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -r '.status' "$Q14P/.planning/QUOTA-STOP.json" 2>/dev/null)" = "waiting" ] \
+  && ok "14e: record in a directory that is no git repo still records (the exclude is best-effort)" \
+  || bad "14e: record failed without a git repo — rc=$rc"
+Q14L="$WORK/repo-q14l"
+q14_repo "$Q14L"
+mkdir -p "$Q14L/.git/info"
+printf 'victim\n' > "$WORK/q14-victim"
+rm -f "$Q14L/.git/info/exclude"
+ln -s "$WORK/q14-victim" "$Q14L/.git/info/exclude"
+q14_record "$Q14L"; rc=$?
+[ "$rc" = 0 ] && [ -f "$Q14L/.planning/QUOTA-STOP.json" ] && [ "$(cat "$WORK/q14-victim")" = "victim" ] \
+  && ok "14f: an exclude that is a symlink is never written through, and the stop is still recorded" \
+  || bad "14f: record followed the exclude link or failed — rc=$rc victim=$(cat "$WORK/q14-victim")"
 
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
