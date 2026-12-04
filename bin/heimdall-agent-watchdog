@@ -453,7 +453,7 @@ cmd_sweep() {
   local now; now="$(date +%s 2>/dev/null)" || now=0
   case "$now" in ''|*[!0-9]*) now=0 ;; esac
 
-  local results="" wt id newest age preserve base
+  local results="" wt id newest preserve base
   for wt in "$repo"/.claude/worktrees/agent-*; do
     [ -d "$wt" ] || continue
     _wd_worktree_exists "$wt" || continue
