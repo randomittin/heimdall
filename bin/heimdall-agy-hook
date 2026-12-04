@@ -1295,21 +1295,17 @@ def _parse_agy_reset_info(text, now_ep, repo_dir, env):
 def _agy_rate_limits_reset(env, now_ep):
     """The reset time of agy's own exhausted 5h window, for a quota stop that is ALREADY classified, else None.
 
-    ~/.heimdall/rate-limits.json is the shared account snapshot: Claude Code's statusline writes it (Anthropic usage)
-    and the agy statusline overwrites it, so a window at 99%+ is not evidence that an agy turn hit a limit and never
-    makes a stop on its own (handle_stop decides that from the stop signal). It may only lend a stop a reset time, and
-    only when the file itself says whose window it is: a top-level `source` / `backend` member, every one present
-    naming agy. A file with no such member (no writer emits one yet) or one naming anything else is ignored."""
+    The window is read from rate-limits-agy.json in the heimdall home: bin/heimdall-statusline-agy points the vendored
+    renderer's persist path (HEIMDALL_RATE_LIMIT_STATE) there, so only agy's statusline writes it and it needs no stamp
+    to be agy's. The account-wide ~/.heimdall/rate-limits.json is Claude Code's usage and is never read here, nor is
+    HEIMDALL_RATE_LIMIT_STATE, which names it. A window at 99%+ is not evidence that an agy turn hit a limit and never
+    makes a stop on its own (handle_stop decides that from the stop signal); it may only lend a stop that is already
+    classified the reset time its error text lacks."""
     src = env if env is not None else os.environ
-    rl_path = src.get("HEIMDALL_RATE_LIMIT_STATE") or os.path.join(heimdall_home(src), "rate-limits.json")
-    if not rl_path:
-        return None
+    rl_path = os.path.join(heimdall_home(src), "rate-limits-agy.json")
     try:
         saved = _safe_read_json(rl_path)
         if not isinstance(saved, dict):
-            return None
-        owners = [saved[k] for k in ("source", "backend") if k in saved]
-        if not owners or not all(isinstance(o, str) and o.strip().lower() == "agy" for o in owners):
             return None
         fh_win = saved.get("five_hour")
         if not isinstance(fh_win, dict):
@@ -2251,64 +2247,66 @@ def _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env
         qr_args += ["--session", sid]
     qr_args += ["--backend", "agy"]
     if rl_info is not None:
-        # rl_info exists only for a window _agy_rate_limits_reset vouched for as agy's: heimdall-quota-resume reads
-        # exactly that file, and only for a reset time the error text lacks (it classifies the text first).
+        # rl_info exists only for an exhausted window in agy's own rate-limits file: heimdall-quota-resume reads exactly
+        # that file, and only for a reset time the error text lacks (it classifies the text first).
         qr_args += ["--from-rate-limits", rl_info["path"]]
     if raw_text:
         qr_args += ["--text", raw_text]
     rc, _, _, _ = run_bin("bin/heimdall-quota-resume", qr_args, cwd=repo_dir, env=env, timeout_s=12)
     if rc != 0:
-        rinfo = _parse_agy_reset_info(raw_text, now_ep, repo_dir, env) or rl_info
-        if rinfo is not None:
-            lock_fd = _open_lockfile_safe(lpath, create_dir=True)
-            if lock_fd is not None:
+        # heimdall-quota-resume refused: the error text names no reset and agy's own window has none to lend. The turn
+        # still stopped on a genuine quota error, so the stop is recorded UNRESOLVED (the sidecar never wakes one and
+        # resume-hint tells the human) instead of being dropped.
+        rinfo = _parse_agy_reset_info(raw_text, now_ep, repo_dir, env) or rl_info or {"resolved": False}
+        lock_fd = _open_lockfile_safe(lpath, create_dir=True)
+        if lock_fd is not None:
+            try:
+                g = _scan_git_quick(repo_dir)
+                ts_iso = datetime.datetime.fromtimestamp(int(now_ep), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                rec = {
+                    "schema": "hmd-quota-stop@1",
+                    "detected_at": ts_iso,
+                    "detected_epoch": int(now_ep),
+                    "stopped_epoch": int(now_ep),
+                    "raw_text": (raw_text or "")[:500],
+                    "reset_local": rinfo.get("reset_local"),
+                    "reset_tz": rinfo.get("reset_tz"),
+                    "resolved": bool(rinfo.get("resolved")),
+                    "reset_epoch": rinfo.get("reset_epoch"),
+                    "reset_iso": rinfo.get("reset_iso"),
+                    "rolled_to_tomorrow": False,
+                    "resolve_error": None if rinfo.get("resolved") else "reset time unresolved",
+                    "repo": os.path.realpath(repo_dir) if os.path.exists(repo_dir) else repo_dir,
+                    "backend": "agy",
+                    "session_id": sid,
+                    "worktree_ephemeral": False,
+                    "branch": g["branch"],
+                    "head_sha": g["head_sha"],
+                    "base_branch": g["base_branch"],
+                    "merge_base": g["merge_base"],
+                    "commits_ahead_of_main": g["commits_ahead_of_main"],
+                    "uncommitted_count": g["uncommitted_count"],
+                    "uncommitted_files": g["uncommitted_files"],
+                    "status": "waiting",
+                }
+                _safe_write_json(qpath, rec)
                 try:
-                    g = _scan_git_quick(repo_dir)
-                    ts_iso = datetime.datetime.fromtimestamp(int(now_ep), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    rec = {
-                        "schema": "hmd-quota-stop@1",
-                        "detected_at": ts_iso,
-                        "detected_epoch": int(now_ep),
-                        "stopped_epoch": int(now_ep),
-                        "raw_text": (raw_text or "")[:500],
-                        "reset_local": rinfo.get("reset_local"),
-                        "reset_tz": rinfo.get("reset_tz"),
-                        "resolved": bool(rinfo.get("resolved")),
-                        "reset_epoch": rinfo.get("reset_epoch"),
-                        "reset_iso": rinfo.get("reset_iso"),
-                        "rolled_to_tomorrow": False,
-                        "resolve_error": None if rinfo.get("resolved") else "reset time unresolved",
-                        "repo": os.path.realpath(repo_dir) if os.path.exists(repo_dir) else repo_dir,
-                        "backend": "agy",
-                        "session_id": sid,
-                        "worktree_ephemeral": False,
-                        "branch": g["branch"],
-                        "head_sha": g["head_sha"],
-                        "base_branch": g["base_branch"],
-                        "merge_base": g["merge_base"],
-                        "commits_ahead_of_main": g["commits_ahead_of_main"],
-                        "uncommitted_count": g["uncommitted_count"],
-                        "uncommitted_files": g["uncommitted_files"],
-                        "status": "waiting",
-                    }
-                    _safe_write_json(qpath, rec)
-                    try:
-                        os.makedirs(hhome, mode=0o700, exist_ok=True)
-                        with open(os.path.join(hhome, "quota-stop.ndjson"), "a", encoding="utf-8") as nd:
-                            nd.write(json.dumps(rec, separators=(",", ":")) + "\n")
-                    except OSError:
-                        _ = None
-                except Exception:
+                    os.makedirs(hhome, mode=0o700, exist_ok=True)
+                    with open(os.path.join(hhome, "quota-stop.ndjson"), "a", encoding="utf-8") as nd:
+                        nd.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                except OSError:
                     _ = None
-                finally:
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    except OSError:
-                        _ = None
-                    try:
-                        os.close(lock_fd)
-                    except OSError:
-                        _ = None
+            except Exception:
+                _ = None
+            finally:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    _ = None
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    _ = None
 
     # Register repo in $HEIMDALL_HOME/quota-waits/<hash>.json for sidecar discovery
     if _vet_non_symlink_dir(planning_dir):
@@ -2449,8 +2447,9 @@ def handle_stop(payload, repo_dir, env):
                 _prune_agy_subagents(stop_conv_id=sid)
         elif not is_subagent:
             _prune_agy_subagents()
-            # Only a genuine quota error in the stop signal is a quota stop. The shared rate-limits snapshot can sit at
-            # 99% for Claude's own usage and says nothing about this turn; at most it lends the stop a reset time.
+            # Only a genuine quota error in the stop signal is a quota stop. A rate-limits window says nothing about this
+            # turn: at most agy's own window lends the stop the reset its error lacks, and with none the stop is still
+            # recorded, unresolved.
             if kind == "quota":
                 _record_quota_stop_and_sidecar(base_repo, sid, raw_text, _agy_rate_limits_reset(env, now_ep), now_ep, env)
     except Exception:

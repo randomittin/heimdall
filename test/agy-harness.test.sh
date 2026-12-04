@@ -1577,8 +1577,8 @@ strip_ansi() { python3 -c 'import re,sys; sys.stdout.buffer.write(re.sub(rb"\x1b
 five_hour_seg() { strip_ansi <<<"$1" | grep -qE "5h ((▓|░|#|:|-)+ )?$2% (·|\.)$3h"; }
 # agy's window lives in its OWN file, $HEIMDALL_HOME/rate-limits-agy.json (the file the agy Stop hook reads for a quota stop's reset time), never in the account-wide
 # rate-limits.json that Claude Code's statusline, `hmd usage` and the 429 fallbacks share: the wrapper points the renderer's persist path (HEIMDALL_RATE_LIMIT_STATE) at
-# the agy file and REPLACES an inherited value, which names Claude's. SL_RL stands in for that shared snapshot and holds a Claude window that is fresh at every HMD_NOW
-# below: the agy statusline must neither show it as agy's 5h nor write to it.
+# the agy file and REPLACES an inherited value, which names Claude's. SL_RL stands in for that shared snapshot and holds a Claude window that is still fresh at every
+# render below but the last (EXP): the agy statusline must neither show it as agy's 5h nor write to it.
 SL_RL="$LG_ROOT/rate-limits.json"
 SL_AGY_RL="$LG_HH/rate-limits-agy.json"
 printf '{"five_hour":{"resets_at":1796130000,"used_percentage":91},"observed_at":1796119000}\n' > "$SL_RL"
