@@ -646,6 +646,34 @@ U_PRES="$("$WD" run --json --repo "$REPO" --id "$R_U" 2>"$WORK/w3du.err" | jq -c
   && ok "W3d a private-config key outside the allowlist: refused (fail closed), one stderr line" \
   || bad "W3d unlisted private key must be refused, got preserve=$U_PRES err=$(cat "$WORK/w3du.err")"
 
+# ── W3e: a nested repo (gitlink in the index) whose own config names core.fsmonitor and a clean filter: refused, never ran ──
+WT_N="$WORK/wt-w3e-nested"
+mk_wt_repo "$WT_N"
+git -C "$WT_N" checkout -q -b worktree-agent-w3e
+mkdir -p "$WT_N/inner"
+git -C "$WT_N/inner" init -q -b main
+git -C "$WT_N/inner" config user.email "n@n.example"
+git -C "$WT_N/inner" config user.name "n"
+printf 'n\n' > "$WT_N/inner/f.txt"
+git -C "$WT_N/inner" add f.txt
+git -C "$WT_N/inner" commit -q -m "inner init"
+mk_marker_script "$WORK/w3e-fsmonitor.sh" w3e-fsmonitor
+mk_marker_script "$WORK/w3e-clean.sh" w3e-clean
+git -C "$WT_N/inner" config core.fsmonitor "$WORK/w3e-fsmonitor.sh"
+git -C "$WT_N/inner" config filter.x.clean "$WORK/w3e-clean.sh"
+printf '* filter=x\n' > "$WT_N/inner/.gitattributes"
+git -c core.fsmonitor= -C "$WT_N" add inner
+printf 'unsaved work next to a nested repo\n' > "$WT_N/work.txt"
+R_N="arwatchdogw3enested0011"
+mk_agent_wt "$R_N" 10 end "$WT_N" "worktree-agent-w3e" "Worktree holding a nested repo"
+mk_notif2 "$R_N" failed "TypeError: unexpected token"
+N_HEAD="$(obs -C "$WT_N" rev-parse HEAD)"
+N_PRES="$("$WD" run --json --repo "$REPO" --id "$R_N" 2>"$WORK/w3e.err" | jq -c '.[0].preserve')"
+! ran w3e-fsmonitor && ! ran w3e-clean && [ "$(obs -C "$WT_N" rev-parse HEAD)" = "$N_HEAD" ] \
+  && [ "$(printf '%s' "$N_PRES" | jq -r '.committed')" = "false" ] && grep -q "gitlink" "$WORK/w3e.err" \
+  && ok "W3e a worktree holding a nested repo (gitlink): refused, the nested repo's fsmonitor and filter never ran" \
+  || bad "W3e nested repo: fsmonitor=$(ran w3e-fsmonitor && echo yes || echo no) clean=$(ran w3e-clean && echo yes || echo no) preserve=$N_PRES err=$(cat "$WORK/w3e.err")"
+
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {
   # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code
