@@ -2032,11 +2032,16 @@ def _find_tracked_subagents_by_conv(sid):
     return matches
 
 
-def _inspect_stop_signal(tp, payload):
+# How old a transcript error record may be and still be this Stop's cause.
+_STOP_RECORD_WINDOW_SECS = 900
+
+
+def _inspect_stop_signal(tp, payload, now_ep):
     """(kind, text) for a Stop; kind is "quota", "error" or "clean". Two things count and only two: the Stop
     payload's documented `error` member (agy hooks.md: "present if stopped due to error"), and a genuine
-    API-error record in the transcript tail, which bin/lib/quota_stop.py last_stop_record picks by the RECORD's
-    shape, never by what its text says. Tool output, model prose, briefs, any other payload member and the
+    rate-limit error record in the transcript tail, which bin/lib/quota_stop.py last_unrecovered_stop picks by the
+    RECORD's shape, never by what its text says, and only while fresh and not followed by a model turn that went on
+    working (the recovery rule Claude's Tier 1 uses: a 429 agy recovered from is no stop). Tool output, model prose, briefs, any other payload member and the
     cut-off first line of the tail read can all QUOTE a limit message without the limit having been hit."""
     val = payload.get("error")
     if val:
@@ -2046,9 +2051,9 @@ def _inspect_stop_signal(tp, payload):
 
     if not tp or not os.path.isfile(tp):
         return "clean", ""
-    scan = getattr(_quota_stop, "last_stop_record", None)
+    scan = getattr(_quota_stop, "last_unrecovered_stop", None)
     if scan is None:
-        sys.stderr.write("heimdall-agy-hook: quota_stop.last_stop_record unavailable — Stop transcript not scanned\n")
+        sys.stderr.write("heimdall-agy-hook: quota_stop.last_unrecovered_stop unavailable — Stop transcript not scanned\n")
         return "clean", ""
     try:
         with open(tp, "rb") as fh:
@@ -2057,7 +2062,7 @@ def _inspect_stop_signal(tp, payload):
             fh.seek(max(0, sz - 65536))
             tail_text = fh.read().decode("utf-8", "replace")
         lines = [ln.strip() for ln in tail_text.splitlines() if ln.strip()]
-        rec = scan(lines[-40:])
+        rec = scan(lines[-40:], now_ep, _STOP_RECORD_WINDOW_SECS)
     except Exception as exc:
         sys.stderr.write("heimdall-agy-hook: Stop transcript scan failed (%s) — treated as clean\n" % exc)
         return "clean", ""
@@ -2428,7 +2433,7 @@ def handle_stop(payload, repo_dir, env):
     try:
         now_ep = _now_epoch(env)
         now_iso = datetime.datetime.fromtimestamp(int(now_ep), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        kind, raw_text = _inspect_stop_signal(tp, payload)
+        kind, raw_text = _inspect_stop_signal(tp, payload, now_ep)
         if tracked:
             if kind in ("quota", "error"):
                 rinfo = _parse_agy_reset_info(raw_text, now_ep, base_repo, env) if kind == "quota" else None

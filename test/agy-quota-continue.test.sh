@@ -307,6 +307,24 @@ for Q2_ROW in "${Q2_ROWS[@]}"; do
   fi
 done
 
+# 2d-r. A 429 agy RECOVERED from is no stop: error record, then a finished model turn (PLANNER_RESPONSE), then Stop records nothing.
+R2R="$WORK/repo2d-recovered"
+q2_repo "$R2R"
+rm -f "$RL_SHARED" "$RL_AGY"
+R2R_TR="$WORK/recovered.jsonl"
+cat > "$R2R_TR" <<EOF
+{"timestamp":"$NOW_ISO","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your capacity on this model. Resets in 2h44m."}}
+{"timestamp":"$NOW_ISO","type":"PLANNER_RESPONSE","status":"DONE"}
+{"timestamp":"$NOW_ISO","type":"STOP"}
+EOF
+jq -cn --arg d "$R2R" --arg t "$R2R_TR" '{conversationId:"conv-2d-recovered", cwd:$d, transcriptPath:$t}' \
+  | HMD_LAUNCHER_PID="$$" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_HOME="$RL_HOME" HEIMDALL_QUOTA_NOW_EPOCH="$NOW_BASE" "$BIN/heimdall-agy-hook" Stop >/dev/null 2>&1
+if [ ! -e "$R2R/.planning/QUOTA-STOP.json" ]; then
+  ok "2d-r: a 429 followed by a successful model turn records no QUOTA-STOP.json"
+else
+  bad "2d-r: a recovered 429 was recorded as a stop" "$(cat "$R2R/.planning/QUOTA-STOP.json")"
+fi
+
 # 2e. That step never writes through a symlinked exclude (a link planted in a hostile checkout would turn the append into a write to
 # its target): the victim keeps its bytes, the link stays a link, and the stop is still recorded (the exclude is a courtesy, not a gate).
 Q2E_REPO="$WORK/repo2e-symlinked-exclude"
