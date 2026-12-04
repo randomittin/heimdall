@@ -223,7 +223,11 @@ _wd_preserve() {
   wt="$vetted"
 
   local before before_n
-  before="$(hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"
+  # a failing status is a refusal by the config re-scan (stderr already says why) or a broken worktree: never read it as "clean"
+  if ! before="$(HMD_WT_TRUST_TOOL=heimdall-agent-watchdog hmd_worktree_trust_git -C "$wt" status --porcelain 2>/dev/null)"; then
+    jq -n '{attempted:false, reason:"not_a_registered_worktree", committed:false, commit_sha:null, before_dirty:0, after_dirty:0, error:null}'
+    return 0
+  fi
   before_n="$(printf '%s\n' "$before" | grep -c . 2>/dev/null || true)"
   [ -n "$before_n" ] || before_n=0
 
