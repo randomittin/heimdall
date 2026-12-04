@@ -47,6 +47,19 @@ TIME MATH
     sidesteps BSD-vs-GNU `date` entirely, which is why this piece is Python
     and not shell (see AGENTS.md on macOS bash 3.2 / BSD date portability).
 
+TRANSCRIPT RECORDS — TEXT HAS NO PROVENANCE
+    classify() judges text, and text cannot say where it came from. A session
+    that merely reads, diffs or greps a file mentioning the limit message (a
+    test fixture, a doc, a log) carries those very words inside its OWN
+    transcript — in a user tool_result, a toolUseResult, a typed user turn, the
+    model's prose or tool inputs, an attachment — so a scanner that classifies
+    raw transcript lines cannot tell READING the message from HITTING the
+    limit. (2026-12-03: .planning/QUOTA-STOP.json was written from a
+    `"type":"user"` tool_result line and the auto-continue machinery fired for
+    a limit that never happened.) Anything that scans a transcript therefore
+    asks WHICH RECORD first and WHAT THE TEXT SAYS second:
+    transcript_record_stop_text() / the `transcript-record` command below.
+
 CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
     classify    read text from --text/--file/stdin, print JSON classification,
                 exit 0=quota 1=unknown 64=usage error
@@ -56,6 +69,16 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 bin/heimdall-quota-resume record actually uses.
                 exit 0=quota+resolved 1=unknown 2=quota but unresolved
                 64=usage error
+    transcript-record
+                read ONE transcript JSONL line from --text/--file/stdin; print
+                {"genuine","source","text","class"}: genuine = the RECORD is a
+                carrier of an API-failure message (an isApiErrorMessage
+                assistant record or a failed task-notification), not a record
+                that merely quotes one; source = "api-error" |
+                "task-notification" | null; text = that record's own error
+                text (feed it to detect), "" when not genuine; class =
+                classify(text). Text alone is never a record.
+                exit 0=genuine quota stop 1=anything else 64=usage error
 
 Nothing here touches git, the filesystem (beyond reading --file), or the
 network. Pure text in, JSON out.
@@ -616,6 +639,98 @@ def detect_rate_limits(path, now_epoch=None):
     }
 
 
+# A subagent that dies of an API error reaches the orchestrator only as a
+# <task-notification> envelope carried by a `queue-operation` record. Real
+# envelopes (measured 2026-12-04 over ~37k of them) always open with the tag
+# and order their fields task-id, tool-use-id, output-file, status, summary,
+# note, result, usage. <status> and <summary> are Claude Code's own; <result>
+# holds whatever the agent said or read, so the header fields are parsed from
+# the text AHEAD of the first <result> only -- a limit message quoted inside a
+# result can never pass for the summary. The closing tag is not required: the
+# repo's own fixtures omit it.
+_TN_OPEN_RE = re.compile(r"\A\s*<task-notification>")
+_TN_STATUS_RE = re.compile(r"<status>\s*([A-Za-z_-]{1,32})\s*</status>")
+_TN_SUMMARY_RE = re.compile(r"<summary>(.*?)</summary>", re.DOTALL)
+
+
+def _message_text(message):
+    """Visible text of a transcript `message` value: a bare string (older
+    shape, still used by fixtures) or an object whose `content` is a string or
+    a list of blocks. Only `text` blocks count -- tool_use, tool_result and
+    thinking blocks never contribute."""
+    if isinstance(message, str):
+        return message
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"] for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    )
+
+
+def transcript_record_stop_text(record):
+    """Return (source, text) when `record` -- ONE parsed transcript JSONL line --
+    is a record Claude Code writes when an API failure stops work, else
+    (None, "") however limit-shaped its text.
+
+    An allowlist, not a denylist: exactly two shapes carry a genuine stop, and
+    only their TOP-LEVEL keys are consulted, so text embedded in any other
+    field cannot forge one.
+      api-error          an assistant record Claude Code itself flags
+                         `isApiErrorMessage: true`; the text is its own
+                         `message` (CLI 2.1.x: message.content[].text; older
+                         fixtures: a bare string).
+      task-notification  a `queue-operation` record whose `content` is a
+                         <task-notification> envelope with <status>failed</status>;
+                         the text is its <summary>, never its <result>.
+    Everything else -- user tool_results, toolUseResult, typed user turns, the
+    model's prose and tool inputs, attachments, hook output, completed
+    notifications -- is a record that merely MENTIONS a limit, not one that
+    HIT it. A subagent's death reaches the orchestrator only as the second
+    shape (measured 2026-09-06), so Tier 3 of hooks/heimdall-429-detect.sh
+    depends on it.
+    """
+    if not isinstance(record, dict):
+        return None, ""
+    rtype = record.get("type")
+    if record.get("isApiErrorMessage") is True and rtype in (None, "assistant"):
+        return "api-error", _message_text(record.get("message"))
+    if rtype == "queue-operation":
+        content = record.get("content")
+        if isinstance(content, str) and _TN_OPEN_RE.match(content):
+            header = content.split("<result>", 1)[0]
+            status = _TN_STATUS_RE.search(header)
+            summary = _TN_SUMMARY_RE.search(header)
+            if status and status.group(1).lower() == "failed" and summary:
+                return "task-notification", summary.group(1).strip()
+    return None, ""
+
+
+def classify_transcript_record(line):
+    """Parse one transcript JSONL line; classify what it SAYS only when the
+    RECORD is a genuine stop carrier (see transcript_record_stop_text).
+    Never raises. Output: {"genuine", "source", "text", "class"} -- `text` is
+    the carrier's own error text (feed it to detect()), "" for a record that
+    is not one; `class` is classify(text), so "unknown" for a non-carrier."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError, TypeError):
+        record = None
+    source, text = transcript_record_stop_text(record)
+    return {
+        "genuine": source is not None,
+        "source": source,
+        "text": text,
+        "class": classify(text)["class"],
+    }
+
+
 def _read_text(args):
     if args.text is not None:
         return args.text
@@ -646,6 +761,10 @@ def _cli(argv):
     pd.add_argument("--file", default=None)
     pd.add_argument("--now", dest="now_epoch", default=None)
     pd.add_argument("--skew", dest="skew", type=int, default=DEFAULT_SKEW_SECONDS)
+
+    ptr = sub.add_parser("transcript-record")
+    ptr.add_argument("--text", default=None)
+    ptr.add_argument("--file", default=None)
 
     prl = sub.add_parser("rate-limits")
     prl.add_argument("--file", default=None)
@@ -679,6 +798,11 @@ def _cli(argv):
         if out["class"] != "quota":
             return 1
         return 0 if out["resolved"] else 2
+
+    if args.cmd == "transcript-record":
+        out = classify_transcript_record(_read_text(args))
+        print(json.dumps(out, sort_keys=True))
+        return 0 if (out["genuine"] and out["class"] == "quota") else 1
 
     if args.cmd == "rate-limits":
         import os
