@@ -38,6 +38,7 @@ GIT_NO_EXEC = [
     "env", "GIT_CONFIG_NOSYSTEM=1", "git",
     "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
     "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.attributesFile=/dev/null",
+    "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false", "-c", "submodule.recurse=false",
 ]
 
 # Keys whose value git runs as a command (lowercased: git lowercases section and variable names). core.fsmonitor and
@@ -126,6 +127,13 @@ def scan_exec_key(path):
     allowlist. The user's own system and global config and -c overrides are not scanned. The real repo's local config
     holds no EXEC_KEY, so this refuses nothing legitimate. An unreadable config is refused too ("<unreadable config>").
     """
+    # A gitlink (mode 160000) is a nested repository whose own config git could be pointed into; it is never scanned,
+    # so a worktree holding one is refused outright (the real repo has none).
+    tree = _git_out(["-C", path, "ls-files", "-s"])
+    if tree is None:
+        return "<unreadable index>"
+    if any(line.startswith("160000 ") for line in tree.split("\n")):
+        return "<submodule gitlink in the index>"
     out = _git_out(["-C", path, "config", "--list", "--show-scope", "--show-origin", "-z"])
     if out is None:
         return "<unreadable config>"

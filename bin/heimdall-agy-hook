@@ -2135,7 +2135,7 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
     # wt_real is a linked worktree git lists for repo_dir (_resolve_worktree_info); its config still runs no code here.
     try:
         # safe_git re-scans the config right before each call: the agent could rewrite it after the gate above.
-        st = _wt_trust.safe_git(wt_real, "heimdall-agy-hook", ["status", "--porcelain"], capture_output=True, text=True, timeout=5)
+        st = _wt_trust.safe_git(wt_real, "heimdall-agy-hook", ["status", "--porcelain", "--ignore-submodules=all"], capture_output=True, text=True, timeout=5)
         if st is not None and st.returncode == 0 and st.stdout.strip():
             _wt_trust.safe_git(wt_real, "heimdall-agy-hook", ["add", "-A", "--", "."], capture_output=True, timeout=5)
             _wt_trust.safe_git(

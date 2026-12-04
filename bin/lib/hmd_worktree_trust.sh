@@ -29,5 +29,6 @@ hmd_worktree_trust_git() {
     [ -n "$py" ] && "$py" "$_HMD_WT_TRUST_DIR/hmd_worktree_trust.py" rescan --tool "${HMD_WT_TRUST_TOOL:-hmd_worktree_trust}" -- "$2" || return 1
   fi
   GIT_CONFIG_NOSYSTEM=1 git -c core.fsmonitor= -c core.hooksPath=/dev/null -c commit.gpgSign=false -c tag.gpgSign=false \
-    -c core.attributesFile=/dev/null "$@"
+    -c core.attributesFile=/dev/null \
+    -c diff.ignoreSubmodules=all -c status.submoduleSummary=false -c submodule.recurse=false "$@"
 }
