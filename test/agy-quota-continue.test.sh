@@ -732,6 +732,41 @@ else
   bad "session-fork resume failed to cascade re-run to downstream t3" "t1=$CAS_T1_N t3=$CAS_T3_N out=$(cat "$CAS_DIR/outputs/t3.txt" 2>/dev/null)"
 fi
 
+# 6g2. resume's wait on a FOREIGN pid (not spawned by this session-fork, so no waitpid) is bounded by a poll count
+FG_DIR="$WORK/fg-forks"
+FG_WAVES="$WORK/fg-waves.json"
+printf '[[{"id": "t1", "prompt": "FG_T1 root"}]]\n' > "$FG_WAVES"
+FG_STUB="$WORK/fg-agy-stub"
+printf '#!/usr/bin/env bash\necho FG-OK\nexit 0\n' > "$FG_STUB"; chmod +x "$FG_STUB"
+HMD_BACKEND=agy HMD_AGY_BIN="$FG_STUB" HEIMDALL_FORK_DIR="$FG_DIR" HEIMDALL_WORK_DIR="$R2" \
+  "$BIN/session-fork" run "$FG_WAVES" >/dev/null 2>&1 || true
+FG_SLEEPER_PIDFILE="$WORK/fg-sleeper.pid"
+nohup bash -c 'echo $$ > "$1"; exec sleep 600' _ "$FG_SLEEPER_PIDFILE" >/dev/null 2>&1 &
+while [ ! -s "$FG_SLEEPER_PIDFILE" ]; do :; done
+FG_SLEEPER="$(cat "$FG_SLEEPER_PIDFILE")"
+python3 - "$FG_DIR/manifest.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+m = json.load(open(p))
+m["tasks"]["t1"]["status"] = "running"
+json.dump(m, open(p, "w"), indent=2)
+PY
+mkdir -p "$FG_DIR/pids" "$FG_DIR/owners"
+printf '%s' "$FG_SLEEPER" > "$FG_DIR/pids/t1"
+printf '1' > "$FG_DIR/owners/t1"
+rm -f "$FG_DIR/status/t1"
+# the bound is a poll count (2 polls); the timeout is only a generous ceiling so an unbounded wait fails instead of hanging
+FG_OUT="$(HMD_BACKEND=agy HMD_AGY_BIN="$FG_STUB" HEIMDALL_WORK_DIR="$R2" HEIMDALL_FORK_FOREIGN_MAX_POLLS=2 \
+  timeout 120 "$BIN/session-fork" resume "$FG_DIR" 2>&1)"; FG_RC=$?
+FG_ALIVE=no; kill -0 "$FG_SLEEPER" 2>/dev/null && FG_ALIVE=yes
+kill "$FG_SLEEPER" 2>/dev/null || true
+if [ "$FG_RC" -ne 124 ] && [ "$FG_ALIVE" = yes ] \
+   && printf '%s' "$FG_OUT" | grep -q "gave up waiting on foreign pid $FG_SLEEPER (task t1) after 2 polls"; then
+  ok "session-fork resume gives up on a never-exiting foreign pid after HEIMDALL_FORK_FOREIGN_MAX_POLLS polls and logs it"
+else
+  bad "session-fork resume foreign-pid wait not bounded" "rc=$FG_RC alive=$FG_ALIVE out=$FG_OUT"
+fi
+
 # 6h. PreInvocation without a QUOTA-STOP.json must not leave a QUOTA-STOP.lock behind in the repo
 R_NOQ="$WORK/repo-noquota"
 mkdir -p "$R_NOQ/.planning"
