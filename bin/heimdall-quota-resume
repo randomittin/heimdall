@@ -67,7 +67,8 @@
 #   resume-hint  0 always (never breaks the SessionStart hook chain)
 #   clear        0 always (cleared, or a clean no-op if nothing to clear)
 #
-# STATE (gitignored runtime state, same directory as RESUME-KEY.json/settings.json)
+# STATE (runtime state, same directory as RESUME-KEY.json/settings.json; `record` adds QUOTA-STOP.json
+# and QUOTA-STOP.lock to the repo's LOCAL .git/info/exclude, so a blanket `git add` never commits them)
 #   <repo>/.planning/QUOTA-STOP.json      current/latest record
 #   $(rc_home <repo>)/quota-stop.ndjson   append-only audit trail (one line/event)
 #
@@ -141,6 +142,28 @@ _qs_scan_git() { # <repo>
       QS_EPHEMERAL="true"
     fi
   fi
+}
+
+# Keep the runtime state out of commits. A client repo commits its .planning/, and QUOTA-STOP.json / QUOTA-STOP.lock are one operator
+# session's state, not the repo's: a committed record is a wake order for whoever checks it out. Done through the repo's LOCAL exclude
+# (.git/info/exclude, shared by every linked worktree), never the committed .gitignore. Idempotent and fail-open: no git repo, an
+# exclude that is a link or cannot be written, leaves the record itself untouched. A record already tracked stays tracked.
+_qs_exclude_state() { # <repo>
+  local repo="$1" ex pat
+  ex="$(git -C "$repo" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+  [ -n "$ex" ] || return 0
+  case "$ex" in /*) ;; *) ex="$repo/$ex" ;; esac
+  [ -L "$ex" ] && return 0
+  mkdir -p "$(dirname "$ex")" 2>/dev/null || return 0
+  for pat in '**/.planning/QUOTA-STOP.json' '**/.planning/QUOTA-STOP.lock'; do
+    grep -qxF -- "$pat" "$ex" 2>/dev/null && continue
+    # an exclude whose last line has no newline keeps that line: start the pattern on a line of its own
+    if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then
+      printf '\n' >> "$ex" 2>/dev/null || return 0
+    fi
+    printf '%s\n' "$pat" >> "$ex" 2>/dev/null || return 0
+  done
+  return 0
 }
 
 cmd_classify() {
@@ -244,6 +267,7 @@ cmd_record() {
 
   # Scan git state FIRST, before anything else touches the worktree.
   _qs_scan_git "$repo"
+  _qs_exclude_state "$repo"
 
   # Best-effort: refresh the mechanical checkpoint and preserve dirty subagent worktrees.
   if [ -x "$QS_BIN_DIR/heimdall-checkpoint" ]; then
@@ -578,6 +602,17 @@ def _claim_updater(rec):
             "now_epoch": now_i,
             "reset_epoch": reset_i,
             "wait_secs": ready_at - now_i,
+        })
+
+    # The window is [reset + grace, reset + max_wait]: a stop whose reset passed longer ago than max_wait (a copy committed to a repo,
+    # or one a session left behind) is stale, and a stale record never fires an autonomous wake. max_wait 0 = unbounded.
+    if max_wait_i > 0 and now_i - reset_i > max_wait_i:
+        return (None, {
+            "should_wake": False,
+            "reason": "stale",
+            "now_epoch": now_i,
+            "reset_epoch": reset_i,
+            "max_wait": max_wait_i,
         })
 
     rec["status"] = "auto_woken"

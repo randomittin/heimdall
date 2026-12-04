@@ -1095,8 +1095,10 @@ R_SEC="$WORK/repo-sec"
 mkdir -p "$R_SEC/.planning"
 git -C "$R_SEC" init -q
 SEC_TOKEN="ghp""_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
-jq -n --arg t "429 RESOURCE_EXHAUSTED token=$SEC_TOKEN resets in 1h" \
-  '{status:"auto_woken",branch:$t,head_sha:"abc123",uncommitted_count:0,raw_text:$t}' > "$R_SEC/.planning/QUOTA-STOP.json"
+# The branch is the bare token: heimdall-inbox-deliver quotes a record field only when it is a plain token (a branch with spaces or '='
+# is dropped), and this one is, so the quota text either consumer builds carries the secret and the hook's redaction has to catch it.
+jq -n --arg t "429 RESOURCE_EXHAUSTED token=$SEC_TOKEN resets in 1h" --arg b "$SEC_TOKEN" \
+  '{status:"auto_woken",branch:$b,head_sha:"abc123",uncommitted_count:0,raw_text:$t}' > "$R_SEC/.planning/QUOTA-STOP.json"
 SEC_OUT="$(HMD_LAUNCHER_PID="$$" "$BIN/heimdall-agy-hook" PreInvocation \
   <<<"{\"conversationId\":\"conv-sec-1\",\"cwd\":\"$R_SEC\",\"invocationNum\":1,\"lastUserInput\":\"continue\"}" 2>/dev/null || true)"
 if printf '%s' "$SEC_OUT" | grep -q 'quota auto-continue' \

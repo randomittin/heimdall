@@ -52,6 +52,14 @@ SWITCHED_OFF = frozenset(("off", "0", "false", "no", "none"))
 PANE_RE = re.compile(r"^%[0-9]{1,9}$")
 SAFE_SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
 _STOP_REQUESTED = False
+_STALE_LOGGED = set()    # (repo, reset_epoch) of the stale stops this process has already reported: the daemon polls, one line each is enough
+
+
+def _quota_stop_stale(rep, max_wait, now):
+    # The wake window is [reset + grace, reset + max_wait]: a stop whose reset passed longer ago than max_wait (a copy committed to a
+    # repo, or one a session left behind) must not fire an autonomous wake at any later time. max_wait 0 = unbounded. Written so a
+    # NaN reset fails closed.
+    return max_wait > 0 and not (now - float(rep) <= max_wait)
 
 
 def _vet_non_symlink_dir(dirpath):
@@ -627,6 +635,8 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
         if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
             if (float(rep) - float(stopped_raw)) > max_wait:
                 return False
+        if _quota_stop_stale(rep, max_wait, now):
+            return False
         qdata["status"] = "auto_woken"
         qdata["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         qdata["auto_woken_epoch"] = int(now)
@@ -744,6 +754,12 @@ def poll_quota_waits():
         if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
             if (float(rep) - float(stopped_raw)) > max_wait:
                 continue
+        if _quota_stop_stale(rep, max_wait, now):
+            if (repo_dir, rep) not in _STALE_LOGGED:
+                _STALE_LOGGED.add((repo_dir, rep))
+                sys.stderr.write("heimdall-agy-sidecar: stale quota stop in %s (reset_epoch %s is more than %.0fs in the past): not waking\n"
+                                 % (repo_dir, rep, max_wait))
+            continue
 
         # Check tmux typing veto BEFORE calling claim-wake
         tmux_pre, _ = _tmux_target_state(sess_rec)

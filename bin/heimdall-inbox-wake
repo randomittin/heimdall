@@ -121,6 +121,8 @@ APP_REL = ".heimdall/app"
 PLANNING_REL = ".planning"
 QUOTA_STOP_NAME = "QUOTA-STOP.json"
 QUOTA_STOP_LOCK = "QUOTA-STOP.lock"
+QUOTA_BACKENDS = frozenset(("", "claude", "claude-code"))   # a stop recorded under one of these is this Claude pane's to wake; an agy stop is bin/heimdall-agy-sidecar's
+QUOTA_STALE_LOGGED = set()    # (repo, reset_epoch) of the stale records this watcher has already reported: it polls every second, one line each is enough
 READ_CAP = 65536
 QUOTA_READ_CAP = 262144
 STATE = None                  # bin/lib/hmd_private_state.py, loaded by main(): the only way this tool touches a repo file
@@ -438,6 +440,49 @@ def quota_max_wait_s():
     return env_float("HMD_AUTO_CONTINUE_MAX_WAIT_S", DEFAULT_QUOTA_MAX_WAIT_S)
 
 
+def _json_epoch(val):
+    # a JSON number as a float; None for a bool, a string, or an int too large for a float
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        return float(val)
+    except OverflowError:
+        return None
+
+
+def quota_wake_refusal(rec, now_ep, grace_s, max_wait_s):
+    # Why <repo>/.planning/QUOTA-STOP.json may NOT fire an autonomous wake now, None when it may: the ONE rule behind the pre-check
+    # and the in-process claim. A checkout can carry a record nobody here wrote and a real one can sit for days, so "the reset has
+    # passed" is no order to wake at any later time. The window is [reset + grace, reset + max_wait] (max_wait 0 = unbounded), a
+    # record whose own wait (reset - stopped) exceeds max_wait never wakes, and a stop another backend recorded is not this
+    # Claude pane's. Every comparison is written so a NaN epoch fails closed.
+    if not isinstance(rec, dict) or rec.get("status") != "waiting" or rec.get("resolved") is not True:
+        return "not_waiting"
+    backend = rec.get("backend")
+    if backend is not None and not (isinstance(backend, str) and backend.strip().lower() in QUOTA_BACKENDS):
+        return "other_backend"
+    rst = _json_epoch(rec.get("reset_epoch"))
+    if rst is None:
+        return "no_reset"
+    if not now_ep >= rst + grace_s:
+        return "not_ready"
+    if max_wait_s > 0:
+        stopped = _json_epoch(rec.get("stopped_epoch") if rec.get("stopped_epoch") is not None else rec.get("detected_epoch"))
+        if stopped is not None and not rst - stopped <= max_wait_s:
+            return "exceeds_max_wait"
+        if not now_ep - rst <= max_wait_s:
+            return "stale"
+    return None
+
+
+def log_stale_quota_stop(root, rec, max_wait_s):
+    key = (root, rec.get("reset_epoch"))
+    if key not in QUOTA_STALE_LOGGED:
+        QUOTA_STALE_LOGGED.add(key)
+        sys.stderr.write("heimdall-inbox-wake: stale QUOTA-STOP.json in %s (reset_epoch %s is more than %ds in the past): not waking\n"
+                         % (root, rec.get("reset_epoch"), max_wait_s))
+
+
 def _safe_token(val, fallback="unknown"):
     if isinstance(val, str):
         s = val.strip()
@@ -475,19 +520,8 @@ def _fallback_claim_quota_wake(root, now_ep, grace_s, max_wait_s):
         return False
 
     def _apply_claim(rec):
-        if not isinstance(rec, dict) or rec.get("status") != "waiting" or rec.get("resolved") is not True:
+        if quota_wake_refusal(rec, now_ep, grace_s, max_wait_s) is not None:
             return (None, False)
-        rst = rec.get("reset_epoch")
-        if isinstance(rst, bool) or not isinstance(rst, (int, float)):
-            return (None, False)
-        if now_ep < float(rst) + grace_s:
-            return (None, False)
-        det = rec.get("stopped_epoch")
-        if det is None:
-            det = rec.get("detected_epoch")
-        if max_wait_s > 0 and isinstance(det, (int, float)) and not isinstance(det, bool):
-            if (float(rst) - float(det)) > max_wait_s:
-                return (None, False)
         rec["status"] = "auto_woken"
         rec["auto_woken_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep))
         rec["auto_woken_epoch"] = int(now_ep)
@@ -578,20 +612,16 @@ def quota_wake_action(root, pid):
     if not attended_session() or not auto_continue_enabled() or wake_mode() in SWITCHED_OFF:
         return (None, "")
     rec = STATE.read_json(root, PLANNING_REL, QUOTA_STOP_NAME, QUOTA_READ_CAP, forbidden=0)
-    if rec is None or rec.get("status") != "waiting" or rec.get("resolved") is not True:
-        return (None, "")
-    rst = rec.get("reset_epoch")
-    if isinstance(rst, bool) or not isinstance(rst, (int, float)):
+    if rec is None:
         return (None, "")
     now_ep = quota_now_epoch()
     grace_s = quota_grace_s()
     max_wait_s = quota_max_wait_s()
-    if now_ep < float(rst) + grace_s:
+    why = quota_wake_refusal(rec, now_ep, grace_s, max_wait_s)
+    if why is not None:
+        if why == "stale":
+            log_stale_quota_stop(root, rec, max_wait_s)
         return (None, "")
-    det = rec.get("detected_epoch")
-    if max_wait_s > 0 and isinstance(det, (int, float)) and not isinstance(det, bool):
-        if (float(rst) - float(det)) > max_wait_s:
-            return (None, "")
     if session_status(pid) == "busy" or hold_alive(root):
         return (None, "")
     reg = load_registration(root, pid)
