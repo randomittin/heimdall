@@ -560,10 +560,14 @@ def _collect_repo_subagents(repo_dir):
 
 
 def _build_quota_wake_prompt(repo_dir, qdata, subs):
-    branch = qdata.get("branch") or "unknown"
-    head_sha = qdata.get("head_sha") or "none"
-    uncomm = qdata.get("uncommitted_count") or 0
-    reset_local = qdata.get("reset_local") or "now"
+    # QUOTA-STOP.json is checkout-supplied and a subagent row holds model-written text, yet this prompt reaches the model as the user's own:
+    # quote only what bin/lib/quota_stop.py's quote_record / quote_subagent allow (identifiers and counts in their recorded shape), never
+    # raw_text or a row's description / prompt. With no helper every field takes its default.
+    q = _quota_stop.quote_record(qdata) if _quota_stop is not None else {}
+    branch = q.get("branch") or "unknown"
+    head_sha = q.get("head") or "none"
+    uncomm = q.get("uncommitted") or 0
+    reset_local = q.get("reset_local") or "now"
     lines = [
         f"Quota limit window reopened (reset: {reset_local}). Resume the interrupted task in {repo_dir}.",
         f"Git state: branch '{branch}', HEAD {head_sha}, {uncomm} uncommitted file(s). Continue from preserved state without redoing already-committed work.",
@@ -571,14 +575,11 @@ def _build_quota_wake_prompt(repo_dir, qdata, subs):
     if subs:
         lines.append("Interrupted/active subagents (prefer send_message to subagent_conversation_id first if active; else re-initiate with invoke_subagent on preserved state):")
         for r in subs:
-            cid = r.get("subagent_conversation_id") or r.get("id") or "unknown"
-            role = r.get("role") or "subagent"
-            desc = r.get("description") or ""
-            ws = r.get("workspace") or "inherit"
-            gb = r.get("git_branch") or ""
-            gh = r.get("git_head") or ""
-            psnip = (r.get("prompt") or "")[:180].replace("\n", " ")
-            lines.append(f"- subagent_conversation_id={cid} role={role} workspace={ws} branch={gb} head={gh} desc={desc!r} prompt={psnip!r}")
+            s = _quota_stop.quote_subagent(r) if _quota_stop is not None else {}
+            cid = s.get("conversation_id") or s.get("id") or "unknown"
+            role = s.get("role") or "subagent"
+            ws = s.get("workspace") or "inherit"
+            lines.append(f"- subagent_conversation_id={cid} role={role} workspace={ws} branch={s.get('branch', '')} head={s.get('head', '')}")
     return "\n".join(lines)
 
 

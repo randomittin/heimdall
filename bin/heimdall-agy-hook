@@ -1422,20 +1422,14 @@ def _maybe_quota_resume_step(repo_dir, sid, env):
             if str(r.get("status") or "").startswith("interrupted") or r.get("status") == "active"
         ]
         if not plan_parts:
-            branch = _sanitize_text(qdata.get("branch") or "unknown", 160) or "unknown"
-            head_sha = _sanitize_text(qdata.get("head_sha") or "none", 160) or "none"
-            uncomm = qdata.get("uncommitted_count") or 0
-            try:
-                uncomm = int(uncomm)
-            except Exception:
-                uncomm = 0
-            raw_txt = _sanitize_text(qdata.get("raw_text") or "", 160)
+            # QUOTA-STOP.json is checkout-supplied: quote only what bin/lib/quota_stop.py's quote_record allows (a field in its recorded
+            # shape), never raw_text. With no helper every field takes its default.
+            q = _quota_stop.quote_record(qdata) if _quota_stop is not None else {}
             summary_lines = [
-                f"[heimdall] QUOTA RESET CONTINUATION — resumed after quota stop on branch '{branch}' (HEAD {head_sha}, {uncomm} uncommitted file(s)).",
+                f"[heimdall] QUOTA RESET CONTINUATION — resumed after quota stop on branch '{q.get('branch') or 'unknown'}' "
+                f"(HEAD {q.get('head') or 'none'}, {q.get('uncommitted') or 0} uncommitted file(s)).",
+                "Continue the interrupted task from the preserved repository state without redoing already-committed work.",
             ]
-            if raw_txt:
-                summary_lines.append(f"Previous stop reason: {raw_txt}")
-            summary_lines.append("Continue the interrupted task from the preserved repository state without redoing already-committed work.")
             plan_parts.append("\n".join(summary_lines))
 
         existing_text = "\n".join(plan_parts)
@@ -1449,18 +1443,11 @@ def _maybe_quota_resume_step(repo_dir, sid, env):
         if missing_subs:
             lines = ["Spawned agy subagents to re-initiate (prefer send_message if active; fallback invoke_subagent on preserved state):"]
             for r in missing_subs:
-                rid = _sanitize_text(r.get("id") or "", 160)
-                sub_cid = _sanitize_text(r.get("subagent_conversation_id") or "(none)", 160) or "(none)"
-                role = _sanitize_text(r.get("role") or "subagent", 160) or "subagent"
-                desc = _sanitize_text(r.get("description") or "", 160)
-                ws = _sanitize_text(r.get("workspace") or "inherit", 160) or "inherit"
-                gbranch = _sanitize_text(r.get("git_branch") or "", 160)
-                ghead = _sanitize_text(r.get("git_head") or "", 160)
-                st = _sanitize_text(r.get("status") or "interrupted", 160) or "interrupted"
-                prompt_snip = _sanitize_text(r.get("prompt") or "", 160)
+                s = _quota_stop.quote_subagent(r) if _quota_stop is not None else {}
                 lines.append(
-                    f"  - id={rid} subagent_conversation_id={sub_cid} role={role} status={st} "
-                    f"workspace={ws} branch={gbranch} head={ghead} desc={desc!r} prompt={prompt_snip!r}"
+                    f"  - id={s.get('id', '')} subagent_conversation_id={s.get('conversation_id') or '(none)'} "
+                    f"role={s.get('role') or 'subagent'} status={s.get('status') or 'interrupted'} "
+                    f"workspace={s.get('workspace') or 'inherit'} branch={s.get('branch', '')} head={s.get('head', '')}"
                 )
             plan_parts.append("\n".join(lines))
 
@@ -2282,6 +2269,9 @@ def _record_quota_stop_and_sidecar(repo_dir, sid, raw_text, rl_info, now_ep, env
         # still stopped on a genuine quota error, so the stop is recorded UNRESOLVED (the sidecar never wakes one and
         # resume-hint tells the human) instead of being dropped.
         rinfo = _parse_agy_reset_info(raw_text, now_ep, repo_dir, env) or rl_info or {"resolved": False}
+        # `record` keeps the state out of the repo's commits through the local .git/info/exclude, and it refused before it got there:
+        # take the same step through the same helper (idempotent, fail-open, never through a symlinked exclude). Its result gates nothing.
+        run_bin("bin/heimdall-quota-resume", ["exclude-state", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=5)
         lock_fd = _open_lockfile_safe(lpath, create_dir=True)
         if lock_fd is not None:
             try:

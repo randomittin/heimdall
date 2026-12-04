@@ -873,6 +873,22 @@ PY
   return 0
 }
 
+# exclude-state — the exclude step `record` takes, for a writer that records a stop without `record` (bin/heimdall-agy-hook's own writer,
+# when `record` refuses a stop whose text names no reset). The same helper, so the same guarantees: idempotent, fail-open, and never
+# written through a symlinked exclude.
+cmd_exclude_state() {
+  local repo=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) [ $# -ge 2 ] || { echo "[heimdall-quota-resume] --repo needs a directory" >&2; return 64; }; repo="$2"; shift 2 ;;
+      *) echo "[heimdall-quota-resume] unknown arg: $1" >&2; return 64 ;;
+    esac
+  done
+  [ -n "$repo" ] || repo="$PWD"
+  repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "[heimdall-quota-resume] no such repo dir" >&2; return 64; }
+  _qs_exclude_state "$repo"
+}
+
 case "${1:-help}" in
   classify)     shift; cmd_classify "$@" ;;
   record)       shift; cmd_record "$@" ;;
@@ -880,6 +896,7 @@ case "${1:-help}" in
   status)       shift; cmd_status "$@" ;;
   resume-hint)  shift; cmd_resume_hint "$@" ;;
   clear)        shift; cmd_clear "$@" ;;
+  exclude-state) shift; cmd_exclude_state "$@" ;;
   schedule)
     shift
     SCHED="$QS_BIN_DIR/heimdall-quota-resume-schedule"
@@ -924,6 +941,12 @@ Usage:
   heimdall-quota-resume clear --repo DIR
       Mark the current record resolved once you've resumed. Safe no-op if
       there is nothing to clear.
+
+  heimdall-quota-resume exclude-state --repo DIR
+      Keep QUOTA-STOP.json / QUOTA-STOP.lock out of the repo's commits (its
+      LOCAL .git/info/exclude): the step `record` takes, for a writer that
+      records a stop without `record`. Idempotent; never writes through a
+      symlinked exclude.
 
   heimdall-quota-resume schedule install|uninstall|status|run-now --repo DIR
       OPT-IN. A one-shot macOS launchd alarm at the resolved reset instant

@@ -263,6 +263,56 @@ else
   bad "routed output differs from direct bin output (dispatcher arm missing or broken)"
 fi
 
+echo "== section 10: an unresolved stop (no reset time) says so, never 'Resets null (null)' =="
+
+# QUOTA-STOP.json as bin/heimdall-agy-hook records a stop that names no reset (waiting, resolved:false, every reset_* null), plus the
+# shapes jq -r renders as the bare word "null": a key that is absent, an empty value, a time with no zone.
+mk_stop() { # <name> <record json>: prints a repo dir holding that record
+  local d="$WORK/repo-stop-$1"
+  mkdir -p "$d/.planning"
+  printf '%s\n' "$2" > "$d/.planning/QUOTA-STOP.json"
+  printf '%s' "$d"
+}
+UNKNOWN_CASES=(
+  'explicit-nulls|{"schema":"hmd-quota-stop@1","status":"waiting","resolved":false,"reset_local":null,"reset_tz":null,"reset_epoch":null}'
+  'keys-absent|{"schema":"hmd-quota-stop@1","status":"waiting","resolved":false}'
+  'empty-values|{"schema":"hmd-quota-stop@1","status":"waiting","resolved":false,"reset_local":"","reset_tz":"","reset_epoch":""}'
+)
+for row in "${UNKNOWN_CASES[@]}"; do
+  name="${row%%|*}"; rec="${row#*|}"
+  d="$(mk_stop "$name" "$rec")"
+  out="$("$CLI" status --repo "$d")"; rc=$?
+  if [ "$rc" = 0 ] \
+     && printf '%s' "$out" | grep -q "QUOTA EXHAUSTED" \
+     && printf '%s' "$out" | grep -q "Reset time unknown" \
+     && printf '%s' "$out" | grep -qF 'heimdall-quota-resume status' \
+     && ! printf '%s' "$out" | grep -qw "null"; then
+    ok "unresolved stop ($name): says the reset time is unknown and points at heimdall-quota-resume status, no 'null'"
+  else
+    bad "unresolved stop ($name) must say 'Reset time unknown' and print no 'null' — rc=$rc out=$out"
+  fi
+done
+
+d="$(mk_stop half-known '{"schema":"hmd-quota-stop@1","status":"waiting","resolved":false,"reset_local":"6:00pm","reset_tz":null,"reset_epoch":null}')"
+out_half="$("$CLI" status --repo "$d")"
+if printf '%s' "$out_half" | grep -q "Resets 6:00pm per the error text" \
+   && printf '%s' "$out_half" | grep -q "countdown unavailable" \
+   && ! printf '%s' "$out_half" | grep -qw "null" \
+   && ! printf '%s' "$out_half" | grep -q "Reset time unknown"; then
+  ok "a reset time with no zone is shown as recorded, without a '(null)' zone and without claiming the time is unknown"
+else
+  bad "a reset time with no zone printed 'null' or hid the time — out=$out_half"
+fi
+
+d="$(mk_stop resolved "{\"schema\":\"hmd-quota-stop@1\",\"status\":\"waiting\",\"resolved\":true,\"reset_local\":\"6:00pm\",\"reset_tz\":\"America/New_York\",\"reset_epoch\":$EXPECT_EPOCH}")"
+out_res="$(HEIMDALL_QUOTA_NOW_EPOCH="$NOW_FIXED" "$CLI" status --repo "$d")"
+if printf '%s' "$out_res" | grep -q "Resets 6:00pm (America/New_York) -- about ${EXPECT_H}h ${EXPECT_M}m from now" \
+   && ! printf '%s' "$out_res" | grep -q "Reset time unknown"; then
+  ok "a resolved stop keeps its real countdown and never says the reset time is unknown"
+else
+  bad "a resolved stop lost its countdown or claimed an unknown reset time — out=$out_res"
+fi
+
 echo
 echo "heimdall-quota-advisor: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

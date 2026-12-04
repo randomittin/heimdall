@@ -154,18 +154,27 @@ _qa_tier_headroom_line() {
 #    HONESTY, not novelty: free-and-safe first, named-risk last.
 _qa_print_advisory() {
   local reset_local="$1" reset_tz="$2" resolved="$3" reset_epoch="$4" repo="$5"
-  local now remain h m reset_line
+  local now remain h m reset_line reset_at
 
-  if [ "$resolved" = "true" ] && [ -n "$reset_epoch" ] && [ "$reset_epoch" != "null" ]; then
+  # jq -r prints a null or absent field as the word "null", and an unresolved stop (an error text that names no reset) has none of
+  # them: say the time is unknown instead of "Resets null (null)", and leave out a zone nobody recorded.
+  [ "$reset_local" = "null" ] && reset_local=""
+  [ "$reset_tz" = "null" ] && reset_tz=""
+  reset_at="$reset_local"
+  [ -n "$reset_local" ] && [ -n "$reset_tz" ] && reset_at="$reset_local ($reset_tz)"
+
+  if [ -z "$reset_at" ]; then
+    reset_line="Reset time unknown -- check \`heimdall-quota-resume status\`; your usage page also shows live status."
+  elif [ "$resolved" = "true" ] && [ -n "$reset_epoch" ] && [ "$reset_epoch" != "null" ]; then
     now="$(_qa_now_epoch)"
     if [ "$reset_epoch" -gt "$now" ] 2>/dev/null; then
       remain=$((reset_epoch - now)); h=$((remain / 3600)); m=$(((remain % 3600) / 60))
-      reset_line="Resets $reset_local ($reset_tz) -- about ${h}h ${m}m from now."
+      reset_line="Resets $reset_at -- about ${h}h ${m}m from now."
     else
-      reset_line="Resets $reset_local ($reset_tz) -- should be open already, try again now."
+      reset_line="Resets $reset_at -- should be open already, try again now."
     fi
   else
-    reset_line="Resets $reset_local ($reset_tz) per the error text -- exact countdown unavailable; check your usage page for live status."
+    reset_line="Resets $reset_at per the error text -- exact countdown unavailable; check your usage page for live status."
   fi
 
   cat <<EOF
