@@ -183,6 +183,32 @@ _hmd_tmux_hud_stop() {
   fi
   _HMD_TMUX_HUD_ACTIVE=0
 }
+# _hmd_agy_refresh_copy STAGE_DIR COPY_DIR -- `agy plugin install` COPIES the stage into plugins/hmd as a real directory, dotfiles included (install.sh runs it), so that copy outlives
+# every re-render of the stage and keeps what the release that installed it rendered: a v2.4.18 copy still declares Claude tool names, which agy rejects at load (`unknown component:
+# tool "Agent" not found in registry`), and /hmd:resume never appears. The copy is stale when its .rendered-version, the stamp _hmd_agy_ensure_plugin writes into the stage, differs from
+# the stage's or is missing (install.sh never stamps); the stage is then installed over it again (agy replaces the whole directory). FAIL OPEN: no agy to run, or an install that fails
+# or outlasts HMD_AGY_REFRESH_TIMEOUT_S (default 30; a run takes about a second) leaves the old copy in place and the launch goes on, with one stderr line. Always returns 0.
+_hmd_agy_refresh_copy() {
+  local stage_dir="$1" copy_dir="$2" secs="${HMD_AGY_REFRESH_TIMEOUT_S:-30}" want have agy_bin rc=0 why
+  want="$(cat "$stage_dir/.rendered-version" 2>/dev/null || true)"
+  have="$(cat "$copy_dir/.rendered-version" 2>/dev/null || true)"
+  [ "$want" != "$have" ] || return 0
+  agy_bin="$(_hmd_agy_bin)"
+  command -v "$agy_bin" >/dev/null 2>&1 || return 0
+  case "$secs" in ''|*[!0-9]*|0) secs=30 ;; esac
+  python3 -I -B -c 'import subprocess, sys
+try:
+    rc = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=float(sys.argv[1])).returncode
+except subprocess.TimeoutExpired:
+    rc = 124
+except OSError:
+    rc = 127
+sys.exit(128 - rc if rc < 0 else rc)' "$secs" "$agy_bin" plugin install "$stage_dir" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  case "$rc" in 124) why="timed out after ${secs}s" ;; *) why="exited $rc" ;; esac
+  printf 'hmd: the agy plugin copy at %s is stale and agy plugin install %s; launching with it. Refresh it by hand: agy plugin install %s\n' "$copy_dir" "$why" "$stage_dir" >&2
+  return 0
+}
 _HMD_AGY_PLUGIN_STAGED=0
 _hmd_agy_ensure_plugin() {
   [ "${HEIMDALL_NO_AGY_PLUGIN_REGISTER:-0}" = "1" ] && return 0
@@ -215,7 +241,9 @@ _hmd_agy_ensure_plugin() {
     elif [ ! -e "$link" ]; then
       ln -s "$stage_dir" "$link" 2>/dev/null && _HMD_AGY_PLUGIN_STAGED=1
     elif [ -d "$link" ] && [ -f "$link/hooks.json" ]; then
+      # A real directory is a copy `agy plugin install` made (install.sh runs it), not a link to the stage: refresh it, never replace it with a symlink.
       _HMD_AGY_PLUGIN_STAGED=1
+      _hmd_agy_refresh_copy "$stage_dir" "$link"
     fi
   fi
   return 0
