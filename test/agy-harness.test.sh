@@ -1334,7 +1334,8 @@ mine = os.path.join(home, ".cursor", "chats", md5_dir(repo))
 theirs = os.path.join(home, ".cursor", "chats", md5_dir(other))
 os.makedirs(mine)
 os.makedirs(theirs)
-wal_chat = write_chat(mine, ID["cursor_wal"], repo, conversation("CURSOR-FIRST-PROMPT-201", "CURSOR-REPLY-202", "CURSOR-LAST-PROMPT-203 API_TOKEN=" + SECRET, "CURSOR-FINAL-REPLY-204"), updated=T0 + 300, wal=True)
+cursor_last_prompt = "CURSOR-LAST-PROMPT-203 API_TOKEN=" + SECRET  # assembled at runtime: the redaction case needs a secret-shaped prompt
+wal_chat = write_chat(mine, ID["cursor_wal"], repo, conversation("CURSOR-FIRST-PROMPT-201", "CURSOR-REPLY-202", cursor_last_prompt, "CURSOR-FINAL-REPLY-204"), updated=T0 + 300, wal=True)
 write_chat(mine, ID["cursor_plain"], repo, conversation("CURSOR-PLAIN-FIRST-211", "CURSOR-PLAIN-REPLY-212", "CURSOR-PLAIN-LAST-213", "CURSOR-PLAIN-FINAL-214"), updated=T0 + 250)
 write_chat(mine, ID["cursor_noconv"], repo, has_conversation=False, updated=T0 + 500)  # started, never talked: no store.db
 write_chat(mine, ID["cursor_collide"], other, conversation("COLLIDE-PROMPT-299", "x", "COLLIDE-LAST-299", "y"), updated=T0 + 600)  # meta.cwd is another repo
