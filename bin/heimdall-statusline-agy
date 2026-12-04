@@ -2,15 +2,29 @@
 # heimdall-statusline-agy — Antigravity statusLine wrapper over bin/heimdall-statusline.
 #
 # Normalizes Antigravity `.quota` payloads (used_percentage / remaining_percentage +
-# RFC3339Nano reset_time) and fresh unexpired `five_hour` entries in
-# `~/.heimdall/rate-limits.json` into `rate_limits.five_hour` before delegating to
+# RFC3339Nano reset_time) and a fresh unexpired `five_hour` entry in agy's OWN
+# `~/.heimdall/rate-limits-agy.json` into `rate_limits.five_hour` before delegating to
 # the vendor-locked `bin/heimdall-statusline`, keeping `sentinels/hmd-statusline.py`
 # byte-identical to `vendor/hmd-statusline`.
+#
+# The vendored renderer saves every `rate_limits` window it renders to the path in
+# HEIMDALL_RATE_LIMIT_STATE (default: the account-wide `~/.heimdall/rate-limits.json`, which
+# Claude Code's statusline, session-usage and the 429 fallbacks read as Claude's usage). This
+# wrapper points that path at rate-limits-agy.json, so agy's window never overwrites Claude's;
+# bin/heimdall-agy-hook reads the same file for the reset time of an agy quota stop.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BASE="$HERE/heimdall-statusline"
 [ -x "$BASE" ] || { printf '[ heimdall ]\n'; exit 0; }
+
+# agy's window is saved in its own file under the heimdall home (HEIMDALL_HOME when absolute, else ~/.heimdall:
+# the rule of heimdall_home() in bin/heimdall-agy-hook, the reader of this file). A HEIMDALL_RATE_LIMIT_STATE
+# inherited from the environment names Claude's file, so it is replaced, not honoured.
+AGY_HOME="${HEIMDALL_HOME:-}"
+case "$AGY_HOME" in /*) ;; *) AGY_HOME="${HOME:-/nonexistent}/.heimdall" ;; esac
+RL_FILE="$AGY_HOME/rate-limits-agy.json"
+export HEIMDALL_RATE_LIMIT_STATE="$RL_FILE"
 
 BLOB=""
 EMPTY_PIPE=0
@@ -25,7 +39,6 @@ if [ "$EMPTY_PIPE" -eq 1 ]; then
   exec "$BASE" "$@" </dev/null
 fi
 
-RL_FILE="${HEIMDALL_RATE_LIMIT_STATE:-${HOME:-/nonexistent}/.heimdall/rate-limits.json}"
 if [[ "$BLOB" == *'"quota"'* ]] || { [[ "$BLOB" != *'"rate_limits"'* ]] && [ -s "$RL_FILE" ]; }; then
   PY3=""
   # shellcheck source=lib/hmd-python.sh
@@ -122,7 +135,7 @@ if not isinstance(rl.get("five_hour"), dict) and isinstance(data.get("quota"), d
         data["rate_limits"] = rl
 
 if not isinstance(rl.get("five_hour"), dict):
-    rl_path = os.environ.get("HEIMDALL_RATE_LIMIT_STATE") or os.path.expanduser("~/.heimdall/rate-limits.json")
+    rl_path = os.environ.get("HEIMDALL_RATE_LIMIT_STATE", "")
     try:
         with open(rl_path, "r", encoding="utf-8") as fh:
             saved = json.load(fh)

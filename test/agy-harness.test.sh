@@ -1590,19 +1590,68 @@ rm -rf "$MB_ROOT" 2>/dev/null || true
 # optional bar (▓░ FULL unicode, #: BASIC, #- ASCII) and the `·`/`.` reset marker: the percentage and the reset hours stay exact on every tier.
 strip_ansi() { python3 -c 'import re,sys; sys.stdout.buffer.write(re.sub(rb"\x1b\[[0-9;]*m", b"", sys.stdin.buffer.read()))'; }
 five_hour_seg() { strip_ansi <<<"$1" | grep -qE "5h ((▓|░|#|:|-)+ )?$2% (·|\.)$3h"; }
+# agy's window lives in its OWN file, $HEIMDALL_HOME/rate-limits-agy.json (the file the agy Stop hook reads for a quota stop's reset time), never in the account-wide
+# rate-limits.json that Claude Code's statusline, `hmd usage` and the 429 fallbacks share: the wrapper points the renderer's persist path (HEIMDALL_RATE_LIMIT_STATE) at
+# the agy file and REPLACES an inherited value, which names Claude's. SL_RL stands in for that shared snapshot and holds a Claude window that is still fresh at every
+# render below but the last (EXP): the agy statusline must neither show it as agy's 5h nor write to it.
 SL_RL="$LG_ROOT/rate-limits.json"
-SL_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796119440 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
-SL_Q2="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796123040 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
-SL_EXP="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS" \
-  | HOME="$LG_HOME" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW=1796199000 COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true)"
+SL_AGY_RL="$LG_HH/rate-limits-agy.json"
+printf '{"five_hour":{"resets_at":1796130000,"used_percentage":91},"observed_at":1796119000}\n' > "$SL_RL"
+SL_RL_BEFORE="$(cat "$SL_RL")"
+sl_agy() { # <HMD_NOW> <payload json>: one render through the wrapper, HEIMDALL_RATE_LIMIT_STATE naming the shared file as a user's own export would
+  printf '%s' "$2" \
+    | HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW="$1" COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true
+}
+SL_PAY_BARE="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS")"
+SL_PAY_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS")"
+SL_PAY_FULL="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":0,"reset_time":"2026-12-01T13:04:00Z"}}' "$LG_WS")"
+
+# Nothing of agy's is saved yet: no 5h segment and no agy file, whatever the shared file holds.
+SL_NONE="$(sl_agy 1796119440 "$SL_PAY_BARE")"
+SL_NONE_SEG=none; [ -z "$(strip_ansi <<<"$SL_NONE" | grep '5h ')" ] || SL_NONE_SEG=shown
+SL_NONE_FILE=missing; [ -e "$SL_AGY_RL" ] && SL_NONE_FILE=present
+# agy at 100%, reset 13:04:00Z = 1796130240: persisted to agy's file.
+sl_agy 1796119440 "$SL_PAY_FULL" >/dev/null
+SL_FULL_OK=0; jq -e '.five_hour.used_percentage == 100 and .five_hour.resets_at == 1796130240' "$SL_AGY_RL" >/dev/null 2>&1 && SL_FULL_OK=1
+
+# The Stop that follows (a genuine quota error naming no reset time) takes its reset from that very file: statusline wrapper and Stop hook agree on the path.
+SL_STOP_REPO="$LG_ROOT/stop-repo"
+mkdir -p "$SL_STOP_REPO/.planning"
+git -C "$SL_STOP_REPO" init -q
+git -C "$SL_STOP_REPO" config user.email "sl@test.local"
+git -C "$SL_STOP_REPO" config user.name "SL Test"
+printf 'v1\n' > "$SL_STOP_REPO/README.md"
+git -C "$SL_STOP_REPO" add README.md
+git -C "$SL_STOP_REPO" commit -qm "init" --no-verify
+jq -cn --arg d "$SL_STOP_REPO" '{conversationId:"conv-sl-stop", cwd:$d, terminationReason:"ERROR", error:"429 RESOURCE_EXHAUSTED: quota exceeded for this model"}' \
+  | env -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HEIMDALL_NO_AGY_SIDECAR=1 HEIMDALL_QUOTA_NOW_EPOCH=1796119500 \
+    python3 "$BIN/heimdall-agy-hook" Stop >/dev/null 2>&1 || true
+QS_SL="$SL_STOP_REPO/.planning/QUOTA-STOP.json"
+
+SL_Q1="$(sl_agy 1796119440 "$SL_PAY_Q1")"
+SL_Q1_OK=0; jq -e '.five_hour.used_percentage == 28' "$SL_AGY_RL" >/dev/null 2>&1 && SL_Q1_OK=1
+SL_Q2="$(sl_agy 1796123040 "$SL_PAY_BARE")"
+SL_EXP="$(sl_agy 1796199000 "$SL_PAY_BARE")"
 if five_hour_seg "$SL_Q1" 28 3 \
    && five_hour_seg "$SL_Q2" 28 2 \
    && ! strip_ansi <<<"$SL_EXP" | grep -q '5h '; then
   ok "statusline normalizes agy quota RFC3339Nano -> 5h gauge, reuses unexpired persisted 5h, and hides expired 5h"
 else
   bad "agy statusline 5h limit normalization failed" "Q1=$SL_Q1 | Q2=$SL_Q2 | EXP=$SL_EXP"
+fi
+if [ "$SL_NONE_SEG" = none ] && [ "$SL_NONE_FILE" = missing ] && [ "$SL_FULL_OK" = 1 ] && [ "$SL_Q1_OK" = 1 ] \
+   && [ "$(cat "$SL_RL")" = "$SL_RL_BEFORE" ]; then
+  ok "agy statusline keeps its 5h window in rate-limits-agy.json: a fresh Claude window in the shared rate-limits.json is not shown as agy's, and the shared file is never written"
+else
+  bad "agy statusline mixed its 5h window with the shared rate-limits.json" "none-seg=$SL_NONE_SEG agy-file-before-any-quota=$SL_NONE_FILE full-persisted=$SL_FULL_OK q1-persisted=$SL_Q1_OK shared-now=$(cat "$SL_RL")"
+fi
+if [ -f "$QS_SL" ] \
+   && [ "$(jq -r '.status' "$QS_SL")" = "waiting" ] \
+   && [ "$(jq -r '.resolved' "$QS_SL")" = "true" ] \
+   && [ "$(jq -r '.reset_epoch' "$QS_SL")" = "1796130240" ]; then
+  ok "a Stop on a quota error that names no reset time takes the reset of the 5h window agy's statusline persisted"
+else
+  bad "the Stop hook did not take its reset from the window agy's statusline persisted" "$(cat "$QS_SL" 2>/dev/null || echo 'no QUOTA-STOP.json')"
 fi
 
 rm -rf "$LG_ROOT" "$CB_ROOT" 2>/dev/null || true
