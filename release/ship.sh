@@ -199,11 +199,12 @@ write_version() {  # $1=new version — rewrite plugin.json's version field in p
 # export that is not T's own bytes) is a refusal that names its reason. None of the functions below tags, commits or pushes; the only thing they write is the export.
 
 # RELEASE_BUMP_PATHS -- every file the version bump writes and commits, one per line, enumerated from the bump step at the bottom of this script: write_version (the manifest),
-# bump_default_ref (install.sh), render_version_surfaces (VERSION, README.md) and sync_release_artifacts (release/sync-release.sh: both npx wrappers' package.json,
+# bump_default_ref (install.sh), render_version_surfaces (VERSION, README.md), render_agy_manifest (.antigravity-plugin/plugin.json) and sync_release_artifacts (release/sync-release.sh: both npx wrappers' package.json,
 # packages/runheimdall/README.md -- the byte copy of README.md -- vercel.json, _redirects; the manifest again). test/ship-npm-only-after-bump.test.sh runs the REAL bump and
 # fails unless the files it changes are exactly this list, and checks the newest real `chore(release)` commit against the shape rule, so a bump that learns a new file cannot
 # go unnoticed. CHANGELOG.md is the one other path the exemption admits, and only in its release heading (the bump writes it nowhere today).
 RELEASE_BUMP_PATHS=".claude-plugin/plugin.json
+.antigravity-plugin/plugin.json
 VERSION
 README.md
 install.sh
@@ -623,6 +624,33 @@ render_version_surfaces() {
   "$renderer" || die "render_version_surfaces: rendering failed for $new"
   git add "${REPO_ROOT:-$PWD}/VERSION" "${REPO_ROOT:-$PWD}/README.md" 2>/dev/null || true
   ok "rendered version surfaces (VERSION, README region) → $new"
+}
+
+# render_agy_manifest — RENDER the Antigravity plugin manifest (.antigravity-plugin/plugin.json) from
+# the plugin manifest via bin/heimdall-render-agy, the single renderer of that file, so the agy
+# manifest never ships a stale version. A repo without the file has no agy surface: skipped.
+# HARD-fails when the renderer is missing or fails, or the rendered version is not the new one.
+render_agy_manifest() {
+  local new="$1" root="${REPO_ROOT:-$PWD}" got
+  local agy="$root/.antigravity-plugin/plugin.json"
+  [ -f "$agy" ] || { warn "render_agy_manifest: $agy absent — no agy manifest to render"; return 0; }
+  local renderer="${SHIP_AGY_RENDERER:-$root/bin/heimdall-render-agy}"
+  [ -x "$renderer" ] || die "render_agy_manifest: $renderer missing/not executable — cannot render the agy manifest for $new"
+  "$renderer" --repo "$root" || die "render_agy_manifest: rendering failed for $new"
+  got="$(jq -r '.version // empty' "$agy" 2>/dev/null)" || got=""
+  [ "$got" = "$new" ] || die "render_agy_manifest: $agy says '${got:-<none>}' after rendering, expected $new"
+  git add "$agy" || die "render_agy_manifest: cannot stage $agy"
+  ok "rendered agy manifest → $new"
+}
+
+# check_agy_manifest_version — --check guard: .antigravity-plugin/plugin.json must carry the plugin manifest's version.
+check_agy_manifest_version() {
+  local agy="${REPO_ROOT:-$PWD}/.antigravity-plugin/plugin.json" want got
+  [ -f "$agy" ] || return 0
+  want="$(read_version)"
+  got="$(jq -r '.version // empty' "$agy" 2>/dev/null)" || got=""
+  [ "$got" = "$want" ] || die "agy manifest version mismatch: .antigravity-plugin/plugin.json is '${got:-<none>}', $PLUGIN_MANIFEST is $want — run bin/heimdall-render-agy"
+  ok "agy manifest version matches ($want)"
 }
 
 # sync_release_artifacts — re-point the TAG-derived artifacts at $1 via release/sync-release.sh:
@@ -1658,6 +1686,7 @@ fi
 # so a blocked release aborts with nothing committed — the whole point of this ordering.
 step "Pre-push guards (syntax · secrets · landmine lint) — BEFORE any version bump"
 preflight_push_guards
+check_agy_manifest_version
 
 # --check stops here: local guards clean, nothing bumped or pushed.
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -1685,6 +1714,7 @@ if [ -n "$TAG" ]; then
   # version/tag/url/sha256 and the vanity 302 targets). Both are idempotent and both are
   # gated by test/version-drift.test.sh, so the release commit cannot carry a stale surface.
   render_version_surfaces "$NEW_VERSION"
+  render_agy_manifest "$NEW_VERSION"
   sync_release_artifacts "$TAG"
   git commit --no-verify -q -m "chore(release): $TAG" || die "bump commit failed"
   ok "bumped $CUR_VERSION → $NEW_VERSION (commit $(git rev-parse --short HEAD))"
