@@ -1,6 +1,6 @@
-# State — 2026-12-01
+# State — 2026-12-06
 
-- **Phase:** idle — `v2.4.18` released (`e551509e`, GitHub tag `v2.4.18`, site `561d298`); follow-up `agy` fixes committed locally (`e9caa0f8`), awaiting sweep + push/release.
+- **Phase:** idle — v2.4.19 released (npm pending); backlog batch pushed `a46073d5`; next batch "fix the remaining ones" planned (see CHECKPOINT.md), not started.
 - **Done:**
   - Older Claude session/checkpoint/memory context loader (`hmd_agy_context.py`) + merged `feat/agy-harness` → `main` + pushed (`d8123e17`).
   - `dashboards-e2e` PTY hang fix (`fba22260`: skip backend chooser on `app|dash|ui`), green sweep (`e0b2d098`, `560/560` pass, `24514` assertions, `36` cached), and `v2.4.18` release (`e551509e`, GitHub Release + `heimdall-site` `561d298`, `--no-npm`).
