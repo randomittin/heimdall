@@ -9,6 +9,7 @@
 #   5. hmd-claude-retry / hmd-exec --backend agy + session-fork --wait-on-limit & session-fork resume
 #   6. reviewer findings (cross-backend, typing veto, repeat continue, subagent isolation, fast-fail, cascade)
 #   7. path injection on quota stop: only a registered linked worktree is preserved, with git's code-running config off
+#  12. the sidecar's wake policy: an unresolved stop is probed on a bounded back-off, max-wait 0 is no wait, a git-tracked record never wakes
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -179,7 +180,7 @@ fi
 # Claude quota who switched to `hmd via agy` got a false QUOTA-STOP.json on every turn-end and "quota reset - continue
 # previous work" typed into the session at Claude's reset. Only a genuine quota error in the Stop signal itself is a quota
 # stop. agy's own window may then lend that stop the reset its error lacks; when nothing names one the stop is still
-# recorded, unresolved (nothing wakes it, `resume-hint` tells the human), never dropped.
+# recorded, unresolved (the sidecar probes it on a bounded back-off, section 12, and `resume-hint` tells the human), never dropped.
 # Own HEIMDALL_HOME: the stops these cases record must not leak into the sidecar sections that follow.
 RL_HOME="$WORK/hmd-home-rl"
 RL_RESET=$((NOW_BASE + 14400))
@@ -1595,6 +1596,176 @@ if [ $? -eq 0 ]; then
   ok "12: camel-case ResourceExhausted is a quota text (case-aware); ISO reset_local with fraction/offset/Z is quoted, garbage is not"
 else
   bad "12: ResourceExhausted / reset_local regex fix" "$Q12_OUT"
+fi
+
+echo "── 12w. The agy wake policy: an unresolved stop is probed on a bounded back-off, max-wait 0 is no wait, a git-tracked record never wakes ──"
+# Three gaps in what the sidecar would wake. Each refusal below has a control (the same record woken once the rule allows it), so a refusal
+# proves the rule and not a broken setup. bin/heimdall-quota-resume claim-wake is the atomic authority; the sidecar hands it the knobs and
+# keeps pre-checks of its own so a refused stop is not re-claimed on every poll.
+#   unresolved  a stop that names no reset time (the error carried none and no agy window lent one) was never woken: the session sat until a
+#               human noticed. It is now woken as a bounded PROBE: once HMD_UNRESOLVED_WAKE_BACKOFF_S (default 1800) have passed since the
+#               stop, at most HMD_UNRESOLVED_WAKE_ATTEMPTS (default 3) times, only while the stop is no older than max-wait. A probe that hits
+#               the limit again records a NEW stop (the whole file is replaced), so the count lives outside the record.
+#   max-wait    HMD_AUTO_CONTINUE_MAX_WAIT_S=0 used to switch the staleness bound off; 0 (or less) is "do not wait" now, and junk, nan and inf
+#               are no bound either (they fall back to the default 21600).
+#   tracked     a QUOTA-STOP.json git tracks is the repository's text, not this session's stop: never woken from, and when git cannot say it
+#               is not trusted either. The index is left alone.
+HH_Q12="$WORK/hmd-home-q12"
+mkdir -p "$HH_Q12/agy-sessions"
+Q12_T0=$NOW_BASE
+q12_stop() { # <repo> <conversation id> <resolved true|false> [stopped epoch]: a waiting agy stop (a resolved one resets 100s after it)
+  jq -n --arg r "$1" --arg sid "$2" --argjson res "$3" --argjson at "${4:-$Q12_T0}" \
+    '{schema:"hmd-quota-stop@1", repo:$r, backend:"agy", session_id:$sid, status:"waiting", resolved:$res, stopped_epoch:$at, detected_epoch:$at,
+      reset_epoch:(if $res then $at + 100 else null end)}' > "$1/.planning/QUOTA-STOP.json"
+}
+q12_register() { # <repo> <conversation id>: the one live agy session the sidecar sees (a pass wakes every ripe repo it is shown, so scenarios stay apart)
+  rm -f "$HH_Q12"/agy-sessions/*.json
+  printf '{"conversation_id":"%s","repo":"%s","ppid":%d}\n' "$2" "$1" "$$" > "$HH_Q12/agy-sessions/$2.json"
+}
+q12_sidecar() { # <now epoch> [VAR=value ...]: one sidecar pass over HH_Q12 at that time; a wake lands in MOCK_AGY_LOG, stderr in q12.err
+  local now="$1"; shift
+  rm -f "$MOCK_AGY_LOG"
+  env HEIMDALL_HOME="$HH_Q12" HMD_AGY_BIN="$MOCK_AGY" HMD_LIMIT_WAKE_GRACE_S=10 HEIMDALL_QUOTA_NOW_EPOCH="$now" "$@" \
+    python3 "$BIN/heimdall-agy-sidecar" daemon --once >/dev/null 2>"$WORK/q12.err"
+}
+q12_status() { jq -r '.status' "$1/.planning/QUOTA-STOP.json" 2>/dev/null; }
+q12_woke() { [ -f "$MOCK_AGY_LOG" ] && grep -q -- "--conversation $1 -p " "$MOCK_AGY_LOG"; }
+q12_why() { echo "LOG=$(cat "$MOCK_AGY_LOG" 2>/dev/null || echo none) ST=$(q12_status "$1") ERR=$(cat "$WORK/q12.err" 2>/dev/null)"; }
+
+# 12a. unresolved: the back-off, the probe, the cap that outlives a re-recorded stop, the stale bound, the knobs and the off switch.
+R12U="$WORK/repo-q12u"; q2_repo "$R12U"
+q12_register "$R12U" conv-q12-unres
+q12_stop "$R12U" conv-q12-unres false
+q12_sidecar $((Q12_T0 + 1799))
+if ! q12_woke conv-q12-unres && [ "$(q12_status "$R12U")" = "waiting" ]; then
+  ok "12a: an unresolved stop is not woken before the back-off (1800s) after the stop"
+else
+  bad "12a: an unresolved stop was woken before the back-off" "$(q12_why "$R12U")"
+fi
+q12_sidecar $((Q12_T0 + 1800))
+if q12_woke conv-q12-unres && grep -q 'probe 1 of 3' "$MOCK_AGY_LOG" && ! grep -q 'Quota limit window reopened' "$MOCK_AGY_LOG" \
+   && [ "$(q12_status "$R12U")" = "auto_woken" ]; then
+  ok "12a: once the back-off has passed the stop is woken as probe 1 of 3, and the prompt does not claim the window reopened"
+else
+  bad "12a: the first probe did not fire, or its prompt is not a probe" "$(q12_why "$R12U")"
+fi
+Q12_T=$((Q12_T0 + 1800))
+for n in 2 3 4; do
+  q12_stop "$R12U" conv-q12-unres false $((Q12_T + 10))   # the probe hit the limit again: the hook records a NEW stop, replacing the whole file
+  Q12_T=$((Q12_T + 10 + 1800))
+  q12_sidecar "$Q12_T"
+  if [ "$n" -lt 4 ]; then
+    if q12_woke conv-q12-unres && grep -q "probe $n of 3" "$MOCK_AGY_LOG" && [ "$(q12_status "$R12U")" = "auto_woken" ]; then
+      ok "12a: probe $n of 3 fires after the stop was re-recorded (the count outlives the record)"
+    else
+      bad "12a: probe $n of 3 did not fire" "$(q12_why "$R12U")"
+    fi
+  elif ! q12_woke conv-q12-unres && [ "$(q12_status "$R12U")" = "waiting" ]; then
+    ok "12a: a 4th probe never fires: a stop that keeps failing is left for a human, and its record stays waiting"
+  else
+    bad "12a: the probe cap did not hold" "$(q12_why "$R12U")"
+  fi
+done
+R12Z="$WORK/repo-q12z"; q2_repo "$R12Z"
+q12_register "$R12Z" conv-q12-zero
+q12_stop "$R12Z" conv-q12-zero false
+q12_sidecar $((Q12_T0 + 1800)) HMD_UNRESOLVED_WAKE_ATTEMPTS=0
+if ! q12_woke conv-q12-zero && [ "$(q12_status "$R12Z")" = "waiting" ]; then
+  ok "12a: HMD_UNRESOLVED_WAKE_ATTEMPTS=0 is the off switch (the old rule: an unresolved stop is never woken)"
+else
+  bad "12a: attempts 0 still woke an unresolved stop" "$(q12_why "$R12Z")"
+fi
+q12_sidecar $((Q12_T0 + 59)) HMD_UNRESOLVED_WAKE_BACKOFF_S=60 HMD_UNRESOLVED_WAKE_ATTEMPTS=1
+Q12_EARLY_OK=0; ! q12_woke conv-q12-zero && Q12_EARLY_OK=1
+q12_sidecar $((Q12_T0 + 60)) HMD_UNRESOLVED_WAKE_BACKOFF_S=60 HMD_UNRESOLVED_WAKE_ATTEMPTS=1
+if [ "$Q12_EARLY_OK" = 1 ] && q12_woke conv-q12-zero && grep -q 'probe 1 of 1' "$MOCK_AGY_LOG"; then
+  ok "12a: HMD_UNRESOLVED_WAKE_BACKOFF_S and HMD_UNRESOLVED_WAKE_ATTEMPTS are read (a 60s back-off wakes at 60s, as probe 1 of 1; the same record the off switch refused)"
+else
+  bad "12a: the back-off or attempts knob is not honoured" "early_quiet=$Q12_EARLY_OK $(q12_why "$R12Z")"
+fi
+q12_stop "$R12Z" conv-q12-zero false $((Q12_T0 + 70))
+q12_sidecar $((Q12_T0 + 130)) HMD_UNRESOLVED_WAKE_BACKOFF_S=60 HMD_UNRESOLVED_WAKE_ATTEMPTS=1
+if ! q12_woke conv-q12-zero && [ "$(q12_status "$R12Z")" = "waiting" ]; then
+  ok "12a: with HMD_UNRESOLVED_WAKE_ATTEMPTS=1 a second probe never fires"
+else
+  bad "12a: a second probe fired under attempts 1" "$(q12_why "$R12Z")"
+fi
+R12S="$WORK/repo-q12s"; q2_repo "$R12S"
+q12_register "$R12S" conv-q12-stale
+q12_stop "$R12S" conv-q12-stale false
+q12_sidecar $((Q12_T0 + 601)) HMD_UNRESOLVED_WAKE_BACKOFF_S=60 HMD_AUTO_CONTINUE_MAX_WAIT_S=600
+if ! q12_woke conv-q12-stale && [ "$(q12_status "$R12S")" = "waiting" ] && grep -qi 'stale' "$WORK/q12.err"; then
+  ok "12a: an unresolved stop older than max-wait is stale: never woken, and logged as stale"
+else
+  bad "12a: a stale unresolved stop was woken, or not logged" "$(q12_why "$R12S")"
+fi
+q12_sidecar $((Q12_T0 + 600)) HMD_UNRESOLVED_WAKE_BACKOFF_S=60 HMD_AUTO_CONTINUE_MAX_WAIT_S=600
+if q12_woke conv-q12-stale; then
+  ok "12a: ...but at exactly max-wait past the stop the window is still open (it closes only after it)"
+else
+  bad "12a: the last second of the unresolved window was refused" "$(q12_why "$R12S")"
+fi
+
+# 12b. max-wait: 0 and a negative are no wait; junk, nan and inf are no bound and fall back to the default; the control wakes the same record.
+R12M="$WORK/repo-q12m"; q2_repo "$R12M"
+q12_register "$R12M" conv-q12-mw
+q12_stop "$R12M" conv-q12-mw true
+for mw in 0 -5; do
+  q12_sidecar $((Q12_T0 + 700)) HMD_AUTO_CONTINUE_MAX_WAIT_S="$mw"
+  if ! q12_woke conv-q12-mw && [ "$(q12_status "$R12M")" = "waiting" ] && grep -qi 'no wait' "$WORK/q12.err"; then
+    ok "12b: HMD_AUTO_CONTINUE_MAX_WAIT_S=$mw wakes nothing (0 is no wait, never unbounded) and the refusal is logged"
+  else
+    bad "12b: HMD_AUTO_CONTINUE_MAX_WAIT_S=$mw woke, or left no log line" "$(q12_why "$R12M")"
+  fi
+done
+R12J="$WORK/repo-q12j"; q2_repo "$R12J"
+q12_register "$R12J" conv-q12-junk
+q12_stop "$R12J" conv-q12-junk true $((Q12_T0 - 90000))
+for mw in abc nan inf; do
+  q12_sidecar "$Q12_T0" HMD_AUTO_CONTINUE_MAX_WAIT_S="$mw"
+  if ! q12_woke conv-q12-junk && [ "$(q12_status "$R12J")" = "waiting" ]; then
+    ok "12b: HMD_AUTO_CONTINUE_MAX_WAIT_S=$mw is no bound: the default 21600 applies and a long-stale stop is not woken"
+  else
+    bad "12b: HMD_AUTO_CONTINUE_MAX_WAIT_S=$mw switched the staleness bound off" "$(q12_why "$R12J")"
+  fi
+done
+q12_register "$R12M" conv-q12-mw
+q12_sidecar $((Q12_T0 + 700)) HMD_AUTO_CONTINUE_MAX_WAIT_S=abc
+if q12_woke conv-q12-mw && [ "$(q12_status "$R12M")" = "auto_woken" ]; then
+  ok "12b: ...while junk falls back to the default, so the very record that max-wait 0 refused is woken"
+else
+  bad "12b: the control wake of the record max-wait 0 refused did not fire" "$(q12_why "$R12M")"
+fi
+
+# 12c. tracked: a record git tracks never wakes, the index is left alone, and the same record wakes once untracked; a git error is not trusted.
+R12T="$WORK/repo-q12t"; q2_repo "$R12T"
+q12_stop "$R12T" conv-q12-tr true
+git -C "$R12T" add -f .planning/QUOTA-STOP.json
+git -C "$R12T" commit -qm "oops: the stop got committed" --no-verify
+q12_register "$R12T" conv-q12-tr
+q12_sidecar $((Q12_T0 + 700))
+if ! q12_woke conv-q12-tr && [ "$(q12_status "$R12T")" = "waiting" ] && grep -qi 'tracked' "$WORK/q12.err" \
+   && git -C "$R12T" ls-files --error-unmatch .planning/QUOTA-STOP.json >/dev/null 2>&1; then
+  ok "12c: a QUOTA-STOP.json that git tracks is never woken from, the refusal is logged, and the repository's index is untouched"
+else
+  bad "12c: a tracked record was woken, not logged, or removed from the index" "$(q12_why "$R12T")"
+fi
+git -C "$R12T" rm --cached -q .planning/QUOTA-STOP.json
+git -C "$R12T" commit -qm "untrack the stop" --no-verify
+q12_sidecar $((Q12_T0 + 700))
+if q12_woke conv-q12-tr && [ "$(q12_status "$R12T")" = "auto_woken" ]; then
+  ok "12c: ...and the same record is woken once it is no longer tracked (the refusal above is the tracked rule)"
+else
+  bad "12c: the untracked control record was not woken" "$(q12_why "$R12T")"
+fi
+q12_stop "$R12T" conv-q12-tr true
+Q12_FG="$WORK/q12-fakegit"; mkdir -p "$Q12_FG"
+printf '#!/bin/sh\necho "fatal: boom" >&2\nexit 128\n' > "$Q12_FG/git"; chmod +x "$Q12_FG/git"
+q12_sidecar $((Q12_T0 + 700)) PATH="$Q12_FG:$PATH"
+if ! q12_woke conv-q12-tr && [ "$(q12_status "$R12T")" = "waiting" ]; then
+  ok "12c: when git cannot say whether the record is tracked it is not trusted (fail closed): no wake"
+else
+  bad "12c: a git error did not fail closed" "$(q12_why "$R12T")"
 fi
 
 echo

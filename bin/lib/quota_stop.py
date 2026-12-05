@@ -108,8 +108,10 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 needs its own `source`/`backend` stamp.
                 exit 0=quota+resolved 1=anything else
 
-Nothing here touches git, the filesystem (beyond reading --file), or the
-network. Pure text in, JSON out.
+Nothing the CLI commands above do touches git, the filesystem (beyond reading
+--file), or the network: pure text in, JSON out. The library helpers the wakers
+call are the exceptions (safe_read_json, safe_write_json and locked_update_json
+touch the filesystem; state_file_tracked_reason runs one read-only `git ls-files`).
 """
 
 import argparse
@@ -446,6 +448,35 @@ def locked_update_json(state_path, lock_path, updater_fn, create_dir=False, max_
     finally:
         with contextlib.suppress(OSError):
             os.close(lock_fd)
+
+
+def state_file_tracked_reason(repo_dir, timeout_s=5):
+    """Why `<repo_dir>/.planning/QUOTA-STOP.json` is not a record this machine's session wrote (so no waker may fire from it); None when it may be trusted.
+
+    A record git TRACKS (committed by a person or a blanket `git add`, or cloned with someone else's work) is the repository's text, not a
+    stop: an autonomous wake from it would be an instruction the checkout wrote. Untrusted means: git lists the path (the icase pathspec
+    also catches it under another letter case, which a case-folding file system opens as the same file), or git could not say (not
+    installed, timed out, dubious ownership, a symlinked .planning, any exit it was not asked for): fail closed, never assume clean.
+    Trusted: git answers that the path is unknown to it, or repo_dir is in no git work tree at all (nothing is committed there to distrust).
+    Read-only: the index is never touched, so a tracked record stays tracked and is simply never woken from.
+    """
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LC_ALL"] = "C"
+    argv = ["git", "-c", "core.fsmonitor=false", "-C", repo_dir, "ls-files", "--error-unmatch", "--", ":(icase).planning/QUOTA-STOP.json"]
+    try:
+        proc = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return "git could not say whether .planning/QUOTA-STOP.json is tracked (%s)" % type(exc).__name__
+    err = proc.stderr.lower()
+    if proc.returncode == 0:
+        return "git tracks .planning/QUOTA-STOP.json"
+    if proc.returncode == 1 and "did not match any file(s) known to git" in err:
+        return None
+    if proc.returncode == 128 and "not a git repository" in err:
+        return None
+    return "git could not say whether .planning/QUOTA-STOP.json is tracked (exit %d)" % proc.returncode
 
 
 def classify(text):

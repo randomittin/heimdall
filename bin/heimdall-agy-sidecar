@@ -25,6 +25,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -48,18 +49,56 @@ except Exception:
 
 WAKE_PROMPT = "phone message waiting"
 QUOTA_WAKE_PROMPT = "quota reset — continue previous work"
+QUOTA_PROBE_PROMPT = "quota stop, no reset time on record — continue previous work if the limit has reopened"
+DEFAULT_MAX_WAIT_S = 21600.0
+DEFAULT_PROBE_BACKOFF_S = 1800.0
+DEFAULT_PROBE_ATTEMPTS = 3
+# claim-wake refusals that cannot change while the record stays as it is: remembered, so the poll does not respawn claim-wake every 2s
+_FINAL_REFUSALS = frozenset(("attempts_exhausted", "ledger_unreadable", "ledger_unwritable", "tracked", "no_wait", "bad_max_wait", "unsafe_path"))
 SWITCHED_OFF = frozenset(("off", "0", "false", "no", "none"))
 PANE_RE = re.compile(r"^%[0-9]{1,9}$")
 SAFE_SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
 _STOP_REQUESTED = False
 _STALE_LOGGED = set()    # (repo, reset_epoch) of the stale stops this process has already reported: the daemon polls, one line each is enough
+_REFUSAL_LOGGED = set()  # keys of the other refusals this process has already reported (see _log_once)
+_CLAIM_REFUSED = {}      # (repo, stopped_epoch, reset_epoch) -> the _FINAL_REFUSALS reason claim-wake gave that very record
+
+
+def _log_once(key, msg):
+    if key not in _REFUSAL_LOGGED:
+        _REFUSAL_LOGGED.add(key)
+        sys.stderr.write(msg + "\n")
+
+
+def _env_number(name, default, minimum=None):
+    # A finite number from the environment, or the default for an unset, empty, junk, nan or inf value (and for one below `minimum`):
+    # a mistyped knob never switches a bound off.
+    try:
+        v = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    if not math.isfinite(v) or (minimum is not None and v < minimum):
+        return default
+    return v
+
+
+def _tracked_reason(repo_dir):
+    # Why <repo>/.planning/QUOTA-STOP.json is not a record this session wrote (git tracks it, or git could not say), None when it may wake.
+    # Without the helper nothing can vouch for it, so that is a refusal too.
+    fn = getattr(_quota_stop, "state_file_tracked_reason", None) if _quota_stop is not None else None
+    if not callable(fn):
+        return "the tracked-record check is unavailable (bin/lib/quota_stop.py did not load)"
+    try:
+        return fn(repo_dir)
+    except Exception as exc:
+        return "the tracked-record check failed (%s)" % type(exc).__name__
 
 
 def _quota_stop_stale(rep, max_wait, now):
     # The wake window is [reset + grace, reset + max_wait]: a stop whose reset passed longer ago than max_wait (a copy committed to a
-    # repo, or one a session left behind) must not fire an autonomous wake at any later time. max_wait 0 = unbounded. Written so a
-    # NaN reset fails closed.
-    return max_wait > 0 and not (now - float(rep) <= max_wait)
+    # repo, or one a session left behind) must not fire an autonomous wake at any later time. The window is always bounded:
+    # poll_quota_waits refuses a max_wait of 0 or less up front ("do not wait"). Written so a NaN reset fails closed.
+    return not (now - float(rep) <= max_wait)
 
 
 def _vet_non_symlink_dir(dirpath):
@@ -510,7 +549,7 @@ def _tmux_target_state(sess_rec):
     return "ready", (pane, sock, tmux_bin)
 
 
-def _try_tmux_quota_wake(sess_rec):
+def _try_tmux_quota_wake(sess_rec, text=QUOTA_WAKE_PROMPT):
     state, target = _tmux_target_state(sess_rec)
     if state == "typing_busy":
         return "typing_busy"
@@ -519,7 +558,7 @@ def _try_tmux_quota_wake(sess_rec):
     pane, sock, tmux_bin = target
     base = [tmux_bin, "-S", sock, "send-keys", "-t", pane]
     try:
-        r1 = subprocess.run(base + ["-l", QUOTA_WAKE_PROMPT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        r1 = subprocess.run(base + ["-l", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         r2 = subprocess.run(base + ["Enter"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         return r1.returncode == 0 and r2.returncode == 0
     except Exception:
@@ -583,7 +622,18 @@ def _build_quota_wake_prompt(repo_dir, qdata, subs):
     return "\n".join(lines)
 
 
-def _claim_quota_wake(repo_dir, grace, max_wait, now):
+def _build_quota_probe_prompt(repo_dir, qdata, subs, attempt, attempts):
+    # The reset wake's prompt with its opening line swapped: nothing here knows the limit window reopened, so the model is asked to try
+    # once and, when the quota error comes back, to stop and wait.
+    lines = _build_quota_wake_prompt(repo_dir, qdata, subs).split("\n")
+    lines[0] = (f"Quota stop with no known reset time (probe {attempt} of {attempts}): the limit window may have reopened. "
+                f"Resume the interrupted task in {repo_dir}; if the quota error comes back, stop and wait.")
+    return "\n".join(lines)
+
+
+def _claim_quota_wake(repo_dir, grace, max_wait, now, probe_backoff, probe_attempts):
+    # claim-wake (bin/heimdall-quota-resume) is the atomic authority: waiting -> auto_woken, and the max-wait, tracked-record and unresolved-probe
+    # rules. Returns its JSON object ({"should_wake": bool, "reason": ..., and "unresolved"/"attempt"/"attempts" for a probe}).
     qr_bin = os.path.join(BIN_DIR, "heimdall-quota-resume")
     env = dict(os.environ)
     env["PLUGIN_ROOT"] = PLUGIN_ROOT
@@ -592,7 +642,8 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
     if os.path.isfile(qr_bin) and os.access(qr_bin, os.X_OK):
         try:
             proc = subprocess.run(
-                [qr_bin, "claim-wake", "--repo", repo_dir, "--grace", str(int(grace)), "--max-wait", str(int(max_wait)), "--json"],
+                [qr_bin, "claim-wake", "--repo", repo_dir, "--grace", str(int(grace)), "--max-wait", str(int(max_wait)),
+                 "--unresolved-backoff", str(int(probe_backoff)), "--unresolved-attempts", str(int(probe_attempts)), "--json"],
                 cwd=repo_dir,
                 env=env,
                 capture_output=True,
@@ -602,14 +653,20 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
             if proc.returncode == 0 and proc.stdout.strip():
                 data = json.loads(proc.stdout.strip())
                 if isinstance(data, dict):
-                    return bool(data.get("should_wake"))
-                return False
+                    return data
+                return {"should_wake": False, "reason": "bad_output"}
             if "Unknown command" not in (proc.stderr or "") and "claim-wake" not in (proc.stderr or ""):
-                return False
+                return {"should_wake": False, "reason": "claim_failed"}
         except Exception:
             _ = None
+    return {"should_wake": _claim_quota_wake_in_process(repo_dir, grace, max_wait, now), "reason": "in_process"}
 
-    # Pre-merge atomic fallback on QUOTA-STOP.json with O_NOFOLLOW + UID check + QUOTA-STOP.lock
+
+def _claim_quota_wake_in_process(repo_dir, grace, max_wait, now):
+    # Pre-merge atomic fallback on QUOTA-STOP.json with O_NOFOLLOW + UID check + QUOTA-STOP.lock. It never wakes an unresolved stop (the probe
+    # ledger lives in claim-wake), and a record git tracks, or whose tracked state cannot be checked, is untrusted here too.
+    if _tracked_reason(repo_dir):
+        return False
     planning_dir = os.path.join(repo_dir, ".planning")
     if not _vet_non_symlink_dir(planning_dir):
         return False
@@ -633,7 +690,7 @@ def _claim_quota_wake(repo_dir, grace, max_wait, now):
         stopped_raw = qdata.get("stopped_epoch")
         if stopped_raw is None:
             stopped_raw = qdata.get("detected_epoch")
-        if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
+        if isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
             if (float(rep) - float(stopped_raw)) > max_wait:
                 return False
         if _quota_stop_stale(rep, max_wait, now):
@@ -663,10 +720,13 @@ def poll_quota_waits():
         grace = float(os.environ.get("HMD_LIMIT_WAKE_GRACE_S") or "10")
     except Exception:
         grace = 10.0
-    try:
-        max_wait = float(os.environ.get("HMD_AUTO_CONTINUE_MAX_WAIT_S") or "21600")
-    except Exception:
-        max_wait = 21600.0
+    max_wait = _env_number("HMD_AUTO_CONTINUE_MAX_WAIT_S", DEFAULT_MAX_WAIT_S)
+    if max_wait <= 0:
+        # max-wait is the bound of every wake window, so 0 (or less) is "do not wait": no stop is woken. It used to switch the bound off.
+        _log_once(("no_wait", max_wait), "heimdall-agy-sidecar: HMD_AUTO_CONTINUE_MAX_WAIT_S=%g means no wait: not waking any quota stop" % max_wait)
+        return 0
+    probe_backoff = _env_number("HMD_UNRESOLVED_WAKE_BACKOFF_S", DEFAULT_PROBE_BACKOFF_S, minimum=0)
+    probe_attempts = int(_env_number("HMD_UNRESOLVED_WAKE_ATTEMPTS", DEFAULT_PROBE_ATTEMPTS, minimum=0))
     now = _now_epoch()
     hhome = heimdall_home()
 
@@ -739,27 +799,51 @@ def poll_quota_waits():
     for repo_dir, sess_rec in candidates.items():
         qpath = os.path.join(repo_dir, ".planning", "QUOTA-STOP.json")
         qdata = _safe_read_json(qpath)
-        if not isinstance(qdata, dict) or qdata.get("status") != "waiting" or not qdata.get("resolved"):
+        if not isinstance(qdata, dict) or qdata.get("status") != "waiting":
             continue
         q_back = str(qdata.get("backend") or "").strip().lower()
         if q_back and q_back != "agy":
             continue
         if not q_back and not str(sess_rec.get("backend") or "").strip() and repo_dir not in active_agy_sessions:
             continue
-        rep = qdata.get("reset_epoch")
-        if not isinstance(rep, (int, float)) or isinstance(rep, bool) or now < float(rep) + grace:
-            continue
         stopped_raw = qdata.get("stopped_epoch")
         if stopped_raw is None:
             stopped_raw = qdata.get("detected_epoch")
-        if max_wait > 0 and isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool):
-            if (float(rep) - float(stopped_raw)) > max_wait:
+        stopped_ok = isinstance(stopped_raw, (int, float)) and not isinstance(stopped_raw, bool) and math.isfinite(stopped_raw)
+        rep = qdata.get("reset_epoch")
+        if qdata.get("resolved") and rep is not None:
+            if not isinstance(rep, (int, float)) or isinstance(rep, bool) or now < float(rep) + grace:
                 continue
-        if _quota_stop_stale(rep, max_wait, now):
-            if (repo_dir, rep) not in _STALE_LOGGED:
-                _STALE_LOGGED.add((repo_dir, rep))
-                sys.stderr.write("heimdall-agy-sidecar: stale quota stop in %s (reset_epoch %s is more than %.0fs in the past): not waking\n"
-                                 % (repo_dir, rep, max_wait))
+            if stopped_ok and (float(rep) - float(stopped_raw)) > max_wait:
+                continue
+            if _quota_stop_stale(rep, max_wait, now):
+                if (repo_dir, rep) not in _STALE_LOGGED:
+                    _STALE_LOGGED.add((repo_dir, rep))
+                    sys.stderr.write("heimdall-agy-sidecar: stale quota stop in %s (reset_epoch %s is more than %.0fs in the past): not waking\n"
+                                     % (repo_dir, rep, max_wait))
+                continue
+        else:
+            # THE RULE for a stop that names no reset time (the error carried none and no agy window lent one). It has no moment to wait for,
+            # so it used to sit until a human noticed; it is woken as a bounded PROBE instead: not before HMD_UNRESOLVED_WAKE_BACKOFF_S
+            # (default 1800) after the stop, not once the stop is older than max-wait (the staleness bound of every stop), and at most
+            # HMD_UNRESOLVED_WAKE_ATTEMPTS (default 3, 0 = never) times per episode. claim-wake keeps the count (a probe that meets the limit
+            # again records a NEW stop, replacing the whole record) and is the authority; these checks only spare it a spawn per poll.
+            if probe_attempts <= 0 or not stopped_ok or now < float(stopped_raw) + probe_backoff:
+                continue
+            if not now - float(stopped_raw) <= max_wait:
+                _log_once(("stale", repo_dir, stopped_raw),
+                          "heimdall-agy-sidecar: stale unresolved quota stop in %s (stopped_epoch %s is more than %.0fs in the past): not probing"
+                          % (repo_dir, stopped_raw, max_wait))
+                continue
+
+        refused_key = (repo_dir, stopped_raw, rep)
+        if refused_key in _CLAIM_REFUSED:
+            continue
+        tracked = _tracked_reason(repo_dir)
+        if tracked:
+            _log_once(("tracked", repo_dir, stopped_raw, rep),
+                      "heimdall-agy-sidecar: not waking the quota stop in %s: %s (a record that is tracked by git, or whose tracked state cannot be checked, is untrusted)"
+                      % (repo_dir, tracked))
             continue
 
         # Check tmux typing veto BEFORE calling claim-wake
@@ -767,7 +851,14 @@ def poll_quota_waits():
         if tmux_pre == "typing_busy":
             continue
 
-        if not _claim_quota_wake(repo_dir, grace, max_wait, now):
+        claim = _claim_quota_wake(repo_dir, grace, max_wait, now, probe_backoff, probe_attempts)
+        if claim.get("should_wake") is not True:
+            reason = claim.get("reason")
+            if isinstance(reason, str) and reason in _FINAL_REFUSALS:
+                _CLAIM_REFUSED[refused_key] = reason
+                _log_once(("claim", repo_dir, stopped_raw, rep),
+                          "heimdall-agy-sidecar: not waking the quota stop in %s: %s (leaving it for a human; `heimdall-quota-resume clear` once handled)"
+                          % (repo_dir, reason))
             continue
 
         _run_best_effort("bin/heimdall-agent-watchdog", ["run", "--repo", repo_dir, "--json"], repo_dir, timeout_s=20)
@@ -775,11 +866,18 @@ def poll_quota_waits():
         sid = qdata.get("session_id") or sess_rec.get("session_id") or sess_rec.get("conversation_id") or ""
         if sid and not SAFE_SID_RE.fullmatch(str(sid)):
             sid = ""
-        prompt = _build_quota_wake_prompt(repo_dir, qdata, subs)
+        if claim.get("unresolved") is True:
+            attempt = claim.get("attempt") if isinstance(claim.get("attempt"), int) else 1
+            attempts = claim.get("attempts") if isinstance(claim.get("attempts"), int) else probe_attempts
+            prompt = _build_quota_probe_prompt(repo_dir, qdata, subs, attempt, attempts)
+            tmux_text = QUOTA_PROBE_PROMPT
+        else:
+            prompt = _build_quota_wake_prompt(repo_dir, qdata, subs)
+            tmux_text = QUOTA_WAKE_PROMPT
 
         delivery = "agy-cli"
         exit_code = 0
-        tmux_res = _try_tmux_quota_wake(sess_rec)
+        tmux_res = _try_tmux_quota_wake(sess_rec, tmux_text)
         if tmux_res is True:
             delivery = "tmux"
         elif tmux_res == "typing_busy":
