@@ -33,6 +33,9 @@
 #   G. BAD PATH            — a non-git path is a real usage error: nonzero exit,
 #      clear stderr message (this is a manually-invoked diagnostic tool, so unlike
 #      a PreToolUse hook it fails LOUD, not open).
+#   H. LAZY FETCH OFF      — a worktree out of an agent record is untrusted: every git call the
+#      brief makes runs with GIT_NO_LAZY_FETCH=1 and GIT_CONFIG_NOSYSTEM=1, so a partial
+#      clone's lazy fetch never runs a command the checkout's own config names.
 #
 # Falsifiability (quoted in the implementing commit, not re-asserted here): the
 # ahead-count rev-list direction was mutated (swapped base/HEAD order), which turned
@@ -163,6 +166,31 @@ RC=$?
 [ "$RC" -ne 0 ] && ok "nonzero exit on a non-git path (rc=$RC)" || bad "should have failed on a non-git path, rc=$RC"
 grep -qi "git\|repo" /tmp/heimdall-resume-brief-badpath.out && ok "clear error message printed" || bad "no clear error message: $(cat /tmp/heimdall-resume-brief-badpath.out)"
 rm -rf "$BADPATH" /tmp/heimdall-resume-brief-badpath.out
+
+# ─────────────────────────────────────────────────────────────────────────────
+echo "H. NO LAZY FETCH, NO SYSTEM CONFIG — every git call the brief makes runs with both set:"
+# The brief runs in a worktree that came out of an agent record (bin/heimdall-agent-resume vets it first). A partial clone's
+# lazy fetch, which status and diff start for a missing object, runs whatever the checkout's own config names to reach the
+# remote (remote.<n>.uploadpack, core.sshCommand, ...); GIT_NO_LAZY_FETCH=1 stops it (git >= 2.44), as it does for
+# bin/lib/hmd_worktree_trust.py's GIT_NO_EXEC, and GIT_CONFIG_NOSYSTEM=1 drops /etc-level config the same way. A stand-in `git`
+# logs the two variables of every call it receives, then runs the real git; its directory goes first on PATH for the brief only.
+P="$(make_project)"
+SHIM="$(mktemp -d)"
+REAL_GIT="$(command -v git)"
+cat > "$SHIM/git" <<SHIM_EOF
+#!/bin/sh
+printf '%s %s\n' "\${GIT_NO_LAZY_FETCH:-unset}" "\${GIT_CONFIG_NOSYSTEM:-unset}" >> "$SHIM/env.log"
+exec "$REAL_GIT" "\$@"
+SHIM_EOF
+chmod +x "$SHIM/git"
+printf 'dirty\n' > "$P/dirty.txt"
+PATH="$SHIM:$PATH" "$BRIEF" "$P" --base main >/dev/null 2>&1
+CALLS="$(grep -c . "$SHIM/env.log" 2>/dev/null || true)"
+UNGUARDED="$(grep -vc '^1 1$' "$SHIM/env.log" 2>/dev/null || true)"
+[ "${CALLS:-0}" -ge 1 ] && [ "${UNGUARDED:-1}" -eq 0 ] \
+  && ok "all $CALLS git calls ran with GIT_NO_LAZY_FETCH=1 and GIT_CONFIG_NOSYSTEM=1" \
+  || bad "git calls without both variables: $UNGUARDED of ${CALLS:-0} ($(sort "$SHIM/env.log" 2>/dev/null | uniq -c | tr '\n' ';'))"
+rm -rf "$P" "$SHIM"
 
 echo ""
 echo "heimdall-resume-brief.test.sh: $PASS passed, $FAIL failed."

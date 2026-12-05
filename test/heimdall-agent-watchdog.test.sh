@@ -23,7 +23,11 @@
 #      core.fsmonitor / core.hooksPath neutralised. A forged agent record, a
 #      forged transcript cwd or a stray .claude/worktrees/agent-* directory
 #      naming an unrelated repo is refused and logged on stderr, and a
-#      core.fsmonitor script or post-commit hook in it never runs.
+#      core.fsmonitor script or post-commit hook in it never runs. The scan also
+#      refuses the config a vetted git could still reach (gc.recentObjectsHook,
+#      core.alternateRefsCommand, a `<helper>::` remote url), git runs with auto
+#      gc and maintenance off, and a partial clone is refused under a git that
+#      cannot switch its lazy fetch off (W3l-W3o).
 #
 # This drives the REAL bin/heimdall-agent-resume (and, under it, the REAL
 # bin/heimdall-agents) through the same fixture mechanism
