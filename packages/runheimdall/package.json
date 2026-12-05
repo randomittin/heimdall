@@ -1,6 +1,6 @@
 {
   "name": "runheimdall",
-  "version": "2.4.19",
+  "version": "2.4.20",
   "description": "Thin npx wrapper for the Heimdall installer — fetches the pinned-tag install.sh, verifies its sha256, and runs it. Byte-identical to runheimdall.dev/install. Nothing ships unproven.",
   "bin": {
     "runheimdall": "bin/runheimdall.js"
@@ -41,8 +41,8 @@
   "license": "MIT",
   "author": "Heimdall",
   "heimdall": {
-    "tag": "v2.4.19",
-    "installScriptUrl": "https://raw.githubusercontent.com/randomittin/heimdall/v2.4.19/install.sh",
-    "sha256": "95663fc0477d863cd3c0406eab4bdb0ece49539f2ec1e0d50d20664354c33980"
+    "tag": "v2.4.20",
+    "installScriptUrl": "https://raw.githubusercontent.com/randomittin/heimdall/v2.4.20/install.sh",
+    "sha256": "7bfe4991f811cad1652a683677370353a8816577c4fc9ab1a3509b8578a73683"
   }
 }
