@@ -674,6 +674,176 @@ N_PRES="$("$WD" run --json --repo "$REPO" --id "$R_N" 2>"$WORK/w3e.err" | jq -c 
   && ok "W3e a worktree holding a nested repo (gitlink): refused, the nested repo's fsmonitor and filter never ran" \
   || bad "W3e nested repo: fsmonitor=$(ran w3e-fsmonitor && echo yes || echo no) clean=$(ran w3e-clean && echo yes || echo no) preserve=$N_PRES err=$(cat "$WORK/w3e.err")"
 
+# ── W3f: a key none of the commands hmd runs there ever executes is NOT refused (BACKLOG 2026-12-05 F2/F7). The shared
+#        config names a script for each one; the dirty worktree must still be preserved and no script may run. The commands
+#        are the real ones: status, add and commit from the watchdog, and the git calls of heimdall-resume-brief, which
+#        `run` drives on the same worktree. Why each is inert: bin/lib/hmd_worktree_trust.py, module docstring. ──
+w3f_keys=(
+  "alias.status" "alias.add" "alias.commit" "alias.log" "merge.x.driver" "diff.x.textconv" "diff.external" "credential.helper"
+  "core.pager" "pager.log" "core.editor" "sequence.editor" "core.sshCommand" "core.askPass" "trailer.x.cmd" "trailer.x.command"
+  "difftool.x.cmd" "uploadpack.packObjectsHook" "remote.origin.uploadpack"
+)
+WT_P="$WORK/wt-w3f-benign-keys"
+mk_wt_repo "$WT_P"
+git -C "$WT_P" checkout -q -b worktree-agent-w3f
+printf '* diff=x merge=x\n' > "$WT_P/.gitattributes"
+printf 'unsaved work in a worktree whose repo config sets keys no vetted command runs\n' > "$WT_P/work.txt"
+for exec_key in "${w3f_keys[@]}"; do
+  tag="w3f-${exec_key//./-}"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  case "$exec_key" in alias.*) val="!$WORK/$tag.sh" ;; *) val="$WORK/$tag.sh" ;; esac
+  git -C "$REPO" config "$exec_key" "$val"
+done
+R_P="arwatchdogw3fbenign0012"
+mk_agent_wt "$R_P" 10 end "$WT_P" "worktree-agent-w3f" "Shared config sets keys no vetted command runs"
+mk_notif2 "$R_P" failed "TypeError: unexpected token"
+P_HEAD="$(obs -C "$WT_P" rev-parse HEAD)"
+P_PRES="$("$WD" run --json --repo "$REPO" --id "$R_P" 2>"$WORK/w3f.err" | jq -c '.[0].preserve')"
+w3f_ran=""
+for exec_key in "${w3f_keys[@]}"; do
+  git -C "$REPO" config --unset-all "$exec_key"
+  ran "w3f-${exec_key//./-}" && w3f_ran="$w3f_ran $exec_key"
+done
+[ "$(printf '%s' "$P_PRES" | jq -r '.committed')" = "true" ] && [ "$(obs -C "$WT_P" rev-parse HEAD)" != "$P_HEAD" ] \
+  && ! grep -q "refusing" "$WORK/w3f.err" \
+  && ok "W3f alias/merge driver/textconv/credential.helper/pager/editor/sshCommand/trailer.* in the shared config: not refused, the worktree is preserved" \
+  || bad "W3f a key no vetted command runs refused the worktree: preserve=$P_PRES err=$(cat "$WORK/w3f.err")"
+[ -z "$w3f_ran" ] \
+  && ok "W3f none of those scripts ran (status, add, commit and the resume-brief's git execute none of them)" \
+  || bad "W3f a script named by a key no vetted command should run did run:$w3f_ran"
+
+# ── W3g: a gitlink whose directory is empty (what `git worktree add` leaves for every submodule) is NOT refused: git never
+#        enters it. A populated one (W3e) and an untracked nested repo (W3h) still are. ──
+WT_G="$WORK/wt-w3g-empty-gitlink"
+mk_wt_repo "$WT_G"
+git -C "$WT_G" checkout -q -b worktree-agent-w3g
+git -C "$WT_G" update-index --add --cacheinfo "160000,$(obs -C "$WT_G" rev-parse HEAD),sub"
+mkdir -p "$WT_G/sub"
+git -C "$WT_G" commit -q -m "record an uninitialised submodule"
+printf 'unsaved work next to an uninitialised submodule\n' > "$WT_G/work.txt"
+R_G="arwatchdogw3gemptygl0013"
+mk_agent_wt "$R_G" 10 end "$WT_G" "worktree-agent-w3g" "Worktree holding an uninitialised submodule"
+mk_notif2 "$R_G" failed "TypeError: unexpected token"
+G_HEAD="$(obs -C "$WT_G" rev-parse HEAD)"
+G_PRES="$("$WD" run --json --repo "$REPO" --id "$R_G" 2>"$WORK/w3g.err" | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$G_PRES" | jq -r '.committed')" = "true" ] && [ "$(obs -C "$WT_G" rev-parse HEAD)" != "$G_HEAD" ] \
+  && ! grep -q "refusing" "$WORK/w3g.err" \
+  && ok "W3g a gitlink with an empty directory (an uninitialised submodule): not refused, the worktree is preserved" \
+  || bad "W3g an uninitialised submodule refused the worktree: preserve=$G_PRES err=$(cat "$WORK/w3g.err")"
+
+# ── W3h: an UNTRACKED nested repo (a .git inside the worktree that is not a tracked gitlink), here three directories down
+#        and armed with core.fsmonitor and a clean filter: refused, never staged, never ran. ──
+WT_H="$WORK/wt-w3h-untracked-nested"
+mk_wt_repo "$WT_H"
+git -C "$WT_H" checkout -q -b worktree-agent-w3h
+mkdir -p "$WT_H/x/y/inner"
+git -C "$WT_H/x/y/inner" init -q -b main
+git -C "$WT_H/x/y/inner" config user.email "n@n.example"
+git -C "$WT_H/x/y/inner" config user.name "n"
+printf 'n\n' > "$WT_H/x/y/inner/f.txt"
+git -C "$WT_H/x/y/inner" add f.txt
+git -C "$WT_H/x/y/inner" commit -q -m "inner init"
+mk_marker_script "$WORK/w3h-fsmonitor.sh" w3h-fsmonitor
+mk_marker_script "$WORK/w3h-clean.sh" w3h-clean
+git -C "$WT_H/x/y/inner" config core.fsmonitor "$WORK/w3h-fsmonitor.sh"
+git -C "$WT_H/x/y/inner" config filter.x.clean "$WORK/w3h-clean.sh"
+printf '* filter=x\n' > "$WT_H/x/y/inner/.gitattributes"
+printf 'unsaved work next to an untracked nested repo\n' > "$WT_H/work.txt"
+R_H="arwatchdogw3huntrack0014"
+mk_agent_wt "$R_H" 10 end "$WT_H" "worktree-agent-w3h" "Worktree holding an untracked nested repo"
+mk_notif2 "$R_H" failed "TypeError: unexpected token"
+H_HEAD="$(obs -C "$WT_H" rev-parse HEAD)"
+H_PRES="$("$WD" run --json --repo "$REPO" --id "$R_H" 2>"$WORK/w3h.err" | jq -c '.[0].preserve')"
+! ran w3h-fsmonitor && ! ran w3h-clean && [ "$(obs -C "$WT_H" rev-parse HEAD)" = "$H_HEAD" ] \
+  && [ "$(printf '%s' "$H_PRES" | jq -r '.committed')" = "false" ] \
+  && [ "$(obs -C "$WT_H" ls-files -s | grep -c '^160000')" = "0" ] \
+  && grep -q "refusing" "$WORK/w3h.err" && grep -q "nested git repository" "$WORK/w3h.err" && grep -q "x/y/inner" "$WORK/w3h.err" \
+  && ok "W3h an untracked nested repo: refused naming it, never staged as a gitlink, its fsmonitor and filter never ran" \
+  || bad "W3h untracked nested repo: preserve=$H_PRES gitlinks=$(obs -C "$WT_H" ls-files -s | grep -c '^160000') fsmonitor=$(ran w3h-fsmonitor && echo yes || echo no) clean=$(ran w3h-clean && echo yes || echo no) err=$(cat "$WORK/w3h.err")"
+
+# ── The gate on its own, for the cases whose verdict is the whole point: the vetted realpath and exit 0, or exit 1 with the
+#    refusal on stderr. Each would otherwise cost one more `run`, and a `run` is several seconds in a suite the sweep time-bounds
+#    (test/run-all.sh suite_timeout). That a refused path is never staged or committed is W3b, W3c, W3e and W3h, end to end. ──
+gate_check() { # <worktree> -> GATE_RC, GATE_OUT (stdout), GATE_ERR (stderr)
+  GATE_OUT="$(python3 "$ROOT/bin/lib/hmd_worktree_trust.py" check --tool w3gate --repo "$REPO" -- "$1" 2>"$WORK/gate.err")"
+  GATE_RC=$?
+  GATE_ERR="$(cat "$WORK/gate.err")"
+}
+
+# ── W3h again with the nested repo's .git a FILE (a `gitdir:` pointer, as in a submodule checkout or a linked worktree). ──
+WT_H2="$WORK/wt-w3h2-gitfile-nested"
+mk_wt_repo "$WT_H2"
+git -C "$WT_H2" checkout -q -b worktree-agent-w3h2
+mkdir -p "$WT_H2/inner"
+git init -q -b main --separate-git-dir "$WORK/w3h2-gitdir" "$WT_H2/inner"
+git -C "$WT_H2/inner" config user.email "n@n.example"
+git -C "$WT_H2/inner" config user.name "n"
+printf 'n\n' > "$WT_H2/inner/f.txt"
+git -C "$WT_H2/inner" add f.txt
+git -C "$WT_H2/inner" commit -q -m "inner init"
+gate_check "$WT_H2"
+[ -f "$WT_H2/inner/.git" ] && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "nested git repository 'inner/'" <<<"$GATE_ERR" \
+  && ok "W3h an untracked nested repo whose .git is a file: refused naming it" \
+  || bad "W3h .git-file nested repo: gitfile=$([ -f "$WT_H2/inner/.git" ] && echo yes || echo no) rc=$GATE_RC err=$GATE_ERR"
+
+# ── W3i: credential.helper and the other transport keys are inert in a plain repo (W3f), but a PARTIAL CLONE's lazy fetch
+#        runs them (measured: a missing blob made status run remote.<n>.uploadpack): refused only when a promisor remote is
+#        set, and a promisor remote alone is not refused. ──
+WT_I="$WORK/wt-w3i-partial-clone"
+mk_wt_repo "$WT_I"
+git -C "$WT_I" checkout -q -b worktree-agent-w3i
+mk_marker_script "$WORK/w3i-helper.sh" w3i-helper
+git -C "$REPO" config remote.origin.promisor true
+gate_check "$WT_I"
+I_ALONE_RC="$GATE_RC"; I_ALONE_ERR="$GATE_ERR"
+git -C "$REPO" config credential.helper "$WORK/w3i-helper.sh"
+gate_check "$WT_I"
+git -C "$REPO" config --unset-all credential.helper
+git -C "$REPO" config --remove-section remote.origin
+[ "$I_ALONE_RC" = "0" ] \
+  && ok "W3i a promisor remote alone (a partial clone with no transport key): not refused" \
+  || bad "W3i a promisor remote alone refused the worktree: rc=$I_ALONE_RC err=$I_ALONE_ERR"
+! ran w3i-helper && [ "$GATE_RC" = "1" ] && grep -q "credential.helper" <<<"$GATE_ERR" && grep -q "partial clone" <<<"$GATE_ERR" \
+  && ok "W3i credential.helper in a partial clone (promisor remote): refused naming the key and why, never ran" \
+  || bad "W3i partial clone with a credential helper: rc=$GATE_RC ran=$(ran w3i-helper && echo yes || echo no) err=$GATE_ERR"
+
+# ── W3j: a hook defined in config (hook.<name>.command, which newer git runs and core.hooksPath does not redirect) is
+#        refused on the key alone: the git probed here has no such hooks, so no script can be shown to run. ──
+WT_J="$WORK/wt-w3j-config-hook"
+mk_wt_repo "$WT_J"
+git -C "$WT_J" checkout -q -b worktree-agent-w3j
+mk_marker_script "$WORK/w3j-hook.sh" w3j-hook
+git -C "$REPO" config hook.w3j.event post-commit
+git -C "$REPO" config hook.w3j.command "$WORK/w3j-hook.sh"
+gate_check "$WT_J"
+git -C "$REPO" config --remove-section hook.w3j
+! ran w3j-hook && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "hook.w3j.command" <<<"$GATE_ERR" \
+  && ok "W3j hook.<name>.command in the shared config: refused naming the key, never ran" \
+  || bad "W3j config-defined hook: rc=$GATE_RC ran=$(ran w3j-hook && echo yes || echo no) err=$GATE_ERR"
+
+# ── W3k: include.path is not refused as such (the scan reads the config git will use, includes expanded): a harmless include
+#        passes; an included file that sets a clean filter is refused as that filter. ──
+printf '[user]\n\tname = included\n' > "$WORK/w3k-benign.cfg"
+mk_marker_script "$WORK/w3k-clean.sh" w3k-clean
+printf '[filter "x"]\n\tclean = %s\n' "$WORK/w3k-clean.sh" > "$WORK/w3k-filter.cfg"
+WT_K="$WORK/wt-w3k-include"
+mk_wt_repo "$WT_K"
+git -C "$WT_K" checkout -q -b worktree-agent-w3k
+git -C "$REPO" config include.path "$WORK/w3k-benign.cfg"
+gate_check "$WT_K"
+K_BENIGN_RC="$GATE_RC"; K_BENIGN_ERR="$GATE_ERR"
+git -C "$REPO" config --unset-all include.path
+git -C "$REPO" config include.path "$WORK/w3k-filter.cfg"
+gate_check "$WT_K"
+git -C "$REPO" config --unset-all include.path
+[ "$K_BENIGN_RC" = "0" ] \
+  && ok "W3k include.path to a harmless file: not refused" \
+  || bad "W3k a harmless include.path refused the worktree: rc=$K_BENIGN_RC err=$K_BENIGN_ERR"
+! ran w3k-clean && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "filter.x.clean" <<<"$GATE_ERR" \
+  && ok "W3k include.path to a file that sets a clean filter: refused as filter.x.clean, never ran" \
+  || bad "W3k an included clean filter was not refused as such: rc=$GATE_RC ran=$(ran w3k-clean && echo yes || echo no) err=$GATE_ERR"
+
+
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {
   # forged_stop_hook <cwd> <stderr-file> — SubagentStop payload whose transcript names <cwd>; echoes the exit code
