@@ -1121,7 +1121,7 @@ def _cli(argv):
 # out otherwise, the file list capped. Free text (raw_text, a subagent row's description and prompt) has no shape to check, so nothing
 # quotes it. The same whitelist idea bin/heimdall-inbox-wake applies to this record (SAFE_TOKEN_RE), tighter where a field has a shape.
 QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
-QUOTA_RESET_RE = re.compile(r"[0-9]{1,2}(?::[0-9]{2})?[ap]m|in (?:[0-9]{1,6}[dhms]){1,4}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+QUOTA_RESET_RE = re.compile(r"[0-9]{1,2}(?::[0-9]{2})?[ap]m|in (?:[0-9]{1,6}[dhms]){1,4}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:?[0-9]{2})")
 QUOTA_TZ_RE = re.compile(r"[A-Za-z0-9_+/-]{2,64}")
 QUOTA_FILES_MAX = 20
 QUOTA_COUNT_MAX = 999999

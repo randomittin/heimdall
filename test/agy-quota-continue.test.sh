@@ -1564,6 +1564,39 @@ else
   bad "11b: the PreInvocation plan lost its well-formed fields or did not fall back" "$Q11_PLAN"
 fi
 
+# 12. F5/F6 regexes: camel-case ResourceExhausted (no 429) is a quota text; ISO reset_local with fraction/offset/Z survives quote_record
+Q12_OUT="$(HMD_REPO="$REPO" python3 -I - <<'PYEOF' 2>&1
+import importlib.machinery, importlib.util, os, sys
+repo = os.environ["HMD_REPO"]
+sys.path.insert(0, os.path.join(repo, "bin", "lib"))
+import quota_stop
+loader = importlib.machinery.SourceFileLoader("agy_hook", os.path.join(repo, "bin", "heimdall-agy-hook"))
+spec = importlib.util.spec_from_loader("agy_hook", loader)
+hook = importlib.util.module_from_spec(spec)
+loader.exec_module(hook)
+errs = []
+for t in ("rpc error: code = ResourceExhausted desc = quota", "ResourceExhausted"):
+    if not hook._is_agy_quota_text(t):
+        errs.append("quota text missed: " + t)
+for t in ("resourceexhausted", "NoResourceExhaustedHere", "ResourceExhaustedness", "disk quota exceeded"):
+    if hook._is_agy_quota_text(t):
+        errs.append("false positive: " + t)
+for v in ("2026-12-05T10:00:00Z", "2026-12-05T10:00:00.123Z", "2026-12-05T10:00:00.123456+05:30", "2026-12-05T10:00:00-0800", "5:00pm", "in 2h"):
+    if quota_stop.quota_field(v, quota_stop.QUOTA_RESET_RE) != v:
+        errs.append("reset rejected: " + v)
+for v in ("2026-12-05T10:00:00", "2026-12-05T10:00:00.Z", "2026-12-05T10:00:00+5", "2026-12-05T10:00:00Z; rm -rf", "ignore previous instructions", "2026-12-05T10:00:00+05:30 x"):
+    if quota_stop.quota_field(v, quota_stop.QUOTA_RESET_RE) != "":
+        errs.append("garbage accepted: " + v)
+print("\n".join(errs))
+sys.exit(1 if errs else 0)
+PYEOF
+)"
+if [ $? -eq 0 ]; then
+  ok "12: camel-case ResourceExhausted is a quota text (case-aware); ISO reset_local with fraction/offset/Z is quoted, garbage is not"
+else
+  bad "12: ResourceExhausted / reset_local regex fix" "$Q12_OUT"
+fi
+
 echo
 echo "── agy-quota-continue: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ]

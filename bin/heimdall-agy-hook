@@ -1208,6 +1208,8 @@ _AGY_LIMIT_STATUS_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])(?:HTTP(?:/[0-9.]+)?|status(?:code)?|code)\W{0,4}|\A\s*)429(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
+# gRPC's camel-case status name ("code = ResourceExhausted"); case-sensitive, so prose like "resourceexhausted" does not match
+_AGY_GRPC_EXHAUSTED_RE = re.compile(r"(?<![A-Za-z0-9])ResourceExhausted(?![A-Za-z0-9])")
 
 
 def _is_agy_quota_text(text):
@@ -1223,7 +1225,7 @@ def _is_agy_quota_text(text):
     classify = getattr(_quota_stop, "classify", None) if _quota_stop is not None else None
     if callable(classify) and classify(text).get("anchor_matched"):
         return True
-    return bool(_AGY_LIMIT_STATUS_RE.search(text))
+    return bool(_AGY_LIMIT_STATUS_RE.search(text) or _AGY_GRPC_EXHAUSTED_RE.search(text))
 
 
 def _git_head_branch(repo_dir):
