@@ -28,6 +28,10 @@
 # Exit 0 = every guarantee holds. Non-zero = a guarantee regressed (prints which).
 set -uo pipefail
 
+# A session hmd restarted exports HEIMDALL_NO_INTRO=1 (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh). T7b renders the cold-run onboarding under a pty, and
+# f1_onboard_if_cold prints nothing while that is set, so an inherited value leaves T7b with only the pty's "^D".
+unset HEIMDALL_NO_INTRO 2>/dev/null || true
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
 HMD="$REPO/bin/heimdall"

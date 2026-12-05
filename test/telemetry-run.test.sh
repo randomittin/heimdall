@@ -41,6 +41,10 @@
 
 set -uo pipefail
 
+# A session hmd restarted exports HEIMDALL_NO_INTRO=1 (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh). Proof F drives the narrated demo arc under a pty,
+# and should_narrate in bin/heimdall-demo returns early on it, so an inherited value leaves the arc unplayed and proof F with "NO_EVENTS".
+unset HEIMDALL_NO_INTRO 2>/dev/null || true
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
 RUNLIB="$REPO/bin/lib/run_telemetry.py"
