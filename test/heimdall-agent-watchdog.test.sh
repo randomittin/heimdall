@@ -770,6 +770,17 @@ gate_check() { # <worktree> -> GATE_RC, GATE_OUT (stdout), GATE_ERR (stderr)
   GATE_ERR="$(cat "$WORK/gate.err")"
 }
 
+# A `git` that reports a chosen version for --version and is the machine's real git for everything else. The gate reads the
+# version of the git it runs (a partial clone's lazy fetch can only be switched off from git 2.44), so a stand-in keeps the
+# verdict from depending on the git this suite happens to run under: put its directory first on PATH for one call.
+REAL_GIT="$(command -v git)"
+mk_git_shim() { # <dir> <text git prints after "git version "> -> <dir>/git
+  mkdir -p "$1"
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version %s"; exit 0; fi\nexec "%s" "$@"\n' "$2" "$REAL_GIT" > "$1/git"
+  chmod +x "$1/git"
+}
+GIT_V244="$WORK/git-v2.44"; mk_git_shim "$GIT_V244" "2.44.0"
+
 # ── W3h again with the nested repo's .git a FILE (a `gitdir:` pointer, as in a submodule checkout or a linked worktree). ──
 WT_H2="$WORK/wt-w3h2-gitfile-nested"
 mk_wt_repo "$WT_H2"
@@ -788,13 +799,13 @@ gate_check "$WT_H2"
 
 # ── W3i: credential.helper and the other transport keys are inert in a plain repo (W3f), but a PARTIAL CLONE's lazy fetch
 #        runs them (measured: a missing blob made status run remote.<n>.uploadpack): refused only when a promisor remote is
-#        set, and a promisor remote alone is not refused. ──
+#        set, and a promisor remote alone is not refused by a git that honours GIT_NO_LAZY_FETCH (W3o: an older one is). ──
 WT_I="$WORK/wt-w3i-partial-clone"
 mk_wt_repo "$WT_I"
 git -C "$WT_I" checkout -q -b worktree-agent-w3i
 mk_marker_script "$WORK/w3i-helper.sh" w3i-helper
 git -C "$REPO" config remote.origin.promisor true
-gate_check "$WT_I"
+PATH="$GIT_V244:$PATH" gate_check "$WT_I"
 I_ALONE_RC="$GATE_RC"; I_ALONE_ERR="$GATE_ERR"
 git -C "$REPO" config credential.helper "$WORK/w3i-helper.sh"
 gate_check "$WT_I"
@@ -842,6 +853,163 @@ git -C "$REPO" config --unset-all include.path
 ! ran w3k-clean && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "filter.x.clean" <<<"$GATE_ERR" \
   && ok "W3k include.path to a file that sets a clean filter: refused as filter.x.clean, never ran" \
   || bad "W3k an included clean filter was not refused as such: rc=$GATE_RC ran=$(ran w3k-clean && echo yes || echo no) err=$GATE_ERR"
+
+# ── W3l: gc.recentObjectsHook and core.alternateRefsCommand name a command, so they are refused like a clean filter. The gc
+#        that `git commit`'s auto maintenance starts runs the first when it prunes (measured, git 2.53: a commit with gc.auto=1
+#        and an unreachable object ran the script); no vetted command was seen to run the second (it is read where git lists an
+#        alternate's refs: a fetch, a push), and nothing legitimate sets either in a checkout's own config. ──
+WT_L="$WORK/wt-w3l-command-keys"
+mk_wt_repo "$WT_L"
+git -C "$WT_L" checkout -q -b worktree-agent-w3l
+for exec_key in "gc.recentObjectsHook" "core.alternateRefsCommand"; do
+  tag="w3l-${exec_key//./-}"
+  mk_marker_script "$WORK/$tag.sh" "$tag"
+  git -C "$REPO" config "$exec_key" "$WORK/$tag.sh"
+  gate_check "$WT_L"
+  git -C "$REPO" config --unset-all "$exec_key"
+  ! ran "$tag" && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -qi "$exec_key" <<<"$GATE_ERR" \
+    && ok "W3l $exec_key in the shared config: refused naming the key, never ran" \
+    || bad "W3l $exec_key: rc=$GATE_RC ran=$(ran "$tag" && echo yes || echo no) err=$GATE_ERR"
+done
+
+# ── W3m: a remote url naming a transport helper (`<helper>::<address>`) is refused, promisor remote or not. git runs
+#        git-remote-<helper> for it and, for ext::, takes the address as a command line; only a fetch reaches one (a lazy fetch
+#        in a partial clone), and no agent worktree needs one, so it fails closed. url.<base>.insteadOf rewrites an ordinary url
+#        into <base>, so a helper-form <base> is the same thing. Ordinary urls are not touched. ──
+WT_M="$WORK/wt-w3m-helper-url"
+mk_wt_repo "$WT_M"
+git -C "$WT_M" checkout -q -b worktree-agent-w3m
+mk_marker_script "$WORK/w3m-ext.sh" w3m-ext
+for pair in \
+  "remote.origin.url|ext::$WORK/w3m-ext.sh" \
+  "remote.origin.url|EXT::sh -c touch% $MARK/w3m-ext" \
+  "remote.origin.url|fd::3" \
+  "remote.origin.url|hg::https://example.invalid/repo" \
+  "remote.origin.pushurl|ext::$WORK/w3m-ext.sh" \
+  "url.ext::$WORK/w3m-ext.sh.insteadOf|https://example.invalid/" \
+  "url.fd::3.pushInsteadOf|https://example.invalid/"; do
+  key="${pair%%|*}"; val="${pair#*|}"
+  git -C "$REPO" config "$key" "$val"
+  gate_check "$WT_M"
+  git -C "$REPO" config --unset-all "$key"
+  ! ran w3m-ext && [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "transport helper" <<<"$GATE_ERR" \
+    && ok "W3m $key = ${val%%::*}::...: refused as a transport helper url, never ran" \
+    || bad "W3m $key = $val: rc=$GATE_RC ran=$(ran w3m-ext && echo yes || echo no) err=$GATE_ERR"
+done
+w3m_bad=""
+for pair in \
+  "remote.origin.url|https://example.invalid/org/repo.git" \
+  "remote.origin.url|git@example.invalid:org/repo.git" \
+  "remote.origin.url|ssh://git@example.invalid/org/repo.git" \
+  "remote.origin.url|file:///srv/repo.git" \
+  "remote.origin.url|/srv/mirrors/a:b" \
+  "remote.origin.pushurl|../sibling" \
+  "url.git@example.invalid:.insteadOf|https://example.invalid/"; do
+  key="${pair%%|*}"; val="${pair#*|}"
+  git -C "$REPO" config "$key" "$val"
+  gate_check "$WT_M"
+  git -C "$REPO" config --unset-all "$key"
+  [ "$GATE_RC" = "0" ] || w3m_bad="$w3m_bad [$key=$val rc=$GATE_RC: $GATE_ERR]"
+done
+[ -z "$w3m_bad" ] \
+  && ok "W3m ordinary urls (https, scp-like, ssh://, file://, a path holding a colon, a relative path, an scp-like insteadOf): not refused" \
+  || bad "W3m an ordinary url was refused:$w3m_bad"
+
+# ── W3n: no vetted git starts a gc or a maintenance run. `git commit` ends with auto maintenance, whose gc runs
+#        gc.recentObjectsHook (W3l), so GIT_NO_EXEC (bin/lib/hmd_worktree_trust.py, run through safe_git: bin/heimdall-agy-hook)
+#        and hmd_worktree_trust_git (bin/lib/hmd_worktree_trust.sh: the watchdog and agent-resume) both carry
+#        -c maintenance.auto=false -c gc.auto=0. The effective value is read back through each twin, and a real commit proves
+#        the effect: a repo with two packs and gc.auto=1 / gc.autoPackLimit=1 consolidates them on a plain commit (measured), and
+#        must not here. Each flag alone also stops it on a modern git, hence the read-back. ──
+twin_sh() { # <worktree> <git args...> — hmd_worktree_trust_git, as bin/heimdall-agent-watchdog calls it
+  local wt="$1"; shift
+  bash -c '. "$1/bin/lib/hmd_worktree_trust.sh"; shift; hmd_worktree_trust_git "$@"' _ "$ROOT" -C "$wt" "$@"
+}
+twin_py() { # <worktree> <git args...> — hmd_worktree_trust.safe_git, as bin/heimdall-agy-hook calls it
+  python3 - "$ROOT/bin/lib/hmd_worktree_trust.py" "$@" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hmd_worktree_trust", sys.argv[1])
+trust = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(trust)
+done = trust.safe_git(sys.argv[2], "w3n", sys.argv[3:], capture_output=True, text=True)
+if done is None:
+    sys.exit(97)
+sys.stdout.write(done.stdout)
+sys.stderr.write(done.stderr)
+sys.exit(done.returncode)
+PY
+}
+w3n_packs() { find "$REPO/.git/objects/pack" -name '*.pack' | wc -l | tr -d ' '; }
+w3n_arm() { # <worktree> — the shared repo gets two packs and an auto gc that the next commit would start
+  git -C "$REPO" repack -q -d
+  printf 'second pack %s\n' "$RANDOM$RANDOM" > "$1/w3n-filler.txt"
+  git -C "$1" add w3n-filler.txt
+  git -C "$1" commit -q -m "w3n pack filler"
+  git -C "$REPO" repack -q -d
+  git -C "$REPO" config gc.auto 1
+  git -C "$REPO" config gc.autoPackLimit 1
+  git -C "$REPO" config gc.autoDetach false
+  git -C "$REPO" config maintenance.auto true
+}
+w3n_disarm() { local k; for k in gc.auto gc.autoPackLimit gc.autoDetach maintenance.auto; do git -C "$REPO" config --unset-all "$k"; done; }
+for twin in twin_sh twin_py; do
+  WT_Q="$WORK/wt-w3n-$twin"
+  mk_wt_repo "$WT_Q"
+  git -C "$WT_Q" checkout -q -b "worktree-agent-w3n-$twin"
+  w3n_arm "$WT_Q"
+  gc_auto="$($twin "$WT_Q" config --get gc.auto 2>/dev/null)"
+  maint_auto="$($twin "$WT_Q" config --get maintenance.auto 2>/dev/null)"
+  [ "$gc_auto" = "0" ] && [ "$maint_auto" = "false" ] \
+    && ok "W3n $twin: git runs with gc.auto=0 and maintenance.auto=false whatever the shared config says" \
+    || bad "W3n $twin: gc.auto='$gc_auto' maintenance.auto='$maint_auto' (want 0 and false)"
+  packs_before="$(w3n_packs)"
+  printf 'unsaved work\n' > "$WT_Q/w3n-dirty.txt"
+  head_before="$(obs -C "$WT_Q" rev-parse HEAD)"
+  $twin "$WT_Q" add -A -- . >/dev/null 2>&1
+  $twin "$WT_Q" commit -q --no-verify -m "w3n preserve" >/dev/null 2>&1
+  packs_after="$(w3n_packs)"
+  w3n_disarm
+  [ "$packs_before" -ge 2 ] && [ "$(obs -C "$WT_Q" rev-parse HEAD)" != "$head_before" ] && [ "$packs_after" = "$packs_before" ] \
+    && ok "W3n $twin: a commit with an auto gc due started none (packs $packs_before -> $packs_after, HEAD moved)" \
+    || bad "W3n $twin: packs $packs_before -> $packs_after (an auto gc ran or the trap was not armed), HEAD moved=$([ "$(obs -C "$WT_Q" rev-parse HEAD)" != "$head_before" ] && echo yes || echo no)"
+done
+
+# ── W3o: a promisor remote or extensions.partialClone is refused when the git in use ignores GIT_NO_LAZY_FETCH (older than
+#        2.44; every git hmd runs in a vetted path sets it: GIT_NO_EXEC, hmd_worktree_trust_git and heimdall-resume-brief). An
+#        older git lazy-fetches anyway, and a lazy fetch runs whatever the checkout's own config names to reach the remote. The
+#        gate reads the version from `git --version`; a stand-in git reports it (mk_git_shim), and nothing is refused for lack
+#        of a promisor remote, however old the git is. The unreadable version fails closed. ──
+WT_O="$WORK/wt-w3o-lazy-fetch"
+mk_wt_repo "$WT_O"
+git -C "$WT_O" checkout -q -b worktree-agent-w3o
+GIT_V239="$WORK/git-v2.39"; mk_git_shim "$GIT_V239" "2.39.5 (Apple Git-154)"
+GIT_V29="$WORK/git-v2.9";   mk_git_shim "$GIT_V29" "2.9.5"
+GIT_V2100="$WORK/git-v2.100"; mk_git_shim "$GIT_V2100" "2.100.0"
+GIT_VNONE="$WORK/git-vnone"; mk_git_shim "$GIT_VNONE" "unreadable"
+for row in \
+  "$GIT_V239|remote.origin.promisor|true|refused" \
+  "$GIT_V239|extensions.partialClone|origin|refused" \
+  "$GIT_V29|remote.origin.promisor|true|refused" \
+  "$GIT_VNONE|remote.origin.promisor|true|refused" \
+  "$GIT_V244|remote.origin.promisor|true|allowed" \
+  "$GIT_V244|extensions.partialClone|origin|allowed" \
+  "$GIT_V2100|remote.origin.promisor|true|allowed" \
+  "$GIT_V239|w3o.unrelated|yes|allowed"; do
+  IFS='|' read -r shim key val want <<<"$row"
+  git -C "$REPO" config "$key" "$val"
+  PATH="$shim:$PATH" gate_check "$WT_O"
+  git -C "$REPO" config --unset-all "$key"
+  if [ "$want" = "refused" ]; then
+    [ "$GATE_RC" = "1" ] && grep -q "refusing" <<<"$GATE_ERR" && grep -q "GIT_NO_LAZY_FETCH" <<<"$GATE_ERR" \
+      && ok "W3o $(basename "$shim") with $key=$val: refused, says GIT_NO_LAZY_FETCH cannot be relied on" \
+      || bad "W3o $(basename "$shim") with $key=$val should be refused: rc=$GATE_RC err=$GATE_ERR"
+  else
+    [ "$GATE_RC" = "0" ] \
+      && ok "W3o $(basename "$shim") with $key=$val: not refused" \
+      || bad "W3o $(basename "$shim") with $key=$val should not be refused: rc=$GATE_RC err=$GATE_ERR"
+  fi
+done
+git -C "$REPO" config --remove-section remote.origin 2>/dev/null
 
 
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
