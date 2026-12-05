@@ -11,6 +11,10 @@
 # secret. The metering/launcher lesson: integration bugs pass unit tests.
 set -u
 
+# A session hmd restarted exports HEIMDALL_NO_INTRO=1 (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh). Steps (2) and (5) render the cold-run onboarding under a pty,
+# and f1_onboard_if_cold prints nothing while that is set, so an inherited value leaves them with only the pty's "^D".
+unset HEIMDALL_NO_INTRO 2>/dev/null || true
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HMD="$REPO/bin/heimdall"
 [ -f "$HMD" ] || { echo "FATAL: bin/heimdall missing"; exit 2; }

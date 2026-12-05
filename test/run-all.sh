@@ -1101,10 +1101,13 @@ unset HMD_BACKEND HMD_EXEC_BACKEND HMD_SUPERVISED HMD_SUPERVISED_BACKEND \
 # (CLAUDE_CODE_OAUTH_TOKEN, *_API_KEY, *_BIN, CLAUDE_CODE_AUTO_COMPACT_WINDOW...) are NOT in the list.
 HARNESS_ENV_VARS="CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_EXECPATH
   CODEX_CI CODEX_THREAD_ID GROK_CLI GROK_SESSION_ID CURSOR_SESSION_ID CURSOR_TRACE_ID
-  HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HMD_RESTART_DIR HMD_AUTO_RESTART HMD_RESTART_FALLBACK"
-# The HMD_RESTART*/HMD_RESUME_SESSION_ID/HMD_RELAUNCHED group is what the supervised launcher exports into a RESTARTED session:
-# a sweep started from a Claude Code session hmd restarted once carried HMD_RESUME_SESSION_ID=<that session>, and every fake
-# launcher in the suites read it as "I am a relaunch" (agy-harness 7d printed RELAUNCHED:<live session id> and exited).
+  HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HMD_RESTART_DIR HMD_AUTO_RESTART HMD_RESTART_FALLBACK HEIMDALL_NO_INTRO"
+# The HMD_RESTART*/HMD_RESUME_SESSION_ID/HMD_RELAUNCHED/HEIMDALL_NO_INTRO group is what the supervised launcher exports into a RESTARTED
+# session (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh): a sweep started from a Claude Code session hmd restarted once carried
+# HMD_RESUME_SESSION_ID=<that session>, and every fake launcher in the suites read it as "I am a relaunch" (agy-harness 7d printed
+# RELAUNCHED:<live session id> and exited). The same sweep carried HEIMDALL_NO_INTRO=1, the switch that turns the TTY narration and the
+# cold-run onboarding off, so install-stranger, telemetry-run, update-prompt and launch-flow-integration never saw the intro they assert on
+# (2026-12-05). It is also a user's own permanent opt-out: a suite that wants it sets it itself, one that wants the intro must not inherit it.
 # shellcheck disable=SC2086  # word-split on purpose: one name per word
 unset $HARNESS_ENV_VARS 2>/dev/null || true
 case "${TERM:-}" in ""|dumb) export TERM=xterm-256color ;; esac

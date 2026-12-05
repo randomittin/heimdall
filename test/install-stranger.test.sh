@@ -32,6 +32,10 @@
 # Exit 0 = all guarantees hold. Non-zero = a guarantee regressed (prints which).
 set -uo pipefail
 
+# A session hmd restarted exports HEIMDALL_NO_INTRO=1 (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh). The demo-arc check below runs the installed demo under a pty with
+# `env HOME=... PATH=...` (no `env -i`), so an inherited value switches the narration off: the arc never renders and the check reads "deny=0 pass=0".
+unset HEIMDALL_NO_INTRO 2>/dev/null || true
+
 # ── Resolve the repo + ref under test (this working tree by default) ──────────
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${REPO:-$(cd "$SELF_DIR/.." && pwd)}"
