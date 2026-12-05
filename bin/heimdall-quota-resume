@@ -517,13 +517,15 @@ PY
 
 cmd_claim_wake() {
   [ -n "$QS_PY" ] || { printf '{"should_wake":false,"reason":"no_python"}\n'; return 0; }
-  local repo="" now="" grace="10" max_wait="21600"
+  local repo="" now="" grace="10" max_wait="21600" unres_backoff="" unres_attempts=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) repo="$2"; shift 2 ;;
       --now) now="$2"; shift 2 ;;
       --grace) grace="$2"; shift 2 ;;
       --max-wait) max_wait="$2"; shift 2 ;;
+      --unresolved-backoff) unres_backoff="$2"; shift 2 ;;
+      --unresolved-attempts) unres_attempts="$2"; shift 2 ;;
       --json) shift ;;
       *) echo "[heimdall-quota-resume] unknown arg: $1" >&2; return 64 ;;
     esac
@@ -544,23 +546,117 @@ cmd_claim_wake() {
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
-  "$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" <<'PY'
+  "$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$unres_backoff" "$unres_attempts" <<'PY'
 import hashlib
 import json
+import math
 import os
 import sys
 
-lib_dir, state_path, lock_path, repo, now_s, grace_s, max_wait_s, ts_iso, hmd_home_global = sys.argv[1:10]
+lib_dir, state_path, lock_path, repo, now_s, grace_s, max_wait_s, ts_iso, hmd_home_global, backoff_s, attempts_s = sys.argv[1:12]
 sys.path.insert(0, lib_dir)
 import quota_stop
 
 now_i = int(float(now_s))
 grace_i = int(grace_s)
-max_wait_i = int(max_wait_s)
 repo_real = os.path.realpath(repo)
 
 def _emit(obj):
     sys.stdout.write(json.dumps(obj, sort_keys=True) + "\n")
+
+def _refuse(reason, **extra):
+    _emit(dict(extra, should_wake=False, reason=reason))
+    sys.exit(0)
+
+# max-wait is the bound of every wake window, so it is never read as "no bound": 0 (or less) is "do not wait" and refuses every wake
+# (it used to switch the staleness bound off), and a value that is not an integer is refused outright (it used to raise).
+try:
+    max_wait_i = int(max_wait_s)
+except ValueError:
+    _refuse("bad_max_wait", max_wait=max_wait_s)
+if max_wait_i <= 0:
+    _refuse("no_wait", max_wait=max_wait_i)
+
+# An unresolved stop is woken only for a caller that opts in with both flags (see _claim_unresolved); flags that are absent or are not
+# non-negative integers leave the old rule: an unresolved stop is never woken.
+def _opt_count(s):
+    try:
+        v = int(s)
+    except ValueError:
+        return None
+    return v if v >= 0 else None
+
+backoff_i = _opt_count(backoff_s)
+attempts_i = _opt_count(attempts_s)
+
+# A record git tracks is the repository's text, not a stop this machine's session wrote: never woken from, and so is one whose
+# tracked state git could not tell (fail closed). The index is only read; nothing is untracked here.
+tracked = quota_stop.state_file_tracked_reason(repo_real)
+if tracked:
+    sys.stderr.write("[heimdall-quota-resume] claim-wake: not trusting %s: %s\n" % (state_path, tracked))
+    _refuse("tracked", detail=tracked)
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+def _grant(rec, reset_i, stopped_raw, **extra):
+    rec["status"] = "auto_woken"
+    rec["auto_woken_at"] = ts_iso
+    rec["auto_woken_epoch"] = now_i
+    out = {
+        "should_wake": True,
+        "repo": repo_real,
+        "session_id": rec.get("session_id"),
+        "backend": rec.get("backend"),
+        "branch": rec.get("branch"),
+        "head_sha": rec.get("head_sha"),
+        "reset_epoch": reset_i,
+        "stopped_epoch": int(stopped_raw) if stopped_raw is not None else None,
+        "subagents": rec.get("subagents") or [],
+        "status": "auto_woken",
+        "auto_woken_at": ts_iso,
+    }
+    out.update(extra)
+    return (rec, out)
+
+def _claim_unresolved(rec):
+    # A stop that names no reset time (the error carried none and no agy window lent one) has no moment to wait for, so it used to sit
+    # until a human noticed. The bounded rule, for a caller that opts in (--unresolved-backoff S --unresolved-attempts N): wake it as a
+    # PROBE, never before S seconds after the stop (stopped_epoch, else detected_epoch: a record that dates itself no way is never woken),
+    # never once the stop is older than max-wait (the staleness bound of every stop), at most N times per episode. A probe that meets the
+    # limit again is recorded as a NEW stop, which replaces this whole file, so the count lives in
+    # $HEIMDALL_HOME/quota-unresolved/<sha256(repo)[:16]>.json (kept under this repo's QUOTA-STOP.lock): an episode ends max-wait + S
+    # seconds after its last probe, and a count that cannot be read or written is a refusal, never a fresh start. N = 0 is the old
+    # rule: never woken.
+    if backoff_i is None or not attempts_i:
+        return (None, {"should_wake": False, "reason": "unresolved"})
+    stopped_raw = rec.get("stopped_epoch")
+    if stopped_raw is None:
+        stopped_raw = rec.get("detected_epoch")
+    if not _num(stopped_raw):
+        return (None, {"should_wake": False, "reason": "unresolved"})
+    stopped_i = int(stopped_raw)
+    ready_at = stopped_i + backoff_i
+    if now_i < ready_at:
+        return (None, {"should_wake": False, "reason": "not_ready", "now_epoch": now_i, "stopped_epoch": stopped_i, "wait_secs": ready_at - now_i})
+    if now_i - stopped_i > max_wait_i:
+        return (None, {"should_wake": False, "reason": "stale", "now_epoch": now_i, "stopped_epoch": stopped_i, "max_wait": max_wait_i})
+    ledger = os.path.join(hmd_home_global, "quota-unresolved", hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16] + ".json")
+    held, why = quota_stop.safe_read_json(ledger, max_bytes=4096)
+    used = 0
+    if why != "missing":
+        if why is not None or not isinstance(held, dict) or not _num(held.get("attempts")) or not _num(held.get("last_epoch")) or held["attempts"] < 0:
+            return (None, {"should_wake": False, "reason": "ledger_unreadable"})
+        if now_i - int(held["last_epoch"]) <= max_wait_i + backoff_i:
+            used = int(held["attempts"])
+    if used >= attempts_i:
+        return (None, {"should_wake": False, "reason": "attempts_exhausted", "attempts": used, "max_attempts": attempts_i})
+    try:
+        os.makedirs(os.path.dirname(ledger), mode=0o700, exist_ok=True)
+        quota_stop.safe_write_json(ledger, {"repo": repo_real, "attempts": used + 1, "last_epoch": now_i})
+    except OSError:
+        return (None, {"should_wake": False, "reason": "ledger_unwritable"})
+    return _grant(rec, None, stopped_raw, unresolved=True, attempt=used + 1, attempts=attempts_i)
 
 def _claim_updater(rec):
     if rec is None:
@@ -577,13 +673,13 @@ def _claim_updater(rec):
 
     reset_ep = rec.get("reset_epoch")
     if not rec.get("resolved") or reset_ep is None:
-        return (None, {"should_wake": False, "reason": "unresolved"})
+        return _claim_unresolved(rec)
 
     reset_i = int(reset_ep)
     stopped_raw = rec.get("stopped_epoch")
     if stopped_raw is None:
         stopped_raw = rec.get("detected_epoch")
-    if max_wait_i > 0 and stopped_raw is not None:
+    if stopped_raw is not None:
         wait_total = reset_i - int(stopped_raw)
         if wait_total > max_wait_i:
             return (None, {
@@ -605,8 +701,9 @@ def _claim_updater(rec):
         })
 
     # The window is [reset + grace, reset + max_wait]: a stop whose reset passed longer ago than max_wait (a copy committed to a repo,
-    # or one a session left behind) is stale, and a stale record never fires an autonomous wake. max_wait 0 = unbounded.
-    if max_wait_i > 0 and now_i - reset_i > max_wait_i:
+    # or one a session left behind) is stale, and a stale record never fires an autonomous wake. The window is always bounded: a
+    # max-wait of 0 or less was refused above.
+    if now_i - reset_i > max_wait_i:
         return (None, {
             "should_wake": False,
             "reason": "stale",
@@ -615,23 +712,7 @@ def _claim_updater(rec):
             "max_wait": max_wait_i,
         })
 
-    rec["status"] = "auto_woken"
-    rec["auto_woken_at"] = ts_iso
-    rec["auto_woken_epoch"] = now_i
-    out = {
-        "should_wake": True,
-        "repo": repo_real,
-        "session_id": rec.get("session_id"),
-        "backend": rec.get("backend"),
-        "branch": rec.get("branch"),
-        "head_sha": rec.get("head_sha"),
-        "reset_epoch": reset_i,
-        "stopped_epoch": int(stopped_raw) if stopped_raw is not None else None,
-        "subagents": rec.get("subagents") or [],
-        "status": "auto_woken",
-        "auto_woken_at": ts_iso,
-    }
-    return (rec, out)
+    return _grant(rec, reset_i, stopped_raw)
 
 try:
     result = quota_stop.locked_update_json(state_path, lock_path, _claim_updater, create_dir=False)

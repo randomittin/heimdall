@@ -1314,6 +1314,157 @@ q14_record "$Q14L"; rc=$?
   && ok "15f: an exclude that is a symlink is never written through, and the stop is still recorded" \
   || bad "15f: record followed the exclude link or failed — rc=$rc victim=$(cat "$WORK/q14-victim")"
 
+echo "== section 16: claim-wake policy: max-wait 0 is no wait, a git-tracked record is untrusted, an unresolved stop wakes only as a bounded probe =="
+# Three rules every autonomous waker (bin/heimdall-agy-sidecar, bin/heimdall-inbox-wake) gets through this one atomic claim:
+#   max-wait    the bound of the wake window [reset + grace, reset + max-wait]. 0 (or less) is "no wait", never "unbounded", and a number
+#               that is not one is refused, never read as no bound.
+#   tracked     a QUOTA-STOP.json git tracks is the repository's text, not a session's: it never wakes anything (the index is left alone),
+#               and when git cannot say, it is not trusted either. A directory that is no git work tree has nothing committed to distrust.
+#   unresolved  a stop that names no reset is woken only when the caller opts in (--unresolved-backoff / --unresolved-attempts): once the
+#               back-off after the stop has passed and the stop is not stale, at most N times per episode. The count lives outside the
+#               record (a failed probe is recorded as a NEW stop, which replaces the whole file), so it survives that; a count it cannot
+#               read is a refusal, never a fresh start.
+Q16_NOW=1796170000
+Q16_HH="$WORK/.hh-q16"
+q16_repo() { # <dir>: a one-commit git repo with a .planning/
+  mkdir -p "$1/.planning"
+  git -C "$1" init -q -b main >/dev/null 2>&1
+  git -C "$1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+}
+q16_stop() { # <dir> <resolved true|false> [stopped epoch]: a waiting agy stop; a resolved one resets 600s after the stop, an unresolved one names no reset
+  local at="${3:-$Q16_NOW}"
+  jq -n --arg repo "$1" --argjson at "$at" --argjson res "$2" \
+    '{schema:"hmd-quota-stop@1", repo:$repo, backend:"agy", session_id:"sess-q16", status:"waiting", stopped_epoch:$at, detected_epoch:$at,
+      resolved:$res, reset_epoch:(if $res then $at + 600 else null end)}' > "$1/.planning/QUOTA-STOP.json"
+}
+q16_claim() { # <dir> <now epoch> [claim-wake args...]: the claim-wake JSON, grace 10
+  local dir="$1" now="$2"; shift 2
+  HEIMDALL_HOME="$Q16_HH" "$CLI" claim-wake --repo "$dir" --now "$now" --grace 10 --json "$@" 2>/dev/null
+}
+q16_status() { jq -r '.status' "$1/.planning/QUOTA-STOP.json" 2>/dev/null; }
+
+# 16a. max-wait: 0, a negative and junk are refused; the same record is claimed under a real bound.
+Q16A="$WORK/repo-q16a"; q16_repo "$Q16A"; q16_stop "$Q16A" true
+for mw in 0 -5 abc; do
+  out="$(q16_claim "$Q16A" "$((Q16_NOW + 700))" --max-wait "$mw")"
+  [ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(q16_status "$Q16A")" = "waiting" ] \
+    && ok "16a: claim-wake --max-wait $mw wakes nothing (0 is no wait, never unbounded; junk is no bound either) and the record stays waiting" \
+    || bad "16a: --max-wait $mw did not refuse — out=$out status=$(q16_status "$Q16A")"
+done
+out="$(q16_claim "$Q16A" "$((Q16_NOW + 90000))" --max-wait 0)"
+[ "$(printf '%s' "$out" | jq -r '.reason')" = "no_wait" ] \
+  && ok "16a: --max-wait 0 refuses with the reason no_wait, however long ago the reset passed (the old reading was: unbounded, wake)" \
+  || bad "16a: --max-wait 0 long after the reset — out=$out"
+out="$(q16_claim "$Q16A" "$((Q16_NOW + 700))" --max-wait 21600)"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] && [ "$(q16_status "$Q16A")" = "auto_woken" ] \
+  && ok "16a: ...while that very record is claimed under --max-wait 21600 (so the refusals above are the max-wait rule and nothing else)" \
+  || bad "16a: control claim under a real bound failed — out=$out status=$(q16_status "$Q16A")"
+
+# 16b. tracked: a record git tracks never wakes (the index is left as it is); neither does one git cannot vouch for.
+Q16B="$WORK/repo-q16b"; q16_repo "$Q16B"; q16_stop "$Q16B" true
+git -C "$Q16B" add -f .planning/QUOTA-STOP.json
+git -C "$Q16B" -c user.email=t@t -c user.name=t commit -q -m "oops: the stop got committed"
+out="$(q16_claim "$Q16B" "$((Q16_NOW + 700))")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(printf '%s' "$out" | jq -r '.reason')" = "tracked" ] \
+  && [ "$(q16_status "$Q16B")" = "waiting" ] \
+  && ok "16b: claim-wake never wakes from a record git tracks (reason tracked), and leaves the record waiting" \
+  || bad "16b: a tracked record was claimed or not refused as tracked — out=$out status=$(q16_status "$Q16B")"
+git -C "$Q16B" ls-files --error-unmatch .planning/QUOTA-STOP.json >/dev/null 2>&1 \
+  && ok "16b: ...and the repository's own index is untouched (no git rm --cached in the user's repo)" \
+  || bad "16b: the tracked record left the index"
+Q16B2="$WORK/repo-q16b2"; q16_repo "$Q16B2"
+printf 'x\n' > "$Q16B2/.planning/Quota-Stop.json"
+git -C "$Q16B2" add -f .planning/Quota-Stop.json
+git -C "$Q16B2" -c user.email=t@t -c user.name=t commit -q -m "tracked under another spelling"
+q16_stop "$Q16B2" true
+out="$(q16_claim "$Q16B2" "$((Q16_NOW + 700))")"
+[ "$(printf '%s' "$out" | jq -r '.reason')" = "tracked" ] \
+  && ok "16b: a record whose name git tracks only under another letter case is tracked too (a case-folding file system opens the same file)" \
+  || bad "16b: the other spelling slipped past the tracked check — out=$out"
+Q16FG="$WORK/q16-fakegit"; mkdir -p "$Q16FG"
+printf '#!/bin/sh\necho "fatal: boom" >&2\nexit 128\n' > "$Q16FG/git"; chmod +x "$Q16FG/git"
+Q16B3="$WORK/repo-q16b3"; q16_repo "$Q16B3"; q16_stop "$Q16B3" true
+out="$(export PATH="$Q16FG:$PATH"; q16_claim "$Q16B3" "$((Q16_NOW + 700))")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(q16_status "$Q16B3")" = "waiting" ] \
+  && ok "16b: when git errors the record is not trusted (fail closed): no wake" \
+  || bad "16b: a git error did not fail closed — out=$out status=$(q16_status "$Q16B3")"
+out="$(q16_claim "$Q16B3" "$((Q16_NOW + 700))")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] \
+  && ok "16b: ...and the same untracked record is claimed with a working git (the refusals above are the tracked rule)" \
+  || bad "16b: control claim of an untracked record failed — out=$out"
+Q16B4="$WORK/plain-q16b4"; mkdir -p "$Q16B4/.planning"; q16_stop "$Q16B4" true
+out="$(q16_claim "$Q16B4" "$((Q16_NOW + 700))")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] \
+  && ok "16b: a record in a directory that is no git work tree cannot be tracked, and is claimed as before" \
+  || bad "16b: a record outside any git work tree was refused — out=$out"
+
+# 16c. unresolved: the caller's opt-in, the back-off, the staleness bound, the cap that outlives a re-record, the episode, the off switch.
+Q16U="$WORK/repo-q16u"; q16_repo "$Q16U"; q16_stop "$Q16U" false
+PROBE=(--unresolved-backoff 1800 --unresolved-attempts 3)
+out="$(q16_claim "$Q16U" "$((Q16_NOW + 1800))")"
+[ "$(printf '%s' "$out" | jq -r '.reason')" = "unresolved" ] && [ "$(q16_status "$Q16U")" = "waiting" ] \
+  && ok "16c: a caller that did not opt in still never claims an unresolved stop (reason unresolved)" \
+  || bad "16c: an unresolved stop was claimed without an opt-in — out=$out"
+out="$(q16_claim "$Q16U" "$((Q16_NOW + 1799))" "${PROBE[@]}")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(printf '%s' "$out" | jq -r '.reason')" = "not_ready" ] \
+  && ok "16c: an unresolved stop is not woken before the back-off after the stop (not_ready)" \
+  || bad "16c: woken before the back-off — out=$out"
+out="$(q16_claim "$Q16U" "$((Q16_NOW + 1800))" "${PROBE[@]}")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] && [ "$(printf '%s' "$out" | jq -r '.unresolved')" = "true" ] \
+  && [ "$(printf '%s' "$out" | jq -r '.attempt')" = "1" ] && [ "$(q16_status "$Q16U")" = "auto_woken" ] \
+  && ok "16c: once the back-off has passed the stop is claimed as probe 1 (auto_woken)" \
+  || bad "16c: the first probe was not claimed — out=$out status=$(q16_status "$Q16U")"
+Q16_T=$((Q16_NOW + 1800))
+for n in 2 3 4; do
+  # the probe failed, so the hook records a NEW unresolved stop: it replaces the whole record, and the count must survive that
+  q16_stop "$Q16U" false "$((Q16_T + 10))"
+  Q16_T=$((Q16_T + 10 + 1800))
+  out="$(q16_claim "$Q16U" "$Q16_T" "${PROBE[@]}")"
+  if [ "$n" -lt 4 ]; then
+    [ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] && [ "$(printf '%s' "$out" | jq -r '.attempt')" = "$n" ] \
+      && ok "16c: probe $n of 3 is claimed after a re-recorded stop (the count outlives the record)" \
+      || bad "16c: probe $n was not claimed — out=$out"
+  else
+    [ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(printf '%s' "$out" | jq -r '.reason')" = "attempts_exhausted" ] \
+      && [ "$(q16_status "$Q16U")" = "waiting" ] \
+      && ok "16c: the 4th probe is refused (attempts_exhausted): a stop that keeps failing is left for a human, the record stays waiting" \
+      || bad "16c: the cap did not hold — out=$out status=$(q16_status "$Q16U")"
+  fi
+done
+q16_stop "$Q16U" false "$((Q16_T + 24000))"
+out="$(q16_claim "$Q16U" "$((Q16_T + 24000 + 1800))" "${PROBE[@]}")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] && [ "$(printf '%s' "$out" | jq -r '.attempt')" = "1" ] \
+  && ok "16c: a stop long after the last probe (past max-wait + back-off) starts a new episode with a fresh count" \
+  || bad "16c: the count never expired — out=$out"
+Q16S="$WORK/repo-q16s"; q16_repo "$Q16S"; q16_stop "$Q16S" false
+out="$(q16_claim "$Q16S" "$((Q16_NOW + 21601))" "${PROBE[@]}")"
+[ "$(printf '%s' "$out" | jq -r '.reason')" = "stale" ] && [ "$(q16_status "$Q16S")" = "waiting" ] \
+  && ok "16c: an unresolved stop older than max-wait is stale and never woken" \
+  || bad "16c: a stale unresolved stop was not refused as stale — out=$out"
+out="$(q16_claim "$Q16S" "$((Q16_NOW + 21600))" "${PROBE[@]}")"
+[ "$(printf '%s' "$out" | jq -r '.should_wake')" = "true" ] \
+  && ok "16c: ...but at exactly max-wait past the stop the window is still open (it closes only after it)" \
+  || bad "16c: the last second of the unresolved window was refused — out=$out"
+Q16Z="$WORK/repo-q16z"; q16_repo "$Q16Z"; q16_stop "$Q16Z" false
+out="$(q16_claim "$Q16Z" "$((Q16_NOW + 1800))" --unresolved-backoff 1800 --unresolved-attempts 0)"
+[ "$(printf '%s' "$out" | jq -r '.reason')" = "unresolved" ] \
+  && ok "16c: --unresolved-attempts 0 is the off switch (the old rule: an unresolved stop is never woken)" \
+  || bad "16c: attempts 0 still woke an unresolved stop — out=$out"
+Q16_HH="$WORK/.hh-q16t"
+for tamper in garbage symlink; do
+  Q16K="$WORK/repo-q16k-$tamper"; q16_repo "$Q16K"; q16_stop "$Q16K" false
+  out="$(q16_claim "$Q16K" "$((Q16_NOW + 1800))" "${PROBE[@]}")"
+  LEDGER="$(ls "$Q16_HH"/quota-unresolved/*.json 2>/dev/null | head -1)"
+  rm -f "$LEDGER"
+  if [ "$tamper" = garbage ]; then printf 'not json' > "$LEDGER"; else printf '{"attempts":0,"last_epoch":0}' > "$WORK/q16-ledger-target"; ln -s "$WORK/q16-ledger-target" "$LEDGER"; fi
+  q16_stop "$Q16K" false "$((Q16_NOW + 10))"
+  out="$(q16_claim "$Q16K" "$((Q16_NOW + 10 + 1800))" "${PROBE[@]}")"
+  [ "$(printf '%s' "$out" | jq -r '.should_wake')" = "false" ] && [ "$(q16_status "$Q16K")" = "waiting" ] \
+    && ok "16c: a count that cannot be read ($tamper) is a refusal, never a fresh start" \
+    || bad "16c: a tampered count ($tamper) reset the cap — out=$out"
+  rm -rf "$Q16_HH"
+done
+
 echo
 echo "quota-resume.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
