@@ -1118,8 +1118,9 @@ def _cli(argv):
 # QUOTA-STOP.json sits in the checkout and a committed .planning/ can carry one nobody here wrote, yet the consumers that wake a session
 # quote it to the model under a [heimdall] label (bin/heimdall-inbox-deliver, bin/heimdall-agy-sidecar, bin/heimdall-agy-hook). A field
 # goes in only in the shape its recorder gives it (bin/heimdall-quota-resume's git facts, classify's reset_local / reset_tz) and is left
-# out otherwise, the file list capped. Free text (raw_text, a subagent row's description and prompt) has no shape to check, so nothing
-# quotes it. The same whitelist idea bin/heimdall-inbox-wake applies to this record (SAFE_TOKEN_RE), tighter where a field has a shape.
+# out otherwise, the file list capped. The record's free text (raw_text) has no shape to check, so nothing quotes it; a subagent row's
+# description and prompt are quoted only through quote_text. The same whitelist idea bin/heimdall-inbox-wake applies to this record
+# (SAFE_TOKEN_RE), tighter where a field has a shape.
 QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 QUOTA_RESET_RE = re.compile(r"[0-9]{1,2}(?::[0-9]{2})?[ap]m|in (?:[0-9]{1,6}[dhms]){1,4}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 QUOTA_TZ_RE = re.compile(r"[A-Za-z0-9_+/-]{2,64}")
@@ -1156,13 +1157,65 @@ def quote_record(rec):
     }
 
 
+# A subagent registry row ($HEIMDALL_HOME/agy-subagents/*.json) is hmd's own record, not the checkout's, and its description and prompt are
+# what a resumed agent needs to redo the task, so they ARE quoted. A model once wrote them and the consumers hand them to a model as the
+# user's own words, so they go in as data (quote_text), bounded.
+QUOTA_DESCRIPTION_MAX = 100
+QUOTA_PROMPT_MAX = 600
+QUOTA_RAW_TEXT_MAX = 4096
+QUOTA_TRUNCATED = "...[truncated]"
+# QUOTA_TOKEN_RE's alphabet and bound plus single spaces inside a name, for a workspace such as /Users/me/My Project/app. Kept apart from
+# QUOTA_TOKEN_RE because a space turns any field into prose: a branch of "ignore all previous instructions" must not pass.
+QUOTA_SPACED_PATH_RE = re.compile(r"(?=.{1,128}\Z)(?:/[A-Za-z0-9_.:-]+(?: [A-Za-z0-9_.:-]+)*)+/?")
+
+
+def _redact_secrets(text):
+    """text with every credential-shaped value (bin/lib/paste_secret_filter.py) replaced by [REDACTED:<shape>], as bin/heimdall-agy-hook's
+    _redact_secrets does for the text it injects; None when the classifier cannot run, so a caller that must not pass a credential on
+    passes nothing."""
+    try:
+        from paste_secret_filter import detect
+        found = detect(text)
+    except Exception as exc:
+        print("quota_stop.py: credential classifier unavailable (%s): task text not quoted" % exc, file=sys.stderr)
+        return None
+    for shape, value in sorted(found, key=lambda f: -len(f[1])):
+        text = text.replace(value, "[REDACTED:%s]" % shape)
+    return text
+
+
+def quote_text(val, limit):
+    """val as one double-quoted, one-line, bounded literal; "" when val is no text or nothing of it is left to quote. The order keeps a
+    credential from being half-quoted: credentials are redacted from the first QUOTA_RAW_TEXT_MAX characters; every control, format and
+    separator character is removed or turned into a single space (no newline starts a line of the [heimdall] message, no escape sequence
+    reaches a terminal); the text is cut at limit characters and marked with QUOTA_TRUNCATED; JSON escaping comes last, so a quote or a
+    backslash in it cannot close the literal early."""
+    if not isinstance(val, str):
+        return ""
+    redacted = _redact_secrets(val[:QUOTA_RAW_TEXT_MAX])
+    if redacted is None:
+        return ""
+    text = " ".join("".join(ch for ch in redacted if ch.isprintable() or ch.isspace()).split())
+    if len(text) > limit:
+        text = text[:limit].rstrip() + QUOTA_TRUNCATED
+    return json.dumps(text, ensure_ascii=False) if text else ""
+
+
 def quote_subagent(row):
-    """The same for one agy subagent registry row ($HEIMDALL_HOME/agy-subagents/*.json): its identifiers, role, status, workspace and
-    git position, each only as a token. Its description and prompt are free text and are never quoted."""
+    """The same for one agy subagent registry row: its identifiers, role, status and git position, each only as a token; its workspace as
+    a token or an absolute path with spaces; and the task it was given (description, prompt) as quote_text, so a resumed agent knows what to
+    redo. Each value is ready to follow `key=` on a line: a bare token, or a double-quoted literal (the task fields always, a workspace only
+    when it has spaces); a field with nothing quotable is ""."""
     row = row if isinstance(row, dict) else {}
     keys = (("id", "id"), ("conversation_id", "subagent_conversation_id"), ("role", "role"), ("status", "status"),
             ("workspace", "workspace"), ("branch", "git_branch"), ("head", "git_head"))
-    return {out: quota_field(row.get(src), QUOTA_TOKEN_RE) for out, src in keys}
+    out = {name: quota_field(row.get(src), QUOTA_TOKEN_RE) for name, src in keys}
+    if not out["workspace"]:
+        spaced = quota_field(row.get("workspace"), QUOTA_SPACED_PATH_RE)
+        out["workspace"] = json.dumps(spaced) if spaced else ""
+    out["description"] = quote_text(row.get("description"), QUOTA_DESCRIPTION_MAX)
+    out["prompt"] = quote_text(row.get("prompt"), QUOTA_PROMPT_MAX)
+    return out
 
 
 if __name__ == "__main__":
