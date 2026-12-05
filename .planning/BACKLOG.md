@@ -163,3 +163,13 @@
 - [x] LOW: _is_agy_quota_text misses camel-case ResourceExhausted without 429 (gRPC 'code = ResourceExhausted'); inconsistent with quota_stop _RATE_LIMIT_TEXT_RE RESOURCE_?EXHAUSTED fixed 14ad2535 (bin/heimdall-agy-hook:1223; review; release after v2.4.19)
 - [x] LOW: QUOTA_RESET_RE rejects agy-hook's own ISO reset_local with fraction/offset (agy-hook:1303) -> wake text says 'reset: now' fixed 14ad2535 (bin/lib/quota_stop.py:411; review; release after v2.4.19)
 - [x] LOW (fixed 2026-12-06 in acc976b1: not added. No vetted command runs a trailer (no --trailer, no interpret-trailers), so refusing trailer.<t>.command would only over-refuse; reasoning in the module docstring, proof W3f) EXEC_KEY misses trailer.<token>.command (deprecated alias of .cmd) (bin/lib/hmd_worktree_trust.py:47; review; release after v2.4.19)
+
+## Deferred findings (2026-12-06)
+
+- [ ] MEDIUM: inbox-wake pre-check+fallback still treat max_wait 0 as unbounded and skip tracked QUOTA-STOP check; diverges from claim-wake/sidecar policy (fallback reached when quota-resume missing/old) (bin/heimdall-inbox-wake:469; review; release after v2.4.19)
+- [ ] LOW: render_agy_manifest stages only plugin.json but renderer rewrites all 6 agy files; stale siblings leave dirty tree post-release. Use render-agy --check in check_agy_manifest_version or stage all (release/ship.sh:640; review; release after v2.4.19)
+- [ ] LOW: quote_text redacts before NFKC: full-width credential shapes evade classifier; normalize then redact (bin/lib/quota_stop.py:1239; review; release after v2.4.19)
+- [ ] LOW: sidecar max_wait in (0,1) truncates to --max-wait 0 -> claim-wake no_wait, cached final; ceil or reject <1 (bin/heimdall-agy-sidecar:648; review; release after v2.4.19)
+- [ ] LOW: unresolved-probe ledger count survives max_wait+S after last probe even after successful resume; new unresolved stop may hit attempts_exhausted (cached) (bin/heimdall-quota-resume:650; review; release after v2.4.19)
+- [ ] LOW: sidecar spawns git ls-files every 2s poll for a ripe tracked QUOTA-STOP (only log is once); cache like _CLAIM_REFUSED (bin/heimdall-agy-sidecar:845; review; release after v2.4.19)
+- [ ] LOW: nested-repo untracked listing 10s timeout refuses preservation on huge worktrees (fail-closed availability loss) (bin/lib/hmd_worktree_trust.py:96; review; release after v2.4.19)
