@@ -599,7 +599,7 @@ READ_CAP = 65536
 QUOTA_READ_CAP = 262144      # matches quota_stop.py cap so large swarms (>200 subagents) aren't dropped
 # QUOTA-STOP.json sits in the checkout, and a committed .planning/ can carry one nobody here wrote, yet consume_quota_auto_woken quotes
 # it to the model under a [heimdall] label: which of its fields may be quoted, and in what shape, is decided by quote_record in
-# bin/lib/quota_stop.py, shared with the other consumers of the record (bin/heimdall-agy-sidecar, bin/heimdall-agy-hook).
+# bin/lib/quota_stop.py, shared with the record's other consumers (the agy sidecar and the agy hook).
 STATE = None                # bin/lib/hmd_private_state.py beside this script, loaded by main(): the only way this tool touches a file under a repo or HEIMDALL_HOME
 
 
