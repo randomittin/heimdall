@@ -57,8 +57,11 @@ if [ ! -d "$WT" ]; then
   exit 2
 fi
 # The worktree may have come out of an agent record (bin/heimdall-agent-resume vets it first): its own git config must
-# never execute from here, so core.fsmonitor and core.hooksPath are neutralised for every git call below.
-GIT=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
+# never execute from here, so core.fsmonitor and core.hooksPath are neutralised for every git call below. A partial clone's
+# lazy fetch, which status and diff start for a missing object, would run whatever the config names to reach the remote
+# (remote.<n>.uploadpack, core.sshCommand ...): GIT_NO_LAZY_FETCH=1 stops it (git >= 2.44; bin/lib/hmd_worktree_trust.py
+# refuses a promisor remote under an older git). GIT_CONFIG_NOSYSTEM=1 drops /etc-level config, as GIT_NO_EXEC does there.
+GIT=(env GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 git -c core.fsmonitor= -c core.hooksPath=/dev/null)
 if ! "${GIT[@]}" -C "$WT" rev-parse --git-dir >/dev/null 2>&1; then
   echo "heimdall-resume-brief: not a git repo/worktree: $WT" >&2
   exit 2

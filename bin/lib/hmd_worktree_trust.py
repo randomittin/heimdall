@@ -23,7 +23,8 @@ command: this module's own (worktree list, rev-parse, ls-files, config), the cal
 hmd_worktree_trust_git (status --porcelain --ignore-submodules=all, add -A -- ., commit -q --no-verify -m .. -m .., rev-parse)
 and bin/heimdall-resume-brief's (rev-parse, log, rev-list, status --porcelain, diff --name-only). git's `-c` cannot unset a
 key by pattern (filter.<name> is arbitrary), so what GIT_NO_EXEC cannot override is read from the config git will use. Each
-key below was set to a script, one at a time, and that whole command set run on a dirty worktree (git 2.53.0):
+key below was set to a script, one at a time, and that whole command set run on a dirty worktree (git 2.53.0), except
+core.alternateRefsCommand and the helper urls, which no vetted command was seen to run and which fail closed:
   Refused, in the repo-shared config (local scope: .git/config, writable from any linked worktree, with every file it
   includes):
     filter.<n>.clean|process          status and add run the filter an attribute selects, and the worktree picks the
@@ -73,6 +74,7 @@ hmd_worktree_trust.sh, which runs the `check` command below).
     hmd_worktree_trust.py check --tool NAME --repo DIR -- PATH
         exit 0 and the vetted realpath on stdout, or exit 1 with the refusal on stderr, prefixed by NAME
 """
+import functools
 import os
 import re
 import subprocess
@@ -81,12 +83,15 @@ import sys
 # A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir, a signing program or a
 # filter; none of those may ever run. `-c` cannot unset a key by pattern, so what it can name is overridden here and the
 # rest is refused by scan_exec_key (below). GIT_CONFIG_NOSYSTEM drops /etc-level config (the user's own global stays).
-# GIT_NO_LAZY_FETCH keeps a partial clone from fetching a missing object (git >= 2.44; an older git ignores it).
+# GIT_NO_LAZY_FETCH keeps a partial clone from fetching a missing object (git >= 2.44; an older git ignores it, which
+# scan_exec_key accounts for). maintenance.auto and gc.auto keep `git commit` from ending in an auto gc, which would run
+# gc.recentObjectsHook (maintenance.auto exists from git 2.29; before it, gc.auto is the only switch).
 GIT_NO_EXEC = [
     "env", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "git",
     "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
     "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.attributesFile=/dev/null",
     "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false", "-c", "submodule.recurse=false",
+    "-c", "maintenance.auto=false", "-c", "gc.auto=0",
 ]
 
 # Keys (lowercased: git lowercases section and variable names) a command run in a vetted path can execute and that
@@ -94,8 +99,17 @@ GIT_NO_EXEC = [
 # core.fsmonitor and core.hooksPath are not here either: GIT_NO_EXEC overrides them, so a config that sets them is still
 # usable.
 EXEC_KEY = re.compile(
-    r"^(filter\..+\.(clean|smudge|process)|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand|hook\..+\.command)$"
+    r"^(filter\..+\.(clean|smudge|process)|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand|hook\..+\.command"
+    r"|gc\..*recentobjectshook|core\.alternaterefscommand)$"
 )
+# A remote url, or the <base> of url.<base>.insteadOf (the replacement, so the url git ends up using), that opens with
+# `<helper>::`: git runs git-remote-<helper> for it and, for ext::, takes the rest as a command line. The scheme characters
+# are git's own (url.c is_urlschemechar: alphanumerics, then also + - .), and git compares them without regard to case.
+HELPER_URL = re.compile(r"^[a-z0-9][a-z0-9+.-]*::", re.IGNORECASE)
+REMOTE_URL_KEY = re.compile(r"^remote\..+\.(url|pushurl)$")
+URL_REWRITE_KEY = re.compile(r"^url\.(.+)\.(insteadof|pushinsteadof)$")
+# git honours GIT_NO_LAZY_FETCH from this release on; an older git ignores the variable and still lazy-fetches.
+NO_LAZY_FETCH_FROM = (2, 44)
 # Keys only a lazy fetch runs, and the config that makes git lazy-fetch: a promisor remote (a partial clone). Refused
 # together, never alone.
 TRANSPORT_KEY = re.compile(
@@ -174,14 +188,42 @@ def trusted_worktree(cand_dir, repo_dir, tool):
     return wt_real
 
 
+@functools.lru_cache(maxsize=1)
+def git_stops_lazy_fetch():
+    """True when the git on PATH honours GIT_NO_LAZY_FETCH (NO_LAZY_FETCH_FROM and later); False for an older git, and when
+    git does not say (fail closed). The same `git` GIT_NO_EXEC and hmd_worktree_trust_git run."""
+    try:
+        out = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return False
+    found = re.match(r"git version (\d+)\.(\d+)", out)
+    return bool(found) and (int(found.group(1)), int(found.group(2))) >= NO_LAZY_FETCH_FROM
+
+
+def transport_helper(key, value):
+    """The helper a local config entry's url names (ext, fd, hg ...); "" when the entry is no url or an ordinary one.
+
+    key is lowercased; value is what the entry holds. A remote's url and pushurl are read from the value, url.<base>.insteadOf
+    and pushInsteadOf from <base>, the replacement git ends up connecting to.
+    """
+    if REMOTE_URL_KEY.match(key):
+        url = value
+    else:
+        rewrite = URL_REWRITE_KEY.match(key)
+        url = rewrite.group(1) if rewrite else ""
+    found = HELPER_URL.match(url)
+    return found.group(0)[:-2] if found else ""
+
+
 def scan_exec_key(path):
     """First thing about the checkout at path that would make the git commands run there execute code; "" when none.
 
-    A config key comes back as itself (lowercased), anything else as "<what>": a nested repository, a partial clone's
-    transport key, or a config, index or listing git could not give (fail closed). Which keys and why: module docstring.
+    A config key comes back as itself (lowercased), anything else as "<what>": a transport helper url, a nested repository,
+    a partial clone's transport key (or a promisor remote under a git whose lazy fetch cannot be switched off), or a config,
+    index or listing git could not give (fail closed). Which keys and why: module docstring.
     Scopes scanned: the repo-shared config (local: .git/config, writable from any linked worktree, and every file it
-    includes) against EXEC_KEY, and the worktree-private config (config.worktree) against the WORKTREE_ALLOWED
-    allowlist. The user's own system and global config and -c overrides are not scanned.
+    includes) against EXEC_KEY and the transport helper urls, and the worktree-private config (config.worktree) against the
+    WORKTREE_ALLOWED allowlist. The user's own system and global config and -c overrides are not scanned.
     """
     out = _git_out(["-C", path, "config", "--list", "--show-scope", "--show-origin", "-z"])
     if out is None:
@@ -193,17 +235,26 @@ def scan_exec_key(path):
         return "<unreadable config>"
     promisor, transport = False, ""
     for scope, origin, entry in zip(fields[0::3], fields[1::3], fields[2::3]):
-        key = entry.split("\n", 1)[0].lower()
+        key, _, value = entry.partition("\n")
+        key = key.lower()
         if scope == "worktree" and not WORKTREE_ALLOWED.match(key):
             return key
         if scope != "local":
             continue
         if EXEC_KEY.match(key):
             return key
+        helper = transport_helper(key, value)
+        if helper:
+            return "<%s names the transport helper %r, which runs a program>" % (key, helper)
         promisor = promisor or bool(PROMISOR_KEY.match(key))
         transport = transport or (key if TRANSPORT_KEY.match(key) else "")
     if promisor and transport:
         return "<%s, which a partial clone's lazy fetch would run>" % transport
+    if promisor and not git_stops_lazy_fetch():
+        return (
+            "<a promisor remote is set (a partial clone) and this git ignores GIT_NO_LAZY_FETCH (it needs git >= %d.%d), "
+            "so a lazy fetch cannot be switched off>" % NO_LAZY_FETCH_FROM
+        )
     return _nested_repo(path)
 
 

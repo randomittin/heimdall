@@ -23,7 +23,9 @@ hmd_worktree_trust_check() {
 
 # Re-scans the checkout named by `-C <dir>` (its config, the repos nested in it) right before git runs there (an agent still
 # alive could rewrite either after the gate), except for rev-parse, which runs no configured command; a refusal is one stderr
-# line and exit 1. GIT_NO_LAZY_FETCH keeps a partial clone from running a transport command to fetch a missing object.
+# line and exit 1. GIT_NO_LAZY_FETCH keeps a partial clone from running a transport command to fetch a missing object (git >= 2.44;
+# the scan refuses a promisor remote under an older git). maintenance.auto and gc.auto keep `git commit` from ending in an auto
+# gc, which would run gc.recentObjectsHook. The flags are GIT_NO_EXEC's in hmd_worktree_trust.py: keep the two lists the same.
 hmd_worktree_trust_git() {
   if [ "${1:-}" = "-C" ] && [ "${3:-}" != "rev-parse" ]; then
     local py
@@ -32,5 +34,6 @@ hmd_worktree_trust_git() {
   fi
   GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 git -c core.fsmonitor= -c core.hooksPath=/dev/null -c commit.gpgSign=false -c tag.gpgSign=false \
     -c core.attributesFile=/dev/null \
-    -c diff.ignoreSubmodules=all -c status.submoduleSummary=false -c submodule.recurse=false "$@"
+    -c diff.ignoreSubmodules=all -c status.submoduleSummary=false -c submodule.recurse=false \
+    -c maintenance.auto=false -c gc.auto=0 "$@"
 }
