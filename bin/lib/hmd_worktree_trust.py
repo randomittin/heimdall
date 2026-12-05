@@ -15,6 +15,8 @@ write primitive. A path passes this gate only when ALL of these hold:
     each git call that may run a configured command.
 Every git call made here, and every git call a caller makes in a vetted path, runs with GIT_NO_EXEC so a worktree's own
 config (a registered worktree can carry a private one through extensions.worktreeConfig) executes nothing it names there.
+GIT_NO_EXEC also keeps `git commit` from ending in an auto gc (gc.auto=0, maintenance.auto=false) and sets GIT_NO_LAZY_FETCH=1;
+bin/heimdall-resume-brief, whose git calls are its own, sets that variable and GIT_CONFIG_NOSYSTEM=1 too.
 
 What scan_exec_key refuses is derived from the commands that run in a vetted path, not from every key that can name a
 command: this module's own (worktree list, rev-parse, ls-files, config), the callers' through safe_git and
@@ -32,11 +34,24 @@ key below was set to a script, one at a time, and that whole command set run on 
                                       and the worktree crafts the commit
     hook.<n>.command                  a hook defined in config, which core.hooksPath does not redirect; git 2.53 has none,
                                       so it is refused on the name alone
+    gc.recentObjectsHook              the gc that `git commit`'s auto maintenance starts runs it when it prunes (measured: a
+                                      commit with gc.auto=1 and an unreachable object ran the script). GIT_NO_EXEC keeps that
+                                      gc from starting; the key is refused as well, so no single override stands between a
+                                      checkout's config and a command
+    core.alternateRefsCommand         no vetted command was seen to run it (git reads it where it lists an alternate's refs: a
+                                      fetch, a push); refused all the same, nothing legitimate sets it in a checkout's config
+    remote.<n>.url|pushurl, url.<base>.insteadOf|pushInsteadOf
+                                      naming a transport helper (`<helper>::<address>`: git runs git-remote-<helper>, and for
+                                      ext:: the address is a command line; for insteadOf it is <base>, the replacement, that
+                                      is read). Only a fetch reaches one (a lazy fetch in a partial clone) and no agent
+                                      worktree needs one, so it is refused with or without a promisor remote
     credential.*helper, core.sshCommand|askPass|gitProxy, remote.<n>.uploadpack|receivepack|vcs, uploadpack.packObjectsHook,
     protocol.<n>.allow                only in a PARTIAL clone (a promisor remote is set): a lazy fetch, which status and diff
                                       start for a missing object, runs them (protocol.ext.allow switches on an ext:: remote
-                                      url, which is a command). GIT_NO_EXEC sets GIT_NO_LAZY_FETCH=1 (git >= 2.44); the
-                                      brief's git does not, so the scan refuses the pair
+                                      url, which is a command). Every git run there sets GIT_NO_LAZY_FETCH=1 (GIT_NO_EXEC,
+                                      hmd_worktree_trust_git, the brief), which git >= 2.44 honours and an older git ignores:
+                                      the pair stays refused, and a promisor remote or extensions.partialClone ALONE is
+                                      refused only under a git older than 2.44, whose lazy fetch cannot be switched off
   Not refused (no command above runs them, and legitimate repos set them): alias.* (a builtin shadows an alias),
     merge.<n>.driver (needs a merge), diff.<n>.textconv|command and diff.external (need patch output), core.pager and pager.*
     (need a tty: every call here captures stdout), core.editor and sequence.editor (commit -m opens no editor),
