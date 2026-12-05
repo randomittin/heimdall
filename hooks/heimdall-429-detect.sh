@@ -463,6 +463,26 @@ _t1_match=""
 if [ -n "$PROSE_PY_BIN" ] && [ -r "$QUOTA_STOP_PY" ]; then
   _t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
     | "$PROSE_PY_BIN" "$QUOTA_STOP_PY" transcript-stop --window "$window_secs" 2>/dev/null || true)"
+else
+  # No python3 (or no readable quota_stop.py): the jq-only Tier 1 this hook had before the record-based classifier.
+  # Same structural triple and recency window, newest record wins; the recovery rule (a later real turn clears a
+  # stop) needs the classifier and is not expressible here, so python3 stays preferred whenever it is present.
+  _t1_match="$(tail -c "$tail_bytes" "$transcript_path" 2>/dev/null \
+    | jq -R -c --argjson window "$window_secs" "$_JQ_RECORD_TEXT"'
+        try (
+          (. | fromjson) as $r
+          | select($r.isApiErrorMessage == true and $r.error == "rate_limit" and $r.apiErrorStatus == 429)
+          | ($r.timestamp // $r.ts // $r.created_at // empty) as $ts
+          | select($ts != "" and $ts != null)
+          | (if ($ts | type) == "number" then (if $ts > 1e12 then ($ts / 1000) else $ts end) else ($ts | tostring | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) end) as $ts_epoch
+          | (now - $ts_epoch) as $age
+          | select($age >= 0 and $age <= $window)
+          | {
+              ts: ($ts | tostring),
+              text: ($r | record_text)
+            }
+        ) catch empty
+      ' 2>/dev/null | tail -1 || true)"
 fi
 if [ -n "$_t1_match" ]; then
   match_ts="$(printf '%s' "$_t1_match" | jq -r '.ts // empty' 2>/dev/null || true)"

@@ -522,6 +522,33 @@ RC=0
 [ "$RC" -eq 0 ] && ok "jq unavailable on PATH exits 0" || bad "jq-unavailable case exited $RC, expected 0"
 marker_exists && bad "jq-unavailable case incorrectly wrote a marker" || ok "jq unavailable on PATH writes no marker (fails open)"
 
+# --- 14b. python3 absent (jq present) -> Tier 1 still detects via its jq-only path (BACKLOG F4) ---
+# A fake mark bin records the call: the real one is a python3 script, so only the hook's own detection is under test.
+NOPY_DIR="$SANDBOX/nopy-path"
+mkdir -p "$NOPY_DIR"
+for tool in bash sh cat tail tr dirname readlink mktemp basename env jq grep sed head date rm; do
+  p=$(command -v "$tool" 2>/dev/null) && ln -sf "$p" "$NOPY_DIR/$tool" 2>/dev/null
+done
+NOPY_MARK="$SANDBOX/nopy-mark.sh"
+NOPY_SENTINEL="$SANDBOX/nopy-mark-called.txt"
+printf '#!/bin/sh\nprintf "%%s" "$*" > "%s"\n' "$NOPY_SENTINEL" > "$NOPY_MARK"
+chmod +x "$NOPY_MARK"
+nopy_run() {
+  rm -f "$NOPY_SENTINEL"
+  ( cd "$SANDBOX" && unset HEIMDALL_HOME && export CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$PROJECT" HEIMDALL_429_MARKER_FILE="$MARKER" HMD_429_MARK_BIN="$NOPY_MARK" PATH="$NOPY_DIR"; printf '%s' "$1" | bash "$SUBAGENTSTOP_CMD_FILE" >/dev/null 2>&1 )
+}
+PATH="$NOPY_DIR" command -v python3 >/dev/null 2>&1 && bad "14b fixture leaked python3 onto the stripped PATH"
+NOPY_RC=0
+nopy_run "$(jq -cn --arg tp "$FRESH_429_TRANSCRIPT" '{hook_event_name:"SubagentStop", agent_transcript_path:$tp}')" || NOPY_RC=$?
+[ "$NOPY_RC" -eq 0 ] && ok "python3 absent exits 0" || bad "python3-absent case exited $NOPY_RC, expected 0"
+[ -s "$NOPY_SENTINEL" ] && ok "python3 absent: Tier 1 still marks a fresh structural 429 (jq-only path)" || bad "python3 absent: fresh 429 was not marked"
+NOPY_RC=0
+nopy_run "$(jq -cn --arg tp "$STALE_429_TRANSCRIPT" '{hook_event_name:"SubagentStop", agent_transcript_path:$tp}')" || NOPY_RC=$?
+[ "$NOPY_RC" -eq 0 ] && [ ! -s "$NOPY_SENTINEL" ] && ok "python3 absent: a stale 429 is not marked (window kept)" || bad "python3 absent: stale 429 marked or exit $NOPY_RC"
+NOPY_RC=0
+nopy_run "$(jq -cn --arg tp "$CLEAN_TRANSCRIPT" '{hook_event_name:"SubagentStop", agent_transcript_path:$tp}')" || NOPY_RC=$?
+[ "$NOPY_RC" -eq 0 ] && [ ! -s "$NOPY_SENTINEL" ] && ok "python3 absent: a clean transcript is not marked" || bad "python3 absent: clean transcript marked or exit $NOPY_RC"
+
 # --- 15. multiple records, only one fresh 429 mixed with noise -> marks -----
 reset_marker
 PAYLOAD=$(jq -cn --arg tp "$MIXED_TRANSCRIPT" '{hook_event_name:"SubagentStop", agent_transcript_path:$tp}')
