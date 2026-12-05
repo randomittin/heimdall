@@ -11,14 +11,46 @@ write primitive. A path passes this gate only when ALL of these hold:
   - the checkout found there shares the repo's git common dir (git keeps listing a registered path after its directory was
     swapped for some other repository);
   - git reports that exact path as its top level (a subdirectory, or a repository nested in it, never qualifies);
-  - its git config names no command git would run (scan_exec_key): the repo-shared config (writable from any linked
-    worktree) sets no filter.*.clean/smudge/process, diff.external/textconv, core.pager/editor/sshCommand, gpg program or
-    defaultKeyCommand, credential helper, include and the like; the worktree-private config (config.worktree) holds only
-    allowlisted keys (user.*, extensions.*, core.sparseCheckout*...). git's `-c` cannot unset a key by pattern
-    (filter.<name> is arbitrary), so a list of overrides can never be complete: the gate reads the config git will use
-    and refuses (fail closed). safe_git repeats the scan right before each git call that may run a configured command.
+  - scan_exec_key finds nothing the git commands run there would execute (below). safe_git repeats the scan right before
+    each git call that may run a configured command.
 Every git call made here, and every git call a caller makes in a vetted path, runs with GIT_NO_EXEC so a worktree's own
-config (a registered worktree can carry a private one through extensions.worktreeConfig) executes nothing.
+config (a registered worktree can carry a private one through extensions.worktreeConfig) executes nothing it names there.
+
+What scan_exec_key refuses is derived from the commands that run in a vetted path, not from every key that can name a
+command: this module's own (worktree list, rev-parse, ls-files, config), the callers' through safe_git and
+hmd_worktree_trust_git (status --porcelain --ignore-submodules=all, add -A -- ., commit -q --no-verify -m .. -m .., rev-parse)
+and bin/heimdall-resume-brief's (rev-parse, log, rev-list, status --porcelain, diff --name-only). git's `-c` cannot unset a
+key by pattern (filter.<name> is arbitrary), so what GIT_NO_EXEC cannot override is read from the config git will use. Each
+key below was set to a script, one at a time, and that whole command set run on a dirty worktree (git 2.53.0):
+  Refused, in the repo-shared config (local scope: .git/config, writable from any linked worktree, with every file it
+  includes):
+    filter.<n>.clean|process          status and add run the filter an attribute selects, and the worktree picks the
+                                      attribute; .smudge is refused with them (nothing here checks a file out, but a filter
+                                      that sets one sets the others, and the gate fails closed)
+    gpg.*program, gpg.ssh.defaultKeyCommand
+                                      the brief's `git log` verifies a commit's signature when log.showSignature is set,
+                                      and the worktree crafts the commit
+    hook.<n>.command                  a hook defined in config, which core.hooksPath does not redirect; git 2.53 has none,
+                                      so it is refused on the name alone
+    credential.*helper, core.sshCommand|askPass|gitProxy, remote.<n>.uploadpack|receivepack|vcs, uploadpack.packObjectsHook,
+    protocol.<n>.allow                only in a PARTIAL clone (a promisor remote is set): a lazy fetch, which status and diff
+                                      start for a missing object, runs them (protocol.ext.allow switches on an ext:: remote
+                                      url, which is a command). GIT_NO_EXEC sets GIT_NO_LAZY_FETCH=1 (git >= 2.44); the
+                                      brief's git does not, so the scan refuses the pair
+  Not refused (no command above runs them, and legitimate repos set them): alias.* (a builtin shadows an alias),
+    merge.<n>.driver (needs a merge), diff.<n>.textconv|command and diff.external (need patch output), core.pager and pager.*
+    (need a tty: every call here captures stdout), core.editor and sequence.editor (commit -m opens no editor),
+    difftool|mergetool|browser|man.<n>.cmd, web.browser, trailer.<t>.cmd|command (need interpret-trailers or --trailer; no
+    command passes one), include.path and includeIf (git expands them into the listing, so what they pull in is scanned as
+    the including file's own keys), core.fsmonitor and core.hooksPath (GIT_NO_EXEC overrides them).
+  The worktree-private config (config.worktree) holds only allowlisted keys (user.*, extensions.*, core.sparseCheckout*...).
+  A nested repository is refused: a tracked gitlink whose directory holds a .git, and an untracked nested repo. `git add -A`
+  starts `git status` inside a populated gitlink, which runs that repo's own clean filter (measured), and --ignore-submodules
+  exists for neither add nor commit; the brief's plain `git status` does the same; an untracked nested repo becomes a
+  populated gitlink with the preserve commit. A gitlink whose directory is empty, what `git worktree add` leaves for every
+  submodule, is not refused: git never enters it.
+  A command added to a vetted path means deriving its keys the same way; test/heimdall-agent-watchdog.test.sh W3f runs the
+  set against the keys above.
 
 Users: bin/heimdall-agy-hook (imports this module), bin/heimdall-agent-watchdog and bin/heimdall-agent-resume (source
 hmd_worktree_trust.sh, which runs the `check` command below).
@@ -34,31 +66,39 @@ import sys
 # A candidate worktree's own git config may name a core.fsmonitor hook or a core.hooksPath dir, a signing program or a
 # filter; none of those may ever run. `-c` cannot unset a key by pattern, so what it can name is overridden here and the
 # rest is refused by scan_exec_key (below). GIT_CONFIG_NOSYSTEM drops /etc-level config (the user's own global stays).
+# GIT_NO_LAZY_FETCH keeps a partial clone from fetching a missing object (git >= 2.44; an older git ignores it).
 GIT_NO_EXEC = [
-    "env", "GIT_CONFIG_NOSYSTEM=1", "git",
+    "env", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "git",
     "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
     "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.attributesFile=/dev/null",
     "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false", "-c", "submodule.recurse=false",
 ]
 
-# Keys whose value git runs as a command (lowercased: git lowercases section and variable names). core.fsmonitor and
-# core.hooksPath are not here: GIT_NO_EXEC overrides them, so a config that sets them is still usable.
+# Keys (lowercased: git lowercases section and variable names) a command run in a vetted path can execute and that
+# GIT_NO_EXEC cannot override. The module docstring says which command reaches each and why the keys left out are inert.
+# core.fsmonitor and core.hooksPath are not here either: GIT_NO_EXEC overrides them, so a config that sets them is still
+# usable.
 EXEC_KEY = re.compile(
-    r"^(filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
-    r"|(difftool|mergetool)\..+\.cmd|core\.(pager|editor|sshcommand|askpass|gitproxy)|pager\..+|sequence\.editor"
-    r"|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand|credential\.(.+\.)?helper|uploadpack\.packobjectshook"
-    r"|remote\..+\.(uploadpack|receivepack|vcs)|(browser|man)\..+\.cmd|web\.browser|trailer\..+\.cmd"
-    r"|include\.path|includeif\..+\.path|alias\..+)$"
+    r"^(filter\..+\.(clean|smudge|process)|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand|hook\..+\.command)$"
 )
+# Keys only a lazy fetch runs, and the config that makes git lazy-fetch: a promisor remote (a partial clone). Refused
+# together, never alone.
+TRANSPORT_KEY = re.compile(
+    r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.+\.)?helper|uploadpack\.packobjectshook"
+    r"|remote\..+\.(uploadpack|receivepack|vcs)|protocol\.(.+\.)?allow)$"
+)
+PROMISOR_KEY = re.compile(r"^(extensions\.partialclone|remote\..+\.(promisor|partialclonefilter))$")
 # The only keys a worktree-private config (config.worktree) may hold. Anything else is refused, exec-capable or not:
 # an allowlist cannot miss a command key nobody has listed yet.
 WORKTREE_ALLOWED = re.compile(r"^(core\.sparsecheckout.*|core\.bare|core\.fsmonitor|core\.hookspath|user\..+|extensions\..+)$")
+# Seconds the untracked listing of a checkout may take (the other git calls here get 3): it walks the whole worktree.
+LISTING_TIMEOUT = 10
 
 
-def _git_out(args):
+def _git_out(args, timeout=3):
     """stdout of a GIT_NO_EXEC git run, or None when git failed, timed out or is missing."""
     try:
-        proc = subprocess.run(GIT_NO_EXEC + args, capture_output=True, text=True, timeout=3)
+        proc = subprocess.run(GIT_NO_EXEC + args, capture_output=True, text=True, errors="surrogateescape", timeout=timeout)
     except Exception:
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -113,27 +153,21 @@ def trusted_worktree(cand_dir, repo_dir, tool):
     top = _git_out(["-C", wt_real, "rev-parse", "--show-toplevel"])
     if top is None or not top.strip() or os.path.realpath(top.strip()) != wt_real:
         return refuse("git does not report it as its own top level")
-    exec_key = scan_exec_key(wt_real)
-    if exec_key:
-        return refuse("its git config sets %s, which makes git run a command" % exec_key)
+    found = scan_exec_key(wt_real)
+    if found:
+        return refuse(refusal_why(found))
     return wt_real
 
 
 def scan_exec_key(path):
-    """First key that lets the config git reads for the checkout at path run code; "" when none.
+    """First thing about the checkout at path that would make the git commands run there execute code; "" when none.
 
+    A config key comes back as itself (lowercased), anything else as "<what>": a nested repository, a partial clone's
+    transport key, or a config, index or listing git could not give (fail closed). Which keys and why: module docstring.
     Scopes scanned: the repo-shared config (local: .git/config, writable from any linked worktree, and every file it
     includes) against EXEC_KEY, and the worktree-private config (config.worktree) against the WORKTREE_ALLOWED
-    allowlist. The user's own system and global config and -c overrides are not scanned. The real repo's local config
-    holds no EXEC_KEY, so this refuses nothing legitimate. An unreadable config is refused too ("<unreadable config>").
+    allowlist. The user's own system and global config and -c overrides are not scanned.
     """
-    # A gitlink (mode 160000) is a nested repository whose own config git could be pointed into; it is never scanned,
-    # so a worktree holding one is refused outright (the real repo has none).
-    tree = _git_out(["-C", path, "ls-files", "-s"])
-    if tree is None:
-        return "<unreadable index>"
-    if any(line.startswith("160000 ") for line in tree.split("\n")):
-        return "<submodule gitlink in the index>"
     out = _git_out(["-C", path, "config", "--list", "--show-scope", "--show-origin", "-z"])
     if out is None:
         return "<unreadable config>"
@@ -142,24 +176,57 @@ def scan_exec_key(path):
         fields.pop()
     if len(fields) % 3:
         return "<unreadable config>"
+    promisor, transport = False, ""
     for scope, origin, entry in zip(fields[0::3], fields[1::3], fields[2::3]):
         key = entry.split("\n", 1)[0].lower()
         if scope == "worktree" and not WORKTREE_ALLOWED.match(key):
             return key
-        if scope == "local" and EXEC_KEY.match(key):
+        if scope != "local":
+            continue
+        if EXEC_KEY.match(key):
             return key
+        promisor = promisor or bool(PROMISOR_KEY.match(key))
+        transport = transport or (key if TRANSPORT_KEY.match(key) else "")
+    if promisor and transport:
+        return "<%s, which a partial clone's lazy fetch would run>" % transport
+    return _nested_repo(path)
+
+
+def _nested_repo(path):
+    """"<what>" for the first nested git repository under the checkout at path that git would enter; "" when none."""
+    index = _git_out(["-C", path, "ls-files", "-s", "-z"])
+    if index is None:
+        return "<unreadable index>"
+    for entry in index.split("\0"):
+        mode_and_object, _, name = entry.partition("\t")
+        if mode_and_object.startswith("160000 ") and os.path.lexists(os.path.join(path, name, ".git")):
+            return "<populated gitlink %r (a nested git repository)>" % name
+    # Without --directory, ls-files --others names an untracked directory only when git treats it as a nested repository.
+    untracked = _git_out(["-C", path, "ls-files", "--others", "--exclude-standard", "-z"], timeout=LISTING_TIMEOUT)
+    if untracked is None:
+        return "<unreadable worktree listing>"
+    for name in untracked.split("\0"):
+        if name.endswith("/"):
+            return "<untracked nested git repository %r>" % name
     return ""
 
 
+def refusal_why(found):
+    """The reason a refusal logs for a non-empty scan_exec_key result: a config key, or "<what>" for everything else."""
+    if found.startswith("<"):
+        return "git cannot run safely there: %s" % found[1:-1]
+    return "its git config sets %s, which makes git run a command" % found
+
+
 def safe_git(path, tool, args, **kw):
-    """Re-scan path's config, then run GIT_NO_EXEC git there; None (logged) when the scan refuses or git cannot run.
+    """Re-scan path's checkout, then run GIT_NO_EXEC git there; None (logged) when the scan refuses or git cannot run.
 
     Closes the window between the gate in trusted_worktree and each git call that can run a configured command
     (add, commit, status): an agent that is still alive could rewrite its config in between.
     """
-    key = scan_exec_key(path)
-    if key:
-        sys.stderr.write("%s: refusing %r: its git config sets %s, which makes git run a command\n" % (tool, path, key))
+    found = scan_exec_key(path)
+    if found:
+        sys.stderr.write("%s: refusing %r: %s\n" % (tool, path, refusal_why(found)))
         return None
     try:
         return subprocess.run(GIT_NO_EXEC + ["-C", path] + list(args), **kw)
@@ -176,16 +243,16 @@ def _cli(argv):
     chk.add_argument("--tool", required=True, help="name that prefixes the refusal line on stderr")
     chk.add_argument("--repo", required=True)
     chk.add_argument("path")
-    rs = sub.add_parser("rescan", help="exit 0 when the config of the checkout at PATH names no command git would run, else exit 1")
+    rs = sub.add_parser("rescan", help="exit 0 when git would run nothing configured in the checkout at PATH, else exit 1")
     rs.add_argument("--tool", required=True)
     rs.add_argument("path")
     args = ap.parse_args(argv)
 
     if args.cmd == "rescan":
-        key = scan_exec_key(args.path)
-        if key:
-            sys.stderr.write("%s: refusing %r: its git config sets %s, which makes git run a command\n" % (args.tool, args.path, key))
-        return 1 if key else 0
+        found = scan_exec_key(args.path)
+        if found:
+            sys.stderr.write("%s: refusing %r: %s\n" % (args.tool, args.path, refusal_why(found)))
+        return 1 if found else 0
 
     if not args.path or not os.path.isdir(args.path):
         sys.stderr.write("%s: refusing %r: not a directory\n" % (args.tool, args.path))
