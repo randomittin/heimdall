@@ -257,6 +257,11 @@ make_fixture() {
   # permanent:false) so the bump changes ONLY version pins — the steady state of the real repo.
   jq -n --arg v "$OLD_VER" '{name:"heimdall", version:$v}' > "$d/.claude-plugin/plugin.json"
   printf '%s\n' "$OLD_VER" > "$d/VERSION"
+  # The agy manifest and its renderer: a fixture-boundary stand-in that re-renders .version from the plugin manifest, as bin/heimdall-render-agy does (the real one renders the whole repo).
+  mkdir -p "$d/.antigravity-plugin" || return 1
+  jq -n --arg v "$OLD_VER" '{name:"hmd", version:$v}' > "$d/.antigravity-plugin/plugin.json"
+  printf '#!/usr/bin/env bash\nset -e\nr="$2"\nv="$(jq -r .version "$r/.claude-plugin/plugin.json")"\njq --arg v "$v" ".version = \\$v" "$r/.antigravity-plugin/plugin.json" > "$r/.antigravity-plugin/plugin.json.new"\nmv "$r/.antigravity-plugin/plugin.json.new" "$r/.antigravity-plugin/plugin.json"\n' > "$d/bin/heimdall-render-agy"
+  chmod +x "$d/bin/heimdall-render-agy" || return 1
   fx_readme "$OLD_VER" > "$d/README.md"
   cp "$d/README.md" "$d/packages/runheimdall/README.md"
   # shellcheck disable=SC2016 # literal installer text: "$DEFAULT_REF" is file content for the fixture's install.sh, not an expansion here
@@ -504,6 +509,35 @@ if [ -n "$ALLOW" ] && [ "$CHANGED" = "$(printf '%s\n' "$ALLOW" | sort)" ]; then
 else
   bad "full ship: the real bump's changed files differ from RELEASE_BUMP_PATHS"
   printf '      changed by the bump:\n%s\n      RELEASE_BUMP_PATHS:\n%s\n' "$(printf '%s\n' "$CHANGED" | sed 's/^/        /')" "$(printf '%s\n' "$ALLOW" | sort | sed 's/^/        /')" >&2
+fi
+
+# The agy manifest is rendered in the same release commit: no stale version rides the tag.
+if [ "$(git -C "$BASE" show "HEAD:.antigravity-plugin/plugin.json" | jq -r .version)" = "$NEW_VER" ]; then
+  ok "full ship: .antigravity-plugin/plugin.json carries the new version in the release commit"
+else
+  bad "full ship: .antigravity-plugin/plugin.json is stale in the release commit"
+fi
+
+# --check flags a stale agy manifest; a failing renderer aborts the bump with no release commit.
+STALE="$WORK/agy-stale"
+make_fixture "$STALE" 0 || { echo "FATAL: could not build the stale-agy fixture" >&2; exit 2; }
+jq '.version = "0.0.1"' "$STALE/.antigravity-plugin/plugin.json" > "$STALE/agy.new" && mv "$STALE/agy.new" "$STALE/.antigravity-plugin/plugin.json" \
+  && git -C "$STALE" commit -q -am "fixture: stale agy manifest" || { echo "FATAL: stale-agy commit" >&2; exit 2; }
+run_ship "$STALE" --check; rc=$?
+if [ "$rc" -ne 0 ] && grep -Fq 'agy manifest version mismatch' "$STALE.out"; then
+  ok "--check: a stale .antigravity-plugin/plugin.json version is flagged"
+else
+  bad "--check: stale agy manifest not flagged (rc=$rc)"; tail_of "$STALE.out" 10
+fi
+FAILR="$WORK/agy-renderfail"
+make_fixture "$FAILR" 0 || { echo "FATAL: could not build the render-fail fixture" >&2; exit 2; }
+printf '#!/usr/bin/env bash\nexit 3\n' > "$WORK/failing-agy-renderer" && chmod +x "$WORK/failing-agy-renderer" || { echo "FATAL: failing renderer" >&2; exit 2; }
+SHIP_AGY_RENDERER="$WORK/failing-agy-renderer" run_ship "$FAILR"; rc=$?
+if [ "$rc" -ne 0 ] && grep -Fq 'render_agy_manifest: rendering failed' "$FAILR.out" \
+   && [ "$(git -C "$FAILR" log -1 --format=%s)" = "feat: a real change" ]; then
+  ok "full ship: a failing agy renderer aborts the bump, no release commit"
+else
+  bad "full ship: failing agy renderer did not fail closed (rc=$rc)"; tail_of "$FAILR.out" 10
 fi
 
 # ── [2] The operator's scenario: --npm-only right after the full ship, nothing landed in between ──
