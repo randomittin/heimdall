@@ -1,6 +1,6 @@
 # State — 2026-12-06
 
-- **Phase:** idle — v2.4.19 released (npm pending); backlog batch pushed `a46073d5`; next batch "fix the remaining ones" planned (see CHECKPOINT.md), not started.
+- **Phase:** idle — v2.4.20 released (98ffbaf8, tag v2.4.20, --no-npm; site 3779e3e); remaining-backlog batch F2–F7 + gaps shipped; npm publish waits on operator; next = BACKLOG F8–F14
 - **Done:**
   - Older Claude session/checkpoint/memory context loader (`hmd_agy_context.py`) + merged `feat/agy-harness` → `main` + pushed (`d8123e17`).
   - `dashboards-e2e` PTY hang fix (`fba22260`: skip backend chooser on `app|dash|ui`), green sweep (`e0b2d098`, `560/560` pass, `24514` assertions, `36` cached), and `v2.4.18` release (`e551509e`, GitHub Release + `heimdall-site` `561d298`, `--no-npm`).
