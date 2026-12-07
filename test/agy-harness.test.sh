@@ -1602,8 +1602,10 @@ SL_AGY_RL="$LG_HH/rate-limits-agy.json"
 printf '{"five_hour":{"resets_at":1796130000,"used_percentage":91},"observed_at":1796119000}\n' > "$SL_RL"
 SL_RL_BEFORE="$(cat "$SL_RL")"
 sl_agy() { # <HMD_NOW> <payload json>: one render through the wrapper, HEIMDALL_RATE_LIMIT_STATE naming the shared file as a user's own export would
+  # HMD_AGY_SL_SYNC=1: every call here is one payload-exact foreground render. Without it the wrapper answers a tick from its per-workspace cache and
+  # these calls, all on one workspace, would get the line of an earlier payload (the cache itself is test/agy-statusline-cache.test.sh's).
   printf '%s' "$2" \
-    | HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW="$1" COLUMNS=120 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true
+    | HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" HEIMDALL_IDENTITY_DIR="$LG_WS/.heimdall" HEIMDALL_CP_URL="http://127.0.0.1:1" HEIMDALL_RATE_LIMIT_STATE="$SL_RL" HMD_NOW="$1" COLUMNS=120 HMD_AGY_SL_SYNC=1 "$BIN/heimdall-statusline-agy" --no-color 2>/dev/null || true
 }
 SL_PAY_BARE="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":30}}' "$LG_WS")"
 SL_PAY_Q1="$(printf '{"cwd":"%s","antigravity":true,"modelName":"Gemini 4 Hydrogen","context_window":{"used_percentage":25},"quota":{"remaining_percentage":72,"reset_time":"2026-12-01T13:04:00.123456789Z"}}' "$LG_WS")"

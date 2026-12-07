@@ -9,6 +9,13 @@
 #   - Never clobbers a user's own non-heimdall statusLine entry (`kept-custom`).
 #   - Missing python3 / unresolvable root / write failure / opt-out = clean `skipped`, exit 0.
 #
+# TIMING VALUES — updateIntervalMs=3000, timeoutMs=10000. agy re-runs the command every updateIntervalMs and SIGKILLs it at
+# timeoutMs ("⚠ Statusline error: command failed: signal: killed"); the vendored renderer takes 1.5-5 s under load, so the
+# former timeoutMs 3000 killed it on most ticks. The fix proper is bin/heimdall-statusline-agy, which answers from a
+# per-workspace cache in well under a second and renders detached; timeoutMs 10000 is only the backstop for the one tick that
+# has nothing cached (it waits up to HMD_AGY_SL_COLD_CAP_MS, 2 s, for the first render). `register` rewrites an hmd-owned entry
+# that still says 3000; a statusLine that is not ours is never touched (kept-custom).
+#
 # Subcommands:
 #   heimdall-statusline-register-agy [register]
 #   heimdall-statusline-register-agy status
@@ -104,10 +111,12 @@ if [ "$SUB" = render ]; then
   fi
   SL_BIN="$ROOT/bin/heimdall-statusline-agy"
   [ -x "$SL_BIN" ] || SL_BIN="$ROOT/bin/heimdall-statusline"
+  # One render for the payload just built, run in the foreground: HMD_AGY_SL_SYNC=1 keeps the wrapper from answering with a
+  # cached line (the per-tick cache is for agy's statusLine ticks, which are killed at timeoutMs).
   if [ "$RENDER_NO_COLOR" -eq 1 ]; then
-    (cd "$RDIR" && printf '%s' "$PAYLOAD" | TERM="" COLORTERM="" NO_COLOR=1 "$SL_BIN") || true
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | HMD_AGY_SL_SYNC=1 TERM="" COLORTERM="" NO_COLOR=1 "$SL_BIN") || true
   else
-    (cd "$RDIR" && printf '%s' "$PAYLOAD" | "$SL_BIN") || true
+    (cd "$RDIR" && printf '%s' "$PAYLOAD" | HMD_AGY_SL_SYNC=1 "$SL_BIN") || true
   fi
   exit 0
 fi
@@ -189,7 +198,7 @@ if [ "$SUB" = status ]; then
 import json, os
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
-want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 3000}
+want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 10000}
 try:
     with open(path) as fh:
         data = json.load(fh)
@@ -213,7 +222,7 @@ target = os.environ["HMD_SL_TARGET"]
 path   = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
 
-want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 3000}
+want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 10000}
 
 try:
     with open(path) as fh:

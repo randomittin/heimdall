@@ -12,6 +12,9 @@
 # Claude Code's statusline, session-usage and the 429 fallbacks read as Claude's usage). This
 # wrapper points that path at rate-limits-agy.json, so agy's window never overwrites Claude's;
 # bin/heimdall-agy-hook reads the same file for the reset time of an agy quota stop.
+#
+# A tick answers from a per-workspace cache and refreshes it in a detached render (see "Cached tick" below): agy kills the
+# command at its timeoutMs and the renderer takes 1.5-5 s under load. HMD_AGY_SL_SYNC=1 renders in the foreground instead.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,6 +40,140 @@ fi
 
 if [ "$EMPTY_PIPE" -eq 1 ]; then
   exec "$BASE" "$@" </dev/null
+fi
+
+# ── Cached tick (stale-while-revalidate) ──────────────────────────────────────────────────────────────────────────────────
+# agy SIGKILLs the statusLine command at its timeoutMs ("⚠ Statusline error: command failed: signal: killed") and one render of
+# the vendored renderer takes 1.5-5 s under load. So a tick never renders in the foreground: it prints the last render of its
+# workspace, kept in $AGY_HOME/agy-statusline-cache/<key>.out, and refreshes that file in a DETACHED render, one at a time per
+# key (the <key>.lock dir; its pid file names the refresher). The refresh re-runs this script in render mode
+# (_HMD_AGY_SL_RENDER=1) with the payload piped in, so it takes the quota normalisation and the `exec "$BASE"` below exactly as
+# a foreground render always did; only the rendered line, never the payload, reaches the disk (files 0600, dirs 0700).
+#   key   cksum of workspace + COLUMNS + arguments; the workspace is the payload's current_dir, else cwd, else $PWD
+#   cold  nothing cached, or the line is older than HMD_AGY_SL_MAX_STALE_S (300): wait up to HMD_AGY_SL_COLD_CAP_MS (2000) for the
+#         refresh to publish, else print `[ heimdall ]`; the render goes on and the next tick prints its line
+#   cap   a refresh is killed after HMD_AGY_SL_REFRESH_CAP_S (20); a lock whose refresher is gone, or that is older than
+#         HMD_AGY_SL_LOCK_TTL_S (the cap + 10), is recovered; a failed or empty render publishes nothing
+#   sync  HMD_AGY_SL_SYNC=1, a terminal stdin, or a cache dir that cannot be made render in the foreground, as before (the launch
+#         HUD, `heimdall-statusline-register-agy render`, wants the line for the payload it was just given)
+SELF="$HERE/${0##*/}"
+
+agy_sl_knob() { # <var> <value> <default> <min>: <var> = the value as plain decimal when it is all digits and >= min, else the default
+  local v="$2"
+  case "$v" in ''|*[!0-9]*) v="$3" ;; *) v="$((10#$v))"; [ "$v" -ge "$4" ] || v="$3" ;; esac
+  printf -v "$1" '%s' "$v"
+}
+
+agy_sl_age() { # <path>: whole seconds since the path was modified (a huge number when that cannot be told)
+  local m now
+  m="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)"
+  now="$(date +%s 2>/dev/null)"
+  case "$m" in ''|*[!0-9]*) printf '999999999'; return 0 ;; esac
+  case "$now" in ''|*[!0-9]*) printf '999999999'; return 0 ;; esac
+  printf '%s' "$((now - m))"
+}
+
+# agy_sl_refresh <cache dir> <key> <renderer args...>: take the key's single-flight lock and render detached.
+# Returns 0 when a refresh is running (this call's or another tick's), 1 when the lock dir is unusable.
+agy_sl_refresh() {
+  local dir="$1" key="$2" lock pid stale cap ttl tmp to rc
+  shift 2
+  lock="$dir/$key.lock"
+  agy_sl_knob cap "${HMD_AGY_SL_REFRESH_CAP_S:-}" 20 1
+  agy_sl_knob ttl "${HMD_AGY_SL_LOCK_TTL_S:-}" "$((cap + 10))" 1
+  if ! mkdir "$lock" 2>/dev/null; then
+    [ -d "$lock" ] || return 1
+    # Held. It is stale when its refresher is gone (SIGKILLed: no cleanup ran) or it outlived the TTL (a recycled pid cannot
+    # wedge it). The rename lets exactly one recoverer win; the loser sees the lock gone and leaves the refresh to the winner.
+    stale=0
+    pid="$(cat "$lock/pid" 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null || stale=1 ;; esac
+    if [ "$stale" = 0 ] && [ "$(agy_sl_age "$lock")" -gt "$ttl" ]; then stale=1; fi
+    [ "$stale" = 1 ] || return 0
+    mv "$lock" "$lock.stale.$$" 2>/dev/null || return 0
+    rm -rf "$lock.stale.$$" 2>/dev/null
+    mkdir "$lock" 2>/dev/null || return 0
+  fi
+  tmp="$dir/$key.tmp.$$"
+  (
+    trap 'rm -f "$tmp"; rm -rf "$lock"' EXIT
+    export _HMD_AGY_SL_RENDER=1
+    : >"$tmp"                  # created 0600 under the cached tick's umask; the renderer itself runs under the caller's
+    umask "$AGY_SL_UMASK"
+    to=""
+    command -v timeout >/dev/null 2>&1 && to="timeout $cap"
+    [ -z "$to" ] && command -v gtimeout >/dev/null 2>&1 && to="gtimeout $cap"
+    # The render writes to a file, not a pipe: a grandchild that outlives it cannot hold this subshell open waiting for EOF.
+    if [ -n "$to" ]; then
+      printf '%s' "$BLOB" | $to "${BASH:-bash}" "$SELF" "$@" >"$tmp" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+      # timeout(1) stand-in (macOS ships neither it nor gtimeout): the child leads its own process group and the whole group
+      # gets TERM, then KILL 0.3 s later, so the renderer's own children cannot outlive the cap (same recipe as bin/heimdall-statusline).
+      printf '%s' "$BLOB" | perl -e '
+        $ceil = shift @ARGV;
+        $SIG{ALRM} = sub {
+          kill TERM => -$pid;
+          select undef, undef, undef, 0.3;
+          kill KILL => -$pid;
+          exit 124;
+        };
+        $pid = fork;
+        if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
+        alarm $ceil;
+        waitpid $pid, 0;
+        exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+      ' "$cap" "${BASH:-bash}" "$SELF" "$@" >"$tmp" 2>/dev/null
+    else
+      printf '%s' "$BLOB" | "${BASH:-bash}" "$SELF" "$@" >"$tmp" 2>/dev/null
+    fi
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then mv -f "$tmp" "$dir/$key.out" 2>/dev/null; fi
+    # A workspace not seen for a day, and temp/lock/stale-lock leftovers of a refresher that was killed, are removed.
+    find "$dir" -mindepth 1 -maxdepth 1 \
+      \( -name '*.out' -mmin +1440 -o \( -name '*.lock' -o -name '*.stale.*' -o -name '*.tmp.*' \) -mmin +10 \) \
+      -exec rm -rf {} + 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" 2>/dev/null >"$lock/pid"
+  disown 2>/dev/null || true
+  return 0
+}
+
+# agy_sl_cached_tick <renderer args...>: answer this tick from the cache. Exits 0 itself once it has; returns 1, umask
+# restored, when the cache dir cannot be used, so the caller renders in the foreground as it did before the cache.
+agy_sl_cached_tick() {
+  local dir="$AGY_HOME/agy-statusline-cache" ws re key f max_stale cold_ms n
+  AGY_SL_UMASK="$(umask)"
+  umask 077
+  if ! mkdir -p "$dir" 2>/dev/null || [ ! -d "$dir" ] || [ ! -w "$dir" ]; then umask "$AGY_SL_UMASK"; return 1; fi
+  agy_sl_knob max_stale "${HMD_AGY_SL_MAX_STALE_S:-}" 300 0
+  agy_sl_knob cold_ms "${HMD_AGY_SL_COLD_CAP_MS:-}" 2000 0
+  ws=""
+  re='"current_dir"[[:space:]]*:[[:space:]]*"([^"]+)"'
+  [[ "$BLOB" =~ $re ]] && ws="${BASH_REMATCH[1]}"
+  if [ -z "$ws" ]; then
+    re='"cwd"[[:space:]]*:[[:space:]]*"([^"]+)"'
+    [[ "$BLOB" =~ $re ]] && ws="${BASH_REMATCH[1]}"
+  fi
+  [ -n "$ws" ] || ws="$PWD"
+  key="$(printf '%s\n%s\n%s' "$ws" "${COLUMNS:-}" "$*" | cksum)"
+  key="${key// /-}"
+  f="$dir/$key.out"
+  if [ -s "$f" ] && [ "$(agy_sl_age "$f")" -le "$max_stale" ]; then
+    cat "$f" 2>/dev/null
+    agy_sl_refresh "$dir" "$key" "$@"
+    exit 0
+  fi
+  # Cold: nothing fresh enough to print. Drop a line too old to serve, make sure a refresh is running, and wait for it.
+  rm -f "$f" 2>/dev/null
+  agy_sl_refresh "$dir" "$key" "$@" || { umask "$AGY_SL_UMASK"; return 1; }
+  n=$((10#$cold_ms / 50))
+  while [ ! -s "$f" ] && [ "$n" -gt 0 ]; do sleep 0.05; n=$((n - 1)); done
+  if [ -s "$f" ]; then cat "$f" 2>/dev/null; else printf '[ heimdall ]\n'; fi
+  exit 0
+}
+
+if [ "${_HMD_AGY_SL_RENDER:-}" != 1 ] && [ "${HMD_AGY_SL_SYNC:-}" != 1 ] && [ ! -t 0 ]; then
+  agy_sl_cached_tick "$@"
 fi
 
 if [[ "$BLOB" == *'"quota"'* ]] || { [[ "$BLOB" != *'"rate_limits"'* ]] && [ -s "$RL_FILE" ]; }; then
