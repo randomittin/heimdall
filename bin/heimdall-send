@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# heimdall-send — `hmd send`: hand a Markdown doc to a teammate over GitHub, and announce the handoffs addressed to you.
+#
+# Usage:
+#   heimdall-send <file> --to @user [--repo owner/name] [--note TEXT] [--yes]
+#   heimdall-send inbox-sync [--repo DIR]
+#
+#   send         an issue in the target repo (a pull request adding docs/handoffs/<date>-<slug>.md when the body is
+#                over 60 KB), assigned to @user and labelled hmd-handoff. A dry run unless --yes. A doc that holds a
+#                credential is refused and nothing is sent. The target is --repo, else "default_repo" in
+#                <project>/.heimdall/peers.json.
+#   inbox-sync   the SessionStart hook `handoff-inbox-sync`: one bounded `gh search issues`, one inbox line per open
+#                handoff assigned to you (title, author, url; never the body), once each. Exit 0 whatever happens.
+#
+# Exit: 0 done or dry run; 1 refused or failed; 2 usage. Needs gh (https://cli.github.com), signed in, to send.
+#
+# The work is bin/lib/hmd_send.py (stdlib only); this launcher finds an interpreter and hands over. Design:
+# docs/superpowers/specs/2026-12-17-hmd-send-handoff-design.md. Proof: test/hmd-send.test.sh.
+set -euo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  DIR="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$DIR/$SELF" ;; esac
+done
+HERE="$(cd "$(dirname "$SELF")" && pwd)"
+LIB="$HERE/lib/hmd_send.py"
+
+# inbox-sync runs from a hook, which must never fail a session: its launcher problems end in exit 0 too.
+die() {
+  printf 'heimdall-send: %s\n' "$1" >&2
+  if [ "$VERB" = "inbox-sync" ]; then exit 0; fi
+  exit 1
+}
+VERB="${1:-}"
+
+PY=""
+# shellcheck source=lib/hmd-python.sh
+if . "$HERE/lib/hmd-python.sh" 2>/dev/null; then PY="$(hmd_python 2>/dev/null || true)"; fi
+[ -n "$PY" ] || PY="$(command -v python3 2>/dev/null || true)"
+[ -n "$PY" ] || die "python3 was not found on PATH"
+[ -r "$LIB" ] || die "$LIB is missing; reinstall: curl -fsSL https://runheimdall.dev/install | bash"
+
+exec "$PY" -I -S "$LIB" "$@"
