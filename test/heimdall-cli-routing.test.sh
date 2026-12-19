@@ -563,7 +563,8 @@ fi
 #     bin, forwards args verbatim, never reaches the Claude fall-through, and a
 #     missing target is a plain exit-1 error. `queue mcp` is a verb of the
 #     existing `queue` arm: it reaches the MCP server with `mcp` consumed, while
-#     every other queue verb still reaches heimdall-queue.
+#     every other queue verb still reaches heimdall-queue. `hmd send` (hand a doc
+#     to a teammate by GitHub login) is the same shape and rides this table.
 # ══════════════════════════════════════════════════════════════════════════════
 while IFS='|' read -r arm_words arm_bin arm_args; do
   make_stub "$arm_bin"
@@ -610,6 +611,7 @@ checkpoint-share|heimdall-checkpoint-share|precheck src/a.py src/b.py
 registry-hygiene|heimdall-registry-hygiene|--max-idle-days 30 --json
 queue mcp|heimdall-queue-mcp|--verbose
 restart|heimdall-restart|defer 30
+send|heimdall-send|docs/a.md --to @bob --yes
 ARMS
 
 # The carve-out must not swallow the queue's own verbs: they still reach heimdall-queue.

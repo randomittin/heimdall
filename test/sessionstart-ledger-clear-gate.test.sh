@@ -466,12 +466,24 @@ fi
 #                                           so a trigger armed by /hmd:save never
 #                                           outlives the session it was meant for.
 #                                           Covered by test/heimdall-compact-window.test.sh.
+#
+# 18 -> 19 on 2026-12-19, one entry, known and advisory:
+#   19 handoff-inbox-sync                 -- bin/heimdall-send inbox-sync, alarm-bounded
+#                                           at 5s, exit 0 always, stdout and stderr
+#                                           discarded: announces the open hmd-handoff
+#                                           issues and PRs assigned to you in the project
+#                                           inbox as untrusted notices (author and url; a
+#                                           title only for a sender on the allowlist).
+#                                           Registered in hooks/hooks.metadata.json,
+#                                           switchable with `heimdall-hooks disable
+#                                           handoff-inbox-sync`, covered by
+#                                           test/hmd-send.test.sh.
 # ══════════════════════════════════════════════════════════════════════════
 SS_COUNT="$(jq '.hooks.SessionStart | length' "$HOOKS_JSON")"
-if [ "$SS_COUNT" -eq 18 ]; then
-  ok "G9 all 18 SessionStart entries still present"
+if [ "$SS_COUNT" -eq 19 ]; then
+  ok "G9 all 19 SessionStart entries still present"
 else
-  bad "G9 expected 18 SessionStart entries, found $SS_COUNT"
+  bad "G9 expected 19 SessionStart entries, found $SS_COUNT"
 fi
 
 # The caveman `rules` entry specifically: it is the ONLY thing that puts hmd's
