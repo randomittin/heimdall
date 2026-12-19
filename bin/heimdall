@@ -2785,6 +2785,17 @@ case "${1:-}" in
     fi
     exec "$INVITE_BIN" "$@"
     ;;
+  send)
+    # Pass-through to heimdall-send (hand a doc to a teammate by GitHub login; a dry run unless --yes).
+    shift
+    SEND_BIN="$PLUGIN_DIR/bin/heimdall-send"
+    if [ ! -x "$SEND_BIN" ]; then
+      echo "  Error: heimdall-send not found at $SEND_BIN" >&2
+      echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
+      exit 1
+    fi
+    exec "$SEND_BIN" "$@"
+    ;;
   join)
     # `hmd join <secret>` — the teammate side of the viral loop: the ONE command a
     # teammate runs (or the tail of the invite one-liner) to land on the inviter's
@@ -5123,6 +5134,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --help           Show this help"
   echo "  heimdall team             Team status (solo/shared, owner, how to grow)"
   echo "  heimdall invite           Generate a teammate join link (public repos)"
+  echo "  heimdall send             Hand a doc to a teammate by GitHub login (dry run unless --yes)"
   echo "  heimdall join <secret>    Join a teammate's team"
   echo "  heimdall connect          Connect a Claude credential for remote jobs"
   echo "  heimdall presence         Control presence (off/on/status/roster)"

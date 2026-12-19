@@ -234,6 +234,7 @@ bin/heimdall-secret-filter
 bin/heimdall-seed-demo-wall
 bin/heimdall-self-improve
 bin/heimdall-selfscan
+bin/heimdall-send
 bin/heimdall-session-usage
 bin/heimdall-settings-guard
 bin/heimdall-sigil
@@ -430,6 +431,7 @@ bin/lib/hmd_relay_ws.py
 bin/lib/hmd_repo_checks.py
 bin/lib/hmd_repo_receipt.py
 bin/lib/hmd_restart_gate.py
+bin/lib/hmd_send.py
 bin/lib/hmd_session_code.py
 bin/lib/hmd_session_handoff.py
 bin/lib/hmd_session_login.py

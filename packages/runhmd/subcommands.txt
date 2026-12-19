@@ -24,6 +24,7 @@ lean
 compact-window
 team
 invite
+send
 join
 connect
 presence

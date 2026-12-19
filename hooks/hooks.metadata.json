@@ -462,6 +462,16 @@
       "remote_toggle": false
     },
     {
+      "event": "SessionStart",
+      "index": 18,
+      "id": "handoff-inbox-sync",
+      "description": "Announces the hmd send handoffs addressed to you at the start of every session: one bounded `gh search issues` (open, label hmd-handoff, assigned to you, pull requests included; never the body) through bin/heimdall-send inbox-sync, and one line per handoff not announced before, \"handoff from <author>: <title> <url>\", in the project's .heimdall/ui/inbox.jsonl through the companion inbox writer (control characters stripped, secret-shaped text refused). Seen urls are kept in $HEIMDALL_HOME/handoffs-seen.json. Fail-open: exit 0 and no stdout whatever gh does (missing, signed out, slow, junk), hard timeout 5s (perl alarm and the hook timeout), skipped in child sessions. Disabling it only stops the announcements: hmd send itself and the issues stay.",
+      "matcher": "",
+      "fingerprint": "f32b8dd1caa258b2db6feb7d72b908346bccf79733f05220979cf56d6f8f8d9a",
+      "locked": false,
+      "remote_toggle": false
+    },
+    {
       "event": "SubagentStop",
       "index": 0,
       "id": "subagent-metric",
