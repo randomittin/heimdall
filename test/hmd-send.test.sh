@@ -201,11 +201,15 @@ chk "peers.json: the same target passed with --repo is the operator's own choice
 printf '{"default_repo":"ACME/frontend"}\n' > "$SRC/.heimdall/peers.json"
 newlog; send docs/auth.md --to @madhavan
 chk "peers.json: owners compare without regard to case" eval 'rc_is 0 && out_has "ACME/frontend (from .heimdall/peers.json)"'
+newlog; send docs/auth.md --to @madhavan --yes
+chk "peers.json: --yes says on stderr that the target came from peers.json" eval 'rc_is 0 && err_has "sending to ACME/frontend (from .heimdall/peers.json)"'
 rm -f "$SRC/.heimdall/peers.json"
 NOORIGIN="$TMP/noorigin"; mkdir -p "$NOORIGIN/.heimdall"; git -C "$NOORIGIN" init -q 2>/dev/null
 printf '{"default_repo":"acme/frontend"}\n' > "$NOORIGIN/.heimdall/peers.json"
 newlog; OUT="$(cd "$NOORIGIN" && "$SEND" "$SRC/docs/auth.md" --to @madhavan --yes 2>"$TMP/stderr")"; RC=$?
 chk "peers.json: a repository with no origin to compare against refuses the default_repo (exit 2)" eval 'rc_is 2 && err_has "origin" && err_has "--repo" && no_gh'
+newlog; OUT="$(cd "$NOORIGIN" && "$SEND" "$SRC/docs/auth.md" --to @madhavan --repo acme/frontend 2>"$TMP/stderr")"; RC=$?
+chk "peers.json: the same repository sends when --repo names the target" eval 'rc_is 0 && out_has "acme/frontend (--repo)"'
 
 # ============================================================================================================================================
 printf '\n== 2 dry run is the default\n'
@@ -224,6 +228,7 @@ printf '\n== 3 --yes: one issue, label ensured first\n'
 newlog; send docs/auth.md --to @madhavan --repo acme/frontend --note "Please review before Friday." --yes
 BODYF="$LOG.stdin.$(nth '[issue] [create]')"
 chk "issue: exit 0 and stdout is the issue url and nothing else" eval 'rc_is 0 && [ "$OUT" = "https://github.com/acme/frontend/issues/42" ]'
+chk "issue: --yes says on stderr where it is sending and where that came from" eval 'err_has "sending to acme/frontend (--repo)"'
 chk "issue: targets the repo and assigns the login" eval 'log_has "[--repo] [acme/frontend]" && log_has "[--assignee] [madhavan]"'
 chk "issue: carries the hmd-handoff label and the derived title" eval 'log_has "[--label] [hmd-handoff]" && log_has "[--title] [Auth redesign (from acme/backend)]"'
 chk "issue: the body goes on stdin, never on argv" eval 'log_has "[--body-file] [-]" && log_lacks "Move sessions to signed cookies" && [ -s "$BODYF" ]'
@@ -295,13 +300,24 @@ chk "sync: the seen set is written under HEIMDALL_HOME" eval 'jq -e ".seen | len
 newlog; sync_in
 chk "sync: a second run adds nothing" eval 'rc_is 0 && [ "$(inbox_lines)" = 3 ]'
 
-mkdir -p "$HEIMDALL_HOME"
+mkdir -p "$HEIMDALL_HOME"; chmod 755 "$HEIMDALL_HOME"
 printf '{"senders":["randomittin","madhavan"]}\n' > "$HEIMDALL_HOME/handoff-senders.json"
-chmod 666 "$HEIMDALL_HOME/handoff-senders.json"
+for mode in 666 664 646; do
+  chmod "$mode" "$HEIMDALL_HOME/handoff-senders.json"
+  rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
+  newlog; sync_in
+  chk "sync: a sender list with mode $mode (somebody else can write it) is not trusted: author and url only, and it says why" eval 'rc_is 0 && [ "$(inbox_lines)" = 3 ] && ! grep -q "Capacity plan" "$INBOX" && err_has "handoff-senders.json is not used"'
+done
+chmod 644 "$HEIMDALL_HOME/handoff-senders.json"; chmod 775 "$HEIMDALL_HOME"
 rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
 newlog; sync_in
-chk "sync: a sender list that others can write is not trusted (still author and url only)" eval 'rc_is 0 && [ "$(inbox_lines)" = 3 ] && ! grep -q "Capacity plan" "$INBOX"'
-chmod 644 "$HEIMDALL_HOME/handoff-senders.json"
+chk "sync: a sender list in a directory somebody else can write is not trusted either" eval 'rc_is 0 && [ "$(inbox_lines)" = 3 ] && ! grep -q "Capacity plan" "$INBOX"'
+chmod 755 "$HEIMDALL_HOME"
+printf '{"senders":[]}\n' > "$HEIMDALL_HOME/handoff-senders.json"; chmod 644 "$HEIMDALL_HOME/handoff-senders.json"
+rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
+newlog; sync_in
+chk "sync: a sender list that exists and is empty trusts nobody: nothing is announced, nothing is marked seen" eval 'rc_is 0 && [ "$(inbox_lines)" = 0 ] && [ ! -e "$HEIMDALL_HOME/handoffs-seen.json" ] && err_has "left out"'
+printf '{"senders":["randomittin","madhavan"]}\n' > "$HEIMDALL_HOME/handoff-senders.json"
 rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
 
 T200="$(head -c 200 /dev/zero | tr '\0' T)"; T117="$(head -c 117 /dev/zero | tr '\0' T)"
@@ -327,7 +343,7 @@ chk "sync (allowlist): a listed sender's handoff carries its title, as an untrus
 chk "sync (allowlist): a title is one clean line: newline and escape bytes flattened" eval '[ "$(inbox_text 2)" = "[hmd notice] handoff from randomittin (GitHub, untrusted): Evil Title [31mred https://github.com/acme/frontend/issues/11" ] && ! grep -q "$(printf "\033")" "$INBOX"'
 chk "sync (allowlist): a title is cut at 120 characters and an invisible direction override is dropped" eval '[ "$(inbox_text 5)" = "[hmd notice] handoff from randomittin (GitHub, untrusted): ${T117}... https://github.com/acme/frontend/issues/19" ] && ! grep -q "$(printf "\342\200\256")" "$INBOX"'
 chk "sync (allowlist): a title the inbox refuses (token: before the url, or credential-shaped) is dropped so the handoff is still announced" eval '[ "$(inbox_text 3)" = "[hmd notice] handoff from randomittin (GitHub, untrusted): https://github.com/acme/frontend/issues/15" ] && [ "$(inbox_text 4)" = "[hmd notice] handoff from randomittin (GitHub, untrusted): https://github.com/acme/frontend/issues/16" ] && ! grep -qF "$P3" "$INBOX" "$HEIMDALL_HOME/handoffs-seen.json"'
-chk "sync (allowlist): an author who is not listed, and one who is not even a login, is left out and not marked seen" eval '[ "$(inbox_lines)" = 5 ] && ! grep -qE "issues/(14|18)" "$INBOX" "$HEIMDALL_HOME/handoffs-seen.json"'
+chk "sync (allowlist): an author who is not listed, and one who is not even a login, is left out (and said so on stderr) and not marked seen" eval '[ "$(inbox_lines)" = 5 ] && ! grep -qE "issues/(14|18)" "$INBOX" "$HEIMDALL_HOME/handoffs-seen.json" && err_has "left out"'
 chk "sync (allowlist): a non-https or non-url link is skipped, a junk entry is skipped" eval '! grep -qE "javascript:|example.test|not an object|issues/17" "$INBOX"'
 mkdir -p "$PROJ/.heimdall"
 printf '{"senders":["@mallory"]}\n' > "$PROJ/.heimdall/peers.json"
