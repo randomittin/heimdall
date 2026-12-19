@@ -6,8 +6,10 @@ SPEC: docs/superpowers/specs/2026-12-17-hmd-send-handoff-design.md. bin/heimdall
     heimdall-send <file> --to @user [--repo owner/name] [--note TEXT] [--yes]
     heimdall-send inbox-sync [--repo DIR]
 
-SEND. Nothing leaves the machine without --yes: the default is a dry run that prints what would go and where. The target is --repo, else "default_repo" in
-<project>/.heimdall/peers.json, else exit 2 naming both. The doc (and --note, and the title and source line built from it) goes through the repo's own
+SEND. Nothing leaves the machine without --yes: the default is a dry run that prints what would go and where, the target repo and whether --repo or
+peers.json named it. The target is --repo, else "default_repo" in <project>/.heimdall/peers.json, else exit 2 naming both. A default_repo is taken only when its
+owner is the owner of this repository's origin remote (compared without regard to case; no origin remote is a refusal too): a file the repo commits must not
+choose where your docs are sent, so another owner needs an explicit --repo. The doc (and --note, and the title and source line built from it) goes through the repo's own
 secret scanner, bin/lib/paste_secret_filter.py, BEFORE anything else happens: a hit is exit 1, gh is never called, and the refusal names the shape and the
 file:line, never the value. The scanner missing, crashing or not finishing within HMD_SEND_SCAN_TIMEOUT_S (default 30s) is a refusal too: nothing is
 assumed clean. A body of 60 KB or less is an issue in the target repo, assigned to the recipient and labelled hmd-handoff (the label is created when the
@@ -57,6 +59,7 @@ SCAN_TIMEOUT_S = 30.0
 SCAN_TIMEOUT_MAX_S = 600.0
 GIT_TIMEOUT_S = 5
 TITLE_CAP = 256                       # GitHub's own limit for an issue or PR title
+READ_LIMIT = 65536                    # peers.json: a bigger file is not a config file
 ANNOUNCE_TITLE_CAP = 200
 WITHHELD = "(title withheld)"
 
@@ -83,7 +86,8 @@ inbox-sync  Announce the open hmd-handoff issues and pull requests assigned to y
 
 send options:
   --to @user         GitHub login of the recipient (required)
-  --repo owner/name  where the handoff goes; else "default_repo" in <project>/.heimdall/peers.json
+  --repo owner/name  where the handoff goes; else "default_repo" in <project>/.heimdall/peers.json, when its owner is the
+                     owner of this repository's origin remote (any other owner needs --repo)
   --note TEXT        a line or two placed above the doc (up to 4000 characters)
   --yes              actually send; without it nothing leaves this machine
 inbox-sync options:
@@ -291,24 +295,49 @@ def pr_body(note_text, source, doc_path, size):
 
 
 # ---- target repo ------------------------------------------------------------------------------------------------------------------------------
+def read_peers(root):
+    """<root>/.heimdall/peers.json as a dict, None when there is no such file. OSError or ValueError when it cannot be read as a JSON object (a FIFO or a device is not read)."""
+    try:
+        fd = os.open(os.path.join(root, ".heimdall", "peers.json"), os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("not a regular file")
+        data = json.loads(handle.read(READ_LIMIT).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def origin_owner(root):
+    """The owner part of the origin remote of the repository at `root`; None when there is no origin, or its url does not read as owner/name."""
+    slug = repo_from_origin(git(["remote", "get-url", "origin"], root))
+    return slug.split("/", 1)[0] if slug else None
+
+
 def resolve_repo(flag):
-    """(owner/name, where it came from). --repo wins; else default_repo of <project>/.heimdall/peers.json; else exit 2 naming both."""
+    """(owner/name, where it came from). --repo wins: the operator named the target. Else default_repo of <project>/.heimdall/peers.json, a file the repo commits, so
+    it is taken only when its owner is the owner of this repository's origin remote (a committed file must not choose where your docs go); else exit 2 naming both."""
     if flag is not None:
         return flag, "--repo"
     root = git(["rev-parse", "--show-toplevel"], os.getcwd()) or os.getcwd()
-    path = os.path.join(root, ".heimdall", "peers.json")
     try:
-        with open(path, "rb") as handle:
-            data = json.loads(handle.read(65536).decode("utf-8"))
-    except FileNotFoundError:
-        data = None
+        peers = read_peers(root)
     except (OSError, ValueError) as exc:
-        raise Stop(2, "cannot use .heimdall/peers.json (%s): %s" % (path, exc))
-    value = data.get("default_repo") if isinstance(data, dict) else None
+        raise Stop(2, "cannot use .heimdall/peers.json (%s): %s" % (os.path.join(root, ".heimdall", "peers.json"), exc))
+    value = peers.get("default_repo") if peers else None
     if value is None:
         raise Stop(2, 'no target repo: pass --repo owner/name, or set "default_repo" in .heimdall/peers.json (looked in %s)' % root)
     if not isinstance(value, str) or not REPO_RE.fullmatch(value):
         raise Stop(2, '"default_repo" in .heimdall/peers.json must look like owner/name')
+    owner, origin = value.split("/", 1)[0], origin_owner(root)
+    if origin is None:
+        raise Stop(2, 'default_repo "%s" in .heimdall/peers.json is not used: this repository has no origin remote to check its owner against, and a file the repo '
+                      'commits must not choose where your docs go. Pass --repo %s to send there' % (value, value))
+    if origin.lower() != owner.lower():
+        raise Stop(2, 'default_repo "%s" in .heimdall/peers.json is not used: its owner (%s) is not the owner of this repository\'s origin remote (%s), and a file the repo '
+                      'commits must not choose where your docs go. Pass --repo %s to send there' % (value, owner, origin, value))
     return value, ".heimdall/peers.json"
 
 
@@ -377,6 +406,7 @@ def send(args):
     if len(note_text) > MAX_NOTE_CHARS:
         raise Stop(2, "--note is %d characters; the limit is %d" % (len(note_text), MAX_NOTE_CHARS))
     repo, repo_from = resolve_repo(args.repo)
+    target = "%s (%s)" % (repo, "--repo" if repo_from == "--repo" else "from " + repo_from)
 
     info = source_info(args.file)
     source = source_line(info)
@@ -404,15 +434,14 @@ def send(args):
         else:
             how = "issue assigned to @%s, label %s" % (user, LABEL)
         sys.stdout.write("heimdall-send: dry run, nothing was sent (add --yes to send)\n"
-                         "  to:      @%s\n  repo:    %s (%s)\n  how:     %s\n  title:   %s\n  source:  %s\n  size:    %d bytes\n  scan:    no secrets found\n"
-                         % (user, repo, repo_from if repo_from == "--repo" else "from " + repo_from, how, title, source[len("Source: "):], size))
+                         "  to:      @%s\n  repo:    %s\n  how:     %s\n  title:   %s\n  source:  %s\n  size:    %d bytes\n  scan:    no secrets found\n"
+                         % (user, target, how, title, source[len("Source: "):], size))
         return 0
 
     gh = shutil.which("gh")
     if gh is None:
         raise Stop(1, "gh (GitHub CLI) was not found on PATH; install it from https://cli.github.com, run `gh auth login`, then send again")
-    if repo_from != "--repo":
-        note("sending to %s (default_repo of %s)" % (repo, repo_from))
+    note("sending to %s" % target)
     ensure_label(gh, repo)
     if as_pr:
         out = send_pr(gh, repo, user, title, slug, raw, note_text, source, size)
