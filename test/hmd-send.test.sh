@@ -380,11 +380,11 @@ chk "hook: exactly one SessionStart entry runs heimdall-send inbox-sync, with a 
 chk "hook: gated by its own kill-switch id, alarm-bounded, exits 0, never echo" eval 'printf "%s" "$HOOK_CMD" | grep -qF "hmd_hook_enabled $HOOK_ID" && printf "%s" "$HOOK_CMD" | grep -qF "alarm 5" && printf "%s" "$HOOK_CMD" | grep -qE "exit 0\$" && ! printf "%s" "$HOOK_CMD" | grep -qE "(^|[^a-z])echo "'
 chk "hook: the kill-switch id is in the sidecar, unlocked (a locked id could not be switched off)" eval 'jq -e --arg id "$HOOK_ID" "[.hooks[] | select(.id == \$id and .event == \"SessionStart\" and .locked == false)] | length == 1" "$META" >/dev/null'
 
-rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
+rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json" "$HEIMDALL_HOME/handoff-senders.json"
 export FAKE_GH_SEARCH_JSON="$TMP/search-a.json"
 run_hook() { OUT="$(cd "$TMP" && env CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$PROJ" "$@" "$BASH" -c "$HOOK_CMD" 2>"$TMP/stderr")"; RC=$?; }
 newlog; run_hook
-chk "hook: appends the open handoffs to the project inbox, exit 0, nothing on stdout" eval 'rc_is 0 && [ -z "$OUT" ] && [ "$(inbox_lines)" = 2 ]'
+chk "hook: appends the open handoffs to the project inbox as untrusted notices, exit 0, nothing on stdout" eval 'rc_is 0 && [ -z "$OUT" ] && [ "$(inbox_lines)" = 3 ] && [ "$(inbox_text 1)" = "[hmd notice] handoff from randomittin (GitHub, untrusted): https://github.com/acme/frontend/issues/7" ]'
 rm -rf "$PROJ/.heimdall" "$HEIMDALL_HOME/handoffs-seen.json"
 newlog; run_hook FAKE_GH_FAIL=1
 chk "hook: a failing gh is exit 0, silent on stdout, inbox untouched" eval 'rc_is 0 && [ -z "$OUT" ] && [ "$(inbox_lines)" = 0 ]'

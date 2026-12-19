@@ -17,10 +17,14 @@ repo lacks it); a bigger one is a pull request adding docs/handoffs/<date>-<slug
 recipient as reviewer and assignee. Stdout is the URL and nothing else. It never closes or merges anything.
 
 INBOX-SYNC. Run by the SessionStart hook `handoff-inbox-sync`. One bounded `gh search issues` for open hmd-handoff issues and PRs assigned to you; each one
-not yet seen becomes ONE line, "handoff from <author>: <title> <url>", in <project>/.heimdall/ui/inbox.jsonl through bin/lib/companion_ui_inbox.py
-(the sanctioned writer: control characters stripped, secret-shaped text refused, queue capped). Only title, author and url are used; the body is never even
-requested, so a handoff cannot carry instructions into a session. The urls already announced are kept in $HEIMDALL_HOME/handoffs-seen.json. It is exit 0
-and one stderr line on every failure (gh missing, signed out, slow, answering junk): a hook never breaks a session.
+not yet seen becomes ONE line in <project>/.heimdall/ui/inbox.jsonl through bin/lib/companion_ui_inbox.py (the sanctioned writer: control characters stripped,
+secret-shaped text refused, queue capped). A handoff is text a stranger can write, so the line says so: "[hmd notice] handoff from <author> (GitHub, untrusted):
+<title> <url>" (hmd's own notice prefix, so it is never taken for an answer typed on the phone). Only a sender on the allowlist ("senders" in
+<project>/.heimdall/peers.json, merged with $HEIMDALL_HOME/handoff-senders.json, which is ignored while anybody else can write it or its directory) is announced with
+a title, flattened to one line, stripped of control and format characters and cut at 120 characters. With no allowlist at all the line is author and url only; a sender
+who is not on an allowlist that exists is left out, and not marked seen. The body is never even requested, so a handoff cannot carry instructions into a session. The
+urls already announced are kept in $HEIMDALL_HOME/handoffs-seen.json. It is exit 0 and one stderr line on every failure (gh missing, signed out, slow, answering
+junk): a hook never breaks a session.
 
 EXIT (send): 0 sent, or dry run; 1 refused or failed; 2 usage. EXIT (inbox-sync): 0, except 2 for a usage error in its own flags.
 """
@@ -59,13 +63,15 @@ SCAN_TIMEOUT_S = 30.0
 SCAN_TIMEOUT_MAX_S = 600.0
 GIT_TIMEOUT_S = 5
 TITLE_CAP = 256                       # GitHub's own limit for an issue or PR title
-READ_LIMIT = 65536                    # peers.json: a bigger file is not a config file
-ANNOUNCE_TITLE_CAP = 200
-WITHHELD = "(title withheld)"
+ANNOUNCE_TITLE_CAP = 120              # a title put in front of the model is cut here, whoever sent it
+SENDERS_NAME = "handoff-senders.json"
+READ_LIMIT = 65536                    # peers.json and handoff-senders.json: a bigger file is not a config file
+NOT_OTHERS_WRITABLE = 0o022           # mode bits the sender list, and the directory that holds it, must not carry
+INVISIBLE = ("Cc", "Cf", "Cs", "Co")  # unicode categories dropped from a title: control, format (direction overrides, zero-width and tag characters), surrogate, private use
 
 USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.+\Z)[A-Za-z0-9._-]{1,100}")
-URL_RE = re.compile(r"https://[^\s\x00-\x1f\x7f]{1,300}")
+URL_RE = re.compile(r"https://[\x21-\x7e]{1,300}")
 BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -81,8 +87,10 @@ send        Hand a Markdown doc to a teammate by GitHub login: an issue in the t
             labelled hmd-handoff; a pull request adding docs/handoffs/<date>-<slug>.md when the body is over 60 KB
             (write access to the target repo needed). A dry run unless --yes. A doc, note or title that holds a
             credential is refused, and nothing is sent.
-inbox-sync  Announce the open hmd-handoff issues and pull requests assigned to you in this project's inbox (title,
-            author and url, never the body), once each. Silent and exit 0 on any failure: the SessionStart hook runs it.
+inbox-sync  Announce the open hmd-handoff issues and pull requests assigned to you in this project's inbox, once each, as
+            untrusted notices: author and url, and the title only for a sender on your allowlist ("senders" in
+            <project>/.heimdall/peers.json, merged with $HEIMDALL_HOME/handoff-senders.json); never the body. Silent and
+            exit 0 on any failure: the SessionStart hook runs it.
 
 send options:
   --to @user         GitHub login of the recipient (required)
@@ -494,27 +502,80 @@ def parse_items(out):
         login = author.get("login") if isinstance(author, dict) else None
         created = entry.get("createdAt")
         items.append({"url": url, "title": title, "created": created if isinstance(created, str) else "",
-                      "author": login if isinstance(login, str) and USER_RE.fullmatch(login) else "unknown"})
+                      "author": login if isinstance(login, str) and USER_RE.fullmatch(login) else None})
     items.sort(key=lambda item: item["created"])
     return items
 
 
-def announce(ci, root, item):
-    """Append one line for `item`; True when it landed. A title the inbox refuses as secret-shaped is withheld, so the handoff is still announced."""
-    shown = flatten(item["title"], ANNOUNCE_TITLE_CAP) or "(untitled)"
-    for attempt, title in enumerate((shown, WITHHELD)):
-        try:
-            ci.append(root, "handoff from %s: %s %s" % (item["author"], title, item["url"]))
-            return True
-        except ci.InboxError as exc:
-            if attempt == 0 and exc.code == "secret-shaped":
-                continue
-            note("inbox-sync: the inbox refused %s (%s)" % (item["url"], exc.code))
-            return False
-        except OSError as exc:
-            note("inbox-sync: cannot write the inbox: %s" % exc)
-            return False
-    return False
+def clean_title(text):
+    """A title for the inbox, one short line: whitespace collapsed; control, format (direction overrides, zero-width and tag characters), surrogate and private-use
+    characters dropped; cut at ANNOUNCE_TITLE_CAP characters."""
+    kept = "".join(ch for ch in " ".join(text.split()) if unicodedata.category(ch) not in INVISIBLE)
+    return flatten(kept, ANNOUNCE_TITLE_CAP)
+
+
+def senders_of(entries):
+    """The lower-case logins in a JSON list ("@octocat" and "octocat" are one login); None when `entries` is not a list. Anything that is not a login is dropped."""
+    if not isinstance(entries, list):
+        return None
+    logins = [entry[1:] if entry.startswith("@") else entry for entry in entries if isinstance(entry, str)]
+    return {login.lower() for login in logins if USER_RE.fullmatch(login)}
+
+
+def project_senders(project):
+    """The "senders" of <project>/.heimdall/peers.json; None when the file has none, or cannot be read (said on stderr)."""
+    try:
+        peers = read_peers(project)
+    except (OSError, ValueError) as exc:
+        note("inbox-sync: .heimdall/peers.json is not used (%s)" % exc)
+        return None
+    return senders_of(peers.get("senders")) if peers else None
+
+
+def home_senders(ps, home):
+    """The "senders" of $HEIMDALL_HOME/handoff-senders.json (an object with a "senders" list, or the list itself); None when there is no such file or it is not to be trusted.
+    The list decides who may put free text in front of the model, so it counts only as a regular file of yours that nobody else can write, in a directory nobody else can write."""
+    raw = ps.read(home, "", SENDERS_NAME, READ_LIMIT, NOT_OTHERS_WRITABLE, NOT_OTHERS_WRITABLE)
+    if raw is None:
+        if os.path.lexists(os.path.join(home, SENDERS_NAME)):
+            note("inbox-sync: %s is not used: it must be a regular file of yours that nobody else can write, in a directory nobody else can write" % SENDERS_NAME)
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        note("inbox-sync: %s is not used: it is not valid JSON" % SENDERS_NAME)
+        return None
+    return senders_of(data.get("senders") if isinstance(data, dict) else data)
+
+
+def load_senders(project, ps, home):
+    """None when there is no allowlist; else the set of lower-case logins it names: the project's list and the home list merged. A list that exists and is empty names nobody."""
+    found = [names for names in (project_senders(project), home_senders(ps, home)) if names is not None]
+    return set().union(*found) if found else None
+
+
+def put(ci, root, text):
+    """Append `text` to the inbox: None when it landed, else the reason it did not."""
+    try:
+        ci.append(root, text)
+    except ci.InboxError as exc:
+        return exc.code
+    except OSError as exc:
+        return "cannot write the inbox: %s" % exc
+    return None
+
+
+def announce(ci, root, item, with_title):
+    """Append one line for `item`, framed as untrusted GitHub text under hmd's own notice prefix; True when it landed. `with_title` is for a sender on the allowlist only, and a
+    title the inbox refuses as secret-shaped is dropped, so the handoff is still announced."""
+    head = "%s handoff from %s (GitHub, untrusted):" % (ci.SYSTEM_NOTICE_PREFIX, item["author"] or "unknown")
+    title = clean_title(item["title"]) if with_title else ""
+    failure = put(ci, root, " ".join(filter(None, (head, title, item["url"]))))
+    if failure == "secret-shaped" and title:
+        failure = put(ci, root, "%s %s" % (head, item["url"]))
+    if failure is not None:
+        note("inbox-sync: %s was not announced (%s)" % (item["url"], failure))
+    return failure is None
 
 
 def do_sync(repo_arg):
@@ -551,9 +612,15 @@ def do_sync(repo_arg):
     seen = load_seen(ps, home)
     known = set(seen)
     project = ci.resolve_root(repo_arg or os.environ.get("CLAUDE_PROJECT_DIR") or None)
-    added = 0
+    allowed = load_senders(project, ps, home)
+    added = skipped = 0
     for item in items:
-        if item["url"] in known or not announce(ci, project, item):
+        if item["url"] in known:
+            continue
+        if allowed is not None and (item["author"] or "").lower() not in allowed:
+            skipped += 1
+            continue
+        if not announce(ci, project, item, allowed is not None):
             continue
         added += 1
         known.add(item["url"])
@@ -562,6 +629,8 @@ def do_sync(repo_arg):
             save_seen(ps, home, seen)
         except OSError as exc:
             note("inbox-sync: cannot record %s as seen (%s); it may be announced again" % (item["url"], exc))
+    if skipped:
+        note("inbox-sync: %d handoff(s) from senders who are not on your allowlist were left out" % skipped)
     if added:
         sys.stdout.write("heimdall-send: announced %d handoff(s) in %s\n" % (added, os.path.join(project, ".heimdall", "ui", "inbox.jsonl")))
     return 0
