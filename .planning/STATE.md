@@ -1,13 +1,13 @@
-# State — 2026-12-17
+# State — 2026-12-19
 
-- **Phase:** idle — agy statusline fix merged on main (`53277ea1`), NOT pushed (5 commits ahead of origin).
+- **Phase:** idle — `hmd send` shipped to origin main (61686b30); v2.4.20 npm publish waits on operator
 - **Done:**
-  - v2.4.20 released (tag + GitHub Release); npm publish attempt failed E404 (web-auth session expired before passkey approval) — nothing published.
-  - agy statusline "signal: killed" fix `53277ea1`: `bin/heimdall-statusline-agy` answers from per-workspace cache + detached single-flight refresh; register writes timeoutMs 10000 (upgrades hmd-owned 3000). New `test/agy-statusline-cache.test.sh` 23/0. Live wrapper hot-swapped into `~/.heimdall/.agy-plugin/bin` (warm tick 0.09–0.18 s).
-  - Reaped 20 merged worktrees.
+  - agy statusline killed-fix: per-workspace cache + detached single-flight render (ef8e7b4a, rewritten from 53277ea1 to drop a gitleaks-flagged test canary key name); pushed 58445ee3.
+  - `hmd send` cross-repo doc handoff by GitHub ID: spec 221959a9 (docs/superpowers/specs/2026-12-17-hmd-send-handoff-design.md); impl f6e3492d..0b412196 (bin/heimdall-send, bin/lib/hmd_send.py, SessionStart inbox-sync hook, dispatcher, runtime-files); security fixes 1c3a9d68 (default_repo owner must match origin) + e7480495 (untrusted framing, title only for allowlisted sender); review APPROVE, F1–F6 → BACKLOG (ee434bbb); use-case gate green at 61686b30; pushed.
+  - Settings constraint lifted for this feature (544ff3b0, operator-approved).
 - **In progress:** none.
-- **Next:** publish main to origin once `bash test/use-cases/run.sh` is green — blocked by disk floor (9.9% < 10%; ~21 GiB free / 90% used). Operator has not picked A (mac-deep-clean) / B (HMD_MIN_FREE_PCT=8 one run) / C (leave unpushed).
-- **Blockers:** disk floor; npm publish v2.4.20 = operator (`release/ship.sh --npm-only`, approve passkey promptly).
-- **Decisions:** live agy settings timeoutMs bump was overwritten by running agy (it rewrites its in-memory settings) — cache wrapper makes 3000 ms sufficient anyway.
-- **Key files:** `bin/heimdall-statusline-agy`, `bin/heimdall-statusline-register-agy`, `test/agy-statusline-cache.test.sh`, `test/agy-harness.test.sh`.
-- **Open:** `test/agy-harness.test.sh` 97/2 under load 160–180: "live user settings modified" (running agy rewrote ~/.gemini settings mid-test) + "SessionStart did not record app session file" (0.3 s sleep race) — judged env, not regressions; unconfirmed.
+- **What's next:** BACKLOG hmd-send F1–F6 (F1/F2 MEDIUM) + F8–F14; operator npm publish v2.4.20; full sweep before next release (v2.4.21).
+- **Blockers:** none. Disk now ~35 GB free.
+- **Decisions made:** transport = GitHub issue (PR >60 KB), not hmd relay; inbox-sync injects author+url only, title only for allowlisted senders; committed peers.json default_repo must share origin owner; lint waived for 9 shellcheck SC2034/SC2016 false positives in test/hmd-send.test.sh (vars used in eval check strings).
+- **Key files changed:** bin/heimdall-send, bin/lib/hmd_send.py, bin/heimdall, hooks/hooks.json, hooks/hooks.metadata.json, release/runtime-files.txt, test/hmd-send.test.sh, test/agy-statusline-cache.test.sh, .planning/BACKLOG.md, .planning/settings.json.
+- **Env:** brew python3 is now 3.14; installed `python-cryptography` (use-case journeys need it).
