@@ -1,20 +1,20 @@
 {
-  "digest": "12e9532581c942717e43a195e92ec56154d37ca225458defba17e7b9370ffdd3",
+  "digest": "8dde00906ce7447b58296e6783635e2e948eafbf4ba8d2108a254b360e9c0751",
   "info": {
     "git_trees": {
       "agents": "c38b8a6e3cb3c115de2a1688ffd5b41dc7d74e2a",
       "commands": "f29bde334b77a54be1337f9dd95418cd3c94e2ca",
-      "hooks": "0cb93af805a485184abbd502b1d352687c81eb8e",
+      "hooks": "efc3b60eeafc9f2733116840c1ac6e0043fc47af",
       "settings.json": "a801e6987fbbc30fb191d45da20e52b211cf767f",
       "skills": "bf8d45951f3dbab918d89b8fed3ede98cdf18f64"
     },
-    "recorded_utc": "2026-11-30T06:12:20Z",
+    "recorded_utc": "2026-12-19T09:12:20Z",
     "summary": {
       "agents": 17,
       "bytes": 668473,
       "commands": 20,
       "hooks_run": 17,
-      "hooks_skipped": 9,
+      "hooks_skipped": 10,
       "skill_files": 38
     },
     "tool": "bin/lib/lean_context_parity.py"
@@ -679,6 +679,13 @@
         "run": false,
         "skipped": "not vetted for sandbox execution"
       },
+      "SessionStart/18-handoff-inbox-sync": {
+        "command_sha256": "a99e8723e5f2bffc9a91d441f04ddf40dd8c844a030a2b114e30280b0687861e",
+        "id": "handoff-inbox-sync",
+        "matcher": null,
+        "run": false,
+        "skipped": "not vetted for sandbox execution"
+      },
       "UserPromptSubmit/00-parallel-gate": {
         "command_sha256": "c871d149072927f291c1913d2f3eb87f079d0f7bd6665fa30fc2a61e1eb43388",
         "exit": 0,
@@ -766,19 +773,19 @@
     },
     "hooks_json": {
       "hooks/hooks.json": {
-        "bytes": 42939,
+        "bytes": 43634,
         "events": {
           "PostToolUse": 8,
           "PostToolUseFailure": 1,
           "PreCompact": 2,
           "PreToolUse": 11,
           "SessionEnd": 3,
-          "SessionStart": 18,
+          "SessionStart": 19,
           "Stop": 8,
           "SubagentStop": 4,
           "UserPromptSubmit": 8
         },
-        "sha256": "85d7cb84a6068ab12dc2d6a255bc4700ecb758eedacfe4faf37fbf37a9e0f989"
+        "sha256": "8b7f34f1cc78837d10075bddb354e3c357925ad07ef1c93420b3a297af47bb6c"
       }
     },
     "settings": {
