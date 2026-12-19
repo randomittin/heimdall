@@ -173,3 +173,12 @@
 - [ ] LOW: unresolved-probe ledger count survives max_wait+S after last probe even after successful resume; new unresolved stop may hit attempts_exhausted (cached) (bin/heimdall-quota-resume:650; review; release after v2.4.19)
 - [ ] LOW: sidecar spawns git ls-files every 2s poll for a ripe tracked QUOTA-STOP (only log is once); cache like _CLAIM_REFUSED (bin/heimdall-agy-sidecar:845; review; release after v2.4.19)
 - [ ] LOW: nested-repo untracked listing 10s timeout refuses preservation on huge worktrees (fail-closed availability loss) (bin/lib/hmd_worktree_trust.py:96; review; release after v2.4.19)
+
+## Deferred findings (2026-12-19)
+
+- [ ] MEDIUM: hmd send inbox-sync: project .heimdall/peers.json 'senders' (a committed file) widens the title allowlist, unioned with the home list even when home list is empty; same reasoning that guards default_repo applies (bin/lib/hmd_send.py:553; review; release after v2.4.20)
+- [ ] MEDIUM: hmd send handoff lines are delivered under inbox-deliver's 'message from the paired phone / operator's device' marker: outer provenance misattributes GitHub text (inner '(GitHub, untrusted)' only partly offsets) (bin/lib/hmd_send.py:571; review; release after v2.4.20)
+- [ ] LOW: hmd send docs stale: hooks.metadata description, bin/heimdall-send header, guardrails why still say 'handoff from <author>: <title> <url>' / title always shown (hooks/hooks.metadata.json:468; review; release after v2.4.20)
+- [ ] LOW: hmd send default_repo owner check compares owner only, not host: a non-GitHub origin (gitlab.com/acme) passes for github.com/acme/* (bin/lib/hmd_send.py:346; review; release after v2.4.20)
+- [ ] LOW: hmd send inbox-sync: seen file updated without lock; two sessions starting together can announce the same handoff twice (bin/lib/hmd_send.py:612; review; release after v2.4.20)
+- [ ] LOW: hmd send PR path: same doc same day -> branch ref exists (422); mid-flow failure leaves orphan branch, no hint to user (bin/lib/hmd_send.py:397; review; release after v2.4.20)
