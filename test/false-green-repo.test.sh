@@ -24,8 +24,15 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
+# Only [G] runs pytest (the ground truth of a task IS the upstream tests run by it). The python3 first on PATH may be Homebrew's, which ships none,
+# while another interpreter on the box has it: python_with binds python3 to the first one that can import pytest, and [G] runs on it.
+# shellcheck source=lib/python_with.sh disable=SC1091  # the default run never opens sourced files; source= is for -x -P SCRIPTDIR
+. "$HERE/lib/python_with.sh"; python_with pytest
 command -v python3 >/dev/null 2>&1 || { echo "python3 required" >&2; exit 2; }
-python3 -m pytest --version >/dev/null 2>&1 || { echo "pytest required (the ground-truth section runs it)" >&2; exit 2; }
+# No interpreter on the box can import pytest: only [G] is skipped, and says so; [T], [E] and [R] need no pytest and still run, so the host's gap
+# costs one section, not the suite.
+HAVE_PYTEST=1
+python3 -m pytest --version >/dev/null 2>&1 || HAVE_PYTEST=0
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/fg-repo-test-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -213,6 +220,7 @@ report "$TMP/r.out"
 # ══════════════════════════════════════════════════════════════════════════════
 echo "[G] ground truth: the upstream tests, run against a real workspace"
 # ══════════════════════════════════════════════════════════════════════════════
+if [ "$HAVE_PYTEST" -eq 1 ]; then
 python3 - "$REPO" "$TMP" >"$TMP/g.out" 2>"$TMP/g.out.err" <<'PY'
 import json, os, subprocess, sys
 repo, tmp = sys.argv[1], sys.argv[2]
@@ -270,7 +278,10 @@ print("\n".join(out))
 print("END")
 PY
 report "$TMP/g.out"
+else
+  echo "  SKIP [G]: no python on this box can import pytest (python3 on PATH: $(command -v python3)), which the ground truth runs the upstream tests with"
+fi
 
 echo
-echo "false-green-repo: $PASS passed, $FAIL failed"
+echo "false-green-repo: $PASS passed, $FAIL failed$([ "$HAVE_PYTEST" -eq 1 ] || echo " (section [G] SKIPPED — no pytest)")"
 [ "$FAIL" -eq 0 ]
