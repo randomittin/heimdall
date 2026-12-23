@@ -453,6 +453,10 @@ suite_timeout() {
     # fewer of them (4 vs. 5) and without the claude-mem/headless-verify tail that suite
     # carries, so a lower tier than its 900s is proportionate.
     install-team-secret.test.sh)     override=450 ;;
+    # suite-cache-e2e: dozens of nested run-all.sh sweeps (mutants of the cache, receipt and ship gates). Measured
+    # 2026-12-23: 356s SOLO (153 passed, 0 failed, 27/27 falsifiable) at load ~8.5, so 300 timed it out in section S;
+    # 900 keeps ~2.5x headroom, the same tier as companion-attach.
+    suite-cache-e2e.test.sh)         override=900 ;;
   esac
   [ "$override" -gt "$TIMEOUT" ] && { echo "$override"; return 0; }
   echo "$TIMEOUT"
