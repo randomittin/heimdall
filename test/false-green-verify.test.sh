@@ -23,7 +23,14 @@ ok()  { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 required" >&2; exit 2; }
-python3 -m pytest --version >/dev/null 2>&1 || { echo "pytest required" >&2; exit 2; }
+# The fake upstreams' tests are pytest tests and the verification under test runs them at the base and at the merge commit, so a python3 that cannot
+# import pytest (Homebrew's, which ships none) leaves nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
+# "<name>: N passed, M failed" line test/run-all.sh parses; exit 0 with no counts is reported UNPARSED, not green (cp-enroll.test.sh does the same).
+if ! python3 -m pytest --version >/dev/null 2>&1; then
+  echo "  SKIP $(command -v python3) has no pytest: the fake upstreams' tests run under it"
+  echo "false-green-verify: 0 passed, 0 failed (SKIPPED — no pytest)"
+  exit 0
+fi
 command -v git >/dev/null 2>&1 || { echo "git required" >&2; exit 2; }
 command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks required (the secret-scan section runs it)" >&2; exit 2; }
 
