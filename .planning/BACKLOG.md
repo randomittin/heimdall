@@ -182,3 +182,10 @@
 - [ ] LOW: hmd send default_repo owner check compares owner only, not host: a non-GitHub origin (gitlab.com/acme) passes for github.com/acme/* (bin/lib/hmd_send.py:346; review; release after v2.4.20)
 - [ ] LOW: hmd send inbox-sync: seen file updated without lock; two sessions starting together can announce the same handoff twice (bin/lib/hmd_send.py:612; review; release after v2.4.20)
 - [ ] LOW: hmd send PR path: same doc same day -> branch ref exists (422); mid-flow failure leaves orphan branch, no hint to user (bin/lib/hmd_send.py:397; review; release after v2.4.20)
+
+## Deferred findings (2026-12-23)
+
+- [ ] MEDIUM: AI-CLI offer has no memory of a No: every foreground 'hmd --update' at a terminal (HEIMDALL_APPLY_FOREGROUND, autoupdate:944) re-asks 'Install OpenAI Codex CLI? [y/N]' for users with npm but no codex, up to a 120 s wait each time; compact-window offer (install.sh:872) asks once and keeps the answer (install.sh:1621; review; release after v2.4.20)
+- [ ] LOW: npm install succeeds but claude lands off PATH: row says 'add <prefix>/bin to PATH', then main fails 'Claude Code not found' with fix 'npm install -g @anthropic-ai/claude-code' (re-install advice contradicts; could prepend prefix/bin to PATH for the run or word the fail as a PATH fix) (install.sh:1443; review; release after v2.4.20)
+- [ ] LOW: Header still says 'no stdin reads and no prompts ON THE PIPED PATH' while the new /dev/tty question fires under curl|bash; also 'question and answer use /dev/tty' (1240) but the question is printed to stdout; --yes/-y/--non-interactive and HEIMDALL_NONINTERACTIVE missing from the header Flags/Env lists (install.sh:10; review; release after v2.4.20)
+- [ ] LOW: prereq_version/ai_cli_one run every found tool's --version with no time bound (agy, codex, python3, gh); a hung shim (nvm lazy loader, macOS CLT stub popup for python3/git) now stalls or pops a dialog in preflight where the old code ran only command -v (install.sh:1314; review; release after v2.4.20)
