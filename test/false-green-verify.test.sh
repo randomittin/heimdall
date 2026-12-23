@@ -22,12 +22,15 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
+# The fake upstreams' tests are pytest tests and the verification under test runs them at the base and at the merge commit. The python3 first on PATH
+# may be Homebrew's, which ships none, while another interpreter on the box has it: python_with binds python3 to the first one that can import pytest.
+# shellcheck source=lib/python_with.sh disable=SC1091  # the default run never opens sourced files; source= is for -x -P SCRIPTDIR
+. "$HERE/lib/python_with.sh"; python_with pytest
 command -v python3 >/dev/null 2>&1 || { echo "python3 required" >&2; exit 2; }
-# The fake upstreams' tests are pytest tests and the verification under test runs them at the base and at the merge commit, so a python3 that cannot
-# import pytest (Homebrew's, which ships none) leaves nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
+# No interpreter on the box can import pytest, so there is nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
 # "<name>: N passed, M failed" line test/run-all.sh parses; exit 0 with no counts is reported UNPARSED, not green (cp-enroll.test.sh does the same).
 if ! python3 -m pytest --version >/dev/null 2>&1; then
-  echo "  SKIP $(command -v python3) has no pytest: the fake upstreams' tests run under it"
+  echo "  SKIP no python on this box can import pytest (python3 on PATH: $(command -v python3)): the fake upstreams' tests run under it"
   echo "false-green-verify: 0 passed, 0 failed (SKIPPED — no pytest)"
   exit 0
 fi

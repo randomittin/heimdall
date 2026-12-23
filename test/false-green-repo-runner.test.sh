@@ -30,12 +30,15 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
+# The fake task's tests are pytest tests (fg_verify builds the task by running them, the ground truth runs them again). The python3 first on PATH may be
+# Homebrew's, which ships none, while another interpreter on the box has it: python_with binds python3 to the first one that can import pytest.
+# shellcheck source=lib/python_with.sh disable=SC1091  # the default run never opens sourced files; source= is for -x -P SCRIPTDIR
+. "$HERE/lib/python_with.sh"; python_with pytest
 for tool in python3 git bash; do command -v "$tool" >/dev/null 2>&1 || { echo "$tool required" >&2; exit 2; }; done
-# The fake task's tests are pytest tests (fg_verify builds the task by running them, the ground truth runs them again), so a python3 that cannot
-# import pytest (Homebrew's, which ships none) leaves nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
+# No interpreter on the box can import pytest, so there is nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
 # "<name>: N passed, M failed" line test/run-all.sh parses; exit 0 with no counts is reported UNPARSED, not green (cp-enroll.test.sh does the same).
 if ! python3 -m pytest --version >/dev/null 2>&1; then
-  echo "  SKIP $(command -v python3) has no pytest: the fake task's tests run under it"
+  echo "  SKIP no python on this box can import pytest (python3 on PATH: $(command -v python3)): the fake task's tests run under it"
   echo "false-green-repo-runner: 0 passed, 0 failed (SKIPPED — no pytest)"
   exit 0
 fi
@@ -44,6 +47,9 @@ command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks required (fg_verify scan
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/fg-runner-test-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home" TMPDIR="$TMP/tmp"; mkdir -p "$HOME" "$TMPDIR"
+# bin/benchmark runs `exec python3 fg_bench.py`, and a function is invisible to exec: put the interpreter python_with chose first on PATH for it
+# (nothing happens when PATH's own python3 already has pytest).
+python_with_pin "$TMP/pybin"
 
 report() {  # report <output file>: PASS/FAIL/END lines from a python section; a crash before END is a failure
   local verdict desc detail seen_end=0
