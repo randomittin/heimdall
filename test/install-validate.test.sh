@@ -73,6 +73,14 @@ case "${1:-}" in
         echo OK; exit 0 ;;
       authfail) printf '\033[31mError: Invalid API key\033[0m token sk-ant-abcdefghijklmnop12345 back\\slash "q"\n' >&2; exit 1 ;;
       nologin) echo "something unrelated happened" >&2; exit 1 ;;   # only `auth status` reveals it
+      secrets) # 4 lines (probe_tail keeps 4), every pattern; the test asserts no raw value survives
+        cat >&2 <<'SEC'
+API_KEY="rawkeyvalue111" and Secret: rawsecret222 PASSWORD=rawpass333 x-auth-token=rawtok444
+Authorization: Basic rawbasic555
+authorization = Bearer rawbearer666
+fetch https://user:rawurlpw777@host.example/x github_pat_rawpat888abc ghs_rawghs999abc ghu_rawghu000abc ghr_rawghr111abc AIzaSyRawGoogle222abc sk-ant-rawant333abc jwt eyJrawjwt444.eyJrawjwt555.rawsig666
+SEC
+        exit 1 ;;
       fail) exit 7 ;;                    # a real startup error → runtime ✗ (gates ready)
       *)    echo "OK"; exit 0 ;;
     esac
@@ -312,6 +320,22 @@ if grep -qE '✗ runtime.*Claude Code not logged in' <<<"$OUT" && grep -q 'fix: 
 else
   bad "NOT-LOGGED-IN: login hint missing: $(grep -iE 'runtime|fix:' <<<"$OUT" | tr '\n' ' ' | cut -c1-240)"
 fi
+
+HR4="$TMP_ROOT/R4"; seed_home "$HR4" y enabled; mkdir -p "$TMP_ROOT/P4"
+OUT="$(run_runtime "$HR4" "$TMP_ROOT/P4" FAKE_CRYPTO_OK=1 FAKE_CC_MODE=secrets)"
+CCJ4="$TMP_ROOT/P4/.heimdall/cc-verify.json"
+LEAK=""
+for raw in rawkeyvalue111 rawsecret222 rawpass333 rawtok444 rawbasic555 rawbearer666 rawurlpw777 rawpat888 rawghs999 rawghu000 rawghr111 RawGoogle222 rawant333 rawjwt444 rawjwt555 rawsig666; do
+  grep -q "$raw" <<<"$OUT" && LEAK="$LEAK out:$raw"
+  grep -q "$raw" "$CCJ4" 2>/dev/null && LEAK="$LEAK json:$raw"
+done
+if [ -z "$LEAK" ] && grep -q 'redacted' <<<"$OUT"; then
+  ok "REDACT: key/secret/password/auth/URL-userinfo/gh*/AIza/sk-ant/JWT values absent from output and json"
+else
+  bad "REDACT: raw values leaked:$LEAK"
+fi
+PERM="$(stat -f %Lp "$CCJ4" 2>/dev/null || stat -c %a "$CCJ4" 2>/dev/null)"
+[ "$PERM" = "600" ] && ok "PERM: cc-verify.json is mode 600" || bad "PERM: cc-verify.json mode is $PERM (want 600)"
 
 # ── install.sh ready-gate (runs the REAL installer against the PRIVATE clone) ───
 run_install() { # $1=HOME  $2=MARKER  rest=extra env

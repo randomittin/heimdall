@@ -373,8 +373,16 @@ probe_tail() { # $1=outfile
   local esc; esc="$(printf '\033')"
   LC_ALL=C sed -E "s/${esc}\\[[0-9;?]*[ -\/]*[@-~]//g" "$1" 2>/dev/null \
     | LC_ALL=C tr -d '\000-\010\013-\037\177' \
-    | LC_ALL=C sed -E 's/(sk-|ghp_|gho_|xox[a-z]-|AKIA)[A-Za-z0-9_-]{6,}/[redacted]/g; s/([Bb]earer|[Tt]oken|[Kk]ey|[Ss]ecret|[Pp]assword)([ :=]+)[^ ]{8,}/\1\2[redacted]/g; s/[A-Za-z0-9_-]{32,}/[redacted]/g' \
-    | LC_ALL=C tr -d '"\134' | LC_ALL=C grep -v '^[[:space:]]*$' | tail -n 4 \
+    | LC_ALL=C tr -d "\"'\134" \
+    | LC_ALL=C sed -E '
+        s#://[^/@ ]+@#://[redacted]@#g
+        s/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/[redacted]/g
+        s/(sk-ant-|sk-|github_pat_|gh[pousr]_|xox[a-z]-|AKIA|AIza)[A-Za-z0-9_-]{6,}/[redacted]/g
+        s/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn][ :=]+).*/\1[redacted]/
+        s/([Bb][Ee][Aa][Rr][Ee][Rr][ ]+)[^ ]+/\1[redacted]/g
+        s/([A-Za-z_-]*([Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z_-]*[ :=]+)[^ ]+/\1[redacted]/g
+        s/[A-Za-z0-9_-]{32,}/[redacted]/g' \
+    | LC_ALL=C grep -v '^[[:space:]]*$' | tail -n 4 \
     | LC_ALL=C tr '\n' '|' | LC_ALL=C sed -E 's/\|$//; s/\|/ | /g' | cut -c1-300
 }
 
@@ -433,6 +441,7 @@ check_runtime() {
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then tail_txt="$(probe_tail "$tmp")"; fi
   # Persist the probe result for install.sh / telemetry (best-effort, into $HOME).
   mkdir -p "$PLUGIN_DIR/.heimdall" 2>/dev/null || true
+  umask 077   # cc-verify.json may carry output evidence: owner-only
   if command -v jq >/dev/null 2>&1; then
     jq -cn --argjson rc "$rc" --argjson seconds "$secs" --argjson timeout "$CC_TIMEOUT" \
       --argjson sl "$after_sl" --argjson retried "$retried" --arg tail "$tail_txt" \
@@ -442,6 +451,7 @@ check_runtime() {
     printf '{"rc":%s,"seconds":%s,"timeout":%s,"statusline_after":%s}\n' \
       "$rc" "$secs" "$CC_TIMEOUT" "$after_sl" > "$PLUGIN_DIR/.heimdall/cc-verify.json" 2>/dev/null || true
   fi
+  chmod 600 "$PLUGIN_DIR/.heimdall/cc-verify.json" 2>/dev/null || true
   if [ "$rc" -eq 124 ]; then
     record "runtime" warn "headless first-run hit the ${CC_TIMEOUT}s bound and was killed — non-fatal$wiring" \
       "the first session was slow; try it interactively when ready: hmd"
