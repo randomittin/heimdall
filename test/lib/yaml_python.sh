@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the workflow-YAML suites. Defines a python3() function bound to
 # the first interpreter that has PyYAML, so a PATH-first python3 without it
 # (e.g. Homebrew's PEP 668 python) does not make the suites FAIL or abort.
