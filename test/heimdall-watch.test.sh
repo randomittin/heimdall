@@ -209,8 +209,9 @@ grep -q 'you' <<<"$DUMP" && grep -q 'merge proven' <<<"$DUMP" \
 if "$PY" -c 'import textual' 2>/dev/null; then
   ok "(8) textual present — install-hint path not exercised (ok)"
 else
-  grep -qi 'pip install textual' <<<"$DUMP" \
-    && ok "(8) textual-absent prints 'pip install textual' hint" \
+  # watch_data.textual_install_hint: "<this interpreter> -m pip install --user [--break-system-packages] textual"
+  grep -qE -- '-m pip install --user( --break-system-packages)? textual' <<<"$DUMP" \
+    && ok "(8) textual-absent prints the pip install hint for this interpreter" \
     || bad "(8) textual-absent did not print install hint"
 fi
 if grep -n 'merge proven\|falsify 12/12' <<<"$DUMP" | head -2 \

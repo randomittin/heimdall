@@ -36,8 +36,13 @@ die() {
 VERB="${1:-}"
 
 PY=""
-# shellcheck source=lib/hmd-python.sh
-if . "$HERE/lib/hmd-python.sh" 2>/dev/null; then PY="$(hmd_python 2>/dev/null || true)"; fi
+# Check-then-source, never `if . file`: under `set -e` a missing or unreadable lib aborts the script before the python3 fallback below (and, in the
+# inbox-sync hook, before die's exit 0). test/source-guard-lint.test.sh holds every errexit script to this shape.
+if [ -r "$HERE/lib/hmd-python.sh" ]; then
+  # shellcheck source=lib/hmd-python.sh
+  . "$HERE/lib/hmd-python.sh" 2>/dev/null || true
+  PY="$(hmd_python 2>/dev/null || true)"
+fi
 [ -n "$PY" ] || PY="$(command -v python3 2>/dev/null || true)"
 [ -n "$PY" ] || die "python3 was not found on PATH"
 [ -r "$LIB" ] || die "$LIB is missing; reinstall: curl -fsSL https://runheimdall.dev/install | bash"

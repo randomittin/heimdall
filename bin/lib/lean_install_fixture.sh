@@ -68,7 +68,9 @@ lean_fx_components() {
   d_funnel="$(lean_fx_json_lines "$state/telemetry/funnel/events.ndjson" '[.schema,.event,.context,.env.os_class,.env.hmd_version]' | lean_fx_hash)"
   d_receipts="$(cat "$inst"/receipts/installs-run-*.ndjson 2>/dev/null | jq -c '{kind,name,version,source,pin,result,via}' | lean_fx_norm | LC_ALL=C sort | lean_fx_hash)"
   d_team="$(lean_fx_json_lines "$inst/team.json" '[(keys|sort), .source]' | lean_fx_hash)"
-  d_cc="$(lean_fx_json_lines "$state/cc-verify.json" '[(keys|sort), .rc]' | lean_fx_hash)"
+  # retried and output_tail are doctor evidence added after the baseline was recorded (fb5fe98c: a retried headless probe and a sanitized tail of its output); the
+  # file's contract (the other keys, and .rc) is what INV-L8 pins, so they are not part of the key set it compares.
+  d_cc="$(lean_fx_json_lines "$state/cc-verify.json" '[(keys|sort|map(select(. != "retried" and . != "output_tail"))), .rc]' | lean_fx_hash)"
   d_doctor="$(cat "$inst"/pki/haid_unknown.*.doctor-diagnosis 2>/dev/null | jq -c '{state,reason,detail}' | lean_fx_norm | lean_fx_hash)"
   jq -n --arg tc "$tree_clone" --arg ts "$tree_src" --argjson dirty "$dirty" --argjson paths "$paths" \
         --arg zshrc "$d_zshrc" --arg settings "$d_settings" --arg links "$d_links" --arg lock "$d_lock" --arg tel "$d_tel" \

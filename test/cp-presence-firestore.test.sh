@@ -294,6 +294,16 @@ for _name in ("google", "google.cloud"):
 
 sys.modules["google.cloud.firestore"] = _impl
 setattr(sys.modules["google.cloud"], "firestore", _impl)
+# Chain to the sitecustomize this file shadows. Homebrew's python ships one that puts its pip site-packages (where cryptography lives) on sys.path; with this
+# file first on PYTHONPATH that one never runs, cp_auth finds no Ed25519 backend and every enroll or sign path fails crypto_unavailable.
+import os
+
+for _dir in sys.path:
+    _next = os.path.join(_dir, "sitecustomize.py") if _dir else ""
+    if _next and os.path.abspath(_dir) != os.path.dirname(os.path.abspath(__file__)) and os.path.isfile(_next):
+        with open(_next, encoding="utf-8") as _fh:
+            exec(compile(_fh.read(), _next, "exec"), {"__name__": "sitecustomize", "__file__": _next})
+        break
 PYEOF
   export HEIMDALL_FAKE_FS_STORE="$EXT/fake_fs.json"
   : >"$EXT/fake_fs.json"

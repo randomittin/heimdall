@@ -215,7 +215,9 @@ put("nan", raw.replace(b'"schema": 1', b'"schema": NaN', 1), "not valid JSON", F
 put("duplicate-json-key", raw.replace(b'"state": "installed"', b'"state": "installed", "state": "suggested"', 1),
     "duplicate key", False)
 put("too-big", b" " * (2 << 20), "larger than", False)
-put("deep-nesting", b"[" * 100000 + b"]" * 100000, "not valid JSON", False)
+# 500000 levels is 1,000,000 bytes: under MAX_BYTES (1 MiB), so the size check does not answer first, and deeper than every CPython can parse. Up to 3.13 json raises
+# RecursionError at about 1000 levels; 3.14 recurses on the C stack and raises it at about 116000 (100000 still parses, and the lock is then refused as "not an object").
+put("deep-nesting", b"[" * 500000 + b"]" * 500000, "not valid JSON", False)
 put("array-top", b"[]\n", "not an object", True)
 put("schema-2", edit(lambda d: d.update(schema=2)), "schema", True)
 put("schema-true", edit(lambda d: d.update(schema=True)), "schema", True)
