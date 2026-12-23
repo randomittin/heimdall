@@ -770,9 +770,11 @@ R="$(fresh_repo)"
 fb --repo "$R" set auto >/dev/null
 before="$(cat "$(cfg_path "$R")")"
 out="$(fb --repo "$R" set on 2>&1)"; rc=$?
+# argparse quotes each choice up to Python 3.13 ('off', 'auto', ...) and prints them bare from 3.14 (off, auto, ...): the choice NAMES are the contract, so the
+# quotes are dropped before matching; the rejected VALUE stays repr-quoted on both ('on').
 after="$(cat "$(cfg_path "$R")")"
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "invalid choice: 'on'" \
-  && printf '%s' "$out" | grep -qF "'off', 'auto', 'switch'" \
+  && printf '%s' "$out" | tr -d "'" | grep -qF "choose from off, auto, switch" \
   && [ "$before" = "$after" ]; then
   ok "7. set on is rejected outright (never-fail-caller, names all three surviving states) and never touches the existing on-disk state"
 else
@@ -1117,7 +1119,7 @@ before="$(cat "$(cfg_path "$R")")"
 out="$(fb --repo "$R" arm --state on 2>&1)"; rc=$?
 after="$(cat "$(cfg_path "$R")")"
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "argument --state: invalid choice: 'on'" \
-  && printf '%s' "$out" | grep -qF "'auto', 'switch'" \
+  && printf '%s' "$out" | tr -d "'" | grep -qF "choose from auto, switch" \
   && [ "$before" = "$after" ]; then
   ok "21. arm --state on is rejected outright too, naming only arm's own 2 valid choices (auto/switch -- arm never offered off even before this change), and leaves the existing on-disk config untouched"
 else
