@@ -21,6 +21,7 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
+. "$SELF_DIR/lib/yaml_python.sh"
 CHECK="$REPO/test/lib/relay_deploy_workflow_check.py"
 MUTANTS="$REPO/test/lib/relay_deploy_workflow_mutants.py"
 WORKFLOW="$REPO/.github/workflows/relay-deploy.yml"

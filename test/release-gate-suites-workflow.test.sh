@@ -34,6 +34,7 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
+. "$SELF_DIR/lib/yaml_python.sh"
 WORKFLOW="$REPO/.github/workflows/release-gate-suites.yml"
 SIBLING="$REPO/.github/workflows/public-repo-no-secrets.yml"
 
