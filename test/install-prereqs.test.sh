@@ -25,6 +25,7 @@
 # gate dropped; a guessed install command for agy; a missing recommended tool that aborts; the platform hint hard-coded to one package manager.
 # Exit: 0 every check passed, 1 a check failed, 2 this machine cannot run the suite (no pty).
 # budget: about 10 s solo: one bash start per case (sourcing install.sh, no clone, no network) and about twenty short pty sessions.
+# shellcheck disable=SC2016  # the scripts handed to `bash -c` and the stub tools are written LITERALLY: their $VARs must reach the child unexpanded
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -530,7 +531,7 @@ chk "F: ...nothing was installed" log_lacks 'npm install'
 ANS=(y)
 run_main_pty "$B_F2" FAKE_UNAME=Linux
 chk "F: claude missing at a terminal, answer y: it is installed with npm" log_has 'npm install -g @anthropic-ai/claude-code'
-chk "F: ...and the run goes on past the version check" out_has 'Prerequisites (git, Claude Code 2.1.323)'
+chk "F: ...and the run goes on past the version check, to the fetch" out_has 'Fetching Heimdall (v0.0.0)'
 chk "F: ...to the fetch, which the stub git fails offline (exit 1)" rc_is 1
 rm -f "$B_F2/claude"
 home_empty || rm -rf "${HOME_T:?}"/* "$HOME_T"/.[!.]* 2>/dev/null
