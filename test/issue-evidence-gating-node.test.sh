@@ -46,7 +46,12 @@ command -v jq >/dev/null 2>&1 || { echo "FATAL: jq required" >&2; exit 2; }
 [ -f "$EV_LIB" ] || { echo "FATAL: $EV_LIB missing" >&2; exit 2; }
 [ -x "$ATTEST" ] || { echo "FATAL: $ATTEST not executable" >&2; exit 2; }
 PY="$(command -v python3 || command -v python)"
-"$PY" -c 'import pytest' 2>/dev/null || { echo "SKIP: pytest not importable — this gate proves the pytest branch" >&2; exit 0; }
+# A SKIP still prints the "<name>: N passed, M failed" line test/run-all.sh parses: exit 0 with no counts is reported UNPARSED, not green (cp-enroll.test.sh does the same).
+"$PY" -c 'import pytest' 2>/dev/null || {
+  echo "  SKIP pytest not importable — this gate proves the pytest branch"
+  echo "issue-evidence-gating-node: 0 passed, 0 failed (SKIPPED — no pytest)"
+  exit 0
+}
 
 export PYTHONPATH="$ROOT/bin/lib:${PYTHONPATH:-}"
 

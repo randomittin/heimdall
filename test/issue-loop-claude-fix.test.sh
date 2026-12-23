@@ -481,7 +481,13 @@ fi
 seed "$R8" 25 "$NODE_BODY"
 : > "$GH_LOG"
 OUT="$(run_once "$R8" "$FAKEBIN/claude-fix-sumrange")" || true
-if ( cd "$R8" && python3 -m pytest "tests/test_sum_range.py::SumRangeTest::test_inclusive_of_the_final_element" -q ) >/dev/null 2>&1; then
+# The gate runs the named node the way bin/lib/issue_evidence.py resolves it: pytest when this python has it, else `python3 -m unittest` on the dotted id.
+if python3 -c 'import pytest' 2>/dev/null; then
+  NODE_CMD='python3 -m pytest tests/test_sum_range.py::SumRangeTest::test_inclusive_of_the_final_element -q'
+else
+  NODE_CMD='python3 -m unittest tests.test_sum_range.SumRangeTest.test_inclusive_of_the_final_element'
+fi
+if ( cd "$R8" && bash -c "$NODE_CMD" ) >/dev/null 2>&1; then
   ok "the fake coder applied the CORRECT sum_range fix (the gating node now PASSES in isolation)"
 else
   bad "the sum_range fix did not land — the gating node is still red"
@@ -492,7 +498,6 @@ if ! ( cd "$R8" && ./run_tests.sh ) >/dev/null 2>&1; then
 else
   bad "the whole suite went green — the co-resident isolation is not being exercised"
 fi
-NODE_CMD='python3 -m pytest tests/test_sum_range.py::SumRangeTest::test_inclusive_of_the_final_element -q'
 if printf '%s' "$OUT" | jq -e --arg n "$NODE_CMD" '.evidence_cmds | index($n) != null' >/dev/null 2>&1; then
   ok "the gate ran the PRECISE named node as evidence (per-issue isolated proof)"
 else
