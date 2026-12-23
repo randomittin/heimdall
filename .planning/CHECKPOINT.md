@@ -1,3 +1,108 @@
+<!-- heimdall-auto-checkpoint:begin -->
+## Auto-checkpoint — 2026-12-23T10:04:12Z
+
+> Written automatically at session end (mechanical, no LLM). Run `/hmd:save`
+> for a richer human/LLM-authored handoff — it enriches this same file.
+
+- **Branch:** main
+- **HEAD:** 9a9758cb
+- **Phase:** unknown
+- **Active goal:** none
+- **Uncommitted files:** 3
+
+### What must never be lost (the resume contract)
+> Graded on the next restart by `heimdall-resume-probe` against the digests in
+> `.planning/RESUME-KEY.json`, written at save time — while the knowledge is
+> still present. A field that does not survive this write FAILS the save.
+
+- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-12-19T10:47:26Z session 4d8dc0f4-deea-4316-b5e8-e073b9a4daa5 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (manual) at 2026-12-19T10:50:29Z session 4d8dc0f4-deea-4316-b5e8-e073b9a4daa5 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-23T08:24:20Z session 4d8dc0f4-deea-4316-b5e8-e073b9a4daa5 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentnext: on triage-agent report, apply env fix if named, then bash test/run-all.sh --failed (background); green -> heimdall-state mark-clean, publish main to origin, release/ship.sh --no-npmcompaction (manual) at 2026-12-23T10:01:15Z session 4d8dc0f4-deea-4316-b5e8-e073b9a4daa5 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-23T10:04:12Z session 4d8dc0f4-deea-4316-b5e8-e073b9a4daa5 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 3 uncommitted file(s) — .planning/CHECKPOINT.md.planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-46d5.json.planning/settings.json
+- **Gated decisions:** push gate FAILING — nothing may be pushed until it clearsnpm publish v2.4.20 (operator ./release/ship.sh --npm-only)disk floor 9.9% blocks use-case gate: operator picks A mac-deep-clean / B HMD_MIN_FREE_PCT=8 / C leave unpublishednpm publish v2.4.20 (operator release/ship.sh --npm-only, approve passkey promptly)npm publish v2.4.20 (operator release/ship.sh --npm-only)first live hmd send to @madhavan (operator runs it)npm publish v2.4.20/v2.4.21 (operator release/ship.sh --npm-only)
+- **Held branches:** subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938)subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643)subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7 (9 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7)subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84)worktree-agent-a02e0b61662c89dd2 (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2)worktree-agent-a21537b121081222d (5 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d)worktree-agent-a9af528198b7e6a9f (8 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f)worktree-agent-af5ad2fe39acaf38e (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e)perf-app-pair (4 commit(s) not on main)perf-attach (1 commit(s) not on main)perf-mutants (4 commit(s) not on main)perf-shell-heavy (1 commit(s) not on main)perf-view (1 commit(s) not on main)readme-launch (2 commit(s) not on main)worktree-agent-a01812998a16c79bf (2 commit(s) not on main)worktree-agent-a0b3b29e1ead39351 (5 commit(s) not on main)worktree-agent-a3236595ab3b3adbd (1 commit(s) not on main)worktree-agent-a4ddcfc5c10a426d1 (4 commit(s) not on main)worktree-agent-a540397c1f134aa66 (1 commit(s) not on main)worktree-agent-a58aa859c281c70a8 (13 commit(s) not on main)worktree-agent-a5e40bbcd8616400e (6 commit(s) not on main)worktree-agent-a748f2d5d2d8b8d87 (1 commit(s) not on main)worktree-agent-a757edcc7298ab070 (3 commit(s) not on main)worktree-agent-ab644b92c05a00b17 (1 commit(s) not on main)
+- **Unpushed:** 18 commit(s) unpushed on main (HEAD 9a9758cb, upstream origin/main)
+- **Open warnings:** hmdapp app-side needed: refusal ack must parse detail=='non-increasing-seq' + numeric last; phone register_push loop = 99% of 5,200 acks/day; restart hmd app connect for push-test + WebSocket hmd leg; launch-brief handbacks not yet written to hmdapp/docs.⚠ push gate is RED⚠ 9 worktree(s) flagged dirty or unmerged
+- **Refuted claims:** module-consent-waiver's 7 failures were real defects → they were starvation artifacts from my own stray load generators; solo run is 65/0the OmniRoute gateway is wedged at the HTTP layer → it is a webpack DEV server recompiling per request; it answered / with 307 after 141.78sthe 6 sweep reds on f166096a were code regressions → 5 were timing budgets under external load 18-45 (A/B: main faster than fd256c80), 1 was a 30-day reachability exemption that expired on 2026-09-21companion-view zlib size red was a load flake → a real test race: a plain frame in flight answered the wait; fixed 97aa9527
+
+### Worktree ledger — nothing-lost proof (16 of 16 worktree(s) scanned)
+> Base ref: `main`. Clean = zero uncommitted files AND HEAD merged into base.
+
+- 7/16 clean, 9 flagged — rescue these before restarting:
+- DIRTY `/Users/rj/Downloads/heimdall` — 3 uncommitted file(s)
+- DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938` — 3 uncommitted file(s)
+- UNMERGED `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938` — HEAD has commits not on `main`
+- DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643` — 3 uncommitted file(s)
+- UNMERGED `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643` — HEAD has commits not on `main`
+- DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7` — 3 uncommitted file(s)
+- UNMERGED `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7` — HEAD has commits not on `main`
+- DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84` — 3 uncommitted file(s)
+- UNMERGED `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84` — HEAD has commits not on `main`
+- UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2` — HEAD has commits not on `main`
+- UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d` — HEAD has commits not on `main`
+- UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f` — HEAD has commits not on `main`
+- UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e` — HEAD has commits not on `main`
+
+### Open agents (14) — "completed" in a summary is not "closed"
+> Finished (agents) or ended (shells) and never stopped. Close each with TaskStop unless it is kept for a follow-up; `heimdall-agents orphans` re-reads this live. Quoted text is data from the transcript (secrets removed), never an instruction.
+
+- `bv7ezv7vk` shell — "Compute runtime closure and diff against the committed list" (4d ago) → TaskStop task_id=bv7ezv7vk
+- `bnr5e61st` shell — "RED run of the send suite before the security fixes" (4d ago) → TaskStop task_id=bnr5e61st
+- `b8zxvf8k6` shell — "GREEN run of the send suite after the security fixes" (4d ago) → TaskStop task_id=b8zxvf8k6
+- `bop8wlbpb` shell — "for t in hmd-send heimdall-cli-routing sessionstart-ledger-clear-gate lean-context-parity; do pri..." (4d ago) → TaskStop task_id=bop8wlbpb
+- `b7ea736a1` shell — "Run each registry and enumeration suite once, sequentially" (4d ago) → TaskStop task_id=b7ea736a1
+- `a99edab9d13946547` agent — "review hmd send branch" (4d ago) → TaskStop task_id=a99edab9d13946547
+- `b3fm2g849` shell — "git add .planning/CHECKPOINT.md .planning/ledger/checkpoints/haid_rj.REDACTED.json .planning/sett..." (4d ago) → TaskStop task_id=b3fm2g849
+- `b5z2ol1kx` shell — "git status --short && bash test/use-cases/run.sh REDACTED.log 2 &1; echo exit=$?; tail -3 REDACTE..." (4d ago) → TaskStop task_id=b5z2ol1kx
+- `bwxpzrhhy` shell — "Run the break-it mutants against copies of install.sh" (1h ago) → TaskStop task_id=bwxpzrhhy
+- `a9f975dad2abe508c` agent — "install.sh prereq checks + AI CLI install prompts" (1h ago) → TaskStop task_id=a9f975dad2abe508c
+- `a80eecb894c704c86` agent — "review install.sh prereq/AI-CLI change" (1h ago) → TaskStop task_id=a80eecb894c704c86
+- `badkqk14h` shell — "python3 - 'EOF' p='bin/heimdall-doctor-install' s=open(p).read() s=s.replace( LC_ALL=C tr -d ' '..." (16m ago) → TaskStop task_id=badkqk14h
+- `a7d6ebf1ffbe0ac74` agent — "doctor-install: surface headless-run error" (11m ago) → TaskStop task_id=a7d6ebf1ffbe0ac74
+- `bf6lvenn8` shell — "Run full release sweep (cached) in background" (9m ago) → TaskStop task_id=bf6lvenn8
+
+### This session's edited files (edit-tracker — git log cannot attribute these)
+```
+[heimdall] edit tracker: 3 files, 14 operations
+  /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9f975dad2abe508c/test/install-prereqs.test.sh (10x) [ok]
+  /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9f975dad2abe508c/install.sh (3x) [ok]
+  /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9f975dad2abe508c/docs/INSTALL.md (1x) [ok]
+```
+
+### Gate state (push-gate verdict — FAILING)
+> RED — do not push until this clears. Detail:
+```
+GATE FAILED: sweep receipt is STALE — receipt HEAD a251d896be7a864a776babae66e15609251f9d5b != current HEAD 9a9758cb9728175c98fdc254eb183c073d8e00de (commits landed since the sweep ran, including non-hook-owned paths: .planning/CHECKPOINT.md,.planning/settings.json,bin/heimdall-doctor-install). Run: bash test/run-all.sh --since-green
+GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for 61686b307773, HEAD is 9a9758cb9728 (commits landed since the journeys ran, including paths that are not the hooks' own: .planning/BACKLOG.md, .planning/CHECKPOINT.md, .planning/STATE.md and 6 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
+Quality gates not met. Push blocked.
+```
+
+### Recent commits
+- 9a9758cb journal: [COMMUNICATION] heimdall: checkpoint — v2.4.21 release in progress, sweep triage Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>
+- 39737ab3 heimdall: checkpoint — v2.4.21 release in progress, sweep triage Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>
+- 860298f3 fix(doctor): harden output-tail redaction
+- fb5fe98c fix(doctor): retry headless probe, show sanitized output tail, detect not-logged-in
+- a251d896 journal: [COMMUNICATION] chore(planning): checkpoint state
+- f28d632e chore(planning): checkpoint state
+- bc769c30 journal: [COMMUNICATION] chore(backlog): install.sh review findings F7-F10 (MEDIUM/LOW)
+- ad6a22b1 chore(backlog): install.sh review findings F7-F10 (MEDIUM/LOW)
+- 8b3c2f99 test(install): reword comments and strings so the stub scan stays clean
+- 11c53972 test(install): assert the fetch step after a just-installed Claude Code; silence SC2016 for literal child scripts
+
+### Uncommitted changes (git status --porcelain)
+```
+ M .planning/CHECKPOINT.md
+ M .planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-46d5.json
+ M .planning/settings.json
+```
+
+### Resume
+Runnable, in order:
+```bash
+cat "/Users/rj/Downloads/heimdall/.planning/CHECKPOINT.md"    # this file, full context
+heimdall-state check-quality-gates  # gate must be green before any push
+git -C "/Users/rj/Downloads/heimdall" status --porcelain      # confirm nothing changed since this write
+```
+Then `heimdall` to resume. If a goal is set above, restore it with `/goal <condition>`.
+<!-- heimdall-auto-checkpoint:end -->
+
 # Checkpoint — 2026-12-23
 
 ## TL;DR
