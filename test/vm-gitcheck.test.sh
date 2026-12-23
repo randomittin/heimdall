@@ -24,6 +24,12 @@
 #      falsely-live entry is the failure mode we eliminate.
 #   H. WEIGHT IS A READOUT — weight is recomputed from the git-check each call, not
 #      a stored decaying number; a stale entry's weight is 0 *because git says so*.
+#   I. TREE-SITTER ABSENT — tree-sitter is an optional dependency (a stock python3
+#      has none). A Python ref still gets a REAL verdict from the stdlib ast (live
+#      when declared, stale when not or when the file will not parse); a language only
+#      tree-sitter speaks stays stale. The package is blocked inside the engine's own
+#      process, so this proof reads the same on a host that has tree-sitter and one
+#      that has not.
 #
 # Exit 0 = every proof holds. Nonzero = a proof failed (prints which).
 
@@ -207,6 +213,88 @@ vmq verify --repo "$GR" --entry "$H1"
 H_STATUS="$(jget "['status']")"; H_WEIGHT="$(jget "['weight']")"
 [ "$H_STATUS" = "live" ] && ok "stored status='stale' OVERRIDDEN to live by the git-check" || bad "status=$H_STATUS (stored opinion leaked through)"
 awk "BEGIN{exit !($H_WEIGHT > 0 && $H_WEIGHT != 0.99)}" && ok "weight=$H_WEIGHT is a fresh readout, not the stored 0.99" || bad "weight=$H_WEIGHT (stored number was not recomputed)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+echo "I. TREE-SITTER ABSENT — a Python ref still gets a real verdict (stdlib ast); nothing else is passed live:"
+# tree-sitter is an OPTIONAL dependency: the python3 of a stock Homebrew, Xcode or CI box has none. The symbol check
+# must not go dead with it. Python source has a parser in the stdlib, so a Python ref still gets a REAL verdict; a
+# language only tree-sitter speaks stays stale (a check that did not run is never live). The package is blocked
+# INSIDE the engine's own process, so the proof reads the same on a host that has tree-sitter and on one that has not.
+NOTS="$WORK/no_tree_sitter.py"
+cat > "$NOTS" <<'PY'
+import runpy
+import sys
+
+
+class _Absent:
+    def find_spec(self, name, path=None, target=None):
+        if name == "tree_sitter" or name.startswith("tree_sitter_"):
+            raise ModuleNotFoundError("tree-sitter forced absent by vm-gitcheck.test.sh: " + name)
+        return None
+
+
+sys.meta_path.insert(0, _Absent())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+mkrepo_commit pkg/live.py "class Gateway:
+    def send(self):
+        return 1
+
+
+async def pump():
+    return 2" "I: declarations" >/dev/null
+mkrepo_commit pkg/mention.py "# class GhostStore was removed in the last migration
+NOTE = 'def ghost_helper(): the old store helper'
+GhostStore = None" "I: mentions, no declaration" >/dev/null
+mkrepo_commit pkg/broken.py "def broken(:
+    return 1" "I: unparseable" >/dev/null
+ESC_SRC="$(cat <<'PY'
+PATTERN = '\d+'
+
+
+class Matcher:
+    def run(self):
+        return 1
+PY
+)"
+mkrepo_commit pkg/escapes.py "$ESC_SRC" "I: invalid escape sequence" >/dev/null
+I_SHA="$(mkrepo_commit svc/main.go "package main
+
+func Serve() int {
+    return 1
+}" "I: a language only tree-sitter speaks")"
+
+# iexpect FILE SYMBOL STATUS REASON-FRAGMENT LABEL → verify that ref with tree-sitter blocked; ONE proof: the status AND
+# the reason must both match (the reason tells the parser's verdict from a degrade). Leaves REC / RC for the caller.
+iexpect() {
+  local rel="$1" sym="$2" want="$3" frag="$4" label="$5" got why
+  entry_json "$I_SHA" "$rel" "$sym" > "$WORK/i-entry.json"
+  REC="$(python3 "$NOTS" "$ENGINE" verify --repo "$GR" --entry "$WORK/i-entry.json" 2>/dev/null)"; RC=$?
+  got="$(jget "['status']")"; why="$(jget "['reason']")"
+  case "$why" in
+    *"$frag"*) [ "$got" = "$want" ] && ok "$label" || bad "$label — status=$got (want $want), reason=$why" ;;
+    *) bad "$label — status=$got, reason=$why (want it to name '$frag')" ;;
+  esac
+}
+iexpect svc/main.go Serve stale "AST unavailable" "a Go ref stays stale: only tree-sitter speaks Go, so the check never ran (and it IS absent in the engine)"
+iexpect pkg/live.py Gateway live "all refs present" "a Python class that is declared → live"
+I_WEIGHT="$(jget "['weight']")"
+awk "BEGIN{exit !($I_WEIGHT > 0)}" && ok "weight=$I_WEIGHT (>0: the readout follows the verdict)" || bad "weight=$I_WEIGHT (want >0 for a live Python ref)"
+iexpect pkg/live.py send live "all refs present" "a Python method that is declared → live"
+iexpect pkg/live.py pump live "all refs present" "an async def that is declared → live"
+iexpect pkg/live.py Gone stale "no longer declared" "a symbol the file does not declare → stale, by the parser (not by 'AST unavailable')"
+iexpect pkg/mention.py GhostStore stale "no longer declared" "a name only in a comment and a plain assignment is not a declaration → stale"
+iexpect pkg/mention.py ghost_helper stale "no longer declared" "a def written inside a string is not a declaration → stale"
+iexpect pkg/broken.py broken stale "could not verify" "an unparseable Python file → stale with a could-not-verify reason, never a guess"
+[ "$RC" -eq 0 ] && ok "verify never raises on an unparseable file (exit 0)" || bad "verify exit $RC on an unparseable file (want 0)"
+# A repo's own invalid escape sequence ('\d' in a plain string) makes Python 3.12+ print a SyntaxWarning on EVERY parse; the
+# check must not leak it onto the caller's stderr. `-W default` makes an older Python (a DeprecationWarning there) show it too.
+entry_json "$I_SHA" pkg/escapes.py Matcher > "$WORK/i-entry.json"
+I_ERR="$(python3 -W default "$NOTS" "$ENGINE" verify --repo "$GR" --entry "$WORK/i-entry.json" 2>&1 >"$WORK/i-out.json")"
+[ -z "$I_ERR" ] && ok "a file with an invalid escape sequence is checked in silence (nothing on stderr)" || bad "the check leaked onto stderr: $I_ERR"
+REC="$(cat "$WORK/i-out.json")"
+[ "$(jget "['status']")" = "live" ] && ok "...and that file still gets its verdict (live)" || bad "escape-sequence file status=$(jget "['status']") (want live)"
 
 # ─────────────────────────────────────────────────────────────────────────────
 echo
