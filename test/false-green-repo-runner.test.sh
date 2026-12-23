@@ -31,7 +31,14 @@ ok()  { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 
 for tool in python3 git bash; do command -v "$tool" >/dev/null 2>&1 || { echo "$tool required" >&2; exit 2; }; done
-python3 -m pytest --version >/dev/null 2>&1 || { echo "pytest required (the fake task's tests run it)" >&2; exit 2; }
+# The fake task's tests are pytest tests (fg_verify builds the task by running them, the ground truth runs them again), so a python3 that cannot
+# import pytest (Homebrew's, which ships none) leaves nothing to grade here: SKIP (exit 0) instead of failing on the host. A SKIP still prints the
+# "<name>: N passed, M failed" line test/run-all.sh parses; exit 0 with no counts is reported UNPARSED, not green (cp-enroll.test.sh does the same).
+if ! python3 -m pytest --version >/dev/null 2>&1; then
+  echo "  SKIP $(command -v python3) has no pytest: the fake task's tests run under it"
+  echo "false-green-repo-runner: 0 passed, 0 failed (SKIPPED — no pytest)"
+  exit 0
+fi
 command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks required (fg_verify scans the task it builds)" >&2; exit 2; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/fg-runner-test-XXXXXX")"
