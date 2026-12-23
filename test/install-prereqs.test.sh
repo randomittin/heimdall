@@ -195,7 +195,7 @@ while True:
         done, found = os.waitpid(pid, os.WNOHANG)
         if done:
             status = found
-    ready, _, _ = select.select([fd], [], [], 0.2)
+    ready, _, _ = select.select([fd], [], [], 0.05)
     if not ready:
         if status is not None:
             break
@@ -527,12 +527,11 @@ chk "F: ...and the failure is the same one as ever" out_has 'Claude Code not fou
 chk "F: ...with the npm command as the fix" out_has 'npm install -g @anthropic-ai/claude-code'
 chk "F: ...nothing was installed" log_lacks 'npm install'
 
-ANS=(y n)
+ANS=(y)
 run_main_pty "$B_F2" FAKE_UNAME=Linux
 chk "F: claude missing at a terminal, answer y: it is installed with npm" log_has 'npm install -g @anthropic-ai/claude-code'
 chk "F: ...and the run goes on past the version check" out_has 'Prerequisites (git, Claude Code 2.1.323)'
 chk "F: ...to the fetch, which the stub git fails offline (exit 1)" rc_is 1
-chk "F: ...the second question (codex) was answered n" log_lacks '@openai/codex'
 rm -f "$B_F2/claude"
 home_empty || rm -rf "${HOME_T:?}"/* "$HOME_T"/.[!.]* 2>/dev/null
 

@@ -8,10 +8,10 @@
 #   - function-wrapped (last line is `main "$@"`) — a dropped curl|bash never
 #     executes a half-downloaded script
 #   - no stdin reads and no prompts ON THE PIPED PATH (stdin IS the script under a
-#     pipe). The one interactive prompt in this script — the optional team
-#     control-plane URL — is gated on `[ -t 0 ]`, so it cannot fire under
-#     `curl | bash` or in CI. A TTY operator who wants to set it is offered it;
-#     nobody is ever blocked on a read that a pipe cannot answer.
+#     pipe). The optional team control-plane URL prompt is gated on `[ -t 0 ]`; the
+#     "Install <AI CLI>? [y/N]" question for a missing Claude Code / Codex reads
+#     /dev/tty, only at a terminal, default No, and never under CI, TERM=dumb,
+#     HEIMDALL_NONINTERACTIVE=1 or --yes/-y/--non-interactive. Nobody is ever blocked.
 #   - no sudo, no eval/base64/obfuscation
 #   - pinned to a release ref (HEIMDALL_REF) — what you read is what runs
 #   - idempotent: re-run upgrades cleanly, never errors "already exists"
@@ -1229,6 +1229,237 @@ lean_reset() {
   printf '   8/8 to undo: %s\n' "$undo"
 }
 
+# ── Prerequisites table and the optional AI CLIs (the preflight of main) ────────────────────────────────────────────────────────────────────────────────
+# prereq_report prints a ✓/✗ table of what hmd leans on (git, node, npm, python3, jq, gh) with their versions and, for each miss, the install command for THIS
+# machine (prereq_pm picks brew, apt, dnf or other; prereq_hint words the command). The command is only PRINTED: this installer runs no package manager and no
+# sudo. Only git stops the run (main does that, as it always did). Every other row is information: each step here that needs python3 or jq already skips itself
+# without it, and node, npm and gh are not needed by the install at all (npm matters only for the AI CLIs below).
+#
+# ai_cli_offers lists Claude Code, Antigravity (agy) and the OpenAI Codex CLI the same way and, for a missing one that npm can install, ASKS "Install <name>? [y/N]"
+# (default No) and runs `npm install -g <package>` on a yes. It asks only a person who can answer (ai_cli_can_ask): stdout is a terminal, TERM is not dumb, CI and
+# HEIMDALL_NONINTERACTIVE are off, none of --yes, -y, --non-interactive is among the arguments, and /dev/tty opens. The question and its answer use /dev/tty and
+# never stdin, which IS the script under `curl | bash`. For everyone else (a pipe, CI, a log, --yes) nothing is installed: the row and the command to run later are
+# printed. --yes means "ask nothing", not "install everything". Antigravity has no scriptable installer this repo knows of, so it gets the vendor's download page
+# and never a guessed command. A failed npm install (EACCES, network) prints what npm said and, for EACCES, the fix; the install goes on without that CLI.
+# Every function here returns 0: a convenience must never fail an install that would otherwise succeed.
+
+# prereq_pm: the package manager this machine's install commands are for, one word: brew (macOS), apt, dnf or other.
+prereq_pm() {
+  case "$(uname -s 2>/dev/null || true)" in
+    Darwin) printf 'brew\n' ;;
+    Linux)
+      if command -v apt-get >/dev/null 2>&1; then
+        printf 'apt\n'
+      elif command -v dnf >/dev/null 2>&1; then
+        printf 'dnf\n'
+      else
+        printf 'other\n'
+      fi
+      ;;
+    *) printf 'other\n' ;;
+  esac
+}
+
+# prereq_hint TOOL PM: how to install TOOL with PM, worded for the person to run. Text only: nothing here is ever executed.
+prereq_hint() {
+  local tool="$1" pm="${2:-other}" pkgs="" installer=""
+  case "$pm" in
+    brew)
+      case "$tool" in
+        git) pkgs=git ;;
+        node|npm) pkgs=node ;;
+        python3) pkgs=python ;;
+        jq|gh) pkgs="$tool" ;;
+      esac
+      if [ -z "$pkgs" ]; then
+        printf 'install %s with your package manager\n' "$tool"
+      elif command -v brew >/dev/null 2>&1; then
+        printf 'brew install %s\n' "$pkgs"
+      elif [ "$tool" = git ]; then
+        printf 'xcode-select --install\n'
+      else
+        printf 'install Homebrew (https://brew.sh), then: brew install %s\n' "$pkgs"
+      fi
+      ;;
+    apt|dnf)
+      installer="sudo apt-get install -y"
+      if [ "$pm" = dnf ]; then installer="sudo dnf install -y"; fi
+      case "$tool" in
+        git|jq) pkgs="$tool" ;;
+        node) pkgs="nodejs npm" ;;
+        npm) pkgs=npm ;;
+        python3) pkgs=python3 ;;
+        gh) printf 'https://github.com/cli/cli#installation\n'; return 0 ;;
+      esac
+      if [ -z "$pkgs" ]; then
+        printf 'install %s with your package manager\n' "$tool"
+      elif [ "$tool" = node ]; then
+        printf '%s %s (or https://nodejs.org)\n' "$installer" "$pkgs"
+      else
+        printf '%s %s\n' "$installer" "$pkgs"
+      fi
+      ;;
+    *)
+      case "$tool" in
+        node|npm) printf 'install node from https://nodejs.org (npm comes with it)\n' ;;
+        gh) printf 'https://github.com/cli/cli#installation\n' ;;
+        *) printf 'install %s with your package manager\n' "$tool" ;;
+      esac
+      ;;
+  esac
+}
+
+# prereq_version BIN: the first dotted number `BIN --version` prints (git version 2.50.1, v22.3.0, jq-1.7.1 all give their number), "" when there is none.
+prereq_version() {
+  local v=""
+  v="$("$1" --version </dev/null 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n '1p')" || v=""
+  printf '%s' "$v"
+}
+
+# prereq_row STATE NAME DETAIL: one table row. STATE is ok (a green ✓), need (a red ✗: the install cannot go on without it) or warn (a gold ✗: it can). A terminal
+# without colour gets [ok] / [no]. FANCY and the C_* colours are main's; sourced on their own (the tests) they are unset and the row is plain.
+prereq_row() {
+  local state="$1" name="$2" detail="${3:-}" sym=""
+  if [ "${FANCY:-0}" = 1 ]; then
+    case "$state" in
+      ok)   sym="${C_GREEN:-}✓${C_RESET:-}" ;;
+      need) sym="${C_RED:-}✗${C_RESET:-}" ;;
+      *)    sym="${C_GOLD:-}✗${C_RESET:-}" ;;
+    esac
+  else
+    case "$state" in ok) sym="[ok]" ;; *) sym="[no]" ;; esac
+  fi
+  printf '   %s %-18s %s\n' "$sym" "$name" "$detail"
+}
+
+# prereq_note LABEL TEXT: the indented line under a row ("install: brew install jq", "get it: <url>").
+prereq_note() {
+  printf '        %s: %s\n' "$1" "$2"
+}
+
+# prereq_report PM: the table. Always returns 0: whether a miss stops the install is main's call, and only git does.
+prereq_report() {
+  local pm="${1:-other}" spec tool rest level role state ver missing=""
+  printf '   %sPrerequisites%s\n' "${C_WHITE:-}" "${C_RESET:-}"
+  for spec in \
+    "git|need|required to fetch and update hmd" \
+    "node|warn|needed for npx runheimdall and the AI CLIs" \
+    "npm|warn|needed for npx runheimdall and the AI CLIs" \
+    "python3|warn|needed by hmd's hooks and helpers" \
+    "jq|warn|needed by hmd's helpers that read JSON" \
+    "gh|opt|optional, for the GitHub issue and PR commands"; do
+    tool="${spec%%|*}"
+    rest="${spec#*|}"
+    level="${rest%%|*}"
+    role="${rest#*|}"
+    if command -v "$tool" >/dev/null 2>&1; then
+      ver="$(prereq_version "$tool")"
+      prereq_row ok "$tool" "${ver:-found}"
+      continue
+    fi
+    state=warn
+    if [ "$level" = need ]; then state=need; fi
+    if [ "$tool" = npm ] && ! command -v node >/dev/null 2>&1; then
+      prereq_row "$state" npm "not found: comes with node"
+    else
+      prereq_row "$state" "$tool" "not found: $role"
+      prereq_note install "$(prereq_hint "$tool" "$pm")"
+    fi
+    if [ "$level" = warn ]; then missing="${missing:+$missing }$tool"; fi
+  done
+  if [ -n "$missing" ]; then
+    printf '   continuing without: %s. Steps that need them are skipped; the install: lines above add them.\n' "$missing"
+  fi
+  return 0
+}
+
+# ai_cli_can_ask ARGS...: 0 when there is a person to ask, 1 when there is not (see the block comment above). ARGS are install.sh's own arguments. Call it
+# directly, never inside $(...): a captured stdout is never a terminal.
+ai_cli_can_ask() {
+  local a
+  for a in "$@"; do
+    case "$a" in --yes|-y|--non-interactive) return 1 ;; esac
+  done
+  case "${HEIMDALL_NONINTERACTIVE:-}" in ''|0|false) ;; *) return 1 ;; esac
+  case "${CI:-}" in ''|0|false) ;; *) return 1 ;; esac
+  if [ ! -t 1 ]; then return 1; fi
+  case "${TERM:-}" in ''|dumb) return 1 ;; esac
+  if ! ( exec </dev/tty ) 2>/dev/null; then return 1; fi
+  return 0
+}
+
+# ai_cli_confirm QUESTION: ask on /dev/tty, 0 only for y or yes (any case). Enter, end of input, a 2 minute silence and any other word are No.
+ai_cli_confirm() {
+  local ans=""
+  printf '   %s [y/N] ' "$1"
+  if ! IFS= read -r -t 120 ans </dev/tty; then
+    ans=""
+    printf '\n'
+  fi
+  case "$ans" in [yY]|[yY][eE][sS]) return 0 ;; esac
+  return 1
+}
+
+# ai_cli_one LABEL BIN PKG URL LEVEL PM ASK: one AI CLI. Present: a ✓ row with its version, nothing asked. Missing: a ✗ row and how to get it; when ASK is 1 and
+# npm can install it (PKG is set and npm is on PATH), the question. LEVEL is need (hmd cannot run without it) or opt.
+ai_cli_one() {
+  local label="$1" bin="$2" pkg="$3" url="$4" level="$5" pm="$6" ask="$7"
+  local state=warn why="optional" ver="" out="" rc=0 prefix="" where=""
+  if command -v "$bin" >/dev/null 2>&1; then
+    ver="$(prereq_version "$bin")"
+    prereq_row ok "$label" "${ver:-installed}"
+    return 0
+  fi
+  if [ "$level" = need ]; then state=need; why="required by hmd"; fi
+  prereq_row "$state" "$label" "not installed ($why)"
+  if [ -z "$pkg" ]; then
+    prereq_note "get it" "$url"
+    return 0
+  fi
+  if ! command -v npm >/dev/null 2>&1; then
+    prereq_note install "$(prereq_hint npm "$pm"), then: npm install -g $pkg"
+    return 0
+  fi
+  prereq_note install "npm install -g $pkg"
+  if [ "$ask" != 1 ]; then return 0; fi
+  if ! ai_cli_confirm "Install $label?"; then return 0; fi
+  printf '   Installing %s (npm install -g %s) ...\n' "$label" "$pkg"
+  out="$(npm install -g "$pkg" </dev/null 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    prereq_row "$state" "$label" "npm install -g $pkg failed (exit $rc); continuing without $label"
+    if [ -n "$out" ]; then printf '%s\n' "$out" | sed -n '1,6{s/^/        /;p;}'; fi
+    case "$out" in
+      *EACCES*|*[Pp]ermission\ denied*)
+        prereq_note fix "npm config set prefix ~/.npm-global, put ~/.npm-global/bin on PATH, then run the install again"
+        prereq_note docs "https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally"
+        ;;
+    esac
+    return 0
+  fi
+  if command -v "$bin" >/dev/null 2>&1; then
+    ver="$(prereq_version "$bin")"
+    prereq_row ok "$label" "${ver:-installed} (just installed)"
+    return 0
+  fi
+  prefix="$(npm prefix -g </dev/null 2>/dev/null || true)"
+  where="npm's global bin directory (npm prefix -g)/bin"
+  if [ -n "$prefix" ]; then where="$prefix/bin"; fi
+  prereq_row "$state" "$label" "installed, but $bin is not on PATH yet: add $where to PATH"
+  return 0
+}
+
+# ai_cli_offers PM [ARGS...]: the AI CLIs, offered as the block comment above says. ARGS are install.sh's own arguments, read for --yes, -y, --non-interactive.
+ai_cli_offers() {
+  local pm="${1:-other}" ask=0
+  if [ "$#" -gt 0 ]; then shift; fi
+  if ai_cli_can_ask "$@"; then ask=1; fi
+  printf '   %sAI coding CLIs%s\n' "${C_WHITE:-}" "${C_RESET:-}"
+  ai_cli_one "Claude Code" claude "@anthropic-ai/claude-code" "" need "$pm" "$ask"
+  ai_cli_one "Antigravity (agy)" agy "" "https://antigravity.google/download" opt "$pm" "$ask"
+  ai_cli_one "OpenAI Codex CLI" codex "@openai/codex" "" opt "$pm" "$ask"
+  return 0
+}
+
 main() {
   # TEST SEAM: let the acceptance harness `source` this installer purely to unit-test
   # the pure helpers (ensure_dream_schedule gating, etc.) WITHOUT running a real network
@@ -1375,10 +1606,20 @@ main() {
   blank
 
   # ── 2. Preflight (A2) ─────────────────────────────────────────────────────
-  # git present.
+  # The prerequisites table (a miss is a row and its install command; see
+  # prereq_report), then git: the one tool in it the install cannot go on without.
+  local PREREQ_PM
+  PREREQ_PM="$(prereq_pm)"
+  prereq_report "$PREREQ_PM"
+  blank
   if ! command -v git >/dev/null 2>&1; then
-    fail "git not found" "install git (e.g. xcode-select --install, or your package manager)"
+    fail "git not found" "install it: $(prereq_hint git "$PREREQ_PM")"
   fi
+
+  # The AI CLIs: shown, and a missing one is offered to a person who can answer
+  # (ai_cli_offers). Before the check below, so a Claude Code installed just now passes it.
+  ai_cli_offers "$PREREQ_PM" "$@"
+  blank
 
   # claude present AND at minimum version for plugin support.
   if ! command -v claude >/dev/null 2>&1; then
