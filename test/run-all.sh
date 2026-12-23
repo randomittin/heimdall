@@ -457,6 +457,9 @@ suite_timeout() {
     # 2026-12-23: 356s SOLO (153 passed, 0 failed, 27/27 falsifiable) at load ~8.5, so 300 timed it out in section S;
     # 900 keeps ~2.5x headroom, the same tier as companion-attach.
     suite-cache-e2e.test.sh)         override=900 ;;
+    # app-pair-confirm: python cases drive real relay/pair flows (user 318s + sys 197s of CPU). Measured 2026-12-23:
+    # 286s SOLO (10 passed, 0 failed) at load ~24, so the 300 budget timed it out in the parallel run; 900 = ~3x.
+    app-pair-confirm.test.sh)        override=900 ;;
   esac
   [ "$override" -gt "$TIMEOUT" ] && { echo "$override"; return 0; }
   echo "$TIMEOUT"
