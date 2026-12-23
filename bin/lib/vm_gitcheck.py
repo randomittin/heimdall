@@ -30,6 +30,10 @@
 #     (`subprocess.run(["git","-C",repo,...])`) — proven git-shell pattern.
 #   • treesitter_ast.extract_symbols — the SAME AST substrate SI-2 / redum use for
 #     symbol presence; a regex cannot tell a real declaration from a comment.
+#     tree-sitter is an OPTIONAL dependency (a stock python3 ships none), so a Python
+#     ref falls back to the stdlib `ast` when the substrate is unavailable — the same
+#     primary/fallback order bin/lib/reuse_analyzer.py uses. A language only
+#     tree-sitter speaks stays UNKNOWN -> stale; the check never reads live unrun.
 #
 # This is a LIBRARY with a thin argparse CLI (verify | reconcile) used by the
 # tests and by piece B (verified_memory.py).
@@ -37,11 +41,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import warnings
 
 # the AST substrate lives alongside this file (mirror attestation.py's sys.path).
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,13 +122,34 @@ def _file_at_head(repo, path, timeout):
 # ── symbol presence (treesitter_ast — the SI-2 AST substrate, reused) ─────────
 
 
+def _python_declared_names(src):
+    """The class / function / method names declared in Python `src`, by the stdlib
+    `ast` — the stand-in for a host that has no tree-sitter. It reports what
+    treesitter_ast._python_symbols reports: every `class` and every `def` /
+    `async def`, at any depth. Returns None when `src` does not parse: UNKNOWN,
+    never a guess."""
+    try:
+        with warnings.catch_warnings():
+            # a repo's own invalid-escape SyntaxWarnings are not this check's noise
+            warnings.simplefilter("ignore")
+            tree = ast.parse(src)
+    except Exception:  # noqa: BLE001 — SyntaxError / ValueError / RecursionError: unparseable → UNKNOWN, the caller fails safe
+        return None
+    return {
+        n.name
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
 def _symbol_present(src, path, symbol):
-    """True iff `symbol` is declared in `src` at `path`, by the AST substrate.
+    """True iff `symbol` is declared in `src` at `path`, by an AST.
 
     Uses treesitter_ast.extract_symbols (the same engine SI-2 / redum use). When
-    tree-sitter is unavailable the result degrades to UNKNOWN (None) so the caller
-    can fail safe to STALE rather than silently passing a check it never ran — we
-    never assert `live` on an un-run check (§2: default-to-stale on uncertainty).
+    tree-sitter is unavailable a Python file is parsed with the stdlib `ast`
+    instead; any other language degrades to UNKNOWN (None) so the caller can fail
+    safe to STALE rather than silently passing a check it never ran — we never
+    assert `live` on an un-run check (§2: default-to-stale on uncertainty).
 
     Returns True / False / None(unknown)."""
     lang = ts.lang_for_path(path)
@@ -131,9 +158,13 @@ def _symbol_present(src, path, symbol):
         # AST. UNKNOWN, not a silent pass.
         return None
     res = ts.extract(src, lang)
-    if not res.available:
-        return None  # backend/grammar missing → UNKNOWN → caller fails safe
-    return any(s.name == symbol for s in res.symbols)
+    if res.available:
+        return any(s.name == symbol for s in res.symbols)
+    if lang == "python":
+        # tree-sitter is OPTIONAL, Python's own parser is not: the stdlib decides.
+        names = _python_declared_names(src)
+        return None if names is None else symbol in names
+    return None  # backend/grammar missing → UNKNOWN → caller fails safe
 
 
 # ── the mechanical check: verify(entry, repo) -> status (§2) ──────────────────
