@@ -307,7 +307,9 @@ expect truncated "$CASES/truncated.json" 'is not strict JSON'
 expect empty-file "$CASES/empty.json" 'is not strict JSON'
 printf '\377\376{"schema": 1}' > "$CASES/bad-utf8.json"
 expect bad-utf8 "$CASES/bad-utf8.json" 'is not strict JSON'
-"$PY" -I -c 'import sys; sys.stdout.write("[" * 100000 + "]" * 100000)' > "$CASES/deep.json"
+# 1,000,000 levels: deeper than every CPython can parse (RecursionError at about 1000 levels up to 3.13, at about 116000 on 3.14, where 100000 still parses and the
+# document is then refused as "not a JSON object"), so the RecursionError arm of _read_json is what answers on any interpreter.
+"$PY" -I -c 'import sys; sys.stdout.write("[" * 1000000 + "]" * 1000000)' > "$CASES/deep.json"
 expect deep-nesting "$CASES/deep.json" 'is not strict JSON'
 printf '[]' > "$CASES/root-array.json"
 expect root-array "$CASES/root-array.json" 'the manifest must be a JSON object'
