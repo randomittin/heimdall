@@ -59,6 +59,7 @@ cat > "$FAKE_DIR/claude" <<'EOF'
 case "${1:-}" in
   --version) echo "1.5.0 (Claude Code)"; exit 0 ;;
   plugins)   exit 0 ;;
+  auth)      if [ "${FAKE_CC_MODE:-}" = nologin ]; then echo "Not logged in" >&2; exit 1; fi; exit 0 ;;
   -p)
     # Record headless-ness for the test's assertion.
     if [ -n "${CC_MARK:-}" ]; then
@@ -66,6 +67,12 @@ case "${1:-}" in
     fi
     case "${FAKE_CC_MODE:-ok}" in
       slow) sleep 120 ;;                 # hangs → the harness must kill it at the bound
+      flaky) # fails once (counter file), then passes
+        n=$(cat "$FLAKY_STATE" 2>/dev/null || echo 0); echo $((n+1)) > "$FLAKY_STATE"
+        if [ "$n" -eq 0 ]; then echo "transient boom" >&2; exit 3; fi
+        echo OK; exit 0 ;;
+      authfail) printf '\033[31mError: Invalid API key\033[0m token sk-ant-abcdefghijklmnop12345 back\\slash "q"\n' >&2; exit 1 ;;
+      nologin) echo "something unrelated happened" >&2; exit 1 ;;   # only `auth status` reveals it
       fail) exit 7 ;;                    # a real startup error → runtime ✗ (gates ready)
       *)    echo "OK"; exit 0 ;;
     esac
@@ -252,6 +259,58 @@ if [ "$RC" -ne 0 ] && grep -qiE 'runtime.*exited|could not start cleanly' <<<"$O
   ok "GATES-READY: a failing headless first-cc → ✗ runtime → exit 1 (result gates ready)"
 else
   bad "GATES-READY: a failing first-cc did not gate (rc=$RC): $(grep -iE 'runtime' <<<"$OUT" | tr '\n' ' ' | cut -c1-160)"
+fi
+
+# ══ F2. RETRY + EVIDENCE — a transient first failure warns; a hard one shows its tail ══
+# Private plugin dir so cc-verify.json is written under TMP_ROOT, never the repo.
+run_runtime() { # $1=HOME  $2=PLUGIN_DIR  rest=extra env
+  local home="$1" pdir="$2"; shift 2
+  env -i HOME="$home" TERM="dumb" PATH="$FAKE_PATH" HEIMDALL_NO_COLOR=1 \
+    CLAUDE_CONFIG_DIR="$home/.claude" HMD_DOCTOR_CLAUDE="$FAKE_DIR/claude" \
+    HMD_DOCTOR_CC_TIMEOUT=10 "$@" \
+    bash "$DOCTOR" --plugin-dir "$pdir" --cc-verify </dev/null 2>&1
+}
+HR1="$TMP_ROOT/R1"; seed_home "$HR1" y enabled; mkdir -p "$TMP_ROOT/P1"
+OUT="$(run_runtime "$HR1" "$TMP_ROOT/P1" FAKE_CRYPTO_OK=1 FAKE_CC_MODE=flaky FLAKY_STATE="$TMP_ROOT/flaky-state")"
+if grep -qE '⚠ runtime.*exited 3, retry passed' <<<"$OUT" && ! grep -qE '✗ runtime' <<<"$OUT" \
+   && [ "$(jq -r '.retried' "$TMP_ROOT/P1/.heimdall/cc-verify.json" 2>/dev/null)" = "true" ]; then
+  ok "RETRY: fails-then-passes → ⚠ runtime (transient), not ✗; cc-verify.json records retried"
+else
+  bad "RETRY: transient failure not downgraded: $(grep -i runtime <<<"$OUT" | tr '\n' ' ' | cut -c1-200)"
+fi
+HR2="$TMP_ROOT/R2"; seed_home "$HR2" y enabled; mkdir -p "$TMP_ROOT/P2"
+OUT="$(run_runtime "$HR2" "$TMP_ROOT/P2" FAKE_CRYPTO_OK=1 FAKE_CC_MODE=authfail)"
+if grep -qE '✗ runtime.*Invalid API key' <<<"$OUT" && grep -q 'fix: run .claude. once and /login' <<<"$OUT"; then
+  ok "EVIDENCE: hard failure shows the output tail + an auth-specific fix"
+else
+  bad "EVIDENCE: tail/auth hint missing: $(grep -iE 'runtime|fix:' <<<"$OUT" | tr '\n' ' ' | cut -c1-240)"
+fi
+if ! grep -q $'\033\[31m' <<<"$OUT" && ! grep -q 'abcdefghijklmnop' <<<"$OUT" && grep -q 'redacted' <<<"$OUT"; then
+  ok "SANITIZED: ANSI stripped and the key-like token redacted in the printed tail"
+else
+  bad "SANITIZED: raw ANSI or token leaked: $(grep -i runtime <<<"$OUT" | cat -v | cut -c1-240)"
+fi
+CCJ="$TMP_ROOT/P2/.heimdall/cc-verify.json"
+if jq -e '.rc==1 and .retried==true and (.output_tail|test("Invalid API key")) and (.output_tail|test("abcdefghijklmnop")|not)' "$CCJ" >/dev/null 2>&1; then
+  ok "PERSIST: cc-verify.json is valid JSON carrying the sanitized output_tail"
+else
+  bad "PERSIST: cc-verify.json invalid or missing tail: $(cat "$CCJ" 2>&1 | cut -c1-200)"
+fi
+OUT="$(run_runtime "$HR2" "$TMP_ROOT/P2" FAKE_CRYPTO_OK=1 FAKE_CC_MODE=authfail --json 2>&1 | true)"
+JOUT="$(env -i HOME="$HR2" TERM=dumb PATH="$FAKE_PATH" CLAUDE_CONFIG_DIR="$HR2/.claude" HMD_DOCTOR_CLAUDE="$FAKE_DIR/claude" \
+  HMD_DOCTOR_CC_TIMEOUT=10 FAKE_CRYPTO_OK=1 FAKE_CC_MODE=authfail bash "$DOCTOR" --plugin-dir "$TMP_ROOT/P2" --cc-verify --json </dev/null 2>/dev/null)"
+if printf '%s' "$JOUT" | jq -e '.checks[]|select(.check=="runtime" and .status=="fail")|.message|test("Invalid API key")' >/dev/null 2>&1; then
+  ok "JSON: --json output stays valid and carries the runtime failure tail"
+else
+  bad "JSON: --json invalid or missing tail: $(printf '%s' "$JOUT" | cut -c1-200)"
+fi
+
+HR3="$TMP_ROOT/R3"; seed_home "$HR3" y enabled; mkdir -p "$TMP_ROOT/P3"
+OUT="$(run_runtime "$HR3" "$TMP_ROOT/P3" FAKE_CRYPTO_OK=1 FAKE_CC_MODE=nologin)"
+if grep -qE '✗ runtime.*Claude Code not logged in' <<<"$OUT" && grep -q 'fix: run .claude. once and /login, then re-verify' <<<"$OUT"; then
+  ok "NOT-LOGGED-IN: auth pre-check (claude auth status) → clear login message + fix, not the generic one"
+else
+  bad "NOT-LOGGED-IN: login hint missing: $(grep -iE 'runtime|fix:' <<<"$OUT" | tr '\n' ' ' | cut -c1-240)"
 fi
 
 # ── install.sh ready-gate (runs the REAL installer against the PRIVATE clone) ───
