@@ -1310,9 +1310,11 @@ prereq_hint() {
 }
 
 # prereq_version BIN: the first dotted number `BIN --version` prints (git version 2.50.1, v22.3.0, jq-1.7.1 all give their number), "" when there is none.
+# GH_TELEMETRY=false DO_NOT_TRACK=1: a version probe must leave nothing behind. gh (2.105) writes its telemetry device id to ~/.local/state/gh/device-id the first
+# time it runs, even for `--version`, and the no-flag installer's footprint is pinned (evals/lean/install-baseline.json, INV-L8).
 prereq_version() {
   local v=""
-  v="$("$1" --version </dev/null 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n '1p')" || v=""
+  v="$(GH_TELEMETRY=false DO_NOT_TRACK=1 "$1" --version </dev/null 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n '1p')" || v=""
   printf '%s' "$v"
 }
 
