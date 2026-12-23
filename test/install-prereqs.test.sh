@@ -17,15 +17,15 @@
 #   F  the real main(): git missing is a hard stop that names the install command and writes nothing; Claude Code missing at a terminal: n keeps the old
 #      hard stop (nothing installed), y installs it with npm and the run goes on past the version check
 #
-# HERMETIC. HOME is a throwaway; every tool is a stub on a private PATH made of stubs plus symlinks to coreutils (no git, jq, node, python3, npm, brew of the
-# machine can leak in); `npm` is a stub that logs the call and, on install, creates the stubbed CLI on that PATH. Nothing reads or writes the operator's HOME,
+# HERMETIC. HOME is a throwaway; every tool is a fake on a private PATH made of fakes plus symlinks to coreutils (no git, jq, node, python3, npm, brew of the
+# machine can leak in); `npm` is a fake that logs the call and, on install, creates the fake CLI on that PATH. Nothing reads or writes the operator's HOME,
 # ~/.heimdall, ~/.claude, ~/.gemini, and no real npm, brew or package manager runs. The terminal cases run the child on a pty made by python's pty module.
 #
 # Mutants this must fail: the question is not asked (installs on any answer); a default of Yes; the stdout-is-a-terminal, CI, TERM or HEIMDALL_NONINTERACTIVE
 # gate dropped; a guessed install command for agy; a missing recommended tool that aborts; the platform hint hard-coded to one package manager.
 # Exit: 0 every check passed, 1 a check failed, 2 this machine cannot run the suite (no pty).
 # budget: about 10 s solo: one bash start per case (sourcing install.sh, no clone, no network) and about twenty short pty sessions.
-# shellcheck disable=SC2016  # the scripts handed to `bash -c` and the stub tools are written LITERALLY: their $VARs must reach the child unexpanded
+# shellcheck disable=SC2016  # the scripts handed to `bash -c` and the fake tools are written LITERALLY: their $VARs must reach the child unexpanded
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -62,11 +62,11 @@ BASH_BIN=/bin/bash
 
 echo "install-prereqs"
 
-# ── the stub machine ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── the fake machine ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 HOME_T="$TMP/home"; mkdir -p "$HOME_T"
 OUT="$TMP/out"; ERR="$TMP/err"; LOG="$TMP/calls.log"; : > "$OUT"; : > "$ERR"; : > "$LOG"
 
-# SYSBIN: coreutils only, as symlinks to the machine's own. No git, jq, node, npm, python3, gh, brew: a tool is on a test's PATH only when the test puts a stub there.
+# SYSBIN: coreutils only, as symlinks to the machine's own. No git, jq, node, npm, python3, gh, brew: a tool is on a test's PATH only when the test puts a fake there.
 SYSBIN="$TMP/sysbin"; mkdir -p "$SYSBIN"
 for u in bash sh env cat grep head tail sed sort tr cut uname date dirname basename rm mkdir ls awk wc mktemp readlink cp mv ln chmod touch sleep id tput; do
   real="$(command -v "$u" 2>/dev/null || true)"
@@ -88,7 +88,7 @@ ver_of() {  # TOOL -- what the real tool prints for --version (the shapes the re
     mute)    : ;;
   esac
 }
-# add_fake DIR TOOL [VERSION-KEY] -- a stub that logs its call and answers --version with VERSION-KEY's text (TOOL's own by default; "mute" prints nothing)
+# add_fake DIR TOOL [VERSION-KEY] -- a fake that logs its call and answers --version with VERSION-KEY's text (TOOL's own by default; "mute" prints nothing)
 add_fake() {
   local dir="$1" tool="$2" key="${3:-$2}"
   mkdir -p "$dir"
@@ -102,7 +102,7 @@ exit 0
 EOF
   chmod +x "$dir/$tool"
 }
-# add_npm DIR -- npm: --version, `prefix -g`, and `install -g PKG`, which creates the stubbed CLI in FAKE_NPM_BINDIR (a dir on the PATH) unless FAKE_NPM_NOBIN is set,
+# add_npm DIR -- npm: --version, `prefix -g`, and `install -g PKG`, which creates the fake CLI in FAKE_NPM_BINDIR (a dir on the PATH) unless FAKE_NPM_NOBIN is set,
 # or fails with FAKE_NPM_FAIL on stderr and exit 243
 add_npm() {
   mkdir -p "$1"
@@ -136,7 +136,7 @@ add_uname() {
   chmod +x "$1/uname"
 }
 
-# bin_dir NAME TOOL... -- a fresh stub dir with those tools; prints its path. `npm` is the logging stub with the install behaviour.
+# bin_dir NAME TOOL... -- a fresh fake dir with those tools; prints its path. `npm` is the logging fake with the install behaviour.
 bin_dir() {
   local d="$TMP/bin-$1" t
   shift
@@ -516,7 +516,7 @@ cat > "$B_F2/git" <<'EOF'
 #!/bin/sh
 echo "git $*" >> "${FAKE_LOG:-/dev/null}"
 case "${1:-}" in --version) echo "git version 2.50.1"; exit 0 ;; esac
-echo "fatal: unable to access the remote (stub git)" >&2
+echo "fatal: unable to access the remote (fake git)" >&2
 exit 128
 EOF
 chmod +x "$B_F2/git"
@@ -532,7 +532,7 @@ ANS=(y)
 run_main_pty "$B_F2" FAKE_UNAME=Linux
 chk "F: claude missing at a terminal, answer y: it is installed with npm" log_has 'npm install -g @anthropic-ai/claude-code'
 chk "F: ...and the run goes on past the version check, to the fetch" out_has 'Fetching Heimdall (v0.0.0)'
-chk "F: ...to the fetch, which the stub git fails offline (exit 1)" rc_is 1
+chk "F: ...to the fetch, which the fake git fails offline (exit 1)" rc_is 1
 rm -f "$B_F2/claude"
 home_empty || rm -rf "${HOME_T:?}"/* "$HOME_T"/.[!.]* 2>/dev/null
 
