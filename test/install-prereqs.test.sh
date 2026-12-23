@@ -332,7 +332,7 @@ chk "B: a recommended or optional miss is a gold ✗" out_has '   <Y>✗<0> jq'
 echo "C. the AI CLIs with nobody to ask"
 run_plain "$B_ALL" "$S_OFFERS" -- brew
 chk "C: all three present: exit 0" rc_is 0
-chk "C: Claude Code shows its version" out_re '^   \[ok\] Claude Code +2\.323|^   \[ok\] Claude Code +2\.1\.323$'
+chk "C: Claude Code shows its version" out_re '^   \[ok\] Claude Code +2\.1\.323$'
 chk "C: Antigravity shows its version" out_re '^   \[ok\] Antigravity \(agy\) +0\.3\.0$'
 chk "C: Codex shows its version" out_re '^   \[ok\] OpenAI Codex CLI +0\.46\.0$'
 chk "C: present means no question and no install line" out_nre '\[y/N\]|install:|get it:'
@@ -455,10 +455,10 @@ chk "E: ...exit 0" rc_is 0
 run_pty "$B_D" "$S_OFFERS" CI=true -- brew
 chk "E: CI=true at a terminal: no question, nothing installed" out_nre '\[y/N\]'
 chk "E: ...nothing installed (CI)" log_lacks 'npm install'
-run_pty "$B_D" "$S_OFFERS" CI=0 -- brew
-chk "E: CI=0 is not CI: the question is asked" out_has 'Install OpenAI Codex CLI? [y/N]'
 ANS=(n)
 run_pty "$B_D" "$S_OFFERS" CI=0 -- brew
+chk "E: CI=0 is not CI: the question is asked" out_has 'Install OpenAI Codex CLI? [y/N]'
+chk "E: ...and n installs nothing" log_lacks 'npm install'
 ANS=()
 for flag in --yes -y --non-interactive; do
   run_pty "$B_D" "$S_OFFERS" -- brew "$flag"
@@ -498,6 +498,7 @@ run_main_pty() {
 home_empty() { [ -z "$(ls -A "$HOME_T" 2>/dev/null)" ]; }
 
 B_F1="$(bin_dir f1 node npm python3 jq claude brew)"
+add_uname "$B_F1"
 rm -rf "${HOME_T:?}"/* "$HOME_T"/.[!.]* 2>/dev/null
 run_main "$B_F1" FAKE_UNAME=Darwin
 chk "F: git missing: the installer stops (exit 1)" rc_is 1
@@ -508,7 +509,7 @@ chk "F: ...before anything was fetched or written: HOME is still empty" home_emp
 chk "F: ...and no AI CLI question or install came first" out_lacks 'AI coding CLIs'
 
 B_F2="$(bin_dir f2 git node npm python3 jq agy codex)"
-ln -sf "$B_F2/git" "$B_F2/git.bak" 2>/dev/null; rm -f "$B_F2/git.bak"
+add_uname "$B_F2"
 # a git that answers --version and fails every clone: past the preflight the run ends at the fetch, offline and instantly
 cat > "$B_F2/git" <<'EOF'
 #!/bin/sh
