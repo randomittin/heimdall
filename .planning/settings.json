@@ -56,10 +56,12 @@
     "sl_suites": "here: sigil-render/sigil-heroes; moved to the hmd-statusline repo (T3.2): gauge/eyestrip/sigil-team-mini/statusline-width/statusline-cols-detect",
     "sl_render": "echo '<stdin json>' | COLUMNS=120 bash hooks/statusline.sh   (team via HEIMDALL_HOME=<dir with ledger/status.json>)",
     "gc": "bin/heimdall-gc run  (on main ec88498; reap orphan procs+temp+MERGED worktrees; keeps live keepers)",
-    "lint": "",
+    "lint": "bin/heimdall-stop-lint",
     "build": "",
     "test_one": "bash test/<name>.test.sh",
-    "live_verify_tool": "bin/heimdall-live-verify (read-only; writes evals/live-isolation/LATEST.{md,json})"
+    "live_verify_tool": "bin/heimdall-live-verify (read-only; writes evals/live-isolation/LATEST.{md,json})",
+    "test_push": "bash test/use-cases/run.sh",
+    "release": "export PATH=/opt/homebrew/bin:$PATH; release/ship.sh --no-npm (operator: --npm-only). Same PATH for run-all.sh and mark-clean: the receipt is salted with the python3 version."
   },
   "git_identity": {
     "name": "RJ",
@@ -94,7 +96,7 @@
     "/tmp/heimdall-*"
   ],
   "goal": null,
-  "auto_checkpoint_at": "2026-12-23T20:10:43Z",
+  "auto_checkpoint_at": "2026-12-24T14:22:17Z",
   "ai_backend": {
     "selected": "claude-code",
     "selected_at": "2026-08-18T07:28:54Z",

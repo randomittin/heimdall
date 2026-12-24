@@ -1,13 +1,10 @@
-# State — 2026-12-19
+# State — 2026-12-24
 
-- **Phase:** idle — `hmd send` shipped to origin main (61686b30); v2.4.20 npm publish waits on operator
-- **Done:**
-  - agy statusline killed-fix: per-workspace cache + detached single-flight render (ef8e7b4a, rewritten from 53277ea1 to drop a gitleaks-flagged test canary key name); pushed 58445ee3.
-  - `hmd send` cross-repo doc handoff by GitHub ID: spec 221959a9 (docs/superpowers/specs/2026-12-17-hmd-send-handoff-design.md); impl f6e3492d..0b412196 (bin/heimdall-send, bin/lib/hmd_send.py, SessionStart inbox-sync hook, dispatcher, runtime-files); security fixes 1c3a9d68 (default_repo owner must match origin) + e7480495 (untrusted framing, title only for allowlisted sender); review APPROVE, F1–F6 → BACKLOG (ee434bbb); use-case gate green at 61686b30; pushed.
-  - Settings constraint lifted for this feature (544ff3b0, operator-approved).
+- **Phase:** idle. v2.4.21 released and live (72d162fa); main level with origin before this checkpoint commit.
+- **Done:** installer prerequisites and AI-CLI prompts (7d2eabce, 8b3c2f99, 4803cb3b); doctor-install headless fix (fb5fe98c, 860298f3); 35 red suites fixed; full sweep and use-case suite green at 5ae02605; GitHub release and site deploy. Earlier: `hmd send` (61686b30), agy statusline fix (ef8e7b4a).
 - **In progress:** none.
-- **What's next:** BACKLOG hmd-send F1–F6 (F1/F2 MEDIUM) + F8–F14; operator npm publish v2.4.20; full sweep before next release (v2.4.21).
-- **Blockers:** none. Disk now ~35 GB free.
-- **Decisions made:** transport = GitHub issue (PR >60 KB), not hmd relay; inbox-sync injects author+url only, title only for allowlisted senders; committed peers.json default_repo must share origin owner; lint waived for 9 shellcheck SC2034/SC2016 false positives in test/hmd-send.test.sh (vars used in eval check strings).
-- **Key files changed:** bin/heimdall-send, bin/lib/hmd_send.py, bin/heimdall, hooks/hooks.json, hooks/hooks.metadata.json, release/runtime-files.txt, test/hmd-send.test.sh, test/agy-statusline-cache.test.sh, .planning/BACKLOG.md, .planning/settings.json.
-- **Env:** brew python3 is now 3.14; installed `python-cryptography` (use-case journeys need it).
+- **What's next:** operator npm publish of v2.4.21; BACKLOG on request (hmd-send F1-F6, install.sh findings, F8-F14, python-salt mismatch, statusline-parity flake).
+- **Blockers:** none.
+- **Decisions made:** AI-CLI installs are opt-in, default No, agy link only; tests bind python3 to an interpreter that has the needed module and SKIP only when none does; slow suites got measured budgets; the temp-leak gate stays unchanged.
+- **Key files changed:** install.sh, bin/heimdall-doctor-install, bin/heimdall-send, bin/lib/vm_gitcheck.py, test/run-all.sh, test/lib/yaml_python.sh, test/lib/python_with.sh, test/install-prereqs.test.sh, docs/INSTALL.md, .planning/BACKLOG.md.
+- **Env:** brew python3 is 3.14, pyenv is 3.11; pin PATH to /opt/homebrew/bin for sweeps and releases.
