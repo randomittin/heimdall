@@ -113,6 +113,7 @@ import math
 import os
 import platform
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -330,9 +331,9 @@ def file_sha(path):
         return "absent"
 
 
-def tool_version(argv):
+def tool_version(argv, env=None):
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, env=env)
     except (OSError, subprocess.SubprocessError):
         return "absent"
     lines = done.stdout.decode("utf-8", "replace").strip().splitlines()
@@ -1736,11 +1737,13 @@ class Graph(object):
         bin/lib/hook-owned-path.sh is also a runner library that other repositories keep a copy of."""
         return all(rel in self.nodes and self.nodes[rel].mode in FILE_MODES for _, rel, _ in ENGINE_FILES)
 
-    def salt(self, committed_engine=False):
+    def salt(self, committed_engine=False, python=None, path=None):
         """The salt. `committed_engine`: read the engine's own files as committed at this graph's commit (verify-receipt) when the commit carries the whole engine. A sweep runs the engine its own work tree
         holds, which for a repository that ships its engine is the committed copy, and an archived receipt is graded after the engine has moved on: the work tree's copy would make every such receipt
         unverifiable. A commit that does not carry the engine (a repository that uses the plugin's) leaves the copy this process runs, as ever. The graph itself is always built by THIS engine's rules and
-        SCHEMA stays live, so a receipt composed under other rules is still refused, by its salt or by its closure hashes."""
+        SCHEMA stays live, so a receipt composed under other rules is still refused, by its salt or by its closure hashes.
+        `python` and `path` are only for diagnosing a refusal (python_salt_problem): the salt as that python3 version, with that PATH for bash, jq and git, would compute it. A verdict never passes them."""
+        env = None if path is None else dict(os.environ, PATH=path)
         h = hashlib.sha256()
         committed = committed_engine and self.carries_engine()
 
@@ -1757,10 +1760,10 @@ class Graph(object):
         put(CACHE_LIB, oid(CACHE_LIB))
         for name, rel, live in ENGINE_FILES:
             put("engine:" + name, sha256_hex(self.repo.git(["cat-file", "blob", self.nodes[rel].oid]).stdout) if committed else file_sha(live))
-        put("bash", tool_version(["bash", "--version"]))
-        put("jq", tool_version(["jq", "--version"]))
-        put("python3", platform.python_version())
-        put("git", tool_version(["git", "--version"]))
+        put("bash", tool_version(["bash", "--version"], env))
+        put("jq", tool_version(["jq", "--version"], env))
+        put("python3", python or platform.python_version())
+        put("git", tool_version(["git", "--version"], env))
         put("uname", "%s %s" % (os.uname().sysname, os.uname().machine))
         return h.hexdigest()
 
@@ -1877,23 +1880,68 @@ def _names(items, limit=5):
     return shown + (" and %d more" % (len(items) - limit) if len(items) > limit else "")
 
 
-def verify_receipt(repo, receipt_path, hints_path):
-    """The reasons the receipt cannot stand in for a full sweep (an empty list = it can). Everything is recomputed at ITS commit: the closure hashes, and the salt with the engine's files as that commit carries them.
+def python_dirs(version):
+    """The directories whose `python3` is `version`: those on PATH, then /opt/homebrew/bin and /usr/local/bin. A relative PATH entry is not looked at: nothing is run from the cwd."""
+    found, seen = [], set()
+    for d in os.environ.get("PATH", "").split(os.pathsep) + ["/opt/homebrew/bin", "/usr/local/bin"]:
+        exe = os.path.join(d, "python3")
+        if d in seen or not os.path.isabs(d) or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+            continue
+        seen.add(d)
+        if tool_version([exe, "-I", "-S", "-c", "import platform; print(platform.python_version())"]) == version:
+            found.append(d)
+    return found
+
+
+SALT_CHANGED = ("salt changed: the test infrastructure, the hints, the closure engine (as committed at the graded commit) or the toolchain differ from the sweep that "
+                "wrote this receipt, so none of its cached results can be trusted")
+
+
+def python_salt_problem(graph, cache, rerun):
+    """(problem, way_out) for a receipt whose salt differs. Diagnosis only: the receipt is refused either way, and no python is ever switched here.
+    way_out is None unless the python3 version alone explains the difference -- proven by recomputing the salt as the recorded version would, never assumed from the two versions differing."""
+    now = platform.python_version()
+    recorded = cache.get("python_version")              # informational, written by run-all.sh: absent from older receipts, and never trusted for a verdict
+    if not (isinstance(recorded, str) and len(recorded) < 40 and re.fullmatch(r"[0-9]+\.[0-9]+[0-9A-Za-z.+-]*", recorded)):
+        return ("%s. The python3 version is part of the salt and this receipt does not record the one that wrote it, so it may be the cause: python3 on PATH is %s. "
+                "If the sweep ran under another python3, put that one first on PATH and re-run" % (SALT_CHANGED, now)), None
+    if recorded == now:
+        return SALT_CHANGED, None
+    wanted = cache["salt"]
+    dirs = python_dirs(recorded)
+    path = os.environ.get("PATH", "")
+    usable = next((d for d in dirs if graph.salt(committed_engine=True, python=recorded, path=d + os.pathsep + path) == wanted), None)
+    if usable is None and graph.salt(committed_engine=True, python=recorded) != wanted:
+        return ("%s. The python3 version also differs (written under python3 %s, python3 on PATH now is %s), but that alone does not explain it" % (SALT_CHANGED, recorded, now)), None
+    problem = ("salt changed only because the python3 version differs: this receipt was written under python3 %s, python3 on PATH now is %s. "
+               "The rest of the salt is identical, and closure hashes depend on the python3 that computes them" % (recorded, now))
+    command = rerun or "<the same command>"
+    if usable is not None:
+        return problem, "put that python3 first on PATH and re-run: PATH=%s:$PATH %s" % (shlex.quote(usable), command)
+    if dirs:
+        return problem, ("python3 %s is in %s, but putting that directory first on PATH also changes bash, jq or git: put only that python3 first on PATH and re-run %s"
+                         % (recorded, _names(dirs), command))
+    return problem, "no python3 %s was found on PATH, in /opt/homebrew/bin or in /usr/local/bin: install or activate it, put it first on PATH and re-run %s" % (recorded, command)
+
+
+def verify_receipt(repo, receipt_path, hints_path, rerun=None):
+    """(problems, python_only): the reasons the receipt cannot stand in for a full sweep (an empty list = it can), and whether the one reason is the python3 version on PATH. `rerun` is the caller's own command,
+    printed in the way out. Everything is recomputed at ITS commit: the closure hashes, and the salt with the engine's files as that commit carries them.
     Entries are aged from the receipt's own finished_at, not from now, so an archived receipt keeps verifying (never so a receipt verifies for a commit it did not grade: head_sha is the commit every hash is taken at)."""
     try:
         with open(receipt_path, "rb") as fh:
             raw = fh.read(MAX_RECEIPT + 1)
         if len(raw) > MAX_RECEIPT:
-            return ["%s is larger than %d bytes" % (receipt_path, MAX_RECEIPT)]
+            return ["%s is larger than %d bytes" % (receipt_path, MAX_RECEIPT)], False
         receipt = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as exc:
-        return ["cannot read the receipt %s: %s" % (receipt_path, exc)]
+        return ["cannot read the receipt %s: %s" % (receipt_path, exc)], False
     problems = shape_problems(receipt)
     if problems:
-        return problems
+        return problems, False
     head = repo.resolve(receipt["head_sha"])
     if head is None:
-        return ["head_sha %s is not a commit in this repository" % receipt["head_sha"][:12]]
+        return ["head_sha %s is not a commit in this repository" % receipt["head_sha"][:12]], False
     cache = receipt["cache"]
     graph = Graph(repo, head, hints_path)
     live = live_patterns(graph.text.get(RUN_ALL, ""))
@@ -1902,9 +1950,8 @@ def verify_receipt(repo, receipt_path, hints_path):
         problems.append("test/run-all.sh at %s has no readable live_reason(), so no suite is treated as live" % head[:12])
     suites = graph.suites()
     shas = dict(graph.hash_all())
-    if cache["salt"] != graph.salt(committed_engine=True):
-        problems.append("salt changed: the test infrastructure, the hints, the closure engine (as committed at the graded commit) or the toolchain differ from the sweep that "
-                        "wrote this receipt, so none of its cached results can be trusted")
+    salt_changed = cache["salt"] != graph.salt(committed_engine=True)
+    salt_problem, way_out = python_salt_problem(graph, cache, rerun) if salt_changed else (None, None)
     entries, stale, ghosts, twice, aged, future = {}, [], [], [], [], []
     limit = MAX_AGE_DAYS
     tighter = _env_int("HMD_SUITE_CACHE_MAX_DAYS")
@@ -1932,7 +1979,7 @@ def verify_receipt(repo, receipt_path, hints_path):
         problems.append("entry for %s is listed twice" % _names(sorted(set(twice))))
     if ghosts:
         problems.append("entry names suite(s) that do not exist at the graded commit: %s" % _names(sorted(ghosts)))
-    if stale:
+    if stale and not salt_changed:          # under another salt every hash may differ (another python3 tokenizes differently): the salt is the finding, not a list of every suite
         problems.append("closure of %d suite(s) changed since their result was recorded: %s" % (len(stale), _names(sorted(stale))))
     if future:
         problems.append("entry finished_at is in the future (after the receipt that lists it was written, or after now) for %s" % _names(sorted(future)))
@@ -1952,7 +1999,12 @@ def verify_receipt(repo, receipt_path, hints_path):
         if cache["audited"] < need:
             problems.append("audited %d suite(s), but max(%d, %d%% of the %d cache hits) = %d must be re-run to prove the cache still agrees "
                             "with the suites" % (cache["audited"], AUDIT_FLOOR, pct, hits, need))
-    return problems
+    python_only = way_out is not None and not problems
+    if way_out is not None:
+        salt_problem = "%s. %s%s" % (salt_problem, "Nothing else is wrong, so no sweep is needed: " if python_only else "Other problems are listed too. For this one: ", way_out)
+    if salt_problem is not None:
+        problems.insert(0, salt_problem)
+    return problems, python_only
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2010,17 +2062,17 @@ def cmd_salt(args):
 
 
 def cmd_verify(args):
-    problems = verify_receipt(Repo(args.repo), args.receipt, args.hints)
+    problems, python_only = verify_receipt(Repo(args.repo), args.receipt, args.hints, args.rerun)
     for problem in problems:
         sys.stderr.write("verify-receipt: %s\n" % problem)
-    return 1 if problems else 0
+    return (3 if python_only else 1) if problems else 0
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="heimdall-suite-closure", formatter_class=argparse.RawDescriptionHelpFormatter,
         description="The static dependency closure of a test suite (rules: bin/lib/suite_closure.py, proof: test/suite-closure.test.sh).",
-        epilog="exit status: 0 ok; 1 verify-receipt refused the receipt (reasons on stderr); 2 usage error or refusal (a dirty tree, a bad hints file).\n"
+        epilog="exit status: 0 ok; 1 verify-receipt refused the receipt (reasons on stderr); 3 it refused only because the python3 on PATH is not the sweep's; 2 usage error or refusal (a dirty tree, a bad hints file).\n"
                "A suite is test/<name>.test.sh, written as that path, as <name>.test.sh, or as an absolute path inside the repo.\n"
                "hash-all prints one `suite<TAB>closure_sha` line per test/*.test.sh, suite as the repo path.")
     sub = parser.add_subparsers(dest="cmd", metavar="{hash-all,hash,deps,salt,verify-receipt}")
@@ -2040,6 +2092,7 @@ def build_parser():
     common(sub.add_parser("salt", help="the salt: sha256 of the test infrastructure, hints, engine and toolchain")).set_defaults(run=cmd_salt)
     verify = common(sub.add_parser("verify-receipt", help="exit 0 only if the receipt's cache block re-derives at its own head_sha"), rev=False)
     verify.add_argument("--receipt", required=True, help="the sweep receipt (JSON) to verify")
+    verify.add_argument("--rerun", help="the caller's own command, printed in the way out of a python3 mismatch")
     verify.set_defaults(run=cmd_verify)
     return parser
 

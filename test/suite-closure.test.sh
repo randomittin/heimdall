@@ -692,6 +692,52 @@ for where in '.finished_at' '.cache.entries[1].finished_at'; do
   else mutant "receipt: $where names no date: refused by name, not by a crash" no "rc=$VR_RC $(printf '%s' "$VR_ERR" | tail -c 300)"; fi
 done
 
+# ── F2. the python3 version: part of the salt, so the refusal says so instead of blaming the tree ─────────────────────
+echo "── F2. a receipt written under another python3"
+salt_under_python() { # VERSION -- the salt of $FIX at BASE as a python3 of that version would compute it
+  python3 -I -c '
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("engine_under_test", sys.argv[1])
+sc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sc)
+sc.platform.python_version = lambda: sys.argv[4]
+repo = sc.Repo(sys.argv[2])
+print(sc.Graph(repo, repo.resolve(sys.argv[3]), edges=False).salt())' "$ROOT/bin/lib/suite_closure.py" "$FIX" "$BASE" "$1"
+}
+PY_NOW="$(python3 -I -c 'import platform; print(platform.python_version())')"
+OTHERPY="$WORK/other python"; mkdir -p "$OTHERPY"   # a space in the name: the command printed must still be runnable
+printf '#!/usr/bin/env bash\necho 9.9.9\n' > "$OTHERPY/python3"; chmod +x "$OTHERPY/python3"
+# the receipt a sweep under python3 9.9.9 writes: its salt, its recorded version, and closure hashes this python3 does not reproduce
+jq --arg s "$(salt_under_python 9.9.9)" --arg z "$ZEROS" '.cache.salt = $s | .cache.python_version = "9.9.9" | .cache.entries |= map(.closure_sha = $z)' "$GOOD" > "$WORK/py.json"
+vrp() { PATH="$PATH:$OTHERPY" "$CLI" verify-receipt --repo "$FIX" --receipt "$1" "${@:2}" >/dev/null 2>"$WORK/vr.err"; VR_RC=$?; VR_ERR="$(cat "$WORK/vr.err")"; }
+hasnt() { case "$2" in *"$3"*) bad "$1" "found [$3] in: $2" ;; *) ok "$1" ;; esac; }
+vrp "$WORK/py.json" --rerun './release/ship.sh --npm-only'
+eq "F2-1 the python3 mismatch alone is refused, with its own exit status" "$VR_RC" 3
+has "F2-2 says which version wrote it" "$VR_ERR" "written under python3 9.9.9"
+has "F2-3 says which is on PATH now" "$VR_ERR" "python3 on PATH now is $PY_NOW"
+has "F2-4 names the directory in a ready-to-run command with the caller's own mode" "$VR_ERR" "PATH='$OTHERPY':\$PATH ./release/ship.sh --npm-only"
+has "F2-5 says no sweep is needed" "$VR_ERR" "no sweep is needed"
+hasnt "F2-6 does not list suites as changed" "$VR_ERR" "closure of"
+jq '.cache.python_version = "9.9.8" | .cache.salt = $s' --arg s "$(salt_under_python 9.9.8)" "$WORK/py.json" > "$WORK/py-none.json"
+vrp "$WORK/py-none.json"
+eq "F2-7 still the python3 mismatch when no such python3 is installed" "$VR_RC" 3
+has "F2-8 and it says none was found" "$VR_ERR" "no python3 9.9.8 was found"
+jq '.cache.audited = 5' "$WORK/py.json" > "$WORK/py-more.json"; vrp "$WORK/py-more.json"
+if [ "$VR_RC" = 1 ] && ! printf '%s' "$VR_ERR" | grep -qF 'no sweep is needed'; then mutant "F2: a second fault beside the python3 mismatch is a plain refusal (exit 1)" yes
+else mutant "F2: a second fault beside the python3 mismatch" no "rc=$VR_RC $VR_ERR"; fi
+jq 'del(.cache.python_version)' "$WORK/py.json" > "$WORK/py-old.json"; vrp "$WORK/py-old.json"
+eq "F2-9 an older receipt without the version is refused as before (exit 1)" "$VR_RC" 1
+has "F2-10 and says the python3 version may be the cause, naming the current one" "$VR_ERR" "may be the cause: python3 on PATH is $PY_NOW"
+hasnt "F2-11 without the suite list" "$VR_ERR" "closure of"
+jq --arg z "$ZEROS" '.cache.salt = $z | .cache.python_version = "9.9.9"' "$GOOD" > "$WORK/py-infra.json"; vrp "$WORK/py-infra.json"
+if [ "$VR_RC" = 1 ] && printf '%s' "$VR_ERR" | grep -qF 'that alone does not explain it'; then mutant "F2: a genuine infrastructure change is not excused by a python3 mismatch (exit 1)" yes
+else mutant "F2: a genuine infrastructure change beside a python3 mismatch" no "rc=$VR_RC $VR_ERR"; fi
+jq --arg z "$ZEROS" --arg v "$PY_NOW" '.cache.salt = $z | .cache.python_version = $v' "$GOOD" > "$WORK/py-same.json"; vrp "$WORK/py-same.json"
+eq "F2-12 a genuine infrastructure change under the same python3 is refused (exit 1)" "$VR_RC" 1
+has "F2-13 with today's reason" "$VR_ERR" "salt changed: the test infrastructure"
+hasnt "F2-14 and no python3 excuse" "$VR_ERR" "PATH now"
+
 # ── G. the normal forms themselves ───────────────────────────────────────────────────────────────────────────────────
 echo "── G. what the hash sees of a shell or Python file"
 CASES_OUT="$WORK/cases.out"

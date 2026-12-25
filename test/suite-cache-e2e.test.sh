@@ -432,6 +432,32 @@ has "S11 ship carries on to the version bump" "$SOUT" "Version bump"
 if printf '%s' "$SOUT" | grep -q 'Version bump' && ! printf '%s' "$SOUT" | grep -q 'COLD'; then mutant "an x.y.0 release is reachable on a loaded host: a cold sweep whose only blemish is a solo-green flake is accepted by ship.sh" yes
 else mutant "an x.y.0 release is reachable on a loaded host" no "rc=$SHRC $(printf '%s' "$SOUT" | tail -c 500)"; fi
 
+# ══ P. the sweep's python3 is recorded, and a mismatch is named to the gate and ship.sh ════════════════════════════════
+echo "-- P. a receipt written under another python3 ------------------------------------------------------"
+newfix p; F="$FIX"
+runit "$F"
+eq "P1 green" "$RC" "0"
+eq "P2 the receipt records the python3 that wrote it" "$(rj "$(LAST "$F")" '.cache.python_version')" "$(python3 -I -c 'import platform; print(platform.python_version())')"
+P_SALT="$(python3 -I -c '
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("e", sys.argv[1])
+sc = importlib.util.module_from_spec(spec); spec.loader.exec_module(sc)
+sc.platform.python_version = lambda: "9.9.9"
+repo = sc.Repo(sys.argv[2])
+print(sc.Graph(repo, repo.resolve("HEAD"), edges=False).salt(committed_engine=True))' "$F/bin/lib/suite_closure.py" "$F")"
+for R in "$(LAST "$F")" "$(FULLG "$F")"; do
+  jq --arg s "$P_SALT" '.cache.salt = $s | .cache.python_version = "9.9.9"' "$R" > "$R.tmp" && mv "$R.tmp" "$R"
+done
+gate "$F"
+eq "P3 the push gate still refuses" "$([ "$GRC" -ne 0 ] && echo refused)" "refused"
+has "P4 and names the python3 that wrote the receipt" "$GOUT" "written under python3 9.9.9"
+lacks "P5 (no 'Run: bash test/run-all.sh' on the python3 refusal)" "$(printf '%s' "$GOUT" | grep 'python3 9.9.9')" "Run: bash test/run-all.sh"
+ship "$F"
+eq "P6 ship.sh still refuses" "$([ "$SHRC" -ne 0 ] && echo refused)" "refused"
+has "P7 and names the python3 mismatch" "$SOUT" "written under python3 9.9.9"
+lacks "P8 without advising a sweep" "$SOUT" "Run: bash test/run-all.sh"
+
 # ── falsifiability ───────────────────────────────────────────────────────────────────────────────────────────────────
 echo "════════════════════════════════════════════════════════════════"
 echo "falsifiability: ${KILLED}/${MUTANTS}"

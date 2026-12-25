@@ -748,7 +748,7 @@ fi
 # ── SUITE CACHE: which suites need to run at all (see "Suite cache" at the top) ─────────────────────────────────────────────
 # Decided before the order, because only the suites that will run are ordered. HIT = a reusable green: not launched, a CACHED row, counted green; every other suite keeps its place in RUN. The ON
 # switch is a full sweep of a clean, committed tree. _cache_store_green runs from the launch loop, _cache_note_result and _cache_epilogue from CLASSIFY RESULTS.
-CACHE_ON=0; CACHE_WHY=""; CACHE_DIR=""; CACHE_SALT=""; CACHE_HEAD=""; CACHE_TMP=""; CACHE_JSON=""; CACHE_COMPOSE_ERR=""
+CACHE_ON=0; CACHE_WHY=""; CACHE_DIR=""; CACHE_SALT=""; CACHE_PY=""; CACHE_HEAD=""; CACHE_TMP=""; CACHE_JSON=""; CACHE_COMPOSE_ERR=""
 CACHED=(); _CACHE_NEWRUN=(); UNSOUND=(); FULL_EQ=false; n_cached=0; CACHED_ASSERT=0; N_MISSES=0; N_FLAKYLAST=0; N_AUDIT=0; N_FORCED=0; N_AUDITED_RAN=0; N_FRESH=0; CACHE_STORE_FAIL=0; n_unsound=0; AMEND_FROM=""
 _sha256_file() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk 'NR == 1 { print $1 }'; }
 # _cache_plan -- fills CACHED, narrows RUN/TO_RUN to the suites that must launch and returns 0; returns 1 with CACHE_WHY when the cache cannot be used (RUN is untouched then)
@@ -766,6 +766,8 @@ _cache_plan() {
   CACHE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/heimdall-cache.XXXXXX")" || { CACHE_WHY="mktemp failed"; return 1; }
   err="$CACHE_TMP/engine.err"
   CACHE_SALT="$("$engine" salt --repo "$REPO" 2>"$err")" || { CACHE_WHY="the closure engine failed: $(head -n 1 "$err")"; return 1; }
+  # the python3 behind that salt, recorded in the receipt so a later refusal can name it (informational: verify-receipt never takes it on trust)
+  CACHE_PY="$(python3 -I -S -c 'import platform; print(platform.python_version())' 2>/dev/null)" || CACHE_PY=""
   "$engine" hash-all --repo "$REPO" >"$CACHE_TMP/closures.tsv" 2>"$err" || { CACHE_WHY="the closure engine failed: $(head -n 1 "$err")"; return 1; }
   CACHE_DIR="$(suite_cache_dir "$REPO")" || { CACHE_WHY="no cache directory"; return 1; }
   now="$(date +%s)"
@@ -875,6 +877,7 @@ _cache_epilogue() {
   else { printf '%s\n' ${CACHED[@]+"${CACHED[@]}"}; cat "$CACHE_TMP/stored.txt"; } | grep . | LC_ALL=C sort -u > "$CACHE_TMP/green.txt"
   fi
   CACHE_JSON="$(suite_cache_compose_receipt "$CACHE_DIR" "$CACHE_SALT" "$(date +%s)" "$cold" "$N_FRESH" "$n_cached" "$N_AUDITED_RAN" "$CACHE_TMP/green.txt" 2>"$CACHE_TMP/compose.err")" || CACHE_JSON=""
+  [ -z "$CACHE_JSON" ] || [ -z "$CACHE_PY" ] || CACHE_JSON="$(printf '%s' "$CACHE_JSON" | jq -c --arg v "$CACHE_PY" '. + {python_version: $v}')"
   if [ -z "$CACHE_JSON" ]; then
     CACHE_COMPOSE_ERR="$(head -n 1 "$CACHE_TMP/compose.err" | sed 's/^suite-cache: //')"
     echo "${YEL}cache: the receipt's cache block could not be built (${CACHE_COMPOSE_ERR:-no reason given}) -- the receipt will not verify${OFF}" >&2
