@@ -1161,6 +1161,8 @@ fi
 # ── Args (multi-flag: parse every argument, not just $1) ─────────────────────
 CHECK_ONLY=0; BUMP_KIND="patch"; EXPLICIT_VERSION=""; DO_BUMP=1; PRINT_NEXT=0
 DRY_RUN=0; RELEASE_ONLY=0; NPM_ONLY=0; DO_NPM=1
+# this invocation, as typed: a refusal that is only about the python3 on PATH prints it back ready to run
+RERUN_CMD="./release/ship.sh"; for _a in "$@"; do RERUN_CMD="$RERUN_CMD $(printf '%q' "$_a")"; done
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --check|--check-only) CHECK_ONLY=1 ;;
@@ -1263,15 +1265,19 @@ full_receipt_shape() {
 # commit it graded (every closure hash, the salt, the age of every entry, the audit sample, a green entry per suite), and an x.y.0 release (a minor or a major version) needs a COLD receipt, every suite run in that
 # sweep. The flag in the receipt is never taken on its word. A receipt without a cache block is the legacy one (every suite ran) and passes. Otherwise prints the refusal on one line and returns 1.
 full_receipt_verified() {
-  local fr="$1" version="$2" vr_out
+  local fr="$1" version="$2" vr_out vr_rc=0 next
   jq -e '(.cache | type) == "object"' "$fr" >/dev/null 2>&1 || return 0
   if [ ! -x "$REPO_ROOT/bin/heimdall-suite-closure" ]; then
     printf 'the sweep receipt %s carries a suite-cache block and bin/heimdall-suite-closure is not here to verify it -- a receipt nothing can verify authorises nothing. Run: bash test/run-all.sh --no-cache' "$fr"
     return 1
   fi
-  if ! vr_out="$("$REPO_ROOT/bin/heimdall-suite-closure" verify-receipt --repo "$REPO_ROOT" --receipt "$fr" 2>&1)"; then
-    printf 'the green FULL sweep receipt %s does not verify (bin/heimdall-suite-closure verify-receipt): %s. A release needs a receipt that verifies. Run: bash test/run-all.sh (the cache re-runs only what changed, plus the audit sample)' \
-      "$fr" "$(printf '%s' "$vr_out" | sed 's/^verify-receipt: //' | paste -sd';' - | sed 's/;/; /g')"
+  vr_out="$("$REPO_ROOT/bin/heimdall-suite-closure" verify-receipt --repo "$REPO_ROOT" --receipt "$fr" --rerun "${RERUN_CMD:-./release/ship.sh}" 2>&1)" || vr_rc=$?
+  if [ "$vr_rc" -ne 0 ]; then
+    next='Run: bash test/run-all.sh (the cache re-runs only what changed, plus the audit sample)'
+    # exit 3: only the python3 on PATH differs from the sweep's, and the reason already says what to do
+    [ "$vr_rc" -ne 3 ] || next='For that, no full sweep is needed.'
+    printf 'the green FULL sweep receipt %s does not verify (bin/heimdall-suite-closure verify-receipt): %s. A release needs a receipt that verifies. %s' \
+      "$fr" "$(printf '%s' "$vr_out" | sed 's/^verify-receipt: //' | paste -sd';' - | sed 's/;/; /g')" "$next"
     return 1
   fi
   case "$version" in

@@ -178,6 +178,7 @@ cat > "$ENGINE_STUB" <<'ENGINE'
 home="${HEIMDALL_HOME:?HEIMDALL_HOME unset}"
 printf '%s\n' "$*" >> "$home/closure-stub.log"
 [ "$(cat "$home/closure-verdict" 2>/dev/null)" = ok ] && exit 0
+[ "$(cat "$home/closure-verdict" 2>/dev/null)" = python ] && { echo "verify-receipt: salt changed: this receipt was written under python3 9.9.9" >&2; exit 3; }
 echo "verify-receipt: suite a.test.sh: closure_sha does not match the closure at the graded commit (forged)" >&2
 exit 1
 ENGINE
@@ -945,6 +946,20 @@ fi
 printf 'ok\n' > "$V.home/closure-verdict"
 expect_accepted "the same archived receipt, vouched for by the engine" "$V" --npm-only "npm reconciled to $NEW_VER" \
   "green FULL sweep receipt covers tag $NEW_TAG (${T:0:12}): it graded the commit the tag was bumped from (${BASE_RECEIPT_SHA:0:12})"
+
+# Why the engine refused decides the advice: exit 3 (only the python3 on PATH differs from the sweep's) must not be followed by "run a full sweep".
+variant python-mismatch
+install_engine "$V"
+jq '.cache = {mode:"closure", cold:false}' "$V.home/receipts/last-full-green.json" > "$V.home/r.tmp" && mv "$V.home/r.tmp" "$V.home/receipts/last-full-green.json"
+printf 'python\n' > "$V.home/closure-verdict"; rm -f "$V.home/closure-stub.log"
+expect_refused "receipt written under another python3" "$V" --npm-only "written under python3 9.9.9" "no full sweep is needed"
+if grep -Fq 'bash test/run-all.sh' "$V.out"; then bad "receipt written under another python3: the refusal still advises a sweep"; tail_of "$V.out" 8
+else ok "receipt written under another python3: no sweep is advised"; fi
+if grep -Fq -- "--rerun ./release/ship.sh --npm-only" "$V.home/closure-stub.log" 2>/dev/null; then ok "the engine is told the caller's own command (--npm-only)"
+else bad "the engine is not told the caller's own command"; cat "$V.home/closure-stub.log" >&2 2>/dev/null || true; fi
+printf 'forged\n' > "$V.home/closure-verdict"
+expect_refused "receipt the engine refuses for another reason" "$V" --npm-only "closure_sha does not match" "Run: bash test/run-all.sh"
+printf 'ok\n' > "$V.home/closure-verdict"
 
 # The cold rule of an x.y.0 release: an archived receipt composed from the suite cache is not enough, a cold one is.
 variant archive-cold

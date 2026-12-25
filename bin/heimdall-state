@@ -265,8 +265,10 @@ _sweep_chain_violation() {
 _sweep_cache_violation() {
   local repo="$1" receipt="$2" engine="$HMD_STATE_SELF_DIR/heimdall-suite-closure" out
   if [ ! -x "$engine" ]; then echo "it cannot be verified: bin/heimdall-suite-closure is missing next to heimdall-state"; return 0; fi
-  out="$("$engine" verify-receipt --repo "$repo" --receipt "$receipt" 2>&1)" && return 0
+  local rc=0
+  out="$("$engine" verify-receipt --repo "$repo" --receipt "$receipt" --rerun "git push" 2>&1)" && return 0 || rc=$?
   printf '%s' "$out" | sed 's/^verify-receipt: //' | paste -sd';' - | sed 's/;/; /g'
+  return "$rc"                  # 3: only the python3 on PATH differs from the sweep's -- the caller advises no sweep for it
 }
 
 # _use_case_receipt_verdict REPO -- ONE line on stdout and an exit status: 0 when the use-case journey receipt of REPO (`bash test/use-cases/run.sh` writes it after a green full run) is green and vouches
@@ -441,9 +443,10 @@ cmd_check_quality_gates() {
           full)
             # A receipt written by a cache-composed sweep carries a cache block: it counts only if the closure engine re-derives it (a receipt without one is the legacy full sweep: every suite ran).
             if jq -e '(.cache | type) == "object"' "$receipt" >/dev/null 2>&1; then
-              cache_why="$(_sweep_cache_violation "$sweep_repo" "$receipt")"
+              cache_rc=0; cache_why="$(_sweep_cache_violation "$sweep_repo" "$receipt")" || cache_rc=$?
+              cache_next=". Run: bash test/run-all.sh"; [ "$cache_rc" -ne 3 ] || cache_next=""
               if [ -n "$cache_why" ]; then
-                echo "GATE FAILED: the sweep receipt's suite-cache block does not verify (bin/heimdall-suite-closure verify-receipt): ${cache_why}. Run: bash test/run-all.sh" >&2
+                echo "GATE FAILED: the sweep receipt's suite-cache block does not verify (bin/heimdall-suite-closure verify-receipt): ${cache_why}${cache_next}" >&2
                 failed=1
               fi
             fi ;;
