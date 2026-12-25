@@ -519,8 +519,9 @@ except OSError:
     e = None
 print(json.dumps(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]) if isinstance(e, dict) and "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" in e else "ABSENT")' "$(projf)"; }
 line_ok() { [ -n "$ALINE" ] && [ "$(grep -cE '^/compact ' "$TMPROOT/aout")" = "1" ] && [ "$(tail -n 1 "$TMPROOT/aout")" = "$ALINE" ] && [ "${#ALINE}" -le 1500 ]; }
-trig_row() { # [VAR=value ...]: the `trigger` row `heimdall-compact-window status` prints for PROJ -- the row step 7 of commands/save.md tells the model to read
-  ( cd "$PROJ" && env "${CWENV[@]}" "$@" "$ARMT/bin/heimdall-compact-window" status 2>/dev/null | grep '^trigger' )
+TILDE='~'   # the literal ~ the docs print for the home directory
+trig_row() { # the `trigger` row `heimdall-compact-window status` prints for PROJ -- the row step 7 of commands/save.md tells the model to read
+  ( cd "$PROJ" && env "${CWENV[@]}" "$ARMT/bin/heimdall-compact-window" status 2>/dev/null | grep '^trigger' )
 }
 aexpl()    { tail -n 2 "$TMPROOT/aout" | sed -n 1p; }   # the explanation line, right above the /compact line
 end_said() { sed -n -E 's/.*\(until ([0-9]{2}:[0-9]{2}:[0-9]{2}) UTC;.*/\1/p'; }   # stdin: the explanation line -> the end time it tells the person
@@ -638,7 +639,7 @@ else
   bad "3y2. a tracked project file was armed or the reason is missing (rc=$ARC): $(head -c 300 "$TMPROOT/aerr")"
 fi
 if grep -qF -- '--no-compact' "$CMD" && grep -qF 'on --compact-now --yes' "$CMD" && grep -qiE 'asked once|ask(s|ed)? (them|the user)' "$CMD" \
-   && grep -qF 'sessions in this repository only' "$CMD" && ! grep -qF '~/.claude/settings.json' "$CMD" && grep -qF 'released before the compaction began' "$CMD" \
+   && grep -qF 'sessions in this repository only' "$CMD" && ! grep -qF "$TILDE/.claude/settings.json" "$CMD" && grep -qF 'released before the compaction began' "$CMD" \
    && grep -qF 'heimdall-compact-window" status' "$CMD" && grep -qF "':/.claude/settings.local.json'" "$CMD"; then
   ok "3z. commands/save.md tells the model about --no-compact and the one question that precedes arming (with the command to run on yes), says the arming affects sessions in this repository only and never names the user-level file, tells it to check status and say plainly when the arming was released before the compaction, and keeps the armed file out of the checkpoint commit"
 else

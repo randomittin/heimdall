@@ -216,6 +216,8 @@ PRETTY='{
 }
 '
 COMPACT='{"a":1,"b":[1,2,{"c":"é"}],"d":{"e":null}}'
+TILDE='~'   # the literal ~ hmd prints for the home directory
+# shellcheck disable=SC2034 # read by name in the layout loops below
 TABS=$'{\n\t"x": 1,\n\t"y": {"z": [true, false]}\n}'
 
 # ---- A. round trip on three layouts --------------------------------------------------------------------------------------------------------------------------
@@ -393,14 +395,14 @@ cwat "$H/second" on --yes --tokens 250k
 eq "M: on against a second settings file: exit 0, each file carries its own value" "0|300000|250000" "$RC|$(value)|$(valueof "$S2")"
 eq "M: each file keeps its own record and backup: the second did not overwrite the first (4 files)" 4 "$(state)"
 cwat "$H/second" status
-eq "M: status of the second file says hmd set it, and names the first" "1|1" "$(grep -c 'set by hmd' "$OUT")|$(grep -c -F '~/.claude/settings.json' "$OUT")"
+eq "M: status of the second file says hmd set it, and names the first" "1|1" "$(grep -c 'set by hmd' "$OUT")|$(grep -c -F "$TILDE/.claude/settings.json" "$OUT")"
 cw status
-eq "M: status of the first file says hmd set it, and names the second" "1|1" "$(grep -c 'set by hmd' "$OUT")|$(grep -c -F '~/second/settings.json' "$OUT")"
+eq "M: status of the first file says hmd set it, and names the second" "1|1" "$(grep -c 'set by hmd' "$OUT")|$(grep -c -F "$TILDE/second/settings.json" "$OUT")"
 cwat "$H/second" off --yes
 eq "M: off in the second environment restores the second file, byte for byte" "0|ABSENT|same" "$RC|$(valueof "$S2")|$(same "$S2" "$TMP/orig2" && echo same)"
 eq "M: ... and leaves the first file, its record and its backup alone" "300000|2" "$(value)|$(state)"
 cwat "$H/second" off --yes
-eq "M: off there again: nothing to undo, and it names the first file that still carries the key" "0|1|1" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -c -F '~/.claude/settings.json' "$OUT")"
+eq "M: off there again: nothing to undo, and it names the first file that still carries the key" "0|1|1" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -c -F "$TILDE/.claude/settings.json" "$OUT")"
 cw off --yes
 eq "M: off in the first environment restores the first file, byte for byte, the record and the backup gone" "0|ABSENT|same|0" "$RC|$(value)|$(same "$S" "$TMP/orig" && echo same)|$(state)"
 new_home; printf '%s' "$PRETTY" >"$S"; cp "$S" "$TMP/orig"; ln -s "$H/.claude" "$H/linkdir"
@@ -413,7 +415,7 @@ eq "M: ... and off" "0|ABSENT|same|0" "$RC|$(value)|$(same "$S" "$TMP/orig" && e
 # ---- N. the file changed while hmd was working: nothing is written over the other change -------------------------------------------------------------------------
 # drive.py runs the tool in this process and, at the chosen moment, has another writer save the settings file (what the writer does to it: see drive.py).
 racing()       { local point="$1" kind="$2"; shift 2; scrub "$PY" -I "$TMP/drive.py" race "$CW" "$S" "$point" "$kind" -- "$@" </dev/null >"$OUT" 2>"$ERR"; RC=$?; }
-leftovers()    { ls -a "$(dirname "$S")" | grep -c 'hmd-compact-window'; }                 # temp files hmd left in the settings directory
+leftovers()    { find "$(dirname "$S")" -mindepth 1 -maxdepth 1 -name '*hmd-compact-window*' | grep -c .; }                 # temp files hmd left in the settings directory
 plus_newline() { { cat "$1"; printf '\n'; } >"$2"; }                                       # $2 := $1 and one more newline: what the other writer leaves
 for kind in inplace swap twin; do
   new_home; printf '%s' "$PRETTY" >"$S"; cp "$S" "$TMP/orig"; plus_newline "$TMP/orig" "$TMP/theirs"
@@ -536,10 +538,10 @@ if [ "$RC" -eq 0 ]; then
   printf '%s' "$PRETTY" >"$S"; cp "$S" "$TMP/orig"; printf '%s' "$COMPACT" >"$S2"; cp "$S2" "$TMP/orig2"
   oldat "$H/second" on --yes
   cw status
-  eq "Q: a 2.4.12 record of another settings file: this file is not set, and the other one is named" "0|1|1" "$RC|$(grep -c 'not set' "$OUT")|$(grep -c -F '~/second/settings.json' "$OUT")"
+  eq "Q: a 2.4.12 record of another settings file: this file is not set, and the other one is named" "0|1|1" "$RC|$(grep -c 'not set' "$OUT")|$(grep -c -F "$TILDE/second/settings.json" "$OUT")"
   eq "Q: ... the pair went to the other file's names, not this one's: this file untouched, no bare name left" "same|0|2" "$(same "$S" "$TMP/orig" && echo same)|$(bare)|$(state)"
   cw off --yes
-  eq "Q: off here: nothing to undo (the record is not this file's), the other file is named and keeps its key" "0|1|1|300000" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -c -F '~/second/settings.json' "$OUT")|$(valueof "$S2")"
+  eq "Q: off here: nothing to undo (the record is not this file's), the other file is named and keeps its key" "0|1|1|300000" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -c -F "$TILDE/second/settings.json" "$OUT")|$(valueof "$S2")"
   cwat "$H/second" off --yes
   eq "Q: off with its own CLAUDE_CONFIG_DIR restores that file byte for byte, the pair gone" "0|ABSENT|same|0" "$RC|$(valueof "$S2")|$(same "$S2" "$TMP/orig2" && echo same)|$(state)"
   chk "Q: ... and this file was never touched" same "$S" "$TMP/orig"
@@ -772,9 +774,9 @@ printf '%s' "$PRETTY" >"$S"; printf '%s' "$COMPACT" >"$S2"; cp "$S2" "$TMP/orig2
 cwat "$H/second" on --bash-cap --yes
 eq "R: the cap set in a second settings file: exit 0, the first file has none" "0|ABSENT" "$RC|$(capval)"
 cw status
-eq "R: status here names the second file, for the cap" 1 "$(grep -cF '~/second/settings.json' "$OUT")"
+eq "R: status here names the second file, for the cap" 1 "$(grep -cF "$TILDE/second/settings.json" "$OUT")"
 cw off --yes
-eq "R: off here (the window): nothing to undo, and the cap set elsewhere is not listed under it" "0|1|0" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -cF '~/second/settings.json' "$OUT")"
+eq "R: off here (the window): nothing to undo, and the cap set elsewhere is not listed under it" "0|1|0" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -cF "$TILDE/second/settings.json" "$OUT")"
 cw off --bash-cap --yes
 eq "R: off --bash-cap here: nothing to undo, the second file is named with the command that undoes it" "0|1|1" "$RC|$(grep -c 'nothing to undo' "$OUT")|$(grep -cF 'off --bash-cap' "$OUT")"
 cwat "$H/second" off --bash-cap --yes
