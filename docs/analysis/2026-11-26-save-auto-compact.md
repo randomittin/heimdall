@@ -198,8 +198,8 @@ that repository compacts until one of the other three paths runs. The expiry che
 ## Follow-up (2026-12-25): the release hooks are scoped, and `/hmd:save` carries on in the same turn
 
 Observed 2026-12-24: armed at 14:22:21Z, the override visible in the session's environment, put back by 14:23:03Z with no compaction in that session while sessions in
-other repositories were active. The exact releasing event was not identified. What the code allowed is certain: `release` put back every armed trigger on any
-SessionStart and any PreCompact, in any repository.
+other repositories were active. What the code allowed is certain: `release` put back every armed trigger on any SessionStart and any PreCompact, in any repository.
+That scoping was worth fixing, but it was NOT the cause of the failure: see the next entry.
 
 - The two hooks now run `release --hook`, which reads the event's payload on stdin (`session_id`, `cwd`) and `CLAUDE_PROJECT_DIR`, and puts an arming back when the
   event's session is the one that armed, when the event is in the armed project (`CLAUDE_PROJECT_DIR` or `cwd`, their git toplevel, or the main checkout of a linked
@@ -212,8 +212,29 @@ SessionStart and any PreCompact, in any repository.
   the work still goes on.
 - Still true: a session starting or compacting in the SAME repository releases the arming, which is deliberate (it would compact at 1% of its window there), so a busy
   second terminal can still take it away before the compaction begins; `status` is what tells `/hmd:save` so.
-- Not verified: no live end-to-end run has been done, here or in the two entries above. That the hook payload's `session_id` is the `CLAUDE_CODE_SESSION_ID` the arming
+- Not verified when this was written (a live run followed, next entry): no live end-to-end run had been done, here or in the two entries above. That the hook payload's `session_id` is the `CLAUDE_CODE_SESSION_ID` the arming
   recorded is assumed (the project match releases the arming session's own events either way), and that the compaction begins before the next request of the same turn
   is as documented for the threshold check, not observed.
 - Proof: `test/compact-window.test.sh` section S12 (the real hook commands from `hooks.json`; the cross-project case failed before the change) and
   `test/hmd-continue.test.sh`.
+
+## Follow-up (2026-12-25, later): the arming session's own PreCompact keeps the arming
+
+Four observations, from the transcript and the checkpoint notes of one session (UTC):
+
+| When | Claude Code | PreCompact (auto) | What followed |
+|---|---|---|---|
+| 2026-12-24 | 2.1.357 | 14:22:25, 4 s after arming, WHILE a request was in flight (sent 14:22:21.98, last output 14:22:24.6) | the trigger was gone when `status` ran in the next tool call; the next request (14:23:03.95) went out uncompacted; no `compact_boundary` until a manual one at 14:27:03 |
+| 2026-12-25 | not recorded | 04:50:31, nothing armed, no transcript entry within minutes of it | no `compact_boundary` |
+| 2026-12-25 | 2.1.358 | 14:13:42, nothing armed | the session went on with several uncompacted requests; the next PreCompact is the one below |
+| 2026-12-25 | 2.1.358 | after 14:14:44 (`status` still showed the trigger armed), between two requests | `compact_boundary`, trigger `auto`, at 14:15:20 (32 s of compaction); handoff re-injected and the turn carried on: the first live end-to-end success |
+
+- So a PreCompact does not mean a compaction is being applied. The 2.1.358 bundle carries messages for a summary computed ahead of time: `precomputed compact: started`, `awaiting in-flight`, `ready`,
+  `consumed`, `discarded`, `arm gated on the prompt cache`. In the first row our own PreCompact hook put the threshold back while that summary was being written.
+- Inferred, not proven: that the summary was then dropped because the threshold was no longer reached at the next request. The bundle's code for it is not readable as text, only its messages.
+- Change: on its own PreCompact the arming session keeps the arming; the SessionStart that follows the compaction (`source: compact`) releases it. Another session's PreCompact in the armed repository still
+  releases it, and so does the arming session's own when the arming has run out or the SessionStart hook is switched off.
+- The release now comes just before the next request instead of before the summary, so the hook then waits `HEIMDALL_COMPACT_NOW_SETTLE_S` (default 3 s) for the settings file to be read again. How long that takes was not
+  measured: if it is longer, one more compaction can follow. A compaction that fails leaves the arming until its expiry (300 s).
+- Not verified: a live run of the background case with this change.
+- Proof: `test/compact-window.test.sh` section S12 (four of its cases fail on the previous tool).

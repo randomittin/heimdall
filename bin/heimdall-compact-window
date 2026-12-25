@@ -28,7 +28,8 @@ and takes it back when no settings source supplies it any more (2.1.329 and late
 of the window: the next request compacts) to the PROJECT's .claude/settings.local.json and never to the user-level settings.json, which every Claude Code session on the machine, in any repository, reads. The project is $CLAUDE_PROJECT_DIR
 (Claude Code sets it for hooks), else the top of the git work tree the working directory is in. It has the window's guarantees (a text-exact edit, a backup, a record; a value of the person's own, in the environment or in a settings file the
 project's local one outranks, is never replaced and --force is not accepted), and hmd puts it back by itself:
-`release --hook` (the hooks compact-now-release-start, on every SessionStart, and compact-now-release-precompact, which fires BEFORE the summary is written so the smaller context cannot compact again: each puts back what concerns its event, below),
+`release --hook` (the hooks compact-now-release-start, on every SessionStart, the one that follows a compaction included, and compact-now-release-precompact: each puts back what concerns its event, below. The arming session's own PreCompact keeps
+the arming: Claude Code can write the summary in the background and apply it on a later request, and drops it when the threshold went back up in between),
 an expiry timer (a detached `watch` process; HEIMDALL_COMPACT_NOW_TTL_S seconds, default 300), the expiry check `release-expired` (the hooks compact-now-expiry-prompt, on every UserPromptSubmit, and compact-now-expiry-stop, on every Stop: for the
 day the timer is gone and no session starts, the arming is put back at the first prompt or turn end after its time has passed), or `off --compact-now`. It is refused (exit 5, nothing written; the /compact line stays the way) when the
 running Claude Code is older than 2.1.329 or its version is unknown (read from CLAUDE_CODE_EXECPATH, the session's own binary, not the one on PATH; HEIMDALL_COMPACT_NOW_CC_VERSION is the test seam), when
@@ -68,7 +69,9 @@ release put every armed compact-now trigger back, in whichever settings file hmd
         stdout reaches the model); a value that is no longer hmd's is the person's and is left, the record cleared. Exit 0 unless a file could not be restored (1).
         --hook (the two hooks) reads the event's payload on stdin and puts back only what concerns it: the arming of the event's session, one in the event's project ($CLAUDE_PROJECT_DIR or the payload's cwd, the top of their git work tree,
         or the main checkout of a linked worktree, whose local settings Claude Code reads too) or one whose time is over. An arming another session made in another project is kept; whatever cannot be told (no payload or session id, a
-        record with none, no project, a stdin that is a terminal or is not closed) puts it back.
+        record with none, no project, a stdin that is a terminal or is not closed) puts it back. The one event of its own the arming session does not release on is its PreCompact, as long as the SessionStart hook is there to release after the
+        compaction (not switched off with `heimdall-hooks disable compact-now-release-start`) and the arming is inside its time. After releasing for that SessionStart (source compact) it waits HEIMDALL_COMPACT_NOW_SETTLE_S seconds (default 3), so
+        Claude Code has read the file again before the next request goes out.
 release-expired
         `release` for the armings whose time is over (expires_at has passed; a record that gives no usable expiry counts as over) and for no other: what the hooks compact-now-expiry-prompt (UserPromptSubmit) and compact-now-expiry-stop (Stop)
         run, so an arming is put back at the first prompt or turn end after its time has passed even when the expiry timer is gone. It runs on every prompt and turn end while anything is armed, so it asks nothing of git, the network or the running build, makes ONE attempt
@@ -118,6 +121,8 @@ TRIGGER_MIN_VERSION = (2, 1, 329)   # the build that takes CLAUDE_AUTOCOMPACT_PC
 TRIGGER_TTL_S, TTL_ENV = 300, "HEIMDALL_COMPACT_NOW_TTL_S"   # how long an arming lasts; the test seam is an integer of 1 to 3600
 VERSION_ENV, NO_TIMER_ENV = "HEIMDALL_COMPACT_NOW_CC_VERSION", "HEIMDALL_COMPACT_NOW_NO_TIMER"   # test seams: the running build's version, and "1" to start no expiry timer
 RELEASE_TRIES, WATCH_POLL_S = 3, 2.0
+SETTLE_S, SETTLE_ENV = 3.0, "HEIMDALL_COMPACT_NOW_SETTLE_S"   # how long the release after a compaction waits for Claude Code to re-read the settings file; the test seam is a number of 0 to 5 (the hook's own timeout is 10)
+START_HOOK = "compact-now-release-start"   # the hook that releases after a compaction
 PAYLOAD_WAIT_S, PAYLOAD_MAX = 2.0, 1 << 20   # `release --hook`: how long the event's payload is waited for on stdin, and how much of it is read
 QUIET = False   # `release` and the timer print nothing on stdout: a SessionStart hook's stdout reaches the model
 
@@ -1050,20 +1055,35 @@ def same_dir(one, other):
         return False
 
 
+def start_hook_on():
+    """Whether the SessionStart hook that releases after a compaction is switched on: the operator's list is $HEIMDALL_HOME/hooks-disabled, one hook id per line. A list that is there and cannot be read counts as off."""
+    try:
+        with open(os.path.join(runtime_home(), "hooks-disabled"), encoding="utf-8", errors="replace") as handle:
+            return START_HOOK not in (line.strip() for line in handle)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def event_filter(payload):
-    """Which armings the hook event behind `payload` puts back, as a test of (settings, record); None for every one. An arming another session made in another project is kept while it is inside its time; the event's session's own, one in the
+    """Which armings the hook event behind `payload` puts back, as a test of (settings, record); None for every one. An arming another session made in another project is kept while it is inside its time, and so is the event's session's own on
+    PreCompact: the summary may be written in the background and applied on a later request, only if the threshold is still low then, and the SessionStart that follows the compaction releases it. The session's own on any other event, one in the
     event's project, one that has run out and whatever cannot be told (no payload or session id, an arming with none, no project) is put back."""
     session = payload.get("session_id") if payload else None
     if not (isinstance(session, str) and session):
         return None
+    keep_own = payload.get("hook_event_name") == "PreCompact" and start_hook_on()
     roots = event_roots(payload)
-    if not roots:
-        return None
     now = time.time()
 
     def concerns(settings, record):
         armed_by = record.get("session")
-        if not (isinstance(armed_by, str) and armed_by) or armed_by == session or run_out(record, now):
+        if not (isinstance(armed_by, str) and armed_by) or run_out(record, now):
+            return True
+        if armed_by == session:
+            return not keep_own
+        if not roots:
             return True
         armed_root = os.path.dirname(os.path.dirname(settings))
         return any(same_dir(armed_root, root) for root in roots)
@@ -1071,14 +1091,29 @@ def event_filter(payload):
     return concerns
 
 
+def settle_seconds():
+    try:
+        wanted = float(os.environ.get(SETTLE_ENV, ""))
+    except ValueError:
+        return SETTLE_S
+    return wanted if 0 <= wanted <= 5 else SETTLE_S
+
+
 def cmd_release(args):
-    concerns = None
-    if args.hook:
-        try:
-            concerns = event_filter(hook_payload())
-        except Exception as exc:   # the boundary of a hook: an event that cannot be read puts everything back, the safe way to be wrong
-            warn("the event could not be read (%s: %s): every armed trigger is put back" % (type(exc).__name__, " ".join(str(exc).split())))
-    return release_all(concerns=concerns)
+    if not args.hook:
+        return release_all()
+    concerns, compacted = None, False
+    try:
+        payload = hook_payload()
+        concerns = event_filter(payload)
+        compacted = bool(payload) and payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "compact"
+    except Exception as exc:   # the boundary of a hook: an event that cannot be read puts everything back, the safe way to be wrong
+        warn("the event could not be read (%s: %s): every armed trigger is put back" % (type(exc).__name__, " ".join(str(exc).split())))
+    settle = compacted and bool(armed_settings(concerns=concerns))
+    code = release_all(concerns=concerns)
+    if settle:
+        time.sleep(settle_seconds())   # the session's next request must not find the old threshold: it would compact again
+    return code
 
 
 def cmd_release_expired(args):

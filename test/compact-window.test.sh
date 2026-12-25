@@ -52,7 +52,7 @@
 #      from a directory in no project too, and only that one (the time is judged per arming, and arming again gives a new one); one still inside its time is kept; a record with no usable expiry counts as over; a value the person changed meanwhile
 #      is left; a record that is not JSON is skipped and one that cannot be used costs ONE line on stderr; nothing is printed on stdout and the exit status is 0 whatever the state; the real hook commands from hooks.json do the same, each honours
 #      the operator's switch on its own id, and a hook that cannot find the tool says one line on stderr
-#   S12 the release hooks (`release --hook`): an arming made by another session in another project is kept; the arming session, the armed project (a subdirectory, a linked worktree), a run-out arming, or a payload, session or project that cannot be told,
+#   S12 the release hooks (`release --hook`): an arming made by another session in another project is kept; the arming session (its own PreCompact aside, which keeps it for the SessionStart after the compaction), the armed project (a subdirectory, a linked worktree), a run-out arming, or a payload, session or project that cannot be told,
 #      release it; a plain `release` still puts back all; a terminal or never-closed stdin is not waited for
 #
 # HERMETIC. HOME, HEIMDALL_HOME and the settings file are throwaway for every scenario; CLAUDE_CONFIG_DIR is unset; nothing reads or writes the operator's ~/.claude
@@ -189,7 +189,7 @@ PYEOF
 
 H=""; S=""; N=0
 new_home() { N=$((N + 1)); H="$TMP/h$N"; mkdir -p "$H/.claude" "$H/.heimdall"; S="$H/.claude/settings.json"; }
-scrub() { env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u BASH_MAX_OUTPUT_LENGTH -u HEIMDALL_NO_COMPACT_WINDOW_OFFER -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE -u DISABLE_AUTO_COMPACT -u DISABLE_COMPACT -u CLAUDE_CODE_EXECPATH -u CLAUDE_CODE_SESSION_ID -u HEIMDALL_COMPACT_NOW_CC_VERSION -u HEIMDALL_COMPACT_NOW_TTL_S -u HEIMDALL_COMPACT_NOW_NO_TIMER -u CLAUDE_PROJECT_DIR HOME="$H" HEIMDALL_HOME="$H/.heimdall" "$@"; }
+scrub() { env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u BASH_MAX_OUTPUT_LENGTH -u HEIMDALL_NO_COMPACT_WINDOW_OFFER -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE -u DISABLE_AUTO_COMPACT -u DISABLE_COMPACT -u CLAUDE_CODE_EXECPATH -u CLAUDE_CODE_SESSION_ID -u HEIMDALL_COMPACT_NOW_CC_VERSION -u HEIMDALL_COMPACT_NOW_TTL_S -u HEIMDALL_COMPACT_NOW_NO_TIMER -u CLAUDE_PROJECT_DIR HEIMDALL_COMPACT_NOW_SETTLE_S="${SETTLE:-0}" HOME="$H" HEIMDALL_HOME="$H/.heimdall" "$@"; }
 cw()    { scrub "$CW" "$@" </dev/null >"$OUT" 2>"$ERR"; RC=$?; }                                 # no terminal
 cwpty() { local a="$1"; shift; scrub "$PY" -I "$TMP/pty_drive.py" "$a" -- "$CW" "$@" >"$OUT" 2>"$ERR"; RC=$?; }   # a person at a terminal who types $a
 value() { "$PY" -I "$TMP/chk.py" value "$S"; }
@@ -1128,7 +1128,7 @@ done
 newp; putl "$PRETTY"; cp "$PL" "$TMP/orig"
 cwt on --compact-now --yes
 runhook compact-now-release-precompact '{"hook_event_name":"PreCompact","trigger":"auto"}'
-eq "S9: a PreCompact (before the summary is written) puts it back: exit 0, nothing on stdout, the project's file byte for byte" "0|0|yes|0" "$RC|$(nbytes "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"
+eq "S9: a PreCompact that names no session puts it back: exit 0, nothing on stdout, the project's file byte for byte" "0|0|yes|0" "$RC|$(nbytes "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"
 runhook compact-now-release-start '{"hook_event_name":"SessionStart","source":"startup"}'
 eq "S9: a hook with nothing armed is a quiet no-op" "0|0|0" "$RC|$(nbytes "$OUT")|$(nbytes "$ERR")"
 newp; putl "$PRETTY"
@@ -1293,8 +1293,27 @@ for pair in compact-now-release-start:SessionStart compact-now-release-precompac
   hookat "${pair%:*}" "$(evin "${pair#*:}" sess-other "$FOREIGN")" "$FOREIGN"
   eq "S12: a ${pair#*:} from another session in another project leaves the arming alone: exit 0, nothing on stdout, the trigger still \"1\", the record and the backup kept" '0|0|"1"|2' "$RC|$(nbytes "$OUT")|$(tval)|$(tstate)"
 done
-hookat compact-now-release-precompact "$(evin PreCompact sess-arm "$FOREIGN")" "$FOREIGN"
-released "S12: the arming session's own compaction releases it, wherever that event says it is"
+# the arming session's own PreCompact keeps the arming (observed 2026-12-24: it fired while a request was in flight, the release there raised the threshold again and no compaction followed); the SessionStart after the compaction releases it
+startc()  { printf '{"hook_event_name":"SessionStart","source":"compact","session_id":"%s","cwd":"%s"}' "$1" "$2"; }   # SESSION CWD
+for dir in "$PROJ" "$FOREIGN" /nonexistent/x; do
+  hookat compact-now-release-precompact "$(evin PreCompact sess-arm "$dir")" "$dir"
+  eq "S12: the arming session's own PreCompact keeps the arming, wherever that event says it is [${dir##*/}]: exit 0, silent, the trigger still \"1\", the record and the backup kept" '0|0|0|"1"|2' "$RC|$(nbytes "$OUT")|$(nbytes "$ERR")|$(tval)|$(tstate)"
+done
+hookat compact-now-release-start "$(startc sess-arm "$FOREIGN")" "$FOREIGN"
+released "S12: ...and the SessionStart that follows the compaction releases it"
+armed
+hookat compact-now-release-precompact "$(evin PreCompact sess-other "$PROJ")" "$PROJ"
+released "S12: another session's PreCompact in the armed project still releases it"
+armed; recset expires_at 1
+hookat compact-now-release-precompact "$(evin PreCompact sess-arm "$PROJ")" "$PROJ"
+released "S12: the arming session's own PreCompact releases an arming that has run out"
+armed; printf 'compact-now-release-start\n' >"$H/.heimdall/hooks-disabled"
+hookat compact-now-release-precompact "$(evin PreCompact sess-arm "$PROJ")" "$PROJ"
+released "S12: with the SessionStart hook switched off nothing would release it after the compaction: the arming session's own PreCompact does"
+timed()   { local t0; t0="$("$PY" -c 'import time; print(time.time())')"; "$@"; SECS="$("$PY" -c 'import sys, time; print(time.time() - float(sys.argv[1]))' "$t0")"; }   # the seconds a command took, in SECS
+atleast() { "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
+armed; SETTLE=2 timed hookat compact-now-release-start "$(startc sess-arm "$PROJ")" "$PROJ"
+eq "S12: a release after a compaction waits for the settings file to be read again before the next request goes out" "0|yes|0|yes" "$RC|$(yn same "$PL" "$TMP/orig")|$(tstate)|$(yn atleast "$SECS" 2)"
 armed
 hookat compact-now-release-start "$(evin SessionStart sess-other "$PROJ")" "$PROJ"
 released "S12: a fresh session in the armed project releases it (it would compact at 1% otherwise)"
