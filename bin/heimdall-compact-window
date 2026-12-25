@@ -4,7 +4,7 @@
     heimdall-compact-window status
     heimdall-compact-window on  [--tokens N | --bash-cap [CHARS] | --compact-now] [--yes] [--force]
     heimdall-compact-window off [--bash-cap | --compact-now] [--yes] [--force]
-    heimdall-compact-window release
+    heimdall-compact-window release [--hook]
     heimdall-compact-window release-expired
     heimdall-compact-window revoke
     heimdall-compact-window offer
@@ -28,7 +28,7 @@ and takes it back when no settings source supplies it any more (2.1.329 and late
 of the window: the next request compacts) to the PROJECT's .claude/settings.local.json and never to the user-level settings.json, which every Claude Code session on the machine, in any repository, reads. The project is $CLAUDE_PROJECT_DIR
 (Claude Code sets it for hooks), else the top of the git work tree the working directory is in. It has the window's guarantees (a text-exact edit, a backup, a record; a value of the person's own, in the environment or in a settings file the
 project's local one outranks, is never replaced and --force is not accepted), and hmd puts it back by itself:
-`release` (the hooks compact-now-release-start, on every SessionStart, and compact-now-release-precompact, which fires BEFORE the summary is written so the smaller context cannot compact again),
+`release --hook` (the hooks compact-now-release-start, on every SessionStart, and compact-now-release-precompact, which fires BEFORE the summary is written so the smaller context cannot compact again: each puts back what concerns its event, below),
 an expiry timer (a detached `watch` process; HEIMDALL_COMPACT_NOW_TTL_S seconds, default 300), the expiry check `release-expired` (the hooks compact-now-expiry-prompt, on every UserPromptSubmit, and compact-now-expiry-stop, on every Stop: for the
 day the timer is gone and no session starts, the arming is put back at the first prompt or turn end after its time has passed), or `off --compact-now`. It is refused (exit 5, nothing written; the /compact line stays the way) when the
 running Claude Code is older than 2.1.329 or its version is unknown (read from CLAUDE_CODE_EXECPATH, the session's own binary, not the one on PATH; HEIMDALL_COMPACT_NOW_CC_VERSION is the test seam), when
@@ -64,8 +64,11 @@ off     put the key back as hmd found it, in the settings file of this environme
         the person made or changed stays, with what is theirs. A value that is no longer the one hmd wrote is the person's
         by now: exit 4 unless --force. Without a record for this settings file there is nothing to undo here; any other settings file hmd set the key in is named, to be undone
         with its own CLAUDE_CONFIG_DIR.
-release put every armed compact-now trigger back, in whichever settings file hmd armed it: the verb the hooks and the timer run. It never asks and prints nothing on stdout (a SessionStart hook's
+release put every armed compact-now trigger back, in whichever settings file hmd armed it: the verb a person and the timer run. It never asks and prints nothing on stdout (a SessionStart hook's
         stdout reaches the model); a value that is no longer hmd's is the person's and is left, the record cleared. Exit 0 unless a file could not be restored (1).
+        --hook (the two hooks) reads the event's payload on stdin and puts back only what concerns it: the arming of the event's session, one in the event's project ($CLAUDE_PROJECT_DIR or the payload's cwd, the top of their git work tree,
+        or the main checkout of a linked worktree, whose local settings Claude Code reads too) or one whose time is over. An arming another session made in another project is kept; whatever cannot be told (no payload or session id, a
+        record with none, no project, a stdin that is a terminal or is not closed) puts it back.
 release-expired
         `release` for the armings whose time is over (expires_at has passed; a record that gives no usable expiry counts as over) and for no other: what the hooks compact-now-expiry-prompt (UserPromptSubmit) and compact-now-expiry-stop (Stop)
         run, so an arming is put back at the first prompt or turn end after its time has passed even when the expiry timer is gone. It runs on every prompt and turn end while anything is armed, so it asks nothing of git, the network or the running build, makes ONE attempt
@@ -115,6 +118,7 @@ TRIGGER_MIN_VERSION = (2, 1, 329)   # the build that takes CLAUDE_AUTOCOMPACT_PC
 TRIGGER_TTL_S, TTL_ENV = 300, "HEIMDALL_COMPACT_NOW_TTL_S"   # how long an arming lasts; the test seam is an integer of 1 to 3600
 VERSION_ENV, NO_TIMER_ENV = "HEIMDALL_COMPACT_NOW_CC_VERSION", "HEIMDALL_COMPACT_NOW_NO_TIMER"   # test seams: the running build's version, and "1" to start no expiry timer
 RELEASE_TRIES, WATCH_POLL_S = 3, 2.0
+PAYLOAD_WAIT_S, PAYLOAD_MAX = 2.0, 1 << 20   # `release --hook`: how long the event's payload is waited for on stdin, and how much of it is read
 QUIET = False   # `release` and the timer print nothing on stdout: a SessionStart hook's stdout reaches the model
 
 
@@ -160,7 +164,7 @@ TRIGGER = Lever(
     key="CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", slot="trigger", what="the one-shot compaction trigger", unit="percent of the window", default=1, low=1, high=99,
     accepts="1", select=" --compact-now", value_flag="", infix="compact-now.",
     cost="the agent compacts the conversation on its next request once it has reloaded the file (a threshold of {}% of the window); every session in this project, and every subagent still running in this one, that makes a request "
-         "meanwhile compacts too, and no session in another repository does; hmd puts the file back when a compaction starts, on any session start, or when the minutes are up; needs Claude Code 2.1.329 or later",
+         "meanwhile compacts too, and no session in another repository does; hmd puts the file back when this session or this project compacts or starts a session, or when the minutes are up; needs Claude Code 2.1.329 or later",
     unset="not armed (`hmd compact-window on --compact-now` arms it in this project's .claude/settings.local.json for a few minutes, with your yes; /hmd:save does it)",
     live=lambda percent: "", env_var="CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", shadows=True, parent="env", quote=True, transient=True, project=True)
 LEVERS = (WINDOW, CAP, TRIGGER)
@@ -861,7 +865,7 @@ def cmd_on(args):
             remember_consent(doc.path)
         start_timer(written["arm_id"], written["expires_at"])
         say("armed: %s is %s in the env block of %s (arm %s)" % (lever.key, wanted, tilde(doc.path), written["arm_id"]))
-        say("In this project only: Claude Code compacts on its next request once it has reloaded the file. It is put back by itself: when a compaction starts, on any session start, or at %s (%d s); by hand: %s"
+        say("In this project only: Claude Code compacts on one of its next requests, once it has reloaded the file. It is put back by itself: when this session or this project compacts or starts a session, or at %s (%d s); by hand: %s"
             % (utc_stamp(written["expires_at"]), written["expires_at"] - int(time.time()), lever.command("off")))
         return 0
     say("set %s to %s %s in %s" % (lever.key, format(value, ","), lever.unit, tilde(doc.path)))
@@ -957,9 +961,9 @@ def run_out(record, now):
     return not (isinstance(expires, int) and expires > now)
 
 
-def armed_settings(arm=None, expired_by=None):
+def armed_settings(arm=None, expired_by=None, concerns=None):
     """The settings files hmd has the compact-now trigger armed in: every record of the trigger on disk, whatever CLAUDE_CONFIG_DIR this process has (a hook may run in another one). Given `arm`, only the
-    file that arming (its id) is in; given `expired_by` (an epoch second), only the files whose arming is over by then (run_out)."""
+    file that arming (its id) is in; given `expired_by` (an epoch second), only the files whose arming is over by then (run_out); given `concerns(settings, record)`, only the files it says yes to."""
     suffix = "." + TRIGGER.infix + STATE_FILE
     try:
         names = sorted(name for name in os.listdir(state_dir()) if name.endswith(suffix) and "." not in name[:-len(suffix)])
@@ -972,17 +976,18 @@ def armed_settings(arm=None, expired_by=None):
             settings = record["settings"]
         except (Unusable, ValueError, TypeError, KeyError, RecursionError):
             continue
-        if isinstance(settings, str) and settings not in found and (arm is None or record.get("arm_id") == arm) and (expired_by is None or run_out(record, expired_by)):
+        if (isinstance(settings, str) and settings not in found and (arm is None or record.get("arm_id") == arm) and (expired_by is None or run_out(record, expired_by))
+                and (concerns is None or concerns(settings, record))):
             found.append(settings)
     return found
 
 
-def release_all(arm=None, expired_by=None, tries=RELEASE_TRIES):
-    """Put every armed trigger back (the one with id `arm`, when given; only those whose time is over by `expired_by`, when given), quietly. A file somebody else saved at that very moment is retried, `tries` attempts in all: the check
+def release_all(arm=None, expired_by=None, tries=RELEASE_TRIES, concerns=None):
+    """Put every armed trigger back (the one with id `arm`, when given; only those whose time is over by `expired_by`, when given; only those `concerns` says yes to, when given), quietly. A file somebody else saved at that very moment is retried, `tries` attempts in all: the check
     before the rename fails the write, never the person's change."""
     worst = 0
     with quietly():
-        for settings in armed_settings(arm, expired_by):
+        for settings in armed_settings(arm, expired_by, concerns):
             for attempt in range(tries):
                 code = undo(TRIGGER, settings, True, False, release=True)
                 if code != EXIT_FAILED:
@@ -993,8 +998,87 @@ def release_all(arm=None, expired_by=None, tries=RELEASE_TRIES):
     return 0 if worst == 0 else EXIT_FAILED
 
 
+def hook_payload():
+    """The payload of the hook event on stdin, as a dict; None when there is none to read: a terminal, an empty or closed stdin, text that is not one JSON object, or a payload that does not arrive within PAYLOAD_WAIT_S (a stdin nobody closes is
+    not waited for)."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return None
+    try:
+        fd = sys.stdin.fileno()
+        chunks, size, deadline = [], 0, time.monotonic() + PAYLOAD_WAIT_S
+        while size < PAYLOAD_MAX:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                break
+            chunk = os.read(fd, 1 << 14)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = json.loads(b"".join(chunks).decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def event_roots(payload):
+    """The directories whose .claude/settings.local.json the session behind a hook event reads, by their real paths: $CLAUDE_PROJECT_DIR and the payload's cwd, the top of each one's git work tree and, for a linked worktree, its main checkout
+    (Claude Code reads that one's local settings too: docs/analysis/2026-11-26-save-auto-compact.md, row 6). None when git could not be asked or its answer could not be read: the project cannot be told."""
+    named = [value for value in (os.environ.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")) if isinstance(value, str) and os.path.isabs(value) and os.path.isdir(value)]
+    roots = set()
+    for start in sorted(set(os.path.realpath(value) for value in named)):
+        roots.add(start)
+        code, out, _ = git(["rev-parse", "--show-toplevel", "--git-common-dir"], start)
+        if code is None:
+            return None
+        if code != 0:
+            continue   # not a git work tree: the directory itself is all there is
+        lines = out.rstrip("\n").split("\n")
+        if len(lines) != 2:
+            return None
+        common = os.path.normpath(os.path.join(start, lines[1]))
+        roots.add(os.path.realpath(lines[0]))
+        if os.path.basename(common) == ".git":
+            roots.add(os.path.realpath(os.path.dirname(common)))
+    return roots
+
+
+def same_dir(one, other):
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        return False
+
+
+def event_filter(payload):
+    """Which armings the hook event behind `payload` puts back, as a test of (settings, record); None for every one. An arming another session made in another project is kept while it is inside its time; the event's session's own, one in the
+    event's project, one that has run out and whatever cannot be told (no payload or session id, an arming with none, no project) is put back."""
+    session = payload.get("session_id") if payload else None
+    if not (isinstance(session, str) and session):
+        return None
+    roots = event_roots(payload)
+    if not roots:
+        return None
+    now = time.time()
+
+    def concerns(settings, record):
+        armed_by = record.get("session")
+        if not (isinstance(armed_by, str) and armed_by) or armed_by == session or run_out(record, now):
+            return True
+        armed_root = os.path.dirname(os.path.dirname(settings))
+        return any(same_dir(armed_root, root) for root in roots)
+
+    return concerns
+
+
 def cmd_release(args):
-    return release_all()
+    concerns = None
+    if args.hook:
+        try:
+            concerns = event_filter(hook_payload())
+        except Exception as exc:   # the boundary of a hook: an event that cannot be read puts everything back, the safe way to be wrong
+            warn("the event could not be read (%s: %s): every armed trigger is put back" % (type(exc).__name__, " ".join(str(exc).split())))
+    return release_all(concerns=concerns)
 
 
 def cmd_release_expired(args):
@@ -1132,7 +1216,7 @@ def main(argv):
     verbs = parser.add_subparsers(dest="verb", required=True)
     verbs.add_parser("status")
     verbs.add_parser("offer")
-    verbs.add_parser("release")
+    verbs.add_parser("release").add_argument("--hook", action="store_true")   # the two hooks: put back only what concerns the event on stdin
     verbs.add_parser("release-expired")
     verbs.add_parser("revoke")
     timer = verbs.add_parser("watch")   # internal: the expiry timer `on --compact-now` starts

@@ -194,3 +194,26 @@ that repository compacts until one of the other three paths runs. The expiry che
 - Proof: `test/compact-window.test.sh`, section S11 (the verb on an expired and an unexpired arming, from outside any project, per arming across two projects, a
   re-arm, a record with no usable expiry, a value the person changed, a record that is not JSON, one that cannot be used; then the real hook commands from
   `hooks.json`, each on its own switch, with a stale plugin root).
+
+## Follow-up (2026-12-25): the release hooks are scoped, and `/hmd:save` carries on in the same turn
+
+Observed 2026-12-24: armed at 14:22:21Z, the override visible in the session's environment, put back by 14:23:03Z with no compaction in that session while sessions in
+other repositories were active. The exact releasing event was not identified. What the code allowed is certain: `release` put back every armed trigger on any
+SessionStart and any PreCompact, in any repository.
+
+- The two hooks now run `release --hook`, which reads the event's payload on stdin (`session_id`, `cwd`) and `CLAUDE_PROJECT_DIR`, and puts an arming back when the
+  event's session is the one that armed, when the event is in the armed project (`CLAUDE_PROJECT_DIR` or `cwd`, their git toplevel, or the main checkout of a linked
+  worktree, whose local settings Claude Code reads too: row 6 above), when the arming has run out, or when the payload, either session id or the project cannot be told.
+  Only an arming made by another session in another project is kept. Plain `release` (by hand) still puts back every one; a terminal or never-closed stdin is not
+  waited for.
+- `/hmd:save`, armed, no longer stops after arming: after the git checkpoint it reads `status` once and goes on to the handoff's `next:` step in the same turn, the
+  compaction landing before one of the next requests, and the re-injected handoff says to act on that step without waiting for a "continue" unless it is gated on a
+  person. Not armed, or `--no-compact`, the `/compact` line is handed over as before; a release before the compaction is said in one line and the line printed, and
+  the work still goes on.
+- Still true: a session starting or compacting in the SAME repository releases the arming, which is deliberate (it would compact at 1% of its window there), so a busy
+  second terminal can still take it away before the compaction begins; `status` is what tells `/hmd:save` so.
+- Not verified: no live end-to-end run has been done, here or in the two entries above. That the hook payload's `session_id` is the `CLAUDE_CODE_SESSION_ID` the arming
+  recorded is assumed (the project match releases the arming session's own events either way), and that the compaction begins before the next request of the same turn
+  is as documented for the threshold check, not observed.
+- Proof: `test/compact-window.test.sh` section S12 (the real hook commands from `hooks.json`; the cross-project case failed before the change) and
+  `test/hmd-continue.test.sh`.

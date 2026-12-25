@@ -1,17 +1,17 @@
 {
-  "digest": "8dde00906ce7447b58296e6783635e2e948eafbf4ba8d2108a254b360e9c0751",
+  "digest": "6802abd3cf7843caa2bad13237e1337052d7e59666aab8068bc90eef38ede5c1",
   "info": {
     "git_trees": {
       "agents": "c38b8a6e3cb3c115de2a1688ffd5b41dc7d74e2a",
-      "commands": "f29bde334b77a54be1337f9dd95418cd3c94e2ca",
-      "hooks": "efc3b60eeafc9f2733116840c1ac6e0043fc47af",
+      "commands": "859201b38b069e43d528f3b5e1a4dae13b848e84",
+      "hooks": "9789ae9254cc2980b48609d0f0a80b16ff38b650",
       "settings.json": "a801e6987fbbc30fb191d45da20e52b211cf767f",
-      "skills": "bf8d45951f3dbab918d89b8fed3ede98cdf18f64"
+      "skills": "e06615533003478c37312b58efdf8362682a31f9"
     },
-    "recorded_utc": "2026-12-19T09:12:20Z",
+    "recorded_utc": "2026-12-25T05:02:08Z",
     "summary": {
       "agents": 17,
-      "bytes": 668473,
+      "bytes": 668538,
       "commands": 20,
       "hooks_run": 17,
       "hooks_skipped": 10,
@@ -196,12 +196,12 @@
         "sha256": "6ec5ee615455ed9db7f290cf785462c0735668e5161f166f880b090c293cd559"
       },
       "commands/continue.md": {
-        "bytes": 981,
+        "bytes": 1077,
         "frontmatter": {
-          "bytes": 222,
-          "sha256": "02aeccd650e0a54eabec9938ac8428be26fa66a56c740a5e6495cb5186b3aed0"
+          "bytes": 250,
+          "sha256": "037ed56302ad940f552235593e6d09fc050e15c8667e4e632131328535f71d1d"
         },
-        "sha256": "00300dac05521da103240d87a69db7ef1da7ae4aa54dbdb8a01e664dfe00293c"
+        "sha256": "34e62d1ded1cc5c08e907efcf076f666da1d2a49bbf95c0cbc5d52442dc084f0"
       },
       "commands/debloat.md": {
         "bytes": 4642,
@@ -300,12 +300,12 @@
         "sha256": "1e34d9650393650114b5a90ca45734856ab289fbb55187fdd4031b096ed723a6"
       },
       "commands/save.md": {
-        "bytes": 19491,
+        "bytes": 19410,
         "frontmatter": {
-          "bytes": 624,
-          "sha256": "6331e085426e887310c008971ca419049c5760fb244541ab0ebbf872681355ed"
+          "bytes": 646,
+          "sha256": "8331d57d748f02dd951260d7a11a96d064160c9762aa7ae12fd26e5d91922189"
         },
-        "sha256": "c33ee8478657b0f5b3e2a56d1c2119326d177f4ac34e29775523216e0281902a"
+        "sha256": "13b49ec6c9a71b9a5770a7b3338895261f42619bffa589c161bf69d68ce1a965"
       },
       "commands/status.md": {
         "bytes": 1474,
@@ -452,12 +452,12 @@
         "sha256": "1a9312b9ed8ca3c469fcfc445ab58a77d13e6d65f8bb80b4fb1cf0d32264da2c"
       },
       "skills/hmd-commands/SKILL.md": {
-        "bytes": 8088,
+        "bytes": 8138,
         "frontmatter": {
           "bytes": 315,
           "sha256": "9e94e9216aec7a8445ef2e0751308930895c8ca03e27a68e4ddc1ba4390b5933"
         },
-        "sha256": "80b4155acc2b59d0eb7c5b4718f6fafcb65800b237364bd2c8dd535972ee798f"
+        "sha256": "979d415266db79953b13cd5f9e7e8d9fae8f42e3c4c227d56f6db4b135eeac54"
       },
       "skills/mac-deep-clean/SKILL.md": {
         "bytes": 10855,
@@ -673,7 +673,7 @@
         "skipped": "prunes agent worktrees from a detached process"
       },
       "SessionStart/17-compact-now-release-start": {
-        "command_sha256": "e27fa4cdfd11a5fcb445577b3d7f423f2ea9c1843052c95354c173f88c292032",
+        "command_sha256": "acf96f2b798f39091171fd4c80af2563cc64abbf506ba832fe1d4254e2b45a66",
         "id": "compact-now-release-start",
         "matcher": null,
         "run": false,
@@ -773,7 +773,7 @@
     },
     "hooks_json": {
       "hooks/hooks.json": {
-        "bytes": 43634,
+        "bytes": 43648,
         "events": {
           "PostToolUse": 8,
           "PostToolUseFailure": 1,
@@ -785,7 +785,7 @@
           "SubagentStop": 4,
           "UserPromptSubmit": 8
         },
-        "sha256": "8b7f34f1cc78837d10075bddb354e3c357925ad07ef1c93420b3a297af47bb6c"
+        "sha256": "690ca6985f49e9aac3b504fb7c6a2711e3f24f9582f3a26e7241d62061c11df8"
       }
     },
     "settings": {
