@@ -525,7 +525,7 @@ trig_row() { # [VAR=value ...]: the `trigger` row `heimdall-compact-window statu
 aexpl()    { tail -n 2 "$TMPROOT/aout" | sed -n 1p; }   # the explanation line, right above the /compact line
 end_said() { sed -n -E 's/.*\(until ([0-9]{2}:[0-9]{2}:[0-9]{2}) UTC;.*/\1/p'; }   # stdin: the explanation line -> the end time it tells the person
 end_kept() { sed -n -E 's/.*expires at [0-9]{4}-[0-9]{2}-[0-9]{2}T([0-9]{2}:[0-9]{2}:[0-9]{2})Z.*/\1/p'; }   # stdin: the trigger row -> the end time the tool really keeps
-unarm() { env "${CWENV[@]}" "$ARMT/bin/heimdall-compact-window" release >/dev/null 2>&1; }   # what any session start runs
+unarm() { env "${CWENV[@]}" "$ARMT/bin/heimdall-compact-window" release >/dev/null 2>&1; }   # a release by hand: every arming
 WEXTRA=""
 
 rm -f "$SETF"; PROJ="$(mk_project arm1)"; awrite
@@ -545,15 +545,15 @@ else
 fi
 # 3r2. armed: the person is told how long the arming lasts and what releases it sooner, and the end time is the one the tool really keeps (the `expires at` of the status row, which 3s2 pins), not a constant
 AEXPL="$(aexpl)"; ROW="$(trig_row)"
-if printf '%s\n' "$AEXPL" | grep -qE '^\[heimdall-continue\] auto-compact is armed for 5 min \(until [0-9]{2}:[0-9]{2}:[0-9]{2} UTC; any session starting or compacting anywhere releases it sooner\): if it was released or has not started, paste to compact with the thread kept \([0-9]+ of 1500 chars; only you can run /compact\):$' \
+if printf '%s\n' "$AEXPL" | grep -qE '^\[heimdall-continue\] auto-compact is armed for 5 min \(until [0-9]{2}:[0-9]{2}:[0-9]{2} UTC; another session starting or compacting in this repository releases it sooner\): carry on with the next step; if it was released before it started, paste to compact with the thread kept \([0-9]+ of 1500 chars; only you can run /compact\):$' \
    && [ -n "$(printf '%s\n' "$AEXPL" | end_said)" ] && [ "$(printf '%s\n' "$AEXPL" | end_said)" = "$(printf '%s\n' "$ROW" | end_kept)" ]; then
-  ok "3r2. armed: the line above the /compact line says how long the arming lasts (5 min) and until when (the end time the tool keeps, the one status shows), that any session starting or compacting anywhere releases it sooner, and that the paste is the way if it was released"
+  ok "3r2. armed: the line above the /compact line says how long the arming lasts (5 min) and until when (the end time the tool keeps, the one status shows), that another session starting or compacting in this repository releases it sooner, says to carry on, and that the paste is the way if it was released"
 else
   bad "3r2. the armed explanation lacks the duration, the real end time or the release conditions: '$AEXPL' / status row '$ROW'"
 fi
 CLAUDE_CONFIG_DIR="$CFGDIR" "$ARMT/bin/heimdall-compact-window" release >"$TMPROOT/rout" 2>&1; rrc=$?
 if [ "$rrc" = "0" ] && [ ! -s "$TMPROOT/rout" ] && [ ! -e "$(projf)" ] && [ ! -d "$PROJ/.claude" ] && [ ! -e "$SETF" ]; then
-  ok "3s. release (what the hooks run) puts it back, from any directory: exit 0, nothing printed, the settings file hmd made for it gone again, and the .claude directory it made with it"
+  ok "3s. release (by hand or by the timer) puts it back, from any directory: exit 0, nothing printed, the settings file hmd made for it gone again, and the .claude directory it made with it"
 else
   bad "3s. release did not put the trigger back (rc=$rrc, project file: $(cat "$(projf)" 2>/dev/null | head -c 200)): $(head -c 200 "$TMPROOT/rout")"
 fi
@@ -582,7 +582,7 @@ fi
 ARMT2="$TMPROOT/armtree2"; cp -R "$ARMT" "$ARMT2"
 printf '#!/usr/bin/env bash\necho "armed: stand-in"\necho "In this project only: it is put back by itself at some point"\n' >"$ARMT2/bin/heimdall-compact-window"; chmod +x "$ARMT2/bin/heimdall-compact-window"
 PROJ="$(mk_project arm12)"; note_of | env "${CWENV[@]}" "$ARMT2/bin/heimdall-continue" write --repo "$PROJ" >"$TMPROOT/aout" 2>"$TMPROOT/aerr"; ARC=$?
-if [ "$ARC" = "0" ] && aexpl | grep -qF 'auto-compact is armed for a few minutes (any session starting or compacting anywhere releases it sooner): if it was released or has not started, paste to compact with the thread kept ('; then
+if [ "$ARC" = "0" ] && aexpl | grep -qF 'auto-compact is armed for a few minutes (another session starting or compacting in this repository releases it sooner): carry on with the next step; if it was released before it started, paste to compact with the thread kept ('; then
   ok "3s4. no readable end in the tool's line: still announced as lasting a few minutes, with the release conditions and the paste as the way"
 else
   bad "3s4. the fallback explanation is wrong (rc=$ARC): '$(aexpl)' // $(head -c 200 "$TMPROOT/aerr")"
@@ -644,16 +644,27 @@ if grep -qF -- '--no-compact' "$CMD" && grep -qF 'on --compact-now --yes' "$CMD"
 else
   bad "3z. commands/save.md does not document --no-compact, the per-repository consent question and its command, the status check and the released-before-compaction message, or the commit exclusion"
 fi
-# 3z2. step 7 names the three states of the status row exactly as the real tool prints them (3r2 and 3s2 pin those), tells the person up front what the arming depends on, and no longer takes `set by hmd`
-# (which an EXPIRED row carries too) for "still armed"
+# 3z2. armed, the save carries on in the same turn: step 7 reads the status row by its three states as the real tool prints them (3r2 and 3s2 pin those), says one line and goes to the next step, prints the /compact line only when the arming was released,
+# and no step tells the model to stop after arming
 STEP7="$(awk '/^### 7\. /{on=1} /^## When it does not go cleanly/{on=0} on' "$CMD")"
 if [ -n "$STEP7" ] && printf '%s\n' "$STEP7" | grep -qF 'heimdall-compact-window" status' \
    && printf '%s\n' "$STEP7" | grep -qF '`expires at <time>`' && printf '%s\n' "$STEP7" | grep -qF '`EXPIRED at <time>`' && printf '%s\n' "$STEP7" | grep -qF '`not armed`' \
-   && printf '%s\n' "$STEP7" | grep -qF 'Compacting automatically if your next message comes before' && printf '%s\n' "$STEP7" | grep -qF 'another session starts or compacts first' \
-   && printf '%s\n' "$STEP7" | grep -qF 'released before the compaction began' && ! printf '%s\n' "$STEP7" | grep -qF 'says `set by hmd`'; then
-  ok "3z2. step 7 of commands/save.md reads the status row by its three states (expires at / EXPIRED at / not armed), tells the person the deadline and that another session starting or compacting first releases it, and does not take 'set by hmd' for still armed"
+   && printf '%s\n' "$STEP7" | grep -qF 'do not end the turn and hand over no line' && printf '%s\n' "$STEP7" | grep -qF 'Saved <sha>; compacting, then continuing with: <next>' \
+   && printf '%s\n' "$STEP7" | grep -qF 'without waiting for the user' && printf '%s\n' "$STEP7" | grep -qF 'released before the compaction began' \
+   && printf '%s\n' "$STEP7" | grep -qF 'still continue with the next step' && printf '%s\n' "$STEP7" | grep -qF 'gated on a human' \
+   && ! grep -qF 'Do not start the next step' "$CMD" && ! printf '%s\n' "$STEP7" | grep -qF 'says `set by hmd`'; then
+  ok "3z2. commands/save.md, armed: does not end the turn or hand over a line, says one line and carries on with the next step, reads the status row by its three states, and on a release before the compaction prints the line and still carries on"
 else
-  bad "3z2. step 7 of commands/save.md does not name the status row states, the deadline message or the release by another session (section found: $([ -n "$STEP7" ] && echo yes || echo no))"
+  bad "3z2. commands/save.md still stops after arming, or step 7 lacks the status states, the carry-on line or the released fallback (section found: $([ -n "$STEP7" ] && echo yes || echo no))"
+fi
+# 3z3. what the compaction brings back tells the model to act now, and to commit the save's checkpoint first when the compaction came before it
+PROJ="$(mk_project arm13)"; WEXTRA="--no-compact"; awrite; WEXTRA=""
+CTX="$(env "${CWENV[@]}" "$ARMT/bin/heimdall-continue" inject --repo "$PROJ" --source compact </dev/null 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])' 2>/dev/null)"
+if printf '%s\n' "$CTX" | grep -qF 'Act on the next step now, without waiting for a "continue", unless it is gated on a human' \
+   && printf '%s\n' "$CTX" | grep -qF "If the save's git checkpoint is not committed yet, commit it first"; then
+  ok "3z3. the re-injected handoff says to act on the next step now without waiting for a \"continue\" unless it is gated on a human, and to commit the save's checkpoint first if it is not committed"
+else
+  bad "3z3. the re-injected handoff does not say to act now (or to commit first): '$(printf '%s' "$CTX" | head -c 300)'"
 fi
 
 # ── helpers for the hook and the helper cases (P holds a fresh, recorded, untracked handoff from the real write) ─
