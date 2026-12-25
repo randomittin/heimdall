@@ -5,7 +5,7 @@ WHY. No skill, command or hook can run /compact or /clear: only the user types t
 source "compact" can (hookSpecificOutput.additionalContext). So "compact, then carry on with full context" is three jobs, and this tool does the
 two that are not the user's: it WRITES a handoff before the compaction and INJECTS it after. The third, typing the line, stays with the user, with one way round it: `write` ARMS
 Claude Code's own auto-compact (bin/heimdall-compact-window on --compact-now: a transient, consented change to the env block of THIS repository's .claude/settings.local.json, never the user-level settings.json that
-every session on the machine reads, which makes the next request compact, put back by the PreCompact and SessionStart hooks, an expiry timer or `off`; the evidence is docs/analysis/2026-11-26-save-auto-compact.md), and the line stays
+every session on the machine reads, which makes one of the next requests compact, mid-turn included, so the save carries on in the same turn; put back by the PreCompact and SessionStart hooks (for this session or this repository), an expiry timer or `off`; the evidence is docs/analysis/2026-11-26-save-auto-compact.md), and the line stays
 as the fallback for everything that cannot be armed (no yes yet for this repository, a Claude Code older than 2.1.329, automatic compaction off, a value of the person's own in the way, git tracking the file or a link in its way).
 
 WHO CALLS IT. /hmd:save (commands/save.md) is the one command that calls `write`: its save and its handoff are one move, so this is the single code path
@@ -21,9 +21,9 @@ Usage:
         checkpoint was saved and the handoff will be re-injected (compacting without it would lose the thread), and never with --no-compact. Arming
         is best-effort and changes neither the exit status nor the last line: a missing yes, an old build, automatic compaction off, a value of the person's own
         all say why on stderr and leave the line as the way. Armed, the line above the /compact line also says how long the arming lasts and until when (read from
-        compact-window's own end time) and that any session starting or compacting anywhere releases it sooner: a release leaves no record (compact-window deletes it
-        when it puts the trigger back), so nothing after the save can tell the person it happened, and they are told up front what the arming depends on and that
-        the paste is the way if it was released.
+        compact-window's own end time) and that another session starting or compacting in this repository releases it sooner (a session elsewhere does not). A
+        release leaves no record (compact-window deletes it when it puts the trigger back), so /hmd:save reads `status` before it carries on, and the line is the way
+        if the arming was released before it started.
   heimdall-continue focus
         the note on stdin; prints the `/compact <focus>` line and nothing else (no checkpoint, nothing written).
   heimdall-continue inject [--repo DIR] [--source S]
@@ -102,7 +102,7 @@ DEFAULT_HANDOFF_WINDOW_HOURS = 336  # 14 days for cross-backend / session resume
 CW_NAME = "heimdall-compact-window"  # the tool that arms Claude Code's own auto-compact (a sibling of this launcher's bin directory)
 CW_BUDGET_S = 30  # `on --compact-now` may ask the session's binary for its version (10 s) and start the expiry timer
 UNTIL_RE = re.compile(r"\bor at \d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})Z \((\d+) s\)")  # the end of the arming as `on --compact-now` prints it: "... or at 2026-11-26T18:32:20Z (300 s); by hand: ..."
-RELEASED_SOONER = "any session starting or compacting anywhere releases it sooner"  # compact-window's `release` runs on every SessionStart and every PreCompact, in any repository
+RELEASED_SOONER = "another session starting or compacting in this repository releases it sooner"  # compact-window's hooks put back this session's or this repository's arming (or one they cannot place); a session elsewhere leaves it
 SKEW_S = 120  # a clock this far ahead still reads as now; further is a planted date
 MAX_FILE = 1 << 20
 MAX_NOTE = 1 << 16
@@ -323,7 +323,7 @@ def checkpoint_pass(root, note):
 
 def render_note(note, fields, facts, problems, stamp, window):
     out = ["# Continue note - %s (written by /hmd:save)" % stamp, ""]
-    out.append("Re-injected once, after the first compaction within %d min of this note. Act on the next step first." % window)
+    out.append("Re-injected once, after the first compaction within %d min of this note. Act on the next step now, without waiting for a \"continue\", unless it is gated on a human." % window)
     out.append("")
     if note["goal"]:
         out.append("- **Goal:** " + note["goal"])
@@ -456,7 +456,7 @@ def arm_compaction(root):
     rc, out, err = run([tool, "on", "--compact-now"], root, CW_BUDGET_S)
     if rc == 0:
         said = [ln.strip() for ln in out.split("\n") if ln.strip()]
-        say("[heimdall-continue] auto-compact armed: Claude Code compacts on its next request and the handoff comes back by itself")
+        say("[heimdall-continue] auto-compact armed: Claude Code compacts on one of its next requests and the handoff comes back by itself")
         if said:
             say("[heimdall-continue] %s" % clean(said[-1], 400))
         return end_of(said[-1] if said else "")
@@ -512,7 +512,7 @@ def cmd_write(args):
     line = focus_line(note)
     if armed:
         span, until = armed
-        say("[heimdall-continue] auto-compact is armed for %s (%s%s): if it was released or has not started, paste to compact with the thread kept (%d of %d chars; only you can run /compact):"
+        say("[heimdall-continue] auto-compact is armed for %s (%s%s): carry on with the next step; if it was released before it started, paste to compact with the thread kept (%d of %d chars; only you can run /compact):"
             % (span, "until %s UTC; " % until if until else "", RELEASED_SOONER, len(line), LINE_CAP))
     else:
         say("[heimdall-continue] paste to compact with the thread kept; ignore to just save (%d of %d chars; only you can run /compact):" % (len(line), LINE_CAP))
@@ -600,7 +600,8 @@ def cmd_inject(args):
     if why is not None:
         warn("[heimdall-continue] %s/%s not injected: %s" % (REL, NAME, why))
         return OK
-    header_why = "re-injected once on session resume:" if cli_source == "handoff" else "re-injected once because this session was just compacted:"
+    header_why = ("re-injected once on session resume:" if cli_source == "handoff" else
+                  "re-injected once because this session was just compacted. If the save's git checkpoint is not committed yet, commit it first:")
     parts = ["[heimdall] /hmd:save handoff (written %s ago), %s" % (ago(max(0, now - written)), header_why),
              scrub(body).strip("\n")]
     context = "\n\n".join(parts)

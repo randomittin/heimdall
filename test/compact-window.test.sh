@@ -52,6 +52,8 @@
 #      from a directory in no project too, and only that one (the time is judged per arming, and arming again gives a new one); one still inside its time is kept; a record with no usable expiry counts as over; a value the person changed meanwhile
 #      is left; a record that is not JSON is skipped and one that cannot be used costs ONE line on stderr; nothing is printed on stdout and the exit status is 0 whatever the state; the real hook commands from hooks.json do the same, each honours
 #      the operator's switch on its own id, and a hook that cannot find the tool says one line on stderr
+#   S12 the release hooks (`release --hook`): an arming made by another session in another project is kept; the arming session, the armed project (a subdirectory, a linked worktree), a run-out arming, or a payload, session or project that cannot be told,
+#      release it; a plain `release` still puts back all; a terminal or never-closed stdin is not waited for
 #
 # HERMETIC. HOME, HEIMDALL_HOME and the settings file are throwaway for every scenario; CLAUDE_CONFIG_DIR is unset; nothing reads or writes the operator's ~/.claude
 # or ~/.heimdall. CW_BIN=<file> points the suite at another copy of the tool (a mutant, for the break-it check).
@@ -1273,6 +1275,64 @@ eq "S11: a hook that cannot find the tool (a stale plugin root) while something 
 printf 'garbage' >"$(trec)"
 runhook compact-now-expiry-prompt "$UPS"
 eq "S11: a broken record: the hook still exits 0, with nothing on stdout or stderr" "0|0|0" "$RC|$(nbytes "$OUT")|$(nbytes "$ERR")"
+
+
+# S12. the two release HOOKS put back only what concerns their event (release --hook, the payload on stdin): the arming session, the armed project, an arming that has run out, or anything that cannot be told. An arming another session made in another
+# project is kept: before this, any session start or compaction anywhere released it (observed 2026-12-24: released 40 s after it was armed, and no compaction followed)
+gitrepo() { mkdir -p "$1"; git -c init.defaultBranch=main -C "$1" init -q; }
+cwts()    { local who="$1"; shift; inproj scrub env HEIMDALL_COMPACT_NOW_CC_VERSION="$CCV" HEIMDALL_COMPACT_NOW_NO_TIMER=1 CLAUDE_CODE_SESSION_ID="$who" "$CW" "$@" </dev/null >"$OUT" 2>"$ERR"; RC=$?; }   # the session with that id, in PROJ
+evin()    { printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","transcript_path":"/x.jsonl"}' "$1" "$2" "$3"; }                                                                               # EVENT SESSION CWD
+hookat()  { printf '%s' "$2" | scrub env CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$3" sh -c "$(cat "$TMP/$1.cmd")" >"$OUT" 2>"$ERR"; RC=$?; }                                                       # ID PAYLOAD DIR: the hook as a session whose project is DIR runs it
+armed()   { newp; putl "$PRETTY"; cp "$PL" "$TMP/orig"; cwts sess-arm on --compact-now --yes; }                                                                                                          # a project armed by sess-arm
+released() { eq "$1" "0|0|yes|0" "$RC|$(nbytes "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"; }                                                                                                       # exit 0, nothing on stdout, the project's file byte for byte, record and backup gone
+FOREIGN="$TMP/foreign"; gitrepo "$FOREIGN"
+armed
+for pair in compact-now-release-start:SessionStart compact-now-release-precompact:PreCompact; do
+  hookat "${pair%:*}" "$(evin "${pair#*:}" sess-other "$FOREIGN")" "$FOREIGN"
+  eq "S12: a ${pair#*:} from another session in another project leaves the arming alone: exit 0, nothing on stdout, the trigger still \"1\", the record and the backup kept" '0|0|"1"|2' "$RC|$(nbytes "$OUT")|$(tval)|$(tstate)"
+done
+hookat compact-now-release-precompact "$(evin PreCompact sess-arm "$FOREIGN")" "$FOREIGN"
+released "S12: the arming session's own compaction releases it, wherever that event says it is"
+armed
+hookat compact-now-release-start "$(evin SessionStart sess-other "$PROJ")" "$PROJ"
+released "S12: a fresh session in the armed project releases it (it would compact at 1% otherwise)"
+armed; mkdir -p "$PROJ/sub/deeper"
+runhook compact-now-release-start "$(evin SessionStart sess-other "$PROJ/sub/deeper")"
+eq "S12: ...so does one whose cwd is a subdirectory of it (no CLAUDE_PROJECT_DIR: the git toplevel decides)" "yes|0|0|yes|0" "$(yn test -d "$PROJ/sub/deeper")|$RC|$(nbytes "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"
+armed; printf 'x\n' >"$PROJ/f"; git -C "$PROJ" add f
+git -C "$PROJ" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm init
+git -C "$PROJ" -c core.hooksPath=/dev/null worktree add -q -b side "$H/wt" >/dev/null 2>&1
+hookat compact-now-release-start "$(evin SessionStart sess-other "$H/wt")" "$H/wt"
+eq "S12: ...and one in a linked worktree of it, where Claude Code reads the main checkout's local settings too" "yes|0|0|yes|0" "$(yn test -f "$H/wt/.git")|$RC|$(nbytes "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"
+armed; recset expires_at 1
+hookat compact-now-release-start "$(evin SessionStart sess-other "$FOREIGN")" "$FOREIGN"
+released "S12: an arming that has run out is released by any session, in any project"
+for payload in '' 'not json' '[1,2]' '{}' '{"session_id":"sess-other"}' '{"session_id":"sess-other","cwd":"/nonexistent/x"}' "{\"cwd\":\"$FOREIGN\"}"; do
+  armed
+  runhook compact-now-release-start "$payload"
+  released "S12: a payload that does not say who and where releases: [$payload]"
+done
+newp; putl "$PRETTY"; cp "$PL" "$TMP/orig"; cwt on --compact-now --yes
+hookat compact-now-release-start "$(evin SessionStart sess-other "$FOREIGN")" "$FOREIGN"
+released "S12: an arming that records no session id cannot be told apart from the event's: released"
+newp; putl "$PRETTY"; cp "$PL" "$TMP/orig"; PLA="$PL"; cwts sess-a on --compact-now --yes
+PROJ="$H/projb"; PL="$PROJ/.claude/settings.local.json"; gitrepo "$PROJ"; cwts sess-b on --compact-now --yes
+hookat compact-now-release-start "$(evin SessionStart sess-b "$PROJ")" "$PROJ"
+eq "S12: with two armings an event releases only the one that concerns it: b's file (made by the arming) is gone, a's stays armed" 'no|"1"' "$(yn test -e "$PL")|$(PL="$PLA" tval)"
+cwts sess-b on --compact-now --yes
+printf '%s' "$(evin SessionStart sess-x "$FOREIGN")" | scrub env CLAUDE_PROJECT_DIR="$FOREIGN" "$CW" release >"$OUT" 2>"$ERR"; RC=$?
+eq "S12: a plain release, by hand, puts back every one, whatever it is fed on stdin" "0|0|yes|no|0" "$RC|$(nbytes "$OUT")|$(yn same "$PLA" "$TMP/orig")|$(yn test -e "$PL")|$(tstate)"
+armed
+scrub "$PY" -I -c 'import os, subprocess, sys
+read_end, write_end = os.pipe()
+try:
+    print(subprocess.run(sys.argv[1:], stdin=read_end, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15).returncode)
+except subprocess.TimeoutExpired:
+    print("TIMEOUT")' "$CW" release --hook >"$OUT" 2>"$ERR"; RC=$?
+eq "S12: a stdin that never closes is not waited for: the arming is released and the tool returns" "0|0|yes|0" "$RC|$(cat "$OUT")|$(yn same "$PL" "$TMP/orig")|$(tstate)"
+armed
+scrub "$PY" -I "$TMP/pty_drive.py" - -- "$CW" release --hook >"$OUT" 2>"$ERR"; RC=$?
+eq "S12: a terminal on stdin is not waited for either: released" "0|yes|0" "$RC|$(yn same "$PL" "$TMP/orig")|$(tstate)"
 
 echo
 echo "compact-window: $PASS passed, $FAIL failed"
