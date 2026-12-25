@@ -264,7 +264,7 @@ _sweep_chain_violation() {
 # the writer's flag taken on its word.
 _sweep_cache_violation() {
   local repo="$1" receipt="$2" engine="$HMD_STATE_SELF_DIR/heimdall-suite-closure" out
-  if [ ! -x "$engine" ]; then echo "it cannot be verified: bin/heimdall-suite-closure is missing next to heimdall-state"; return 0; fi
+  if [ ! -x "$engine" ]; then echo "it cannot be verified: bin/heimdall-suite-closure is missing next to heimdall-state"; return 1; fi
   local rc=0
   out="$("$engine" verify-receipt --repo "$repo" --receipt "$receipt" --rerun "git push" 2>&1)" && return 0 || rc=$?
   printf '%s' "$out" | sed 's/^verify-receipt: //' | paste -sd';' - | sed 's/;/; /g'
@@ -445,7 +445,9 @@ cmd_check_quality_gates() {
             if jq -e '(.cache | type) == "object"' "$receipt" >/dev/null 2>&1; then
               cache_rc=0; cache_why="$(_sweep_cache_violation "$sweep_repo" "$receipt")" || cache_rc=$?
               cache_next=". Run: bash test/run-all.sh"; [ "$cache_rc" -ne 3 ] || cache_next=""
-              if [ -n "$cache_why" ]; then
+              # the exit status decides, not the text: a verifier that dies without a word (killed, crashed) verified nothing
+              if [ "$cache_rc" -ne 0 ] || [ -n "$cache_why" ]; then
+                [ -n "$cache_why" ] || cache_why="the verifier exited $cache_rc without giving a reason"
                 echo "GATE FAILED: the sweep receipt's suite-cache block does not verify (bin/heimdall-suite-closure verify-receipt): ${cache_why}${cache_next}" >&2
                 failed=1
               fi

@@ -191,6 +191,13 @@ gate "$F"; eq "B9 the push gate accepts it" "$GRC" "0"; has "B10 and says so" "$
 jq '.cache.entries[3].closure_sha = "'"$ZEROS"'"' "$WORK/golden.json" > "$(LAST "$F")"; gate "$F"
 if [ "$GRC" = 2 ] && printf '%s' "$GOUT" | grep -qi 'closure'; then mutant "the push gate refuses a receipt whose entry closure_sha was forged" yes; else mutant "the push gate refuses a forged closure_sha" no "rc=$GRC $GOUT"; fi
 cp "$WORK/golden.json" "$(LAST "$F")"; gate "$F"; eq "B11 the gate accepts the restored receipt again" "$GRC" "0"
+# a verifier that dies without a word verified nothing: its exit status decides, not its text
+mv "$F/bin/heimdall-suite-closure" "$WORK/engine.real"
+printf '#!/bin/sh\nexit 137\n' > "$F/bin/heimdall-suite-closure"; chmod +x "$F/bin/heimdall-suite-closure"; gate "$F"
+eq "B12 a verifier killed without a word is refused" "$GRC" "2"; has "B13 and the gate names its exit status" "$GOUT" "the verifier exited 137 without giving a reason"
+rm -f "$F/bin/heimdall-suite-closure"; gate "$F"
+eq "B14 a missing verifier is refused" "$GRC" "2"; has "B15 and named" "$GOUT" "heimdall-suite-closure is missing next to heimdall-state"
+mv "$WORK/engine.real" "$F/bin/heimdall-suite-closure"; gate "$F"; eq "B16 the real verifier back, the gate accepts again" "$GRC" "0"
 jq --arg z "$ZEROS" '.cache.entries[3].closure_sha = $z' "$WORK/golden.json" > "$(FULLG "$F")"; ship "$F" --no-npm
 if [ "$SHRC" != 0 ] && printf '%s' "$SOUT" | grep -qi 'verify' && [ "$(bumps "$F")" = 0 ]; then mutant "release/ship.sh refuses a receipt whose entry closure_sha was forged, before bumping anything" yes
 else mutant "release/ship.sh refuses a forged closure_sha" no "rc=$SHRC bumps=$(bumps "$F") $(printf '%s' "$SOUT" | tail -c 600)"; fi
