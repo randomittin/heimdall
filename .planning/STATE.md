@@ -1,10 +1,10 @@
-# State — 2026-12-24
+# State — 2026-12-25
 
-- **Phase:** idle. v2.4.21 released and live (72d162fa); main level with origin before this checkpoint commit.
-- **Done:** installer prerequisites and AI-CLI prompts (7d2eabce, 8b3c2f99, 4803cb3b); doctor-install headless fix (fb5fe98c, 860298f3); 35 red suites fixed; full sweep and use-case suite green at 5ae02605; GitHub release and site deploy. Earlier: `hmd send` (61686b30), agy statusline fix (ef8e7b4a).
-- **In progress:** none.
-- **What's next:** operator npm publish of v2.4.21; BACKLOG on request (hmd-send F1-F6, install.sh findings, F8-F14, python-salt mismatch, statusline-parity flake).
+- **Phase:** executing: make `/hmd:save` compact by itself (first live test at this save).
+- **Done:** v2.4.21 on npm; 67a60889, c739153e (save carries on, scoped release), 65c865da (python3 mismatch named), 06a89f06 (gate fails closed on a dead verifier), fd6358f0 (lint); all pushed at c52f2de8.
+- **In progress:** root cause of the arming being released before a compaction finishes: this session's own PreCompact hook releases it (see CHECKPOINT.md).
+- **What's next:** fix the release point, correct the analysis doc, use-case run, push. BACKLOG on request.
 - **Blockers:** none.
-- **Decisions made:** AI-CLI installs are opt-in, default No, agy link only; tests bind python3 to an interpreter that has the needed module and SKIP only when none does; slow suites got measured budgets; the temp-leak gate stays unchanged.
-- **Key files changed:** install.sh, bin/heimdall-doctor-install, bin/heimdall-send, bin/lib/vm_gitcheck.py, test/run-all.sh, test/lib/yaml_python.sh, test/lib/python_with.sh, test/install-prereqs.test.sh, docs/INSTALL.md, .planning/BACKLOG.md.
-- **Env:** brew python3 is 3.14, pyenv is 3.11; pin PATH to /opt/homebrew/bin for sweeps and releases.
+- **Decisions made:** gate changes only the diagnosis of a python3 mismatch, never the verdict; lint findings are fixed, not waived; the tested commit is the one pushed.
+- **Key files changed:** bin/heimdall-compact-window, bin/lib/hmd_continue.py, hooks/hooks.json, commands/save.md, bin/heimdall-state, bin/lib/suite_closure.py, release/ship.sh, test/run-all.sh.
+- **Env:** brew python3 is 3.14, pyenv is 3.11; pin PATH to /opt/homebrew/bin for sweeps, pushes and releases.
