@@ -71,7 +71,7 @@ cat > "$S/bin/heimdall-relay-client" <<'PY'
 # stand-in for the relay client: says how it was started, marks its registration, binds a phone when told, and notes being stopped
 import json, os, secrets, signal, sys, time
 sys.path.insert(0, os.environ["V_LIB"])
-import hmd_account_sync as ACC, hmd_devices as DEV, hmd_private_state as P
+import hmd_account_sync as ACC, hmd_devices as DEV, hmd_private_state as P, hmd_session_login as LOGIN
 a = sys.argv[1:]
 ctl = os.environ["V_CTL"]
 if "--resume-only" in a or "--identity-revoke" in a or "--repo" not in a:
@@ -116,9 +116,12 @@ while True:
         with open(told) as f:
             phone = json.load(f)
         os.remove(told)
-        DEV.write_record(repo, {"v": 1, "id": DEV.device_id(secrets.token_bytes(32)), "label": phone["label"], "gh_login": "octocat", "via": phone.get("via", "account"),
+        device_id = DEV.device_id(secrets.token_bytes(32))
+        DEV.write_record(repo, {"v": 1, "id": device_id, "label": phone["label"], "gh_login": "octocat", "via": phone.get("via", "account"),
                                 "code": code, "bound_at": int(time.time()), "last_seen": int(time.time()), "caps": [], "push_fps": [], "pid": os.getpid(),
                                 "install_fp": phone.get("install_fp"), "gh_id": phone.get("gh_id", 1), "last_delivered_at": None})
+        LOGIN.save(repo, a[a.index("--relay") + 1], secrets.token_hex(8), {"token": "fixture-token", "priv": "fixture-key"}, device_id=device_id,
+                   pid=os.getpid(), bound_at=int(time.time()))
         unmark()
     time.sleep(0.05)
 PY
@@ -165,17 +168,25 @@ start() {  # REPO-NAME, then VAR=val for this session start's environment
   PIDS="$PIDS $cpid"; eval "CLAUDE_$name=$cpid"
   env -i "${ENVV[@]}" "$@" bash "$W/bin/heimdall-app" pair-window --session "sup-$name" --pid "$cpid" --repo "$(repo_of "$name")" > "$S/start-$name.out" 2>&1
 }
+# connect_like REPO-NAME [ARG…] -- a code-offering client as `connect` (no --code-only) or `add-device` (--code-only) starts it; CLIENT is its pid
+connect_like() {
+  local name="$1"; shift
+  env -i "${ENVV[@]}" "$S/bin/heimdall-relay-client" --relay "$RELAY" --repo "$(repo_of "$name")" --ui-port 0 --code TESTCODE --no-confirm "$@" <<< "fixture" &
+  CLIENT=$!
+  PIDS="$PIDS $CLIENT"
+  until_ok 10 grep -q "^launch $CLIENT " "$S/ctl/events"
+}
 finish() { app disconnect --repo "$(repo_of "$1")" --forget-local >/dev/null 2>&1; }
 cleanup() {
   local p r
-  for r in r1 r2 r3 r4 r5; do [ -d "$(repo_of "$r")" ] && finish "$r"; done
+  for r in r1 r2 r3 r4 r5 r6 r7; do [ -d "$(repo_of "$r")" ] && finish "$r"; done
   for p in $PIDS $RELAY_PID; do kill "$p" 2>/dev/null; done
   for p in $(ps -axww -o pid=,command= | grep -F "$S" | grep -E 'heimdall-relay-client|pair-window-loop|hmd-ui' | grep -v grep | awk '{print $1}'); do kill "$p" 2>/dev/null; done
   rm -rf "$S"
 }
 trap cleanup EXIT
 
-for r in r1 r2 r3 r4 r5; do
+for r in r1 r2 r3 r4 r5 r6 r7; do
   git init -q "$(repo_of "$r")"
   run python3 "$W/bin/lib/hmd_relay_approval.py" approve --relay="$RELAY" --repo="$(repo_of "$r")" >/dev/null
 done
@@ -285,6 +296,55 @@ else
 fi
 finish r3
 
+# ── 6. disconnect --device: every client offering a code with no phone goes, `connect`'s and `add-device`'s too; one serving a phone stays ──────────
+start r6
+if until_ok 20 launched_at_least r6 account 1 && pair r6 one "{\"label\":\"one\",\"install_fp\":\"$(FP one)\"}" && until_ok 20 launched_at_least r6 account 2; then
+  first="$(grep "^launch [0-9]* r6 account$" "$S/ctl/events" | head -1 | cut -d' ' -f2)"
+  connect_like r6; c1="$CLIENT"
+  connect_like r6 --code-only; c2="$CLIENT"
+  connect_like r6; kept="$CLIENT"
+  bind "$kept" "{\"label\":\"kept\",\"via\":\"code\",\"install_fp\":\"$(FP kept)\"}"
+  until_ok 10 phone_there r6 kept
+  app disconnect --repo "$(repo_of r6)" --device one > "$S/disc6.out" 2>&1
+  until_ok 15 stopped "$c1"
+  until_ok 15 stopped "$c2"
+  if [ -n "$(term_line "$c1")" ] && [ -n "$(term_line "$c2")" ] && [ -n "$(term_line "$first")" ] \
+      && [ "$(term_line "$c1")" -lt "$(term_line "$first")" ] && [ "$(term_line "$c2")" -lt "$(term_line "$first")" ]; then
+    ok "disconnect --device closes a connect's and an add-device's code window before the phone is revoked"
+  else
+    bad "a client still offering the old list was left" "c1 $(term_line "$c1") c2 $(term_line "$c2") phone $(term_line "$first"): $(head -c 300 "$S/disc6.out")"
+  fi
+  if ! stopped "$kept" && kill -0 "$kept" 2>/dev/null && phone_there r6 kept >/dev/null; then ok "...and never one that serves a phone"; else bad "a client serving a phone was stopped" "$(devices r6 | head -c 300)"; fi
+else
+  bad "setup 6: no account window" "$(cat "$S/start-r6.out") $(tail -3 "$S/ctl/events")"
+fi
+finish r6
+
+# ── 7. removing a phone that named no install: it cannot be refused by one, so nothing automatic or typed is offered until connect ──────────────────
+start r7
+if until_ok 20 launched_at_least r7 account 1 && pair r7 qr '{"label":"qr","via":"qr","gh_id":null,"install_fp":null}' && until_ok 20 launched_at_least r7 account 2; then
+  window="$(last_pid r7 account)"
+  app disconnect --repo "$(repo_of r7)" --device qr > "$S/disc7.out" 2>&1
+  until_ok 15 stopped "$window"
+  n="$(launches r7 account)"
+  sleep 3
+  if grep -q 'cannot be refused individually' "$S/disc7.out" && grep -q 'QR' "$S/disc7.out" && stopped "$window" \
+      && [ "$(launches r7 account)" = "$n" ] && [ "$(launches r7 code)" = 0 ] && state_is r7 qr-only >/dev/null; then
+    ok "removing a phone with no install fingerprint: the window is withdrawn, nothing is offered but the QR, and the user is told"
+  else
+    bad "a removed phone with no fingerprint may come back" "$(cat "$S/disc7.out") | $(tail -3 "$S/ctl/events") | $(cat "$(repo_of r7)/.heimdall/app/pair-window.json")"
+  fi
+  if app status --repo "$(repo_of r7)" | grep -q 'cannot be refused individually'; then ok "...and hmd app status says why"; else bad "status does not say why" "$(app status --repo "$(repo_of r7)")"; fi
+  env -i "${ENVV[@]}" bash "$W/bin/heimdall-app" connect --repo "$(repo_of r7)" --relay "$RELAY" --port 0 < /dev/null > "$S/connect7.out" 2>&1 & conn=$!
+  PIDS="$PIDS $conn"
+  if until_ok 20 launched_at_least r7 account $((n + 1)); then ok "...until hmd app connect clears it: the window offers again"; else bad "connect did not clear it" "$(tail -c 400 "$S/connect7.out")"; fi
+  kill "$conn" 2>/dev/null
+  wait "$conn" 2>/dev/null
+else
+  bad "setup 7: no account window" "$(cat "$S/start-r7.out") $(tail -3 "$S/ctl/events")"
+fi
+finish r7
+
 # ── 4, 5. removed phones and no grant path: no typed code at all, only the QR, said in one line ────────────────────────────────────────────────────
 deny_fp r4 "$(FP gone)"
 start r4 HMD_ACCOUNT_SYNC=0
@@ -297,6 +357,7 @@ fi
 if env -i "${ENVV[@]}" HMD_ACCOUNT_SYNC=0 bash "$W/bin/heimdall-app" status --repo "$(repo_of r4)" | grep -q '^pairing code: none'; then ok "...and hmd app status says it"; else bad "status does not say there is no code"; fi
 finish r4
 relay_says old 1 octocat "$TOKEN1"
+rm -f "$S/home/.heimdall/app/account"/grant-*.json  # a relay that never had account sync holds no grant of this laptop
 deny_fp r5 "$(FP gone)"
 start r5
 if until_ok 20 state_is r5 qr-only && sleep 2 && [ "$(launches r5 code)" = 0 ] && [ "$(launches r5 account)" = 0 ]; then

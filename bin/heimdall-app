@@ -2605,7 +2605,7 @@ _pw_start() {
   if _pw_live "$repo" >/dev/null; then
     if ! _pw_outdated "$repo" "$acct"; then
       if [ "$(_doc_field "$(_state_read "$repo" pair-window.json)" .state)" = qr-only ]; then
-        echo "hmd app: pair window already open -- no typed code: $PW_QR_ONLY_WHY"
+        echo "hmd app: pair window already open -- no typed code: $(_qr_only_why "$repo")"
       else
         echo "hmd app: pair window already open -- session code $code"
       fi
@@ -2644,7 +2644,7 @@ _pw_start() {
   if _pw_spawn "$repo" "$relay"; then
     [ "$signed_out" != true ] || return 0  # nothing is offered until there is a login; the hint is printed
     if [ "$offer" = true ] && [ "$acct" != true ] && _acct_withholds "$repo"; then
-      echo "hmd app: pair window open -- no typed code: $PW_QR_ONLY_WHY"
+      echo "hmd app: pair window open -- no typed code: $(_qr_only_why "$repo")"
     elif [ "$offer" = true ]; then
       echo "hmd app: pair window open -- session code $code"
       ! _acct_withholds "$repo" || echo "  (a phone was removed from this repo: the typed code is offered only while account sync can keep it out)"
@@ -2678,6 +2678,7 @@ PW_RENEW_LEAD_S=10
 PW_WHY=""           # why this supervisor ended, for the app log (set where it decides to end; a signal's trap sets it to the signal)
 PW_HELD=false       # true while the supervisor only HOLDS a paired phone (no Claude session here, no connect client): no code is offered
 PW_QR_ONLY_WHY="a phone was removed from this repo and account sync cannot keep it out here; pair by QR (hmd app connect, which also lets removed phones back)"
+PW_QR_ONLY_UNNAMED="a removed phone cannot be refused individually (it named no install): only the QR is offered until hmd app connect or add-device"
 PW_ACCT=false       # account mode: account sync applies to this window right now
 PW_SYNC=true        # false when this supervisor's environment says HMD_ACCOUNT_SYNC=0
 PW_ACCT_REG=""      # what the running client registered: true (an account roster), false (code only), "" not known yet
@@ -2728,6 +2729,19 @@ def blocked_name(repo):
     return "blocked-%s.json" % hashlib.sha256(os.fsencode(S.OPTIN.canonical_dir(repo))).hexdigest()[:16]
 
 
+def blocked_why(repo):
+    """The marker of a removal the deny list could not record, or None: "unnamed" (the phone named no install), else "full" (a list too long to add to,
+    or a marker that cannot be read)."""
+    record = S._read(S.OPTIN.real_home(), blocked_name(repo))
+    if record is S._MISSING:
+        return None
+    return "unnamed" if isinstance(record, dict) and record.get("why") == "unnamed" else "full"
+
+
+def block(repo, why):
+    S.PRIVATE.write(S._writable_home(), S.REL, blocked_name(repo), json.dumps({"v": 1, "at": int(time.time()), "why": why}).encode("utf-8"))
+
+
 def off_reason(relay, repo):
     """Why account sync is off here, or None. Sends nothing."""
     if not S.enabled():
@@ -2741,7 +2755,10 @@ def off_reason(relay, repo):
         return "relay not approved: hmd app connect --relay URL approves it"
     if reason == "denylist-unreadable":
         return "deny list unreadable: hmd app connect clears it"
-    if S._read(S.OPTIN.real_home(), blocked_name(repo)) is not S._MISSING:
+    why = blocked_why(repo)
+    if why == "unnamed":
+        return "a removed phone cannot be refused individually: hmd app connect clears it"
+    if why:
         return "deny list full: hmd app connect clears it"
     return None
 
@@ -2835,8 +2852,14 @@ elif OP == "deny":
     try:
         S.deny(ARGS[0], ARGS[1])
     except OSError:
-        S.PRIVATE.write(S._writable_home(), S.REL, blocked_name(ARGS[0]), json.dumps({"v": 1, "at": int(time.time())}).encode("utf-8"))
+        block(ARGS[0], "full")
         sys.exit(3)
+elif OP == "block":  # a removed phone that named no install: nothing automatic or typed is offered here until connect
+    if not own_home():
+        sys.exit(4)
+    block(ARGS[0], "unnamed")
+elif OP == "blocked":
+    print(blocked_why(ARGS[0]) or "")
 elif OP == "clear":
     if not own_home():
         sys.exit(4)
@@ -2844,8 +2867,8 @@ elif OP == "clear":
     S.PRIVATE.remove(S.OPTIN.real_home(), S.REL, blocked_name(ARGS[0]))
 elif OP == "status":
     print(status_text(ARGS[0], ARGS[1]))
-elif OP == "denials":  # "none" only when this repo refuses nobody and its list can be read
-    if not S.denied(ARGS[0]):
+elif OP == "denials":  # "none" only when this repo refuses nobody, its list can be read and no removal is marked
+    if not S.denied(ARGS[0]) and blocked_why(ARGS[0]) is None:
         print("none")
 elif OP == "refused":  # "ok" only for a phone (install fingerprint, may be empty) this repo does not refuse, its list read
     found = S.denied(ARGS[0])
@@ -2879,8 +2902,9 @@ _acct_forget_denials() {
   esac
 }
 
-# _acct_deny_device REPO WANTED -- before `disconnect --device` removes the phone's record: its install fingerprint may not sign back in through
-# account sync until `connect` or `add-device`. A phone with none (QR, an older app) has nothing to remember.
+# _acct_deny_device REPO WANTED -- before `disconnect --device` removes the phone's record: the app install it named may not sign back in until
+# `connect` or `add-device`; one that named none (QR, an older app) cannot be listed, so the repo is marked and only the QR is offered. 0 when the
+# windows offering codes are to be renewed, 1 when there is nothing to renew them for (no such phone, or nothing can be recorded here).
 _acct_deny_device() {
   local repo="$1" wanted="$2" found rc id fp
   [ -n "$PY3" ] && [ -n "$wanted" ] || return 1
@@ -2889,12 +2913,23 @@ _acct_deny_device() {
   if [ "$rc" -eq 1 ]; then found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --dead --repo "$repo" "$wanted" 2>/dev/null)" && rc=0; fi
   [ "$rc" -eq 0 ] || return 1  # none, or a name that fits several: the disconnect says so
   id="${found%% *}"
-  fp="$("$PY3" "$LIB_DIR/hmd_devices.py" install-fp --repo "$repo" "$id" 2>/dev/null)" || return 1
+  fp="$("$PY3" "$LIB_DIR/hmd_devices.py" install-fp --repo "$repo" "$id" 2>/dev/null)" || fp=""
+  if [ -z "$fp" ]; then  # a list of fingerprints cannot hold it: nothing automatic or typed is offered here until connect
+    _acct block "$repo"
+    case $? in
+      0) echo "hmd app disconnect: this phone reported no install fingerprint, so it cannot be refused individually -- automatic and typed-code pairing is withheld for this repo, only the QR is offered, until hmd app connect or add-device" >&2 ;;
+      4) echo "hmd app disconnect: this phone reported no install fingerprint and nothing is recorded here (HOME is not this account's home) -- a typed code may let it back in" >&2
+         return 1 ;;
+      *) echo "hmd app disconnect: this phone reported no install fingerprint and that could not be recorded -- it may sign back in" >&2 ;;
+    esac
+    return 0
+  fi
   _acct deny "$repo" "$fp"
   case $? in
     0) ;;
     3) echo "hmd app disconnect: the deny list is full (16) -- account sync offers nothing in this repo until hmd app connect clears it" >&2 ;;
-    4) echo "hmd app disconnect: not recorded as refused (HOME is not this account's home) -- this phone may sign back in through account sync" >&2 ;;
+    4) echo "hmd app disconnect: not recorded as refused (HOME is not this account's home) -- this phone may sign back in through account sync" >&2
+       return 1 ;;  # nothing new to offer a fresh window with
     *) echo "hmd app disconnect: could not record this phone as refused -- it may sign back in through account sync" >&2 ;;
   esac
   return 0
@@ -2904,28 +2939,39 @@ _acct_deny_device() {
 # with the token carries no deny list, so anything but an explicit "none" is a yes.
 _acct_withholds() { [ "$(_acct denials "$1" 2>/dev/null)" != none ]; }
 
-# _pw_windows REPO -- the pids of this repo's window clients (--code-only) with no phone: what offers a code, and in account mode the list of sessions
+# _qr_only_why REPO -- why no typed code is offered here, in one line
+_qr_only_why() {
+  if [ "$(_acct blocked "$1" 2>/dev/null)" = unnamed ]; then printf '%s' "$PW_QR_ONLY_UNNAMED"; else printf '%s' "$PW_QR_ONLY_WHY"; fi
+}
+
+# _pw_windows REPO -- the pids of this repo's clients offering a code (the window's, `connect`'s, `add-device`'s) that have no phone: what offers a
+# typed code, and in account mode the list of sessions
 _pw_windows() {
   local real pid cmd
   [ -n "$PY3" ] || return 0
   real="$(_real_dir "$1")" || return 0
   while read -r pid cmd; do
-    case "$cmd" in *"/heimdall-relay-client "*" --code-only"*) ;; *) continue ;; esac
+    case "$cmd" in *"/heimdall-relay-client "*" --code "*) ;; *) continue ;; esac
     _pid_is_relay_client "$pid" "$real" || continue
     "$PY3" "$LIB_DIR/hmd_devices.py" has-pid --repo "$1" "$pid" >/dev/null 2>&1 || printf '%s\n' "$pid"
   done < <(ps -axww -o pid=,command= 2>/dev/null)
 }
 
-# _pw_withdraw REPO -- the windows still offering what was true before are taken down (the supervisor does it on the poke; with none that can, they
-# are stopped here) and 10 s are given for it. 1 when one is still offering then.
+# _pw_withdraw REPO -- the clients still offering what was true before are taken down, the supervisor's own by the supervisor (the poke) and any other
+# (`connect`, `add-device`, one a dead supervisor left) by TERM, which revokes its unclaimed session. 10 s are given. 1 when one is still offering then.
 _pw_withdraw() {
-  local repo="$1" pids pid left doc step=0
+  local repo="$1" pids pid left doc sup="" closed=false step=0
   pids="$(_pw_windows "$repo")"
   if doc="$(_pw_live "$repo")" && [ "$(_doc_field "$doc" .v)" = 2 ]; then
+    sup="$(_doc_field "$doc" .pid)"
     _pw_poke "$repo"
-  else
-    for pid in $pids; do _relay_stop_client "$pid" TERM || true; done
   fi
+  for pid in $pids; do
+    [ -n "$sup" ] && [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$sup" ] && continue
+    _relay_stop_client "$pid" TERM || true
+    closed=true
+  done
+  [ "$closed" != true ] || echo "hmd app disconnect: closed a pairing window that was still offering the old list" >&2
   while [ "$step" -lt 50 ]; do
     left=""
     for pid in $pids; do
@@ -2943,7 +2989,11 @@ _status_account() {
   local line
   line="$(_acct status "$1" "$2" 2>/dev/null)" || line="off (unavailable here: python3 or bin/lib/hmd_account_sync.py is missing)"
   echo "account sync: $line"
-  line="$(_pw_live "$1")" && [ "$(_doc_field "$line" .state)" = qr-only ] && echo "pairing code: none -- $PW_QR_ONLY_WHY"
+  if [ "$(_acct blocked "$1" 2>/dev/null)" = unnamed ]; then
+    echo "pairing code: none -- $PW_QR_ONLY_UNNAMED"
+  elif line="$(_pw_live "$1")" && [ "$(_doc_field "$line" .state)" = qr-only ]; then
+    echo "pairing code: none -- $PW_QR_ONLY_WHY"
+  fi
   return 0
 }
 
@@ -3581,14 +3631,14 @@ cmd_pair_window_loop() {
         0) launched_acct=true ;;
         1) fallback=true; continue ;;  # the relay has no account sync (or only an environment token exists): today's way, until a recheck
         *)
-          [ "$PW_WAIT_STATE" != waiting ] || ! _acct_withholds "$PW_REPO" || PW_WAIT_STATE=qr-only PW_WAIT_WHY="$PW_QR_ONLY_WHY"
+          [ "$PW_WAIT_STATE" != waiting ] || ! _acct_withholds "$PW_REPO" || PW_WAIT_STATE=qr-only PW_WAIT_WHY="$(_qr_only_why "$PW_REPO")"
           _pw_write_state "$PW_WAIT_STATE" "$PW_WAIT_WHY"
           _pw_nap "$PW_DELAY"
           continue ;;
       esac
       tok="$PW_TOKEN" PW_TOKEN="" PW_ACCT_SHA="$PW_TOKEN_SHA" PW_ACCT_REG=""
     elif _acct_withholds "$PW_REPO"; then  # no typed code, and no respawn: only the QR, until connect or add-device clears the list
-      _pw_write_state qr-only "$PW_QR_ONLY_WHY"
+      _pw_write_state qr-only "$(_qr_only_why "$PW_REPO")"
       _pw_nap "$poll_s"
       continue
     elif ! _gh_token_into tok; then  # signed out since the session began: no window (the QR still pairs) -- and a paired phone is held all the same
@@ -3683,7 +3733,7 @@ cmd_pair_window_loop() {
           PW_ACCT_FAILS=$((PW_ACCT_FAILS + 1))
           delay="$(_acct_backoff "$PW_ACCT_FAILS")"
         fi
-        if [ "$rc" -eq 4 ] && _acct_withholds "$PW_REPO"; then _pw_write_state qr-only "$PW_QR_ONLY_WHY"; else _pw_write_state waiting; fi
+        if [ "$rc" -eq 4 ] && _acct_withholds "$PW_REPO"; then _pw_write_state qr-only "$(_qr_only_why "$PW_REPO")"; else _pw_write_state waiting; fi
         _pw_nap "$delay"
         continue
       fi
@@ -4253,7 +4303,7 @@ cmd_disconnect() {
     # deny first (the record, and so the install fingerprint, goes with the revoke), then take down the window still offering the old list, THEN revoke: a
     # phone revoked while that window is up comes straight back through it
     if _acct_deny_device "$REPO" "$DEVICE" && ! _pw_withdraw "$REPO"; then
-      echo "hmd app disconnect: the pair window's client is still running after 10 s -- this phone may sign back in until it ends (hmd app status)" >&2
+      echo "hmd app disconnect: a client still offering the old list is running after 10 s -- this phone may sign back in until it ends (hmd app status)" >&2
     fi
     local drc=0
     _disconnect_device "$REPO" "$DEVICE" || drc=$?

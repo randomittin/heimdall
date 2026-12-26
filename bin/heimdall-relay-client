@@ -2425,7 +2425,10 @@ class RelayClient:
         if self._no_confirm and not self._claim_is_mine(login):
             self._refuse_claim("identity-mismatch")
             return
-        if self._install_denied(payload.get("install_fp")):
+        # A removed phone that names no install cannot be told apart by one: with anyone refused here (or the list unreadable), an unasked claim by the
+        # typed code that names none is refused too. A QR bind, a --confirm one and a resume never reach this.
+        install_fp = payload.get("install_fp")
+        if self._install_denied(install_fp) or (payload.get("via") == "code" and not valid_install_fp(install_fp) and self._typed_code_withheld()):
             self._refuse_claim("device-denied")
             return
         try:

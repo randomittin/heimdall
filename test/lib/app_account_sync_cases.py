@@ -530,6 +530,28 @@ def case_a_phone_removed_while_a_window_is_open_ends_the_code_only():
                 "said %r, revokes %r, registrations %d | %s" % (said, w.relay.revokes, len(w.relay.registrations), c.tail(400)))
 
 
+def case_a_code_claim_with_no_install_is_refused_while_a_phone_is_removed():
+    """A claim by the typed code that names no install cannot be told from the removed phone: refused whatever registration it came from, QR and --confirm aside."""
+    for label, shape in (("a headless window", dict()), ("connect's own client", dict(code_only=False))):
+        with World() as w:
+            lib = w.library()
+            c = w.client(account=False, env=FAST, **shape)
+            window = event(c, "code_window")
+            lib.deny(w.main_repo, FP)  # the removal lands after the code was registered: only the check at the bind is left
+            refused(w, c, 1, dict(via="code", gh_login="octocat"), "device-denied",
+                    "%s, a phone removed since it registered: a code claim that names no install is refused, revoked, nothing sealed" % label)
+    with World() as w:
+        w.library().deny(w.main_repo, FP)
+        c = w.client(account=False, no_confirm=False, code_only=False, env=FAST)
+        window = event(c, "code_window")
+        sid = (w.session_ids() or [None])[-1]
+        if window and sid:
+            w.relay.inject_device_bound(sid, H.Phone(E2E).pub_b64url, via="code", gh_login="octocat")
+        asked = event(c, "approve_request", 15)
+        T.check(bool(window) and bool(asked) and not c.count_events("code_rejected"),
+                "--confirm with a removed phone: a code claim that names no install is still asked about, not refused", c.tail())
+
+
 def case_an_unlisted_session_binds_a_code_claim_by_login():
     with World() as w:
         w.relay.roster_full = True
@@ -823,7 +845,7 @@ CASES = (case_account_listing_claim_and_leave, case_the_token_leaves_once_across
          case_removed_phones_and_no_grant_path_register_no_typed_code,
          case_removed_phones_without_account_keep_the_qr_and_confirm_is_unchanged,
          case_a_phone_removed_while_a_window_is_open_ends_the_code_only,
-         case_an_unlisted_session_binds_a_code_claim_by_login,
+         case_a_code_claim_with_no_install_is_refused_while_a_phone_is_removed, case_an_unlisted_session_binds_a_code_claim_by_login,
          case_a_listed_session_retries_when_the_relay_cannot_read_revocation, case_a_refused_grant_is_deleted_and_fetched_once,
          case_no_grant_left_exits_for_a_new_token, case_resume_keeps_the_account_device, case_only_this_systems_certificates_are_trusted,
          case_fake_relay_answers_the_contract)
