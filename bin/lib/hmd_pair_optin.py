@@ -7,12 +7,19 @@ how it says yes again: `hmd app disconnect` and `hmd app connect --no-code` writ
 start or end never writes it. No record is the default, which is on -- in the operator's own home (below). (Until 2026-10-20 this was an opt-in:
 no record meant no window, and the file is still called pair-optin.)
 
-WHERE. $HEIMDALL_HOME/app/pair-optin/<sha256(realpath repo)[:16]>.json (HEIMDALL_HOME, else ~/.heimdall -- hmd_relay_approval.home(), the one
+WHERE. $HEIMDALL_HOME/app/pair-optin/<sha256(canonical_dir(repo))[:16]>.json (HEIMDALL_HOME, else ~/.heimdall -- hmd_relay_approval.home(), the one
 definition the relay-approval store uses too: an absolute path either way, since a relative one means whatever directory the process runs in, which for
-a session start is the repository): {"v":1,"repo":"<realpath>","state":"on"|"off","connected_at":N | "off_at":N}, 0600, written and read through
+a session start is the repository): {"v":1,"repo":"<that path>","state":"on"|"off","connected_at":N | "off_at":N}, 0600, written and read through
 bin/lib/hmd_private_state.py (no link followed; a file of this user's with no group or other permission bits, or it is not believed). A record from
 before "state" existed has none and means on. Never inside the repo: a repository controls everything under it, and could plant a record there to
 switch its user's choice, which is exactly what this refuses.
+
+A CHOICE IS ABOUT A DIRECTORY, NOT A SPELLING OF ITS PATH. A case-insensitive volume (APFS, macOS's default) opens one checkout under any letter case and
+realpath keeps the case that was typed, so a record looked up by hashing the path alone is missed under another spelling, and the off switch with it. A
+record is therefore named by the path as it is on disk (canonical_dir), and since released versions named it by the spelling they were run with, every
+record of a store is asked which directory it names, by device and inode: any off among a directory's records wins, `set` removes the others and `clear`
+removes them all. A record that cannot be believed is off under the directory's own two names (as asked and as on disk); under any other spelling it
+cannot be attributed to a directory and says nothing.
 
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
@@ -49,6 +56,7 @@ CLI (exit 0 done / yes, 1 no or refused -- the reason on stderr for a refusal, 2
     python3 hmd_pair_optin.py check --repo DIR   # exit 0 unless the repo is off: the pair window may offer a code here
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -134,6 +142,46 @@ def _same_place(a, b):
     return (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
 
 
+def _listed(parent, name):
+    """`name` as `parent` itself lists it -- a case-insensitive volume answers to other spellings too -- or as given where nothing says otherwise."""
+    try:
+        wanted = os.lstat(os.path.join(parent, name))
+        entries = os.listdir(parent)
+    except OSError:
+        return name
+    if name not in entries:
+        for entry in entries:
+            with contextlib.suppress(OSError):
+                seen = os.lstat(os.path.join(parent, entry))
+                if (seen.st_dev, seen.st_ino) == (wanted.st_dev, wanted.st_ino):
+                    return entry
+    return name
+
+
+def canonical_dir(repo):
+    """The one path of the directory `repo`, whatever spelling named it: links resolved, every name as it is on disk."""
+    done = os.sep
+    for name in os.path.realpath(repo).split(os.sep):
+        if name:
+            done = os.path.join(done, _listed(done, name))
+    return done
+
+
+def _about(found, repo):
+    """(file name, ON or OFF) of every record in the open store `found` that is about the directory `repo`, under whatever spelling it was written (see the module docstring).
+    One under the directory's own name, as asked or as on disk, that cannot be believed is OFF."""
+    own = {_name(os.path.realpath(repo)), _name(canonical_dir(repo))}
+    about = []
+    for name in os.listdir(found):
+        rec = APPROVAL._record(found, name) or {}  # read through the descriptor that in_a_repo judged: the check and the read cannot disagree
+        path, chosen = rec.get("repo"), rec.get("state", ON)  # a record from before "state" existed is the `hmd app connect` one: on
+        if rec.get("v") == VERSION and isinstance(path, str) and name == _name(path) and chosen in (ON, OFF) and _same_place(path, repo):
+            about.append((name, chosen))
+        elif name in own:
+            about.append((name, OFF))
+    return about
+
+
 def _deepest(base):
     """(descriptor, whole) of <base>/app/pair-optin when it exists, else of the deepest directory of the way to it that does -- `whole` says which. Every step is opened
     without following a link and must be a directory of ours. FileNotFoundError when `base` itself is missing, any other OSError for a link, a file, another account's
@@ -149,31 +197,23 @@ def _deepest(base):
 
 
 def _look(base, repo):
-    """What the store under the home `base` says about `repo`: ON or OFF for a record that says so (OFF too for one that cannot be believed), NOTHING when the home can be believed
-    and holds no record for it, UNBELIEVED when the home cannot be (see the module docstring). Creates nothing."""
+    """What the store under the home `base` says about `repo`: OFF when any record about it says so or cannot be believed (_about), else ON when one says that, NOTHING when the
+    home can be believed and holds no record for it, UNBELIEVED when the home cannot be (see the module docstring). Creates nothing."""
     try:
         found, whole = _deepest(base)
     except OSError:
         return UNBELIEVED
-    if in_a_repo(found, repo):
-        os.close(found)
-        return UNBELIEVED
-    if not whole:
-        os.close(found)
-        return NOTHING
-    real = os.path.realpath(repo)
-    name = _name(real)
     try:
-        rec = APPROVAL._record(found, name)  # read through the descriptor that in_a_repo judged: the check and the read cannot disagree
-        if rec is None:
-            return OFF if name in os.listdir(found) else NOTHING
+        if in_a_repo(found, repo):
+            return UNBELIEVED
+        choices = dict(_about(found, repo)).values() if whole else ()
     except OSError:
         return OFF
     finally:
         os.close(found)
-    # a record from before "state" existed is the `hmd app connect` one: on
-    chosen = rec.get("state", ON)
-    return chosen if rec.get("v") == VERSION and rec.get("repo") == real and chosen in (ON, OFF) else OFF
+    if not choices:
+        return NOTHING
+    return OFF if OFF in choices else ON
 
 
 def state(repo):
@@ -201,11 +241,28 @@ def _write(repo, choice, base):
         os.close(probe)
     if refused:
         raise OSError("%r is inside a git work tree or the repository it was asked for -- a repository could plant what is read there, so no choice is kept in it" % base)
-    real = os.path.realpath(repo)
+    real = canonical_dir(repo)
     os.makedirs(base, mode=0o700, exist_ok=True)
     when = {"connected_at": int(time.time())} if choice == ON else {"off_at": int(time.time())}
     body = json.dumps(dict(when, v=VERSION, repo=real, state=choice), sort_keys=True, separators=(",", ":"))
     PRIVATE.write(base, REL, _name(real), body.encode("utf-8"))
+    if choice == ON:
+        _forget(base, repo, keep=_name(real))  # an off under another spelling of this directory would veto the on for ever
+
+
+def _forget(base, repo, keep=None):
+    """Remove every record the store under `base` holds about the directory `repo` (_about), under whatever spelling, but the one named `keep`."""
+    try:
+        found = PRIVATE.open_dir(base, REL, False)
+    except FileNotFoundError:
+        return  # nothing was ever recorded there
+    try:
+        for name, _choice in _about(found, repo):
+            if name != keep:
+                with contextlib.suppress(FileNotFoundError):  # another session removed it first
+                    os.unlink(name, dir_fd=found)
+    finally:
+        os.close(found)
 
 
 def _own_home():
@@ -241,10 +298,9 @@ def off(repo):
 
 
 def clear(repo):
-    name = _name(os.path.realpath(repo))
     for base in (home(), _own_home()):
         if base is not None:
-            PRIVATE.remove(base, REL, name)
+            _forget(base, repo)
 
 
 def main(argv=None):

@@ -1341,6 +1341,65 @@ def case_off_and_on_are_recorded_in_the_account_home_too():
         sb.close()
 
 
+# -- H10 -----------------------------------------------------------------------------------------------------------
+def case_a_choice_is_about_the_directory_however_its_path_is_spelled():
+    sb = H.Sandbox()
+    try:
+        root = os.path.realpath(sb.root)
+        optin = H.load_module("hmd_pair_optin_spelling", OPTIN_PY)
+        account = os.path.join(root, "account")
+        own = os.path.join(account, ".heimdall")
+        os.makedirs(own, mode=0o700)
+        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
+        folder = os.path.join(own, "app", "pair-optin")
+
+        def records():
+            return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+        def moved(name):
+            """A project a released version switched off where it was (the record is named by, and names, the path it was run with: `plant`), then moved, a link left behind."""
+            before, after = os.path.join(root, name + "-before"), os.path.join(root, name)
+            os.makedirs(before)
+            plant(own, "off", before)
+            os.rename(before, after)
+            os.symlink(after, before)
+            return after, before
+
+        bystander = os.path.join(root, "bystander")
+        os.makedirs(bystander)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            project, was = moved("Project")
+            seen = (optin.state(project), optin.main(["check", "--repo", was]), optin.state(bystander))
+            T.check(seen == ("off", 1, "default"), "H10. an off recorded under a path that now only leads to the project is still the project's off, and no other directory's", repr(seen))
+            optin.set_(project)  # `hmd app connect`
+            seen = (optin.state(project), optin.state(was), records())
+            T.check(seen == ("on", "on", [optin._name(project)]), "H10. ...`set` turns it on again and leaves no old off behind to veto it", repr(seen))
+            second, was = moved("Second")
+            optin.clear(second)
+            T.check(optin.state(second) == "default" and records() == [optin._name(project)], "H10. ...and `clear` forgets the record made under the old path too",
+                    "state %r, records %r" % (optin.state(second), records()))
+
+            repo, other = os.path.join(root, "Spelled"), os.path.join(root, "sPELLED")
+            os.makedirs(repo)
+            if not os.path.exists(other):  # a volume that reads two letter cases as two places (Linux): there is no second spelling to try
+                return
+            plant(own, "off", other)  # `hmd app disconnect` in a shell that had typed the path that way
+            seen = (optin.state(repo), optin.main(["check", "--repo", repo]))
+            T.check(seen == ("off", 1), "H10. an off a released version recorded under another letter case is off under the spelling on disk", repr(seen))
+            optin.set_(repo)
+            plant(own, "off", repo)
+            T.check(optin.state(other) == "off", "H10. ...and one recorded under the spelling on disk is off under another", "state %r" % optin.state(other))
+            optin.set_(other)
+            seen = (optin.state(repo), optin.state(other), optin._name(repo) in records(), optin._name(other) in records())
+            T.check(seen == ("on", "on", True, False), "H10. ...`set` under either spelling turns both on, in one record named by the spelling on disk", repr(seen))
+            optin.off(other)
+            os.chmod(os.path.join(folder, optin._name(repo)), 0o644)  # a record anyone else could write cannot be vetted
+            seen = (optin.state(other), optin._name(other) in records())
+            T.check(seen == ("off", False), "H10. ...`off` under another spelling records under the one on disk, and that record unvetted is still off from either", repr(seen))
+    finally:
+        sb.close()
+
+
 CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
          case_no_code_switches_it_off, case_record_is_outside_the_repo, case_replacement_client_resumes_without_a_token, case_machine_wide_off,
          case_gh_signed_out_starts_nothing, case_env_relay_nobody_approved_gets_nothing, case_default_relay_gets_the_token,
@@ -1352,7 +1411,8 @@ CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_d
          case_an_environment_cannot_point_the_off_record_away, case_a_home_inside_a_work_tree_is_off, case_the_operators_own_home_is_on_by_default,
          case_the_machine_switch_only_turns_pairing_off, case_the_choice_and_the_approval_judge_a_home_alike,
          case_a_home_that_is_not_the_operators_own_reads_off_with_no_record_anywhere, case_the_account_database_not_home_names_the_operators_home,
-         case_the_seam_adds_a_store_and_never_replaces_the_real_home, case_off_and_on_are_recorded_in_the_account_home_too]
+         case_the_seam_adds_a_store_and_never_replaces_the_real_home, case_off_and_on_are_recorded_in_the_account_home_too,
+         case_a_choice_is_about_the_directory_however_its_path_is_spelled]
 
 
 def main():
