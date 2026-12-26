@@ -24,6 +24,7 @@ import {
 import { ACCOUNT_RETRY_AFTER_S } from "./code-index";
 import { isPlausibleGithubToken, verifyLaptopToken } from "./github";
 import { jsonResponse } from "./http";
+import { logEvent } from "./logging";
 import {
   LAPTOP_GRANT_TTL_S,
   LAPTOP_ID_RE,
@@ -187,8 +188,12 @@ export async function handleAccountSessions(request: Request, env: Env): Promise
         gh_id: claims.gh_id,
         install_fp: installFp,
         not_before: notBefore,
-      });
-      return { entry, state: res.ok ? ((await res.json()) as SessionView) : null };
+      }).catch(() => null);
+      if (!res?.ok) {
+        logEvent("account_view_failed", { session_id: entry.session_id });
+        return { entry, state: null };
+      }
+      return { entry, state: (await res.json()) as SessionView };
     })
   );
   const gone = views.filter((v) => v.state?.view === "gone").map((v) => v.entry.session_id);

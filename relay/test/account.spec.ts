@@ -14,7 +14,6 @@ import { base64UrlEncode, installFingerprint } from "../src/pairing";
 import type { Env } from "../src/types";
 import {
   accountRecord,
-  ageHmdSockets,
   alarmAt,
   claimAndBind,
   claimMessage,
@@ -579,14 +578,12 @@ describe("R5: identity revoke kills grants and phone passes", () => {
 describe("R6: a silent laptop goes offline, then its unbound entry disappears", () => {
   it("shows online:false after 90 s without a sign of life and drops the session after 900 s", async () => {
     const { user, identity, session } = await ready();
-    await ageHmdSockets(session.init.session_id, 91_000);
     await setHmdSeen(session.init.session_id, 91_000);
     const [silent] = (await listOk(identity)).sessions;
     expect(silent?.online).toBe(false);
     expect(nowS() - (silent?.offline_since ?? 0)).toBeGreaterThanOrEqual(90);
     await expectContract(await claimSession(identity, session.init.session_id), "account_claim", 409, "laptop offline");
 
-    await ageHmdSockets(session.init.session_id, 901_000);
     await setHmdSeen(session.init.session_id, 901_000);
     expect((await listOk(identity)).sessions).toEqual([]);
     expect(await rosterIds(user.id)).toEqual([]);
@@ -595,7 +592,6 @@ describe("R6: a silent laptop goes offline, then its unbound entry disappears", 
 
   it("counts an hmd WebSocket ping as a sign of life", async () => {
     const { identity, session } = await ready();
-    await ageHmdSockets(session.init.session_id, 91_000);
     await setHmdSeen(session.init.session_id, 91_000);
     session.hmd.send("ping");
     expect(await waitFor(() => session.hmd.received.includes("pong"))).toBe(true);
@@ -617,7 +613,6 @@ describe("R6: a silent laptop goes offline, then its unbound entry disappears", 
     expect((await accountRecord(session.init.session_id))?.status).toBe("pending");
     expect((await alarmAt(session.init.session_id) as number) - Date.now()).toBeGreaterThan(800_000);
 
-    await ageHmdSockets(session.init.session_id, 901_000);
     await setHmdSeen(session.init.session_id, 901_000);
     expect(await runDurableObjectAlarm(sessionStub(session.init.session_id))).toBe(true);
     expect((await accountRecord(session.init.session_id))?.status).toBe("ended");

@@ -92,6 +92,13 @@
       "when": "identity secrets not configured"
     },
     {
+      "status": 503,
+      "body": {
+        "error": "account sync unavailable"
+      },
+      "when": "the account's revocation state cannot be read: nothing is listed, claimed, registered or connected"
+    },
+    {
       "status": 404,
       "body": {
         "error": "not found"
@@ -184,6 +191,8 @@
     "rules": [
       "exactly one of gh_token | laptop_grant, else 400",
       "roster is accepted only with laptop_grant",
+      "roster is required with laptop_grant: slot and repo_ref digest32, deny_installs an array of at most DENY_INSTALLS_MAX digest32; anything else, and gh_token sent with a roster, is 400 invalid roster",
+      "exp is the grant's when account is true; when false (roster full) it is the pairing window's, as in the gh_token form",
       "a roster session accepts no QR pairing_code from pair_init: only a released reservation"
     ],
     "responses": [

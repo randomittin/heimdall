@@ -1989,6 +1989,9 @@ export class SessionDO {
       delete current.roster;
     }
     await this.saveRecord(current);
+    // Heard from before the listing can be seen: a view landing between the two must not find a
+    // session nobody was ever heard from, and end it.
+    if (offer) await this.ctx.storage.put(HMD_SEEN_KEY, at);
 
     const { session_id: sessionId, pair_exp: pairExp, roster } = current;
     const registered = await this.askIndex(ownerId, "index-register", {
@@ -2029,7 +2032,6 @@ export class SessionDO {
         await this.saveRecord(latest);
       }
       if (latest.roster) {
-        await this.stampHmdSeen();
         await this.armPurgeAlarm(Date.now() + ROSTER_OFFLINE_TTL_MS);
       } else if (before.roster) {
         await this.armPurgeAlarm(latest.pair_exp + PURGE_GRACE_MS);
@@ -2231,8 +2233,10 @@ export class SessionDO {
   // GitHub auto-login (account-sessions contract): a session's half of list and claim.
   // ------------------------------------------------------------------------------------------
 
+  /** A listing counts only while the switch is on, the secrets are there and its grant lives. */
   private rosterActive(record: SessionRecord, now: number): boolean {
-    return accountSyncEnabled(this.env) && record.roster !== undefined && now < record.roster.grant_exp;
+    if (!accountSyncEnabled(this.env) || codePairConfig(this.env) === null) return false;
+    return record.roster !== undefined && now < record.roster.grant_exp;
   }
 
   private hmdTransport(): "ws" | "ndjson" | "none" {

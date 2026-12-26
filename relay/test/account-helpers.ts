@@ -47,7 +47,7 @@ interface Row {
 }
 
 interface AccountContract {
-  constants: Record<string, number>;
+  constants: (typeof contractJson)["constants"];
   derivations: {
     install_fp: { vector: { raw_hex: string; out: string } };
     list_pop_message: { vector: { ts: number; out: string } };
@@ -368,14 +368,6 @@ export const rosterIds = async (ghId: number): Promise<string[]> => Object.keys(
 export const setHmdSeen = (sessionId: string, msAgo: number): Promise<void> =>
   runInDurableObject(sessionStub(sessionId), async (_instance, state) => {
     await state.storage.put("hmd_seen_at", Date.now() - msAgo);
-  });
-
-/** hmd's WebSocket was accepted `msAgo` ago and has said nothing since. */
-export const ageHmdSockets = (sessionId: string, msAgo: number): Promise<void> =>
-  runInDurableObject(sessionStub(sessionId), (_instance, state) => {
-    for (const socket of state.getWebSockets("hmd")) {
-      socket.serializeAttachment({ ...(socket.deserializeAttachment() as object), at: Date.now() - msAgo });
-    }
   });
 
 /** This one session's Durable Object now runs with the kill switch set to `value`. The other
