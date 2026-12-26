@@ -11,10 +11,11 @@
 #   3. slot / repo_ref: the repo's realpath, this laptop's id
 #   4. grant_fetch: the request, the stored grant, no second send for the same token, one send for concurrent fetches
 #   5. every response row of the contract -> one reason, nothing stored on a failure; redirects not followed; garbage, oversize and wrong types refused
-#   6. an unapproved relay gets nothing; plain http only to this machine; HMD_ACCOUNT_SYNC; a token that is not one
+#   6. an unapproved relay gets nothing, one a repository approved for itself included; plain http only to this machine; TLS trusts a fixed CA file and no
+#      environment variable; HMD_ACCOUNT_SYNC; a token that is not one
 #   7. corrupt, loose, expired, foreign and linked records are "no grant"; a home in a git tree and a linked store directory are sent nothing
 #   8. grant_delete
-#   9. the denylist, which denies everything when it cannot be read
+#   9. the denylist, which denies everything when it cannot be read, drops nothing, is one per directory however spelled, and is not hidden by the test seam
 #  10. evictable
 #  11. the status CLI
 #  12. hmd_devices: the account fields and `install-fp`
@@ -33,11 +34,13 @@ for f in "$REPO/bin/lib/hmd_account_sync.py" "$REPO/bin/lib/hmd_devices.py" "$RE
     exit 1
   fi
 done
-if ! command -v python3 >/dev/null 2>&1; then
-  printf '  FAIL required tool missing: python3\n'
-  printf '\n0 passed, 1 failed\n'
-  exit 1
-fi
+for tool in python3 openssl; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf '  FAIL required tool missing: %s\n' "$tool"
+    printf '\n0 passed, 1 failed\n'
+    exit 1
+  fi
+done
 
 # shellcheck source=lib/private-tmp.sh disable=SC1091  # the default run never opens sourced files
 . "$SELF_DIR/lib/private-tmp.sh" && hmd_private_tmp account-sync-lib || exit 1
@@ -45,8 +48,27 @@ unset HMD_ACCOUNT_SYNC HMD_TEST_CANONICAL_HOME
 export HOME="$TMPDIR/home" HEIMDALL_HOME="$TMPDIR/home/.heimdall"
 mkdir -p "$HEIMDALL_HOME"
 
+# one self-signed certificate for 127.0.0.1: the HTTPS fake relay's, and the only CA that vouches for it
+mkdir -p "$TMPDIR/tls"
+cat > "$TMPDIR/tls/cert.cnf" <<'CNF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = 127.0.0.1
+[ext]
+subjectAltName = IP:127.0.0.1
+basicConstraints = critical,CA:TRUE
+CNF
+if ! openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "$TMPDIR/tls/cert.cnf" -keyout "$TMPDIR/tls/key.pem" -out "$TMPDIR/tls/cert.pem" >/dev/null 2>&1; then
+  printf '  FAIL openssl could not make the test certificate\n'
+  printf '\n0 passed, 1 failed\n'
+  exit 1
+fi
+
 python3 -B - "$REPO" "$TMPDIR" <<'PY'
-import base64, contextlib, hashlib, http.server, io, json, os, pwd, re, shutil, socket, stat, subprocess, sys, tempfile, threading, time, traceback, types
+import base64, contextlib, hashlib, http.server, io, json, os, pwd, re, shutil, socket, ssl, stat, subprocess, sys, tempfile, threading, time, traceback, types
 from importlib.util import module_from_spec, spec_from_file_location
 
 REPO, TMP = sys.argv[1], sys.argv[2]
@@ -97,6 +119,8 @@ def fp(seed):
 
 GRANT_BODY = CONTRACT["laptop_grant"]["responses"][0]["body"]
 TTL = CONTRACT["constants"]["LAPTOP_GRANT_TTL_S"]
+CERT, KEY = os.path.join(TMP, "tls", "cert.pem"), os.path.join(TMP, "tls", "key.pem")
+PROJECT = tempfile.mkdtemp(prefix="project-", dir=TMP)  # the repository a session is in when it asks for a grant
 
 
 def good(**over):
@@ -107,7 +131,7 @@ def good(**over):
 class Relay:
     """A relay on loopback: every request is kept in .seen, the server's log in .log, and each is answered with .answer (status, body, extra headers)."""
 
-    def __init__(self):
+    def __init__(self, tls=False):
         self.seen, self.log, self.delay, self.on_request = [], [], 0.0, None
         self.answer = (200, good(), {})
         relay = self
@@ -134,7 +158,11 @@ class Relay:
                 relay.log.append(form % args)
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(CERT, KEY)
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.server.server_address[1])
 
     def __enter__(self):
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
@@ -145,9 +173,9 @@ class Relay:
         self.server.server_close()
 
 
-def approved_relay():
+def approved_relay(tls=False):
     """A fake relay this laptop's operator has approved."""
-    relay = Relay()
+    relay = Relay(tls)
     APPROVAL.approve(relay.url)
     return relay
 
@@ -158,8 +186,23 @@ def fresh_home():
     ACCOUNT["home"] = home
     os.environ["HOME"] = home
     os.environ["HEIMDALL_HOME"] = os.path.join(home, ".heimdall")
-    os.environ.pop("HMD_ACCOUNT_SYNC", None)
+    for name in ("HMD_ACCOUNT_SYNC", "HMD_TEST_CANONICAL_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"):
+        os.environ.pop(name, None)
     return home
+
+
+@contextlib.contextmanager
+def environ(**values):
+    before = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def new_repo(name=None):
@@ -258,8 +301,8 @@ def _(home):
         found = re.search(r'^DEFAULT_RELAY_URL="([^"]+)"$', fh.read(), re.M)
     check(found and AS.DEFAULT_RELAY == found.group(1), "DEFAULT_RELAY %r" % AS.DEFAULT_RELAY)
     grant = {"laptop_grant": "FIXTUREgrant", "gh_id": 1, "gh_login": "octocat", "exp": int(time.time()) + 60, "token_sha256": "0" * 64}
-    AS.grant_save(AS.DEFAULT_RELAY, grant)
-    check(AS.grant_load(AS.DEFAULT_RELAY) == grant, "no approval needed for the default relay")
+    AS.grant_save(AS.DEFAULT_RELAY, grant, PROJECT)
+    check(AS.grant_load(AS.DEFAULT_RELAY, PROJECT) == grant, "no approval needed for the default relay")
 
 
 # ── 2. laptop_id ─────────────────────────────────────────────────────────────
@@ -344,7 +387,7 @@ def _(home):
 @case("grant_fetch: sends the token once, keeps the grant 0600, answers from the store afterwards")
 def _(home):
     with approved_relay() as relay:
-        grant, reason = AS.grant_fetch(relay.url, token())
+        grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
         check(reason == "ok" and grant is not None, "reason %r" % reason)
         check(set(grant) == {"laptop_grant", "gh_id", "gh_login", "exp", "token_sha256"}, "keys %r" % sorted(grant))
         check((grant["laptop_grant"], grant["gh_id"], grant["gh_login"]) == (GRANT_BODY["laptop_grant"], GRANT_BODY["gh_id"], GRANT_BODY["gh_login"]), "%r" % grant)
@@ -354,10 +397,10 @@ def _(home):
         check(json.loads(request["raw"]) == {"gh_token": token(), "laptop_id": AS.laptop_id()}, "body %r" % request["raw"])
         check(len(request["raw"]) <= CONTRACT["constants"]["MAX_BODY_BYTES"], "body too large")
         check(request["headers"].get("Content-Type") == "application/json", "content type")
-        check(AS.grant_load(relay.url) == grant, "load")
+        check(AS.grant_load(relay.url, PROJECT) == grant, "load")
         check(mode(stored(home, "grant-")) == 0o600, "grant mode")
-        check(AS.grant_fetch(relay.url, token()) == (grant, "ok") and len(relay.seen) == 1, "sent again for the same token")
-        other, reason = AS.grant_fetch(relay.url, token("b"))
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (grant, "ok") and len(relay.seen) == 1, "sent again for the same token")
+        other, reason = AS.grant_fetch(relay.url, token("b"), PROJECT)
         check(reason == "ok" and len(relay.seen) == 2 and other["token_sha256"] == AS.token_sha256(token("b")), "another token is sent")
 
 
@@ -367,7 +410,7 @@ def _(home):
         relay.delay = 0.2
         AS.laptop_id()
         results = []
-        threads = [threading.Thread(target=lambda: results.append(AS.grant_fetch(relay.url, token()))) for _ in range(5)]
+        threads = [threading.Thread(target=lambda: results.append(AS.grant_fetch(relay.url, token(), PROJECT))) for _ in range(5)]
         for t in threads:
             t.start()
         for t in threads:
@@ -386,7 +429,7 @@ def _(home):
         relay.on_request = break_store
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
-            grant, reason = AS.grant_fetch(relay.url, token())
+            grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
         check(reason == "ok" and grant["gh_login"] == "octocat", "%r %r" % (grant, reason))
         check(errors.getvalue().strip(), "no warning")
         check(token() not in errors.getvalue() and grant["laptop_grant"] not in errors.getvalue(), "secret printed")
@@ -400,13 +443,13 @@ def _(home):
     for row in CONTRACT["laptop_grant"]["responses"] + CONTRACT["errors_common"]:
         with approved_relay() as relay:
             relay.answer = (row["status"], good() if row["status"] == 200 else row["body"], {})
-            grant, reason = AS.grant_fetch(relay.url, token())
+            grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
             check(reason == want[row["status"]], "%s %s -> %s" % (row["status"], row["body"], reason))
             check((grant is not None) == (reason == "ok"), "grant for %s" % reason)
-            check((AS.grant_load(relay.url) is not None) == (reason == "ok"), "stored for %s" % reason)
+            check((AS.grant_load(relay.url, PROJECT) is not None) == (reason == "ok"), "stored for %s" % reason)
     with approved_relay() as relay:
         relay.answer = (503, b"<html>over capacity</html>", {})
-        check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "a 503 that is not the relay's refusal")
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "a 503 that is not the relay's refusal")
 
 
 @case("redirects are not followed")
@@ -414,9 +457,9 @@ def _(home):
     with approved_relay() as target, approved_relay() as relay:
         for status in (301, 302, 303, 307, 308):
             relay.answer = (status, {}, {"Location": target.url + CONTRACT["laptop_grant"]["path"]})
-            check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "status %d" % status)
+            check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "status %d" % status)
         check(target.seen == [], "the redirect was followed: %r" % target.seen)
-        check(AS.grant_load(relay.url) is None, "stored")
+        check(AS.grant_load(relay.url, PROJECT) is None, "stored")
 
 
 @case("garbage, oversize and ill-typed answers are refused and nothing is stored")
@@ -428,14 +471,14 @@ def _(home):
     with approved_relay() as relay:
         for body in bad:
             relay.answer = (200, body, {})
-            check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "accepted %r" % (body[:80] if isinstance(body, bytes) else body))
-        check(AS.grant_load(relay.url) is None, "stored")
+            check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "accepted %r" % (body[:80] if isinstance(body, bytes) else body))
+        check(AS.grant_load(relay.url, PROJECT) is None, "stored")
     closed = socket.socket()
     closed.bind(("127.0.0.1", 0))
     url = "http://127.0.0.1:%d" % closed.getsockname()[1]
     closed.close()
     APPROVAL.approve(url)
-    check(AS.grant_fetch(url, token()) == (None, "unavailable"), "connection refused")
+    check(AS.grant_fetch(url, token(), PROJECT) == (None, "unavailable"), "connection refused")
 
 
 # ── 6. who is asked at all ───────────────────────────────────────────────────
@@ -443,16 +486,16 @@ def _(home):
 @case("an unapproved relay is sent nothing and handed no grant")
 def _(home):
     with Relay() as relay:
-        check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "fetched from an unapproved relay")
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "fetched from an unapproved relay")
         check(relay.seen == [], "a request was sent")
         check(not os.path.exists(store_dir(home)), "something was written for it")
         grant = {"laptop_grant": "FIXTUREgrant", "gh_id": 1, "gh_login": "octocat", "exp": int(time.time()) + 60, "token_sha256": "0" * 64}
-        check(raises(ValueError, AS.grant_save, relay.url, grant), "saved for an unapproved relay")
+        check(raises(ValueError, AS.grant_save, relay.url, grant, PROJECT), "saved for an unapproved relay")
         APPROVAL.approve(relay.url)
-        AS.grant_fetch(relay.url, token())
-        check(AS.grant_load(relay.url) is not None, "approved")
+        AS.grant_fetch(relay.url, token(), PROJECT)
+        check(AS.grant_load(relay.url, PROJECT) is not None, "approved")
         APPROVAL.forget(relay.url)
-        check(AS.grant_load(relay.url) is None, "handed out after the approval was taken back")
+        check(AS.grant_load(relay.url, PROJECT) is None, "handed out after the approval was taken back")
 
 
 @case("plain http goes to this machine only")
@@ -460,12 +503,70 @@ def _(home):
     for url in ("http://relay.example.test", "http://192.0.2.7:8787"):
         APPROVAL.approve(url)
         before = len(NETWORK_ATTEMPTS)
-        check(AS.grant_fetch(url, token()) == (None, "unavailable"), url)
+        check(AS.grant_fetch(url, token(), PROJECT) == (None, "unavailable"), url)
         check(len(NETWORK_ATTEMPTS) == before, "a connection was tried to %s" % url)
     APPROVAL.approve("https://relay.example.test")
     before = len(NETWORK_ATTEMPTS)
-    check(AS.grant_fetch("https://relay.example.test", token()) == (None, "unavailable"), "https")
+    check(AS.grant_fetch("https://relay.example.test", token(), PROJECT) == (None, "unavailable"), "https")
     check(len(NETWORK_ATTEMPTS) == before + 1, "the harness saw no https attempt, so the check above proves nothing")
+
+
+@case("an approval planted in the repository does not get its relay the token; no repository, no relay")
+def _(home):
+    repo = new_repo("checkout")  # no .git: only naming the repository guards it
+    with Relay() as relay:
+        planted = os.path.join(repo, ".hh", "app", "relay-approved")
+        os.makedirs(planted, 0o700)
+        name = hashlib.sha256(relay.url.encode()).hexdigest()[:16] + ".json"
+        write_bytes(os.path.join(planted, name), json.dumps({"v": 1, "relay": relay.url, "approved_at": 1}).encode())
+        os.environ["HEIMDALL_HOME"] = os.path.join(repo, ".hh")
+        check(APPROVAL.trusted(relay.url, AS.DEFAULT_RELAY), "the planted record is not a believable one, so this proves nothing")
+        check(AS.grant_fetch(relay.url, token(), repo) == (None, "unavailable"), "fetched")
+        check(relay.seen == [], "the token went to the relay the repository approved")
+        grant = {"laptop_grant": "FIXTUREgrant", "gh_id": 1, "gh_login": "octocat", "exp": int(time.time()) + 60, "token_sha256": "0" * 64}
+        check(raises(ValueError, AS.grant_save, relay.url, grant, repo), "saved")
+        said = AS.status(relay.url, repo)  # hmd_pair_optin already calls a repo with such a home off
+        check((said["reason"], said["grant"]) == ("repo-off", False), "status %r" % said)
+    os.environ["HEIMDALL_HOME"] = os.path.join(home, ".heimdall")
+    with approved_relay() as relay:  # the operator's own approval
+        check(AS.grant_fetch(relay.url, token(), repo)[1] == "ok", "an approved relay")
+        for nothing in (None, ""):
+            check(AS.grant_load(relay.url, nothing) is None, "a grant was handed out with no repository to judge by")
+            check(AS.grant_fetch(relay.url, token("b"), nothing) == (None, "unavailable"), "fetched with no repository")
+        check(len(relay.seen) == 1, "sent with no repository")
+
+
+@case("TLS takes neither its trust nor a key log from the environment")
+def _(home):
+    repo = new_repo()
+    keys = os.path.join(home, "keys.log")
+    with approved_relay(tls=True) as relay:
+        with environ(SSL_CERT_FILE=CERT, SSL_CERT_DIR=os.path.dirname(CERT), SSLKEYLOGFILE=keys):
+            got = AS.grant_fetch(relay.url, token(), repo)
+        check(got == (None, "unavailable"), "a CA the environment named was trusted: %r" % (got,))
+        check(relay.seen == [], "the token was sent")
+        check(not os.path.exists(keys), "TLS secrets were logged where the environment said")
+
+
+@case("TLS verifies with a fixed CA file of this system and sends nothing without one")
+def _(home):
+    repo = new_repo()
+    context = AS._tls_context()  # this machine's own
+    check(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname, "not verifying")
+    check(context.cert_store_stats()["x509"] > 0, "no CA loaded")
+    empty = os.path.join(home, "empty.pem")
+    write_bytes(empty, b"")
+    fixed = AS.CA_FILES
+    with approved_relay(tls=True) as relay:
+        try:
+            for files in ((), (os.path.join(home, "absent.pem"),), (empty,)):
+                AS.CA_FILES = files
+                check(AS.grant_fetch(relay.url, token(), repo) == (None, "unavailable"), "fetched with CA files %r" % (files,))
+            check(relay.seen == [], "sent unverified")
+            AS.CA_FILES = (os.path.join(home, "absent.pem"), empty, CERT)
+            check(AS.grant_fetch(relay.url, token(), repo)[1] == "ok" and len(relay.seen) == 1, "the fixed file was not used")
+        finally:
+            AS.CA_FILES = fixed
 
 
 @case("HMD_ACCOUNT_SYNC=0, off, false and no switch it off: nothing is sent")
@@ -474,7 +575,7 @@ def _(home):
         for value in ("0", "off", "false", "no", "OFF", " No "):
             os.environ["HMD_ACCOUNT_SYNC"] = value
             check(AS.enabled() is False, repr(value))
-            check(AS.grant_fetch(relay.url, token()) == (None, "disabled"), "fetched with %r" % value)
+            check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "disabled"), "fetched with %r" % value)
         check(relay.seen == [], "a request was sent")
         for value in ("", "1", "on", "yes"):
             os.environ["HMD_ACCOUNT_SYNC"] = value
@@ -487,7 +588,7 @@ def _(home):
 def _(home):
     with approved_relay() as relay:
         for bad in ("", "a b", "x\ny", "x" * 256, "é", None):
-            check(AS.grant_fetch(relay.url, bad) == (None, "rejected"), repr(bad))
+            check(AS.grant_fetch(relay.url, bad, PROJECT) == (None, "rejected"), repr(bad))
         check(relay.seen == [], "a request was sent")
 
 
@@ -496,7 +597,7 @@ def _(home):
 @case("corrupt, loose, expired, foreign and linked grants are no grant, and a fetch replaces them")
 def _(home):
     with approved_relay() as relay:
-        AS.grant_fetch(relay.url, token())
+        AS.grant_fetch(relay.url, token(), PROJECT)
         path = stored(home, "grant-")
         record = json.loads(read_bytes(path))
         variants = [(b"{", 0o600), (b"[]", 0o600)]
@@ -506,15 +607,15 @@ def _(home):
         variants.append((json.dumps(record).encode(), 0o644))
         for data, perms in variants:
             write_bytes(path, data, perms)
-            check(AS.grant_load(relay.url) is None, "believed %r mode %o" % (data[:100], perms))
+            check(AS.grant_load(relay.url, PROJECT) is None, "believed %r mode %o" % (data[:100], perms))
         kept = os.path.join(TMP, "kept-%s.json" % os.path.basename(home))
         write_bytes(kept, json.dumps(record).encode())
         os.unlink(path)
         os.symlink(kept, path)
-        check(AS.grant_load(relay.url) is None, "a link was followed")
+        check(AS.grant_load(relay.url, PROJECT) is None, "a link was followed")
         sent = len(relay.seen)
-        grant, reason = AS.grant_fetch(relay.url, token())
-        check(reason == "ok" and len(relay.seen) == sent + 1 and AS.grant_load(relay.url) == grant, "not replaced: %r" % reason)
+        grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
+        check(reason == "ok" and len(relay.seen) == sent + 1 and AS.grant_load(relay.url, PROJECT) == grant, "not replaced: %r" % reason)
         check(not os.path.islink(path) and read_bytes(kept) == json.dumps(record).encode(), "written through the link")
 
 
@@ -524,14 +625,14 @@ def _(home):
     os.environ["HEIMDALL_HOME"] = outside  # the approval store, which is outside the tree
     with approved_relay() as relay:
         os.mkdir(os.path.join(home, ".git"))
-        check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "fetched")
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "fetched")
         check(relay.seen == [], "the token was sent with nowhere to keep the grant")
         check(not os.path.exists(os.path.join(home, ".heimdall", "app")), "a store was made in a git tree")
         grant = {"laptop_grant": "FIXTUREgrant", "gh_id": 1, "gh_login": "octocat", "exp": int(time.time()) + 60, "token_sha256": "0" * 64}
-        check(raises(OSError, AS.grant_save, relay.url, grant), "grant_save")
+        check(raises(OSError, AS.grant_save, relay.url, grant, PROJECT), "grant_save")
         check(raises(OSError, AS.laptop_id), "laptop_id")
         check(raises(OSError, AS.deny, new_repo(), fp("a")), "deny")
-        check(AS.grant_load(relay.url) is None, "load")
+        check(AS.grant_load(relay.url, PROJECT) is None, "load")
 
 
 @case("a store directory that is a link is sent nothing and written nowhere")
@@ -540,7 +641,7 @@ def _(home):
     os.mkdir(os.path.join(home, ".heimdall", "app"), 0o700)
     os.symlink(target, store_dir(home))
     with approved_relay() as relay:
-        check(AS.grant_fetch(relay.url, token()) == (None, "unavailable"), "fetched")
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable"), "fetched")
         check(relay.seen == [], "sent")
         check(os.listdir(target) == [], "written through the link: %r" % os.listdir(target))
 
@@ -553,13 +654,13 @@ def _(home):
     AS.grant_delete("not a url")
     check(not os.path.exists(store_dir(home)), "delete created the store")
     with approved_relay() as relay:
-        AS.grant_fetch(relay.url, token())
+        AS.grant_fetch(relay.url, token(), PROJECT)
         APPROVAL.forget(relay.url)
         AS.grant_delete(relay.url)  # deleting needs no approval
         APPROVAL.approve(relay.url)
-        check(AS.grant_load(relay.url) is None, "still there")
+        check(AS.grant_load(relay.url, PROJECT) is None, "still there")
         AS.grant_delete(relay.url)
-        AS.grant_fetch(relay.url, token())
+        AS.grant_fetch(relay.url, token(), PROJECT)
         check(len(relay.seen) == 2, "not fetched again after a delete")
         os.chmod(store_dir(home), 0o500)
         try:
@@ -570,7 +671,7 @@ def _(home):
 
 # ── 9. the denylist ──────────────────────────────────────────────────────────
 
-@case("the denylist is per repo realpath, keeps the newest 16 and lives under the account's home")
+@case("the denylist is per repo realpath and lives under the account's home")
 def _(home):
     repo = new_repo("hmdapp")
     link = os.path.join(os.path.dirname(repo), "linked")
@@ -578,16 +679,13 @@ def _(home):
     check(AS.denied(repo) == [], "empty")
     AS.deny(repo, fp("a"))
     AS.deny(link, fp("b"))
-    AS.deny(repo, fp("a"))
-    check(AS.denied(repo) == AS.denied(link) == [fp("b"), fp("a")], "%r" % AS.denied(repo))
+    AS.deny(repo, fp("a"))  # already denied: nothing moves
+    check(AS.denied(repo) == AS.denied(link) == [fp("a"), fp("b")], "%r" % AS.denied(repo))
     check(AS.denied(new_repo("hmdapp")) == [], "another repo")
     check(os.listdir(repo) == [], "the repo was written to: %r" % os.listdir(repo))
     AS.clear_denied(link)
     check(AS.denied(repo) == [], "cleared")
     AS.clear_denied(repo)
-    for n in range(17):
-        AS.deny(repo, fp(str(n)))
-    check(AS.denied(repo) == [fp(str(n)) for n in range(1, 17)], "newest 16")
     for bad in ("", "short", "a" * 44, "a" * 42 + "=", None):
         check(raises(ValueError, AS.deny, repo, bad), "accepted %r" % (bad,))
 
@@ -609,6 +707,71 @@ def _(home):
         check(read_bytes(path) == data, "changed")
     AS.clear_denied(repo)
     check(AS.denied(repo) == [] and fp("a") not in AS.denied(repo), "clear resets")
+
+
+@case("a denial is never dropped: the seventeenth is refused and the sixteen stay")
+def _(home):
+    repo = new_repo()
+    full = [fp(str(n)) for n in range(AS.DENY_INSTALLS_MAX)]
+    for one in full:
+        AS.deny(repo, one)
+    check(raises(OSError, AS.deny, repo, fp("one-more")), "a seventeenth denial was taken")
+    check(AS.denied(repo) == full, "a denial was dropped: %r" % AS.denied(repo))
+    AS.deny(repo, full[0])  # already denied: nothing to add, nothing to refuse
+    check(AS.denied(repo) == full, "changed")
+    path = stored(home, "denied-")  # a longer list, which no registration can carry whole, denies everything
+    write_bytes(path, json.dumps(dict(json.loads(read_bytes(path)), installs=full + [fp("one-more")])).encode())
+    check(fp("zzz") in AS.denied(repo), "an over-long list was handed on as it is")
+
+
+@case("one directory spelled two ways is one slot and one denylist")
+def _(home):
+    repo = new_repo("Case-Repo")
+    other = os.path.join(os.path.dirname(repo), "case-repo")
+    if not os.path.exists(other):
+        print("       (this filesystem is case-sensitive: there is no second spelling to compare)")
+        return
+    AS.deny(repo, fp("one"))
+    check(AS.denied(other) == [fp("one")], "the other spelling missed the denial: %r" % AS.denied(other))
+    AS.deny(other, fp("two"))
+    check(AS.denied(repo) == [fp("one"), fp("two")], "two lists for one directory: %r" % AS.denied(repo))
+    check(AS.slot(other) == AS.slot(repo) == AS._slot_of(AS.laptop_id(), os.path.realpath(repo)), "not one slot, of the directory's own spelling")
+    AS.clear_denied(other)
+    check(AS.denied(repo) == [], "cleared under one spelling, kept under the other")
+
+
+@case("HMD_TEST_CANONICAL_HOME adds a denylist to read and moves nothing else")
+def _(home):
+    repo = new_repo()
+    real = os.path.realpath(repo)
+    AS.deny(repo, fp("real"))
+    mine = AS.laptop_id()
+    seam = tempfile.mkdtemp(prefix="seam-", dir=TMP)  # what a repository's environment can name: any directory with the marker
+    write_bytes(os.path.join(seam, OPTIN.SEAM_MARKER), b"")
+    theirs = os.path.join(seam, "app", "account")
+    os.makedirs(theirs, 0o700)
+    write_bytes(os.path.join(theirs, "laptop-id.json"), json.dumps({"v": 1, "laptop_id": "Z" * 22}).encode())
+    listed = os.path.join(theirs, AS._denied_name(real))
+    with environ(HMD_TEST_CANONICAL_HOME=seam):
+        check(seam in OPTIN.canonical_homes(), "the seam is not believed, so this proves nothing")
+        check(AS.denied(repo) == [fp("real")], "the seam hid the real home's denials: %r" % AS.denied(repo))
+        check(AS.laptop_id() == mine, "the seam moved the laptop id")
+        write_bytes(listed, json.dumps({"v": 1, "repo": real, "installs": [fp("real"), fp("seam")]}).encode())
+        check(AS.denied(repo) == [fp("real"), fp("seam")], "the two lists are not one: %r" % AS.denied(repo))
+        AS.deny(repo, fp("later"))
+    check(AS.denied(repo) == [fp("real"), fp("later")], "a denial made under the seam was lost when the seam went")
+    with approved_relay() as relay:
+        grant, reason = AS.grant_fetch(relay.url, token(), repo)
+        check(reason == "ok", reason)
+        with environ(HMD_TEST_CANONICAL_HOME=seam):
+            check(AS.grant_load(relay.url, repo) == grant, "the seam hid the grant")
+            check(AS.grant_fetch(relay.url, token(), repo) == (grant, "ok") and len(relay.seen) == 1, "the token was sent again")
+    with environ(HMD_TEST_CANONICAL_HOME=seam):
+        write_bytes(listed, b"{")
+        check(fp("zzz") in AS.denied(repo), "an unreadable list in the seam did not deny everything")
+        AS.clear_denied(repo)
+        check(AS.denied(repo) == [], "clear left a list behind")
+    check(AS.denied(repo) == [], "clear did not reach the real home")
 
 
 # ── 10. evictable ────────────────────────────────────────────────────────────
@@ -663,10 +826,10 @@ def _(home):
         out, _text = status(relay.url, repo)
         check(out == {"enabled": True, "grant": False, "gh_login": None, "reason": "no-grant"}, "%r" % out)
         relay.answer = (401, {"error": "github token rejected"}, {})
-        AS.grant_fetch(relay.url, token())
+        AS.grant_fetch(relay.url, token(), PROJECT)
         check(status(relay.url, repo)[0]["reason"] == "rejected", "the last fetch's reason")
         relay.answer = (200, good(), {})
-        AS.grant_fetch(relay.url, token())
+        AS.grant_fetch(relay.url, token(), PROJECT)
         out, text = status(relay.url, repo)
         check(out == {"enabled": True, "grant": True, "gh_login": "octocat", "reason": "ok"}, "%r" % out)
         check(GRANT_BODY["laptop_grant"] not in text and token() not in text, "secret printed")
@@ -730,9 +893,9 @@ def _(home):
         subprocess.Popen = Spy
         try:
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                AS.grant_fetch(relay.url, token())
+                AS.grant_fetch(relay.url, token(), PROJECT)
                 relay.answer = (401, {}, {})
-                AS.grant_fetch(relay.url, token("z"))
+                AS.grant_fetch(relay.url, token("z"), PROJECT)
         finally:
             subprocess.Popen = real_popen
         check(len(relay.seen) == 2, "the fetches did not reach the relay")

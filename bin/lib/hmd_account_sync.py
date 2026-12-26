@@ -4,23 +4,31 @@ the account device to evict (stdlib only; loadable by path like the other bin/li
 
 Design: docs/superpowers/specs/2026-12-26-github-auto-login.md (3.2). Wire truth: relay/contract/account-sessions.json.
 
-THE TOKEN AND THE GRANT. grant_fetch(relay, gh_token) sends `gh auth token` once (POST /identity/github/laptop) and keeps the relay's 30-day grant beside the
-SHA-256 of the token that made it; the token itself is never written, exported, logged or handed to a process. A token or a grant goes only to the default
-relay or one the operator approved (hmd_relay_approval), over https or to this machine; redirects are not followed and no proxy is taken from the environment.
-grant_load does not compare tokens: a caller holding one checks grant["token_sha256"] == token_sha256(gh_token) itself (`gh` may have switched accounts, and a
-fetch that failed leaves the older grant where it was). grant_fetch answers (grant, "ok"), or (None, why) with why one of unsupported (an old relay), disabled
-(the relay's kill switch, or HMD_ACCOUNT_SYNC here), rejected (GitHub or a malformed token), rate-limited or unavailable.
+THE TOKEN AND THE GRANT. grant_fetch(relay, gh_token, repo) sends `gh auth token` once (POST /identity/github/laptop) and keeps the relay's 30-day grant beside
+the SHA-256 of the token that made it; the token itself is never written, exported, logged or handed to a process. A token or a grant goes only to the default
+relay or one the operator approved (hmd_relay_approval), over https or to this machine. `repo`, the repository the session is in, is required: HEIMDALL_HOME,
+which a repository's environment sets, names the approval store, so a store inside `repo` is not believed, and with no `repo` no relay is used. Redirects are
+not followed, no proxy is taken from the environment, and TLS trusts a CA file of the system (CA_FILES) and nothing the environment names: with no such file
+nothing is sent. grant_load does not compare tokens: a caller holding one checks grant["token_sha256"] == token_sha256(gh_token) itself (`gh` may have
+switched accounts, and a fetch that failed leaves the older grant where it was). grant_fetch answers (grant, "ok"), or (None, why) with why one of unsupported
+(an old relay), disabled (the relay's kill switch, or HMD_ACCOUNT_SYNC here), rejected (GitHub or a malformed token), rate-limited or unavailable.
 
 WHERE. <pw_dir>/.heimdall/app/account/, 0700 with 0600 files, written and read through bin/lib/hmd_private_state.py (no link followed; a file of this user's
-with no group or other permission bits, or it is not believed). pw_dir is the account database's, never $HOME, and HEIMDALL_HOME is not asked: a session's
-environment, which a repository sets, names both. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there
-is no account sync there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json.
+with no group or other permission bits, or it is not believed). pw_dir is the account database's, never $HOME, and neither HEIMDALL_HOME nor hmd_pair_optin's
+test seam (HMD_TEST_CANONICAL_HOME) moves anything: a session's environment, which a repository sets, names all three. The seam only ADDS a denylist, read and
+cleared with the real one. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there is no account sync
+there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json.
+
+A REPOSITORY IS A DIRECTORY, NOT A SPELLING. slot() and the denylist go by the directory's own path, links resolved and every name as its parent lists it, so a
+case-insensitive volume (APFS, macOS's default) cannot give one checkout two slots or two lists.
 
 FAIL CLOSED.
   * a grant that is missing, damaged, loose, foreign or expired is no grant;
   * a laptop id that is there and cannot be believed raises OSError (laptop_id, slot): a new one would show the phone a new laptop and orphan every slot;
-  * a denylist that cannot be read DENIES EVERYTHING: denied() answers a list equal to ["*"] in which every value is `in`. Test a phone with
-    `install_fp in denied(repo)`, never through a set() or a copy, which would forget that. "*" is no digest, so the relay refuses such a roster too.
+  * a denylist that cannot be read DENIES EVERYTHING, and so does one longer than the DENY_INSTALLS_MAX a registration can carry: denied() answers a list
+    equal to ["*"] in which every value is `in`. Test a phone with `install_fp in denied(repo)`, never through a set() or a copy, which would forget that.
+    "*" is no digest, so the relay refuses such a roster too;
+  * no denial is ever dropped to make room: deny() raises OSError on a full list, and a caller that cannot record one stops offering the repo.
 deny() and clear_denied() raise OSError when the list cannot be changed, deny() ValueError for something that is no install fingerprint; grant_save() raises
 ValueError or OSError, grant_delete() OSError.
 
@@ -56,6 +64,9 @@ GRANT_MAX_CHARS = 3072  # a stored grant stays under hmd_private_state.READ_LIMI
 LOGIN_MAX_CHARS = 64
 REASONS = ("ok", "unsupported", "disabled", "rejected", "unavailable", "rate-limited")
 GRANT_KEYS = ("laptop_grant", "gh_id", "gh_login", "exp", "token_sha256")
+# The system's CA bundles; the first that holds a certificate is the whole trust: Debian/Ubuntu/Arch, Fedora/RHEL (two layouts), openSUSE, macOS/Alpine/BSD.
+CA_FILES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem")
 
 _LAPTOP_ID_RE = re.compile(r"[A-Za-z0-9_-]{22}")
 _DIGEST_RE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -111,9 +122,8 @@ def token_sha256(gh_token):
 
 # ── the account store ────────────────────────────────────────────────────────
 
-def _read(name):
-    """The record `name` of the account store: a dict, _MISSING or _BAD. Creates nothing."""
-    base = OPTIN._own_home()
+def _read(base, name):
+    """The record `name` of the account store under the heimdall home `base`: a dict, _MISSING or _BAD. Creates nothing."""
     if base is None:
         return _BAD
     try:
@@ -139,7 +149,7 @@ def _read(name):
 
 def _writable_home():
     """The account's own heimdall home, made when missing. OSError when there is none, or when it is in a git work tree: nothing is written there."""
-    base = OPTIN._own_home()
+    base = OPTIN.real_home()
     if base is None:
         raise OSError("the account database names no home directory to keep state in")
     probe = APPROVAL._deepest_dir(os.path.join(base, REL))  # judged before anything is created
@@ -155,20 +165,45 @@ def _writable_home():
 
 # ── this laptop, and a repo's names on the relay ─────────────────────────────
 
+def _listed(parent, name):
+    """`name` as `parent` itself lists it -- a case-insensitive volume answers to other spellings too -- or as given where nothing says otherwise."""
+    try:
+        wanted = os.lstat(os.path.join(parent, name))
+        entries = os.listdir(parent)
+    except OSError:
+        return name
+    if name not in entries:
+        for entry in entries:
+            with contextlib.suppress(OSError):
+                seen = os.lstat(os.path.join(parent, entry))
+                if (seen.st_dev, seen.st_ino) == (wanted.st_dev, wanted.st_ino):
+                    return entry
+    return name
+
+
+def _canonical(repo):
+    """The one path of the directory `repo`: links resolved, every name as it is on disk."""
+    done = os.sep
+    for name in os.path.realpath(repo).split(os.sep):
+        if name:
+            done = os.path.join(done, _listed(done, name))
+    return done
+
+
 def laptop_id():
     """This machine's id (16 random bytes, base64url), made once. OSError when it cannot be kept, or is there and cannot be believed."""
-    record = _read(LAPTOP_ID_FILE)
+    record = _read(OPTIN.real_home(), LAPTOP_ID_FILE)
     if record is _MISSING:
         base = _writable_home()
         fresh = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii").rstrip("=")
         with contextlib.suppress(FileExistsError):  # another process made one first: theirs is read below
             PRIVATE.create_once(base, REL, LAPTOP_ID_FILE, _body({"v": VERSION, "laptop_id": fresh}))
-        record = _read(LAPTOP_ID_FILE)
+        record = _read(OPTIN.real_home(), LAPTOP_ID_FILE)
     if isinstance(record, dict) and record.get("v") == VERSION:
         value = record.get("laptop_id")
         if isinstance(value, str) and _LAPTOP_ID_RE.fullmatch(value):
             return value
-    raise OSError("the laptop id cannot be believed (%s/%s/%s): remove it to make a new one" % (OPTIN._own_home(), REL, LAPTOP_ID_FILE))
+    raise OSError("the laptop id cannot be believed (%s/%s/%s): remove it to make a new one" % (OPTIN.real_home(), REL, LAPTOP_ID_FILE))
 
 
 def repo_ref(haid, repo):
@@ -182,8 +217,8 @@ def _slot_of(lid, real):
 
 
 def slot(repo):
-    """This checkout on this laptop: two checkouts of one name are two slots."""
-    return _slot_of(laptop_id(), os.path.realpath(repo))
+    """This checkout on this laptop: two checkouts of one name are two slots, two spellings of one directory are one."""
+    return _slot_of(laptop_id(), _canonical(repo))
 
 
 # ── the grant ────────────────────────────────────────────────────────────────
@@ -197,15 +232,16 @@ def _loopback(host):
         return False
 
 
-def _relay_origin(relay):
-    """`relay` as an origin when it may be sent a token or a grant -- the default relay or one the operator approved, over https or to this machine -- else None."""
+def _relay_origin(relay, repo):
+    """`relay` as an origin when it may be sent a token or a grant -- the default relay, or one the operator approved in a store that is not inside `repo`, over
+    https or to this machine -- else None. With no `repo` to judge a store against, none."""
     origin = APPROVAL.normalize(relay)
-    if origin is None:
+    if origin is None or not repo:
         return None
     parsed = urllib.parse.urlsplit(origin)
     if parsed.scheme != "https" and not _loopback(parsed.hostname):
         return None
-    return origin if APPROVAL.trusted(origin, DEFAULT_RELAY) else None
+    return origin if APPROVAL.trusted(origin, DEFAULT_RELAY, repo) else None
 
 
 def _grant_name(origin):
@@ -232,20 +268,20 @@ def _grant_of(value, now):
     return {key: value[key] for key in GRANT_KEYS}
 
 
-def grant_load(relay):
-    """The grant held for `relay` as {laptop_grant, gh_id, gh_login, exp, token_sha256}, or None: none, expired, unbelievable, or a relay not approved."""
-    origin = _relay_origin(relay)
+def grant_load(relay, repo):
+    """The grant held for `relay` as {laptop_grant, gh_id, gh_login, exp, token_sha256}, or None: none, expired, unbelievable, or a relay not approved for `repo`."""
+    origin = _relay_origin(relay, repo)
     if origin is None:
         return None
-    record = _read(_grant_name(origin))
+    record = _read(OPTIN.real_home(), _grant_name(origin))
     if not isinstance(record, dict) or record.get("v") != VERSION or record.get("relay") != origin:
         return None
     return _grant_of(record, time.time())
 
 
-def grant_save(relay, grant):
+def grant_save(relay, grant, repo):
     """Keep `grant` (the five keys grant_load answers) for `relay`."""
-    origin = _relay_origin(relay)
+    origin = _relay_origin(relay, repo)
     if origin is None:
         raise ValueError("no grant is kept for a relay that is not approved")
     kept = _grant_of(grant, 0) if isinstance(grant, dict) else None  # an expired one may be kept: grant_load never hands it out
@@ -260,19 +296,32 @@ def grant_delete(relay):
     origin = APPROVAL.normalize(relay)
     if origin is None:
         return
-    base = OPTIN._own_home()
+    base = OPTIN.real_home()
     for name in (_grant_name(origin), _outcome_name(origin)):
         if base is not None:
             PRIVATE.remove(base, REL, name)
-        if _read(name) is not _MISSING:
+        if _read(base, name) is not _MISSING:
             raise OSError("%s could not be removed from %s/%s" % (name, base, REL))
+
+
+def _tls_context():
+    """A client context that verifies the relay's certificate and name against a CA file of this system's alone. Not ssl.create_default_context, which takes its CA
+    locations from SSL_CERT_FILE and SSL_CERT_DIR and its key log from SSLKEYLOGFILE -- variables a repository's environment sets. OSError when no file of
+    CA_FILES holds a certificate."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # requires a certificate and checks the host name
+    for path in CA_FILES:
+        with contextlib.suppress(OSError):  # absent, or nothing to load in it (ssl.SSLError is an OSError)
+            context.load_verify_locations(cafile=path)
+        if context.cert_store_stats()["x509"]:
+            return context
+    raise OSError("no CA certificate in any of %s" % ", ".join(CA_FILES))
 
 
 def _post(origin, path, body):
     """(status, raw body) of one POST. http.client follows no redirect and takes no proxy from the environment, which a repository can set."""
     parsed = urllib.parse.urlsplit(origin)
     if parsed.scheme == "https":
-        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ssl.create_default_context(), timeout=HTTP_TIMEOUT_S)
+        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=_tls_context(), timeout=HTTP_TIMEOUT_S)
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=HTTP_TIMEOUT_S)
     try:
@@ -325,12 +374,12 @@ def _keep(base, origin, grant, reason):
         _warn("the relay's answer could not be kept: %s" % exc)
 
 
-def grant_fetch(relay, gh_token):
+def grant_fetch(relay, gh_token, repo):
     """(grant, "ok") -- the one held when this token made it, else a new one from the relay -- or (None, why). One fetch at a time per relay, so one token
     goes out once however many processes ask. A grant that could not be kept is not asked for: nothing is sent when the store cannot be used."""
     if not enabled():
         return None, "disabled"
-    origin = _relay_origin(relay)
+    origin = _relay_origin(relay, repo)
     if origin is None:
         return None, "unavailable"
     if not _graphic(gh_token, TOKEN_MAX_CHARS):
@@ -339,7 +388,7 @@ def grant_fetch(relay, gh_token):
         base = _writable_home()
         lid = laptop_id()
         with PRIVATE.lock(base, REL, _grant_name(origin) + ".lock"):
-            held = grant_load(origin)
+            held = grant_load(origin, repo)
             if held is not None and held["token_sha256"] == token_sha256(gh_token):
                 return held, "ok"
             grant, reason = _exchange(origin, gh_token, lid)
@@ -366,43 +415,62 @@ def _denied_name(real):
     return "denied-%s.json" % _key(real)
 
 
-def denied(repo):
-    """The install fingerprints this repo refuses, oldest first: [] when none was recorded, ["*"] (everything is `in` it) when the list cannot be read."""
-    real = os.path.realpath(repo)
-    record = _read(_denied_name(real))
+def _denied_in(base, real):
+    """The list the store under `base` keeps for the directory `real`: [] when none was recorded, None when it cannot be read."""
+    record = _read(base, _denied_name(real))
     if record is _MISSING:
         return []
     if isinstance(record, dict) and record.get("v") == VERSION and record.get("repo") == real:
         installs = record.get("installs")
         if isinstance(installs, list) and all(isinstance(i, str) and _DIGEST_RE.fullmatch(i) for i in installs):
             return list(installs)
-    return _DenyAll()
+    return None
+
+
+def denied(repo):
+    """The install fingerprints this repo refuses: the real home's, then any only a test home has (hmd_pair_optin.canonical_homes). [] when there are none; ["*"]
+    (everything is `in` it) when a list cannot be read, there is no real home, or there are more than a registration carries."""
+    real = _canonical(repo)
+    if OPTIN.real_home() is None:
+        return _DenyAll()
+    found = []
+    for base in OPTIN.canonical_homes():
+        installs = _denied_in(base, real)
+        if installs is None:
+            return _DenyAll()
+        found += [i for i in installs if i not in found]
+    return found if len(found) <= DENY_INSTALLS_MAX else _DenyAll()
 
 
 def deny(repo, install_fp):
-    """Refuse `install_fp` in this repo (`hmd app disconnect --device`): the newest DENY_INSTALLS_MAX are kept."""
+    """Refuse `install_fp` in this repo (`hmd app disconnect --device`). Nothing already refused is dropped to make room: OSError when the list holds
+    DENY_INSTALLS_MAX (the caller then stops offering the repo) or cannot be read."""
     if not (isinstance(install_fp, str) and _DIGEST_RE.fullmatch(install_fp)):
         raise ValueError("not an install fingerprint")
-    real = os.path.realpath(repo)
+    real = _canonical(repo)
     base = _writable_home()
     name = _denied_name(real)
     with PRIVATE.lock(base, REL, name + ".lock"):
-        held = denied(real)
-        if isinstance(held, _DenyAll):
+        held = _denied_in(base, real)
+        if held is None:
             raise OSError("the denylist of %s cannot be read, so it is not written over: clear_denied() resets it" % real)
-        installs = [i for i in held if i != install_fp] + [install_fp]
-        PRIVATE.write(base, REL, name, _body({"v": VERSION, "repo": real, "installs": installs[-DENY_INSTALLS_MAX:]}))
+        if install_fp in held:
+            return
+        if len(held) >= DENY_INSTALLS_MAX:
+            raise OSError("the denylist of %s is full (%d): clear_denied() resets it" % (real, DENY_INSTALLS_MAX))
+        PRIVATE.write(base, REL, name, _body({"v": VERSION, "repo": real, "installs": held + [install_fp]}))
 
 
 def clear_denied(repo):
-    """Forget the repo's denylist (`hmd app connect`, `add-device`). Fine when there is none; OSError when it stays."""
-    real = os.path.realpath(repo)
-    base = OPTIN._own_home()
+    """Forget the repo's denylist in every home it is read from (`hmd app connect`, `add-device`). Fine when there is none; OSError when one stays."""
+    real = _canonical(repo)
     name = _denied_name(real)
-    if base is not None:
+    if OPTIN.real_home() is None:
+        raise OSError("the account database names no home directory, so no denylist can be cleared")
+    for base in OPTIN.canonical_homes():
         PRIVATE.remove(base, REL, name)
-    if _read(name) is not _MISSING:
-        raise OSError("the denylist of %s could not be removed" % real)
+        if _read(base, name) is not _MISSING:
+            raise OSError("the denylist of %s could not be removed from %s/%s" % (real, base, REL))
 
 
 # ── eviction and status ──────────────────────────────────────────────────────
@@ -424,7 +492,7 @@ def evictable(records, now):
 
 def _last_reason(relay):
     origin = APPROVAL.normalize(relay)
-    record = _read(_outcome_name(origin)) if origin is not None else None
+    record = _read(OPTIN.real_home(), _outcome_name(origin)) if origin is not None else None
     reason = record.get("reason") if isinstance(record, dict) else None
     return reason if reason in REASONS and reason != "ok" else "no-grant"
 
@@ -432,12 +500,12 @@ def _last_reason(relay):
 def status(relay, repo):
     """What the CLI prints: whether account sync is switched on, whether a grant is held and whose, and why not when not. Sends nothing."""
     on = enabled()
-    grant = grant_load(relay)
+    grant = grant_load(relay, repo)
     if not on:
         reason = "switched-off"
     elif OPTIN.state(repo) == OPTIN.OFF:
         reason = "repo-off"
-    elif _relay_origin(relay) is None:
+    elif _relay_origin(relay, repo) is None:
         reason = "untrusted-relay"
     elif "*" in denied(repo):
         reason = "denylist-unreadable"
