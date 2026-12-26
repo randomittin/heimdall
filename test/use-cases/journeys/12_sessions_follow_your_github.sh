@@ -16,7 +16,7 @@
 # The relay and the phones are one python process this journey starts and stops by pid (test/lib/fake_relay_code.py and pair_code_harness.py). `gh` is a
 # double whose login is a file this journey rewrites. Account sync keeps its grant in the ACCOUNT's own home, which the account database names and no
 # variable moves, so every python process of this journey reads a stand-in entry from it (a sitecustomize on PYTHONPATH) -- proved in effect before
-# anything runs, and the real home is checked to hold nothing of this journey's afterwards. The optin seam of test/journeys/08 is kept too.
+# anything runs, and the real home is checked to hold nothing of this journey's afterwards.
 # Mutants (test/use-cases/mutants.list): HMD_PAIR_WINDOW=0 ignored, a disconnected phone not remembered, no next session after a bind.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,8 +28,8 @@ uc_fakebin
 UC_PATH="${HMD_MKTEMP_SHIM_DIR:+$HMD_MKTEMP_SHIM_DIR:}$UC_PATH"
 uc_sandbox acct
 
-HH="$UC_ROOT/acct/heimdall-home"
-CANON="$UC_ROOT/acct/canonical-home"
+# the account's own home: a repo pairs by default only from there, and the account database (patched below) says the sandbox HOME is this account's
+HH="$UC_HOME/.heimdall"
 CTL="$UC_ROOT/acct/relay"
 SEEN="$CTL/seen.json"
 SHIM="$UC_ROOT/acct/pwdshim"
@@ -40,7 +40,7 @@ REAL_HOME="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_d
 DRIVER_PID="" CLAUDE_PID="" RELAY="" CMD_N=0 PHONE_RES=""
 REPOS="shop blog docs legacy off1 off2 off3"
 
-HMD_ENV=(HEIMDALL_HOME="$HH" HMD_TEST_CANONICAL_HOME="$CANON" HMD_SESSION_LOGIN_STORE=file HMD_RELAY_STREAM_TRANSPORT=ndjson HMD_RELAY_BACKOFF_BASE_MS=200
+HMD_ENV=(HEIMDALL_HOME="$HH" HMD_SESSION_LOGIN_STORE=file HMD_RELAY_STREAM_TRANSPORT=ndjson HMD_RELAY_BACKOFF_BASE_MS=200
   HMD_TAILSCALE_BIN="$UC_ROOT/acct/no-tailscale" PYTHONPATH="$SHIM" UC_PWD_HOME="$UC_HOME" HMD_ACCOUNT_CHECK_S=1 HMD_ACCOUNT_RETRY_S=1
   HMD_PAIR_WINDOW_POLL_S=0.3 HMD_PAIR_WINDOW_RESTART_S=1 HMD_RESUME_RECONCILE_S=2)
 
@@ -95,11 +95,8 @@ cleanup() {
 trap cleanup EXIT
 
 # ── the world: repos, a signed-in `gh`, the account-database stand-in, the relay and the phones ─────────────────────────────────────────────────────
-mkdir -p "$HH" "$CTL" "$CANON" "$SHIM"
+mkdir -p "$HH" "$CTL" "$SHIM"
 : > "$HH/setup-done"
-chmod 700 "$CANON"
-printf 'a test stand-in for the account home\n' > "$CANON/.hmd-test-canonical-home"
-chmod 600 "$CANON/.hmd-test-canonical-home"
 cat > "$SHIM/sitecustomize.py" <<'PY'
 # this journey's account database: the entry of the account running it says its home is the sandbox HOME
 import os
@@ -372,7 +369,7 @@ for r in $REPOS; do
   hmd_in "$r" app disconnect --repo "$(repo_dir "$r")" --forget-local
 done
 if wait_until 40 none_of_mine_running; then uc_ok "no supervisor or relay client of this journey is left running"; else uc_bad "a process is left running" "$(ps -axww -o command= | grep -F "$UC_TREE/bin/heimdall-" | head -3 | cut -c1-200)"; fi
-LEAKS="$(grep -rlF -e "$TOKEN1" -e "$TOKEN2" "$UC_HOME" "$HH" "$CANON" "$UC_WORK" "$UC_TMP" 2>/dev/null | head -3 | LC_ALL=C tr '\n' ' ')"
+LEAKS="$(grep -rlF -e "$TOKEN1" -e "$TOKEN2" "$UC_HOME" "$HH" "$UC_WORK" "$UC_TMP" 2>/dev/null | head -3 | LC_ALL=C tr '\n' ' ')"
 if [ -z "$LEAKS" ]; then uc_ok "no gh token is in any file under HOME, hmd's home, the repos or the temp dir"; else uc_bad "a gh token was written to a file" "$LEAKS"; fi
 if ! grep -lq FIXTUREgrant "$REAL_HOME/.heimdall/app/account"/* 2>/dev/null; then uc_ok "the real ~/.heimdall holds no grant of this journey"; else uc_bad "a grant of this journey reached the real ~/.heimdall"; fi
 if [ ! -s "$UC_CLAUDE_LOG" ]; then uc_ok "no model session was started"; else uc_bad "a claude session was started" "$(head -c 200 "$UC_CLAUDE_LOG")"; fi
