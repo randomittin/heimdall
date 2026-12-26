@@ -64,6 +64,13 @@ export interface Env {
    *  only the vitest suite binds it, beside GITHUB_API_BASE, to point the relay at its fake
    *  GitHub. Not a secret. */
   GITHUB_WEB_BASE?: string;
+  /** GitHub auto-login (src/account.ts, src/session.ts): the laptop grant, account list and
+   *  account claim exist, and a roster session is listed, claimable and typed-code usable, only
+   *  when this is exactly the string `"1"` (and code pairing's three values are set). Anything
+   *  else, unset included, answers 503 `account sync disabled` and leaves registered sessions
+   *  inert; sessions already bound keep working. A `[vars]` entry in wrangler.toml (and the
+   *  canary's). Not a secret. */
+  ACCOUNT_SYNC?: string;
 }
 
 /** "relay" is not in the spec's sender enum — it is used only for the two
@@ -126,12 +133,18 @@ export interface DeviceBoundToHmdPayload {
    *  `code` is what tells hmd to send `key_reveal` and ask the laptop user to approve the SAS
    *  before it seals anything (spec 5.5). Absent on a relay that predates pair-by-code, which
    *  a client reads as `qr`. */
-  via: "code" | "qr";
-  /** `via: "code"` only. What the phone called itself when it asked for the window --
-   *  validated, but the phone's own claim and never proof of anything. */
+  via: "code" | "qr" | "account";
+  /** `via: "code"` and `"account"`. What the phone called itself when it asked for the window or
+   *  claimed the session -- validated, but the phone's own claim and never proof of anything. */
   device_label?: string;
-  /** `via: "code"` only. The GitHub login the phone's assertion proved. */
+  /** `via: "code"` and `"account"`. The GitHub login the phone's assertion proved. */
   gh_login?: string;
+  /** `via: "account"`, and `via: "code"` on a roster session: the numeric GitHub id the assertion
+   *  proved, what the laptop compares with its own. */
+  gh_id?: number;
+  /** As `gh_id`: SHA-256 of the phone's install key (contract `derivations.install_fp`), what the
+   *  laptop records and can deny. */
+  install_fp?: string;
 }
 
 /** Payload of the `keepalive` control frame the relay writes into hmd's
@@ -167,10 +180,12 @@ export interface PeerPayload {
  * - `expired` — a bound session's `device_token` lapsed and storage was
  *   reclaimed.
  * - `ended` — any other session already ended, reclaimed while a stream was
- *   still attached to it.
+ *   still attached to it, or a listed session whose laptop grant was revoked.
+ * - `device_left` — the phone left (`POST /session/:id/leave`): sign-out or
+ *   forget.
  * `POST /revoke` is absent on purpose: hmd is the one ending that session.
  */
-export type SessionEndReason = "pairing-expired" | "claim-throttled" | "expired" | "ended";
+export type SessionEndReason = "pairing-expired" | "claim-throttled" | "expired" | "ended" | "device_left";
 
 export interface SessionEndedPayload {
   reason: SessionEndReason;

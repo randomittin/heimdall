@@ -162,14 +162,54 @@ export interface DeviceTokenClaims {
   device_pubkey?: string;
 }
 
-/** device_token = HMAC-SHA256 over the claims JSON (§2.2 step 6, INV-9/10/29/30). */
-export async function mintDeviceToken(
-  secret: string,
-  claims: DeviceTokenClaims
-): Promise<string> {
+/** `base64url(claims JSON) "." base64url(HMAC-SHA256(secret, that payload))`: the one construction
+ *  of every token the relay mints (device_token, gh_assertion, laptop grant). */
+async function signClaims(secret: string, claims: object): Promise<string> {
   const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
   const signature = await hmacSha256(secret, payload);
   return `${payload}.${signature}`;
+}
+
+/**
+ * The claims of a `signClaims` token, or `null` on a bad shape, a signature from another secret or
+ * a body that is not a JSON object. The signature is checked constant-time before the payload is
+ * trusted. Every claim is still the caller's to type-check: a correct signature proves who minted
+ * the body, not that the body means anything.
+ */
+async function openClaims(secret: string, token: string): Promise<Record<string, unknown> | null> {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payload, signature] = parts as [string, string];
+  const expectedSignature = await hmacSha256(secret, payload);
+  if (!timingSafeEqual(signature, expectedSignature)) return null;
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
+  } catch {
+    return null;
+  }
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return null;
+  return decoded as Record<string, unknown>;
+}
+
+/** Signature, `session_id`, role and expiry of a device_token: everything but the pubkey binding. */
+async function deviceClaims(
+  secret: string,
+  token: string,
+  sessionId: string,
+  nowMs: number
+): Promise<(Record<string, unknown> & { exp: number }) | null> {
+  const claims = await openClaims(secret, token);
+  if (!claims || claims.session_id !== sessionId || claims.role !== "device") return null;
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return null;
+  if (nowMs / 1000 > claims.exp) return null;
+  return claims as Record<string, unknown> & { exp: number };
+}
+
+/** device_token = HMAC-SHA256 over the claims JSON (§2.2 step 6, INV-9/10/29/30). */
+export function mintDeviceToken(secret: string, claims: DeviceTokenClaims): Promise<string> {
+  return signClaims(secret, claims);
 }
 
 /**
@@ -193,24 +233,8 @@ export async function verifyDeviceToken(
   nowMs: number,
   presentedPubkey: string | null
 ): Promise<DeviceTokenClaims | null> {
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [payload, signature] = parts as [string, string];
-  const expectedSignature = await hmacSha256(secret, payload);
-  if (!timingSafeEqual(signature, expectedSignature)) return null;
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
-  } catch {
-    return null;
-  }
-  if (typeof decoded !== "object" || decoded === null) return null;
-  const claims = decoded as Record<string, unknown>;
-
-  if (claims.session_id !== sessionId || claims.role !== "device") return null;
-  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return null;
-  if (nowMs / 1000 > claims.exp) return null;
+  const claims = await deviceClaims(secret, token, sessionId, nowMs);
+  if (!claims) return null;
 
   const boundPubkey = claims.device_pubkey;
   if (boundPubkey !== undefined) {
@@ -222,6 +246,20 @@ export async function verifyDeviceToken(
   const verified: DeviceTokenClaims = { session_id: sessionId, role: "device", exp: claims.exp };
   if (typeof boundPubkey === "string") verified.device_pubkey = boundPubkey;
   return verified;
+}
+
+/**
+ * The device_token as the credential of `POST /session/:id/leave`: signature, session, role and
+ * expiry, but not the pubkey binding, since a leave presents no pubkey. All a stolen token can do
+ * there is end the pairing; the binding protects reconnecting, which can read and send.
+ */
+export async function verifyLeaveToken(
+  secret: string,
+  token: string,
+  sessionId: string,
+  nowMs: number
+): Promise<boolean> {
+  return (await deviceClaims(secret, token, sessionId, nowMs)) !== null;
 }
 
 export function timingSafeEqual(a: string, b: string): boolean {
@@ -274,16 +312,17 @@ export interface GhAssertionClaims {
   exp: number; // epoch seconds
 }
 
-/** gh_assertion = base64url(claims JSON) "." base64url(HMAC-SHA256(secret, that payload)) —
- *  `mintDeviceToken`'s construction, keyed with RELAY_IDENTITY_SECRET. */
-export async function mintGhAssertion(
-  secret: string,
-  claims: GhAssertionClaims
-): Promise<string> {
-  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
-  const signature = await hmacSha256(secret, payload);
-  return `${payload}.${signature}`;
+/** gh_assertion: `mintDeviceToken`'s construction, keyed with RELAY_IDENTITY_SECRET. */
+export function mintGhAssertion(secret: string, claims: GhAssertionClaims): Promise<string> {
+  return signClaims(secret, claims);
 }
+
+/** A GitHub numeric id: the one thing auto-login binds on. */
+const isGhId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const isGhLogin = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_GH_LOGIN_LENGTH;
 
 /**
  * The verified claims of a gh_assertion, or `null` on any failure — bad shape, a signature
@@ -297,27 +336,10 @@ export async function verifyGhAssertion(
   token: string,
   nowMs: number
 ): Promise<GhAssertionClaims | null> {
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [payload, signature] = parts as [string, string];
-  const expectedSignature = await hmacSha256(secret, payload);
-  if (!timingSafeEqual(signature, expectedSignature)) return null;
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
-  } catch {
-    return null;
-  }
-  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return null;
-  const claims = decoded as Record<string, unknown>;
-
-  if (claims.v !== 1 || claims.role !== "device") return null;
+  const claims = await openClaims(secret, token);
+  if (!claims || claims.v !== 1 || claims.role !== "device") return null;
   const { gh_id, gh_login, install_pubkey, iat, exp } = claims;
-  if (typeof gh_id !== "number" || !Number.isSafeInteger(gh_id) || gh_id <= 0) return null;
-  if (typeof gh_login !== "string" || gh_login.length === 0 || gh_login.length > MAX_GH_LOGIN_LENGTH) {
-    return null;
-  }
+  if (!isGhId(gh_id) || !isGhLogin(gh_login)) return null;
   if (decodeFixedBase64Url(install_pubkey, 32) === null) return null;
   if (typeof iat !== "number" || !Number.isFinite(iat)) return null;
   if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
@@ -332,6 +354,55 @@ export async function verifyGhAssertion(
     iat,
     exp,
   };
+}
+
+/** A laptop grant's life (contract `LAPTOP_GRANT_TTL_S`): a gh_assertion's horizon, revoked by
+ *  the same `not_before`. */
+export const LAPTOP_GRANT_TTL_S = 60 * 60 * 24 * 30;
+
+/** `laptop_id`: 16 random bytes, unpadded base64url, one per machine. */
+export const LAPTOP_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+/** What a laptop holds instead of its GitHub token: which user (numeric id) and which machine,
+ *  signed with RELAY_IDENTITY_SECRET. The same secret signs a gh_assertion, so the `role` is what
+ *  keeps the two apart: neither verifier takes the other's. */
+export interface LaptopGrantClaims {
+  v: 1;
+  role: "laptop";
+  gh_id: number;
+  gh_login: string;
+  laptop_id: string;
+  iat: number; // epoch seconds
+  exp: number; // epoch seconds
+}
+
+export function mintLaptopGrant(secret: string, claims: LaptopGrantClaims): Promise<string> {
+  return signClaims(secret, claims);
+}
+
+/** The verified claims of a laptop grant, or `null` on any failure, on the terms of
+ *  `verifyGhAssertion`. Whether it has been revoked is the account index's to say. */
+export async function verifyLaptopGrant(
+  secret: string,
+  token: string,
+  nowMs: number
+): Promise<LaptopGrantClaims | null> {
+  const claims = await openClaims(secret, token);
+  if (!claims || claims.v !== 1 || claims.role !== "laptop") return null;
+  const { gh_id, gh_login, laptop_id, iat, exp } = claims;
+  if (!isGhId(gh_id) || !isGhLogin(gh_login)) return null;
+  if (typeof laptop_id !== "string" || !LAPTOP_ID_RE.test(laptop_id)) return null;
+  if (typeof iat !== "number" || !Number.isFinite(iat)) return null;
+  if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
+  if (nowMs / 1000 > exp) return null;
+  return { v: 1, role: "laptop", gh_id, gh_login, laptop_id, iat, exp };
+}
+
+/** `install_fp` (contract `derivations`): unpadded base64url SHA-256 of the raw install public key.
+ *  `installPubkey` is a verified assertion's claim: 32 bytes of base64url already. */
+export async function installFingerprint(installPubkey: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", base64UrlDecode(installPubkey));
+  return base64UrlEncode(new Uint8Array(digest));
 }
 
 /**
