@@ -47,8 +47,8 @@ Exact shapes, order of checks and every error code are in the contract JSON.
 | `POST /session/:id/leave` | phone | sign-out / forget |
 
 - **Poll, not push.** A push socket per phone adds a second hibernating DO protocol for a list that changes a few times a day. Poll on foreground, then every 15 s while Home is visible, never in background.
-- **Index state.** `roster: {session_id: {slot, repo_ref, laptop_id, registered_at}}`, cap 32 per account. A list call asks each listed session DO (`/account-view {gh_id, install_fp}` -> `open | yours | hidden | gone`, `online`, `offline_since`); `gone` is pruned. Index purge must not delete state while `roster` is non-empty. 32 subrequests stays under the Workers free-plan limit of 50 per invocation (limit recalled, UNVERIFIED).
-- **Online** = hmd's ndjson stream open, or an hmd WebSocket whose last ping auto-response (`getWebSocketAutoResponseTimestamp`, recalled, UNVERIFIED) or message is under 90 s old.
+- **Index state.** `roster: {session_id: {slot, repo_ref, laptop_id, registered_at}}`, cap 32 per account. A list call asks each listed session DO (`/account-view {gh_id, install_fp}` -> `open | yours | hidden | gone`, `online`, `offline_since`); `gone` is pruned. Index purge must not delete state while `roster` is non-empty. At most 32 internal subrequests per call; the free plan allows 1,000 to internal services and 50 external (https://developers.cloudflare.com/workers/platform/limits/; that page does not say that Durable Object calls are "internal services", so that reading is UNVERIFIED, and 32 is under either limit).
+- **Online** = hmd's ndjson stream open, or an hmd WebSocket whose last ping auto-response (`getWebSocketAutoResponseTimestamp(ws): Date | null`, https://developers.cloudflare.com/durable-objects/api/state/) or message is under 90 s old.
 - **Expiry.** Roster pending: alarm every 900 s, purge if offline 900 s, else rearm. Bound: unchanged (`device_token_exp`). Claim reservation: 60 s. Grant: 30 days.
 - **Reservation replaces one-shot release** for roster sessions, on both `/account/claim` and `/pair/code`: each release mints a fresh `pairing_code` for one `install_fp` for 60 s. An abandoned claim frees itself. The WS upgrade accepts only the live reservation's code. Non-roster windows keep today's one-shot rule.
 - **Revocation.** `hmd app disconnect [--device]` (session revoke, existing), `hmd app identity revoke` (all passes and grants), `POST /session/:id/leave` (phone), env `ACCOUNT_SYNC` not `"1"` (kill switch: list, claim, laptop grant answer 503). Existing bound sessions keep working under the kill switch.
@@ -136,6 +136,7 @@ The JSON is authoritative; these are the obligations around it.
 
 - New `src/account.ts`: handlers for the laptop grant, list, claim. `worker.ts` routes them; adds `leave` to `PUBLIC_SESSION_SUBPATHS`.
 - `pairing.ts`: `mintLaptopGrant` / `verifyLaptopGrant`.
+- Roster lifetime: a registered roster session ignores `pair_exp` and its code entry in the index does not expire with the 360 s TTL (stored `exp` = grant expiry; removed when the session binds or ends). The register response's `exp` is the grant expiry.
 - `session.ts`: `/code` accepts grant + roster; `/account-view`, `/account-claim`, `/leave`; reservation; roster alarm rule; `device_bound` carries `via`, `gh_id`, `install_fp`, `device_label`, `gh_login`. `handleIndexResolve`'s release path records `install_fp` and `gh_id` too.
 - `code-index.ts`: `roster`, cap, prune, list/claim rate buckets, same-slot code supersede, revocation check for grants.
 - `types.ts`: `ACCOUNT_SYNC`. `wrangler.toml`: `ACCOUNT_SYNC = "1"` in `[vars]` AND `[env.canary.vars]` (vars are not inherited).
@@ -163,21 +164,22 @@ Client (`heimdall-relay-client`):
 - New flag `--account`, used with `--code X --no-confirm --code-only`. stdin still carries the token; it is used only when no valid grant for the same token hash exists.
 - Registers with grant + `roster`; on `unsupported`/`disabled`/`rejected`/`unavailable` falls back to the `gh_token` registration and emits `{"event":"account_unavailable","reason":...}`.
 - `.heimdall/app/registered-<code>.json` gains `"account": true|false`.
+- When the answer is `account:true`: no window deadline and no scheduled renewal (the supervisor passes a 300 s `HMD_RELAY_CODE_WINDOW_S` today, which would otherwise end the client). On `session_ended` while unbound, open a new session and register with the grant. If no valid grant remains, exit so the supervisor restarts it with a token.
 - On `401 laptop grant invalid`: delete grant, fetch once, retry once.
 - Applies the no-fail-open rule of 2.3; refuses a bind whose `install_fp` is denied.
 - Device record gains `install_fp`, `gh_id`, `via:"account"`, `last_delivered_at` (set only when a frame answers `delivered:true`).
-- `session_ended` reason `device_left`: remove record and stored login (verify the existing end path discards the login; add it if not).
+- `session_ended` reason `device_left` on a bound client needs no new code: the existing end path removes the record and discards the stored login (`bin/heimdall-relay-client`, `_remove_pairing_traces()` then `_discard_login()`).
 
 Supervisor (`heimdall-app`):
 - Account mode = `enabled()` and repo on. In it: start even without gh; pass `--account`; when the current client has bound a phone, detach it and launch the next (instead of `offered=true`); never exceed the device limit; evict per `evictable`; 60 s gh check; denylist on `disconnect --device`; clear on `connect`/`add-device`.
 - If the client's marker says `account:false`, keep today's one-registration behaviour.
 - `hmd app status` prints one `account sync:` line.
-- `sentinels/hmd-ui.py`: state gets `session.attended` (true when the repo has a recorded Claude session with a live pid). If the state already carries an equivalent, use it and drop this (UNVERIFIED).
+- `sentinels/hmd-ui.py` `collect_state`: new top-level key `session: {attended}` (true when the repo has a recorded Claude session with a live pid). No existing slice reports it.
 
 ### 3.3 App
 
 - `signWithInstallKey`: add domains `hmd-account-list-v1`, `hmd-account-claim-v1`.
-- `src/account/api.ts`: `listSessions(accountId)`, `claimSession(accountId, sessionId)`, `leaveSession(route)`; results are tagged unions including `unsupported`, `signed-out`, `rate-limited`, `unreachable`. Only the configured relay origin, `redirect:'error'` (as `relayApi.ts`).
+- `src/account/api.ts`: `listSessions(accountId)`, `claimSession(accountId, sessionId)`, `leaveSession(route)`; results are tagged unions including `unsupported`, `signed-out`, `rate-limited`, `unreachable`, `gone`. A 404 `no such session` is `gone`; only any other 404 is `unsupported`. Only the configured relay origin, `redirect:'error'` (as `relayApi.ts`).
 - `src/account/ledger.ts`: persisted `{accountId: {slot: {sessionId, repoRef, laptopId, dismissed}}}`.
 - `src/account/sync.ts`: pure planner `plan(listing, ledger, bindings, now)` -> `{claim[], markOffline[], newLaptops[]}` plus the runner. Claim only `open && online`, not dismissed, no live binding for the slot or (legacy) for `repo_ref` computed from a stored identity; newest `registered_at` per slot; at most 3 claims at once; `retry_after_s` honoured.
 - A claim: ephemeral keypair, `claimByCode` (now also returns the first decrypted state), add session bound to that account with `origin:'account'`, `slot`, identity from the state.
@@ -194,12 +196,12 @@ Agent `hmd:coder`, model `sonnet`, for all; review and verification on `opus`.
 | R1 relay | heimdall | `relay/src/{account.ts(new),worker.ts,session.ts,code-index.ts,pairing.ts,types.ts}`, `relay/wrangler.toml`, `relay/README.md`, `relay/test/{account.spec.ts,account-helpers.ts}` (new). Contract file: fix only if wrong, and tell L and A. |
 | L1 lib | heimdall | `bin/lib/hmd_account_sync.py`(new), `bin/lib/hmd_devices.py`, `test/account-sync-lib.test.sh`(new) |
 | L2 client | heimdall | `bin/heimdall-relay-client`, `test/lib/fake_relay_code.py`, `test/lib/app_account_sync_cases.py`(new), `test/app-account-sync.test.sh`(new) |
-| L3 supervisor | heimdall | `bin/heimdall-app`, `sentinels/hmd-ui.py`, `test/use-cases/journeys/12_sessions_follow_your_github.sh`(new), `test/use-cases/mutants.list`, `DATA.md`, `README.md`, existing `test/app-pair-*.test.sh` expectations only where 2.5 changes them |
+| L3 supervisor | heimdall | `bin/heimdall-app`, `sentinels/hmd-ui.py`, `test/use-cases/journeys/12_sessions_follow_your_github.sh`(new), `test/use-cases/mutants.list`, `DATA.md`, `README.md`, `test/lib/app_pair_code_app_cases.py` and `test/app-pair-*.test.sh`, only where 2.5 changes an expectation |
 | A1 wire | hmdapp | `relay/contract/account-sessions.json`(copy), `src/account/{api.ts,ledger.ts}`(new) + their `__tests__`, `src/auth/identity.ts` |
 | A2 engine | hmdapp | `src/account/sync.ts`(new) + `__tests__`, `src/relay/codeClaim.ts`, `src/store/{pairing.ts,sessions.ts}`, `src/auth/accounts.ts`, `src/profile/useProfileData.ts` |
 | A3 screens | hmdapp | `src/home/{HomeScreen.tsx,sessionView.ts,SessionCard.tsx}`, `src/session/sections/confirmForget.ts`, `src/auth/projectScope.ts`, `app/_layout.tsx`, `app/sign-in.tsx`, `src/account/useAccountSync.ts`(new), their `__tests__` |
 
-`heimdall/.gitignore` or `release/runtime-files.txt` may need the new `bin/lib` file listed; L1 checks `release/runtime-files.txt` (UNVERIFIED) and owns it.
+L1 also owns `release/runtime-files.txt`, regenerated with `bin/heimdall-runtime-closure list > release/runtime-files.txt` after adding the lib. L2 and L3 merge in that order: journey 12 drives L2's client against L2's `fake_relay_code.py`, which must answer the account routes exactly as the contract says.
 
 ## 5. Use-case scenarios
 
@@ -277,7 +279,7 @@ Presence checked on this machine 2026-12-26, values never read.
 | New `via` value falls into the unauthenticated QR branch | med | high | refusal rule + mutant | L2 |
 | Phone claims in a loop (merge, dismiss, error) | med | med | ledger keyed by slot, backoff, planner unit tests | A2 |
 | Device slots fill with dead installs | med | low | same-`install_fp` supersede, 24 h eviction | L1/L3 |
-| Extra idle relay sessions cost DO duration | med | med | hibernatable WS; ndjson transport fallback keeps a DO resident, so no roster on ndjson if cost shows | R1 |
+| Extra idle relay sessions cost DO duration | med | med | roster legs use the default hibernatable WebSocket; a session on the ndjson fallback keeps its DO resident, so R1 logs the leg type at registration for the operator to see the share | R1 |
 | Spare-session gap after a bind delays a second phone | high | low | 5 s supervisor poll + 15 s app poll | L3 |
 | Locked Keychain read as sign-out | low | med | only explicit no-token twice; sign-out revokes nothing | L3 |
 | Pushing the contract file deploys production | high | low | say so before the push | merger |
@@ -292,7 +294,7 @@ Defaults are written into the design; coders proceed unless told otherwise.
 
 ## 10. Verification status
 
-Read in source: relay routes and DO handlers, identity verification, client bind path, supervisor loop, app pairing and stores. UNVERIFIED (marked above): Cloudflare auto-response timestamp API and subrequest limit; whether the client's end path discards the stored login on `session_ended`; whether state already reports attendance; `release/runtime-files.txt`; Worker secrets. No test suite was run; the live relay was not contacted; this plan has had no separate reviewer pass (no agent-spawn tool in the authoring session).
+Read in source: relay routes and DO handlers, identity verification, client bind path and end path, supervisor loop, app pairing and stores. Two Cloudflare pages fetched (2.2). UNVERIFIED: whether DO calls count as internal services; how `handleIndexResolve` leaves the code entry after a release today; Worker secrets; Play key location. No test suite was run; the live relay was not contacted; this plan has had no separate reviewer pass (no agent-spawn tool in the authoring session).
 
 ## OUT OF SCOPE
 
