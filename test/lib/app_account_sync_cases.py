@@ -325,6 +325,7 @@ def case_only_identity_checked_binds_in_an_account_window():
             ("an account claim whose GitHub id is true", dict(ok, gh_id=True), "identity-mismatch"),
             ("an account claim with no install", dict(ok, install_fp=None), "unverified-bind"),
             ("an account claim with a malformed install", dict(ok, install_fp="nope"), "unverified-bind"),
+            ("a typed-code claim with no install", dict(ok, via="code", install_fp=None), "unverified-bind"),
             ("a code claim with another GitHub id", dict(ok, via="code", gh_id=999), "identity-mismatch"),
             ("a code claim with no GitHub id, from a relay that told us ours", dict(ok, via="code", gh_id=None), "identity-mismatch"),
         )
