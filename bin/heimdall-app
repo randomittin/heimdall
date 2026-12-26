@@ -2701,7 +2701,7 @@ PW_GH="" PW_TOKEN="" PW_GRANT="" PW_TOKEN_SHA="" PW_GH_ID="" PW_DELAY=0 PW_WAIT_
 read -r -d '' ACCT_PY <<'ACCT_PY_END' || true
 import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-import hashlib, importlib.util, json, os, pwd, re, shutil, subprocess, time
+import importlib.util, os, pwd, re, shutil, subprocess, time
 
 LIB, OP, ARGS = sys.argv[1], sys.argv[2], sys.argv[3:]
 # what would name another account, or another place for gh's login, than this account's own: never used for account sync
@@ -2725,23 +2725,6 @@ def own_home():
         return False
 
 
-def blocked_name(repo):
-    return "blocked-%s.json" % hashlib.sha256(os.fsencode(S.OPTIN.canonical_dir(repo))).hexdigest()[:16]
-
-
-def blocked_why(repo):
-    """The marker of a removal the deny list could not record, or None: "unnamed" (the phone named no install), else "full" (a list too long to add to,
-    or a marker that cannot be read)."""
-    record = S._read(S.OPTIN.real_home(), blocked_name(repo))
-    if record is S._MISSING:
-        return None
-    return "unnamed" if isinstance(record, dict) and record.get("why") == "unnamed" else "full"
-
-
-def block(repo, why):
-    S.PRIVATE.write(S._writable_home(), S.REL, blocked_name(repo), json.dumps({"v": 1, "at": int(time.time()), "why": why}).encode("utf-8"))
-
-
 def off_reason(relay, repo):
     """Why account sync is off here, or None. Sends nothing."""
     if not S.enabled():
@@ -2755,7 +2738,7 @@ def off_reason(relay, repo):
         return "relay not approved: hmd app connect --relay URL approves it"
     if reason == "denylist-unreadable":
         return "deny list unreadable: hmd app connect clears it"
-    why = blocked_why(repo)
+    why = S.blocked(repo)
     if why == "unnamed":
         return "a removed phone cannot be refused individually: hmd app connect clears it"
     if why:
@@ -2852,23 +2835,22 @@ elif OP == "deny":
     try:
         S.deny(ARGS[0], ARGS[1])
     except OSError:
-        block(ARGS[0], "full")
+        S.block(ARGS[0], "full")
         sys.exit(3)
 elif OP == "block":  # a removed phone that named no install: nothing automatic or typed is offered here until connect
     if not own_home():
         sys.exit(4)
-    block(ARGS[0], "unnamed")
+    S.block(ARGS[0], "unnamed")
 elif OP == "blocked":
-    print(blocked_why(ARGS[0]) or "")
+    print(S.blocked(ARGS[0]) or "")
 elif OP == "clear":
     if not own_home():
         sys.exit(4)
     S.clear_denied(ARGS[0])
-    S.PRIVATE.remove(S.OPTIN.real_home(), S.REL, blocked_name(ARGS[0]))
 elif OP == "status":
     print(status_text(ARGS[0], ARGS[1]))
 elif OP == "denials":  # "none" only when this repo refuses nobody, its list can be read and no removal is marked
-    if not S.denied(ARGS[0]) and blocked_why(ARGS[0]) is None:
+    if not S.denied(ARGS[0]) and S.blocked(ARGS[0]) is None:
         print("none")
 elif OP == "refused":  # "ok" only for a phone (install fingerprint, may be empty) this repo does not refuse, its list read
     found = S.denied(ARGS[0])

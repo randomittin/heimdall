@@ -774,6 +774,26 @@ def _(home):
     check(AS.denied(repo) == [], "clear did not reach the real home")
 
 
+@case("a removal the denylist could not take is marked beside it, kept until cleared, and an unreadable mark counts")
+def _(home):
+    repo, other = new_repo("hmdapp"), new_repo("hmdapp")
+    check(AS.blocked(repo) is None, "nothing marked")
+    AS.block(repo, "unnamed")
+    check(AS.blocked(repo) == "unnamed" and AS.blocked(other) is None and AS.denied(repo) == [], "%r %r" % (AS.blocked(repo), AS.denied(repo)))
+    check(raises(ValueError, AS.block, repo, "because"), "an unknown reason was recorded")
+    AS.block(repo, "full")
+    check(AS.blocked(repo) == "full", "the later reason was not kept")
+    path = stored(home, "blocked-")
+    check(mode(path) == 0o600, "%o" % mode(path))
+    record = json.loads(read_bytes(path))
+    for data, perms in ((b"{", 0o600), (json.dumps(record).encode(), 0o644), (json.dumps(dict(record, repo="/elsewhere")).encode(), 0o600),
+                        (json.dumps(dict(record, why="?")).encode(), 0o600), (json.dumps(dict(record, v=2)).encode(), 0o600)):
+        write_bytes(path, data, perms)
+        check(AS.blocked(repo) == "full", "an unreadable mark did not count: %r" % data[:80])
+    AS.clear_denied(repo)
+    check(AS.blocked(repo) is None, "clear_denied left the mark")
+
+
 # ── 10. evictable ────────────────────────────────────────────────────────────
 
 @case("evictable: the account device longest without delivery, past 24 h; never a QR or code one")

@@ -2099,13 +2099,14 @@ class RelayClient:
 
     def _typed_code_withheld(self):
         """True when a code registered with the token could let a phone removed with `disconnect --device` back in -- that registration carries no deny
-        list -- and no person would be asked (--no-confirm). A list that cannot be read counts, and so does no library to read it with."""
+        list -- and no person would be asked (--no-confirm). A list that cannot be read counts, so does no library to read it with, and so does the mark
+        of a removal the list could not take."""
         if not self._no_confirm:
             return False
         if ACCOUNT is None:
             return True
         try:
-            return bool(ACCOUNT.denied(self.root))
+            return bool(ACCOUNT.denied(self.root)) or ACCOUNT.blocked(self.root) is not None
         except OSError as e:
             emit({"event": "error", "detail": "this repo's denylist is unreadable: %s" % e})
             return True
@@ -2129,7 +2130,7 @@ class RelayClient:
         """({slot, repo_ref, deny_installs}, None) for this checkout, or (None, why): no roster goes out without the repo's denylist."""
         try:
             denied = ACCOUNT.denied(self.root)
-            if "*" in denied:  # unreadable: every install is refused, so nothing is listed
+            if "*" in denied or ACCOUNT.blocked(self.root) is not None:  # unreadable, or a removal the list could not take: nothing is listed
                 return None, "denylist-unreadable"
             haid = ((UI.collect_identity(self.root) or {}).get("haid") if UI is not None else None) or ""
             return {"slot": ACCOUNT.slot(self.root), "repo_ref": ACCOUNT.repo_ref(haid, self.root), "deny_installs": denied}, None
