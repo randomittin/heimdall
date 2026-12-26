@@ -19,8 +19,8 @@ test seam (HMD_TEST_CANONICAL_HOME) moves anything: a session's environment, whi
 cleared with the real one. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there is no account sync
 there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json.
 
-A REPOSITORY IS A DIRECTORY, NOT A SPELLING. slot() and the denylist go by the directory's own path, links resolved and every name as its parent lists it, so a
-case-insensitive volume (APFS, macOS's default) cannot give one checkout two slots or two lists.
+A REPOSITORY IS A DIRECTORY, NOT A SPELLING. slot() and the denylist go by the directory's own path (hmd_pair_optin.canonical_dir: links resolved, every name
+as its parent lists it), so a case-insensitive volume (APFS, macOS's default) cannot give one checkout two slots or two lists.
 
 FAIL CLOSED.
   * a grant that is missing, damaged, loose, foreign or expired is no grant;
@@ -165,31 +165,6 @@ def _writable_home():
 
 # ── this laptop, and a repo's names on the relay ─────────────────────────────
 
-def _listed(parent, name):
-    """`name` as `parent` itself lists it -- a case-insensitive volume answers to other spellings too -- or as given where nothing says otherwise."""
-    try:
-        wanted = os.lstat(os.path.join(parent, name))
-        entries = os.listdir(parent)
-    except OSError:
-        return name
-    if name not in entries:
-        for entry in entries:
-            with contextlib.suppress(OSError):
-                seen = os.lstat(os.path.join(parent, entry))
-                if (seen.st_dev, seen.st_ino) == (wanted.st_dev, wanted.st_ino):
-                    return entry
-    return name
-
-
-def _canonical(repo):
-    """The one path of the directory `repo`: links resolved, every name as it is on disk."""
-    done = os.sep
-    for name in os.path.realpath(repo).split(os.sep):
-        if name:
-            done = os.path.join(done, _listed(done, name))
-    return done
-
-
 def laptop_id():
     """This machine's id (16 random bytes, base64url), made once. OSError when it cannot be kept, or is there and cannot be believed."""
     record = _read(OPTIN.real_home(), LAPTOP_ID_FILE)
@@ -218,7 +193,7 @@ def _slot_of(lid, real):
 
 def slot(repo):
     """This checkout on this laptop: two checkouts of one name are two slots, two spellings of one directory are one."""
-    return _slot_of(laptop_id(), _canonical(repo))
+    return _slot_of(laptop_id(), OPTIN.canonical_dir(repo))
 
 
 # ── the grant ────────────────────────────────────────────────────────────────
@@ -430,7 +405,7 @@ def _denied_in(base, real):
 def denied(repo):
     """The install fingerprints this repo refuses: the real home's, then any only a test home has (hmd_pair_optin.canonical_homes). [] when there are none; ["*"]
     (everything is `in` it) when a list cannot be read, there is no real home, or there are more than a registration carries."""
-    real = _canonical(repo)
+    real = OPTIN.canonical_dir(repo)
     if OPTIN.real_home() is None:
         return _DenyAll()
     found = []
@@ -447,7 +422,7 @@ def deny(repo, install_fp):
     DENY_INSTALLS_MAX (the caller then stops offering the repo) or cannot be read."""
     if not (isinstance(install_fp, str) and _DIGEST_RE.fullmatch(install_fp)):
         raise ValueError("not an install fingerprint")
-    real = _canonical(repo)
+    real = OPTIN.canonical_dir(repo)
     base = _writable_home()
     name = _denied_name(real)
     with PRIVATE.lock(base, REL, name + ".lock"):
@@ -463,7 +438,7 @@ def deny(repo, install_fp):
 
 def clear_denied(repo):
     """Forget the repo's denylist in every home it is read from (`hmd app connect`, `add-device`). Fine when there is none; OSError when one stays."""
-    real = _canonical(repo)
+    real = OPTIN.canonical_dir(repo)
     name = _denied_name(real)
     if OPTIN.real_home() is None:
         raise OSError("the account database names no home directory, so no denylist can be cleared")
