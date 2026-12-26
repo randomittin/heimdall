@@ -41,6 +41,9 @@ import {
   verifyDeviceToken,
   timingSafeEqual,
   base64UrlDecode,
+  verifyLaptopGrant,
+  verifyLeaveToken,
+  type LaptopGrantClaims,
   decodeFixedBase64Url,
   PAIRING_CODE_TTL_S,
   CLAIM_THROTTLE_RETRY_AFTER_S,
@@ -51,19 +54,29 @@ import {
   PAIR_INIT_RETRY_AFTER_S,
 } from "./pairing";
 import {
+  ACCOUNT_RETRY_AFTER_S,
+  admitAccount,
   admitAttempt,
+  canList,
   clearEntry,
   emptyIndex,
   isRevoked,
   lastDeadline,
+  listSession,
   pruneIndex,
   recordHit,
   recordMiss,
   registerEntry,
+  revocationUnreadable,
   revokeBefore,
+  unlistSession,
   type CodeIndexState,
+  type RosterEntry,
 } from "./code-index";
+import { accountSyncDisabled, accountSyncEnabled, accountSyncUnavailable } from "./account";
 import {
+  codePairConfig,
+  disabledResponse,
   githubFailureResponse,
   indexStub,
   isPlausibleGithubToken,
@@ -97,6 +110,34 @@ interface CodeWindow {
   gh_login?: string;
 }
 
+/** What a laptop registered with its grant (`POST /code` with `laptop_grant` and `roster`) on a
+ *  session still unbound: whose phones may see and claim it, and until when. */
+interface Roster {
+  gh_id: number;
+  gh_login: string;
+  laptop_id: string;
+  slot: string;
+  repo_ref: string;
+  /** `install_fp`s the laptop refuses. */
+  deny_installs: string[];
+  grant_iat: number; // epoch seconds
+  grant_exp: number; // epoch ms
+  registered_at: number; // epoch seconds
+}
+
+/** One release of a roster session's pairing code: for one install, for CLAIM_RESERVATION_MS. */
+interface Reservation {
+  install_fp: string;
+  gh_id: number;
+  gh_login: string;
+  device_label: string;
+  via: "account" | "code";
+  pairing_code: string;
+  exp_ms: number;
+  /** `iat` of the pass it was released to, checked against `not_before` again at connect. */
+  pass_iat: number;
+}
+
 interface SessionRecord {
   session_id: string;
   pairing_code: string;
@@ -116,6 +157,14 @@ interface SessionRecord {
   code_window?: CodeWindow;
   /** Epoch ms of recent `POST /code` attempts: the per-session registration throttle. */
   code_register_attempts?: number[];
+  /** Present while a listed session waits for its phone: it then takes no `/pair/init` code and
+   *  does not close on `pair_exp`. */
+  roster?: Roster;
+  /** The one live release of a roster session's code. */
+  reservation?: Reservation;
+  /** Who bound through GitHub auto-login or a roster session's code: what `/account-view` shows
+   *  as `yours`. */
+  account?: { gh_id: number; install_fp: string };
 }
 
 const DEVICE_TAG = "device";
@@ -159,10 +208,23 @@ const OAUTH_RECORD_KEY = "oauth_record";
  *  reconnects is replayed first. */
 const KEY_REVEAL_KEY = "key_reveal";
 
+/** Epoch ms hmd was last heard from, kept only for sessions a phone asks about. */
+const HMD_SEEN_KEY = "hmd_seen_at";
+
 /** `POST /session/:id/code`: 6 a minute per session (spec 6.2). */
 const CODE_REGISTER_MAX_PER_WINDOW = 6;
 const CODE_REGISTER_WINDOW_MS = 60_000;
 const CODE_REGISTER_RETRY_AFTER_S = 60;
+
+// GitHub auto-login (contract `account-sessions` constants).
+/** An unbound roster session is reclaimed once hmd has been away this long. */
+const ROSTER_OFFLINE_TTL_MS = 900_000;
+/** An open hmd WebSocket counts as online when heard from within this. */
+const HMD_LIVE_WINDOW_MS = 90_000;
+const CLAIM_RESERVATION_MS = 60_000;
+const LAPTOP_OFFLINE_RETRY_AFTER_S = 15;
+const DENY_INSTALLS_MAX = 16;
+const DIGEST32_RE = /^[A-Za-z0-9_-]{43}$/;
 
 /** What `/pair/code` answers for every way there is nothing to release (INV-42): one body. */
 const NO_WINDOW_ERROR = "no open pairing window for that code on your GitHub account";
@@ -445,6 +507,73 @@ const KEEPALIVE_INTERVAL_MS = 20_000;
  */
 const MAX_STREAM_LIFETIME_MS = 10 * 60_000;
 
+/** The `session_ended` control line hmd reads as terminal. */
+function sessionEndedLine(sessionId: string, reason: SessionEndReason): string {
+  const payload: SessionEndedPayload = { reason };
+  return (
+    JSON.stringify({
+      v: 1,
+      session_id: sessionId,
+      seq: 0,
+      sender: "relay",
+      type: "session_ended",
+      nonce: null,
+      ciphertext: null,
+      payload,
+    }) + "\n"
+  );
+}
+
+const invalidDevicePubkey = (): Response =>
+  jsonResponse(400, { error: `device_pubkey is required and must decode to ${DEVICE_PUBKEY_BYTES} bytes` });
+
+const notClaimable = (): Response => jsonResponse(410, { error: "session no longer claimable" });
+
+const laptopGrantInvalid = (): Response => jsonResponse(401, { error: "laptop grant invalid" });
+
+const isDigest32 = (value: unknown): value is string => typeof value === "string" && DIGEST32_RE.test(value);
+
+/** The `roster` of a grant registration, or `null` when a field is missing or malformed. */
+function parseRosterRequest(value: unknown): Pick<Roster, "slot" | "repo_ref" | "deny_installs"> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { slot, repo_ref: repoRef, deny_installs: denied } = value as Record<string, unknown>;
+  if (!isDigest32(slot) || !isDigest32(repoRef)) return null;
+  if (!Array.isArray(denied) || denied.length > DENY_INSTALLS_MAX || !denied.every(isDigest32)) return null;
+  return { slot, repo_ref: repoRef, deny_installs: denied };
+}
+
+/** The roster entry an index is offered by one of this relay's own sessions, with the grant's
+ *  `iat` for the revocation check; `null` when it is not that. */
+function parseListing(value: unknown): (RosterEntry & { iat: number }) | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { slot, repo_ref: repoRef, laptop_id: laptopId, registered_at: registeredAt, until, iat } = value as Record<
+    string,
+    unknown
+  >;
+  if (typeof slot !== "string" || typeof repoRef !== "string" || typeof laptopId !== "string") return null;
+  if (typeof registeredAt !== "number" || typeof until !== "number" || typeof iat !== "number") return null;
+  return { slot, repo_ref: repoRef, laptop_id: laptopId, registered_at: registeredAt, until, iat };
+}
+
+/** Whether the account's revoke (`not_before`, as its index answered it) has killed this roster's
+ *  grant. Anything but "no marker" or "minted at or after it" counts as revoked. */
+function grantRevoked(roster: Roster, notBefore: unknown): boolean {
+  if (notBefore === undefined) return false;
+  return typeof notBefore !== "number" || !(roster.grant_iat >= notBefore);
+}
+
+/** Another install holds a release that has not lapsed. */
+function heldByAnother(record: SessionRecord, installFp: string, now: number): boolean {
+  const held = record.reservation;
+  return held !== undefined && held.exp_ms > now && held.install_fp !== installFp;
+}
+
+/** Whether hmd is there, and since when it has not been (epoch seconds; `null` while online). */
+interface HmdLiveness {
+  online: boolean;
+  offline_since: number | null;
+}
+
 /** Fail-closed: a malformed (non-base64) value must 400, never throw past
  * this boundary and crash the isolate — base64UrlDecode's atob call throws
  * on invalid input, and this is attacker-controlled query-string data. */
@@ -516,6 +645,20 @@ export class SessionDO {
         return this.handleCodeRegister(request);
       case "/code-release":
         return this.handleCodeRelease(request);
+      case "/leave":
+        return this.handleLeave(request);
+      case "/account-view":
+        return this.handleAccountView(request);
+      case "/account-claim":
+        return this.handleAccountClaim(request);
+      case "/index-list":
+        return this.handleIndexList(request);
+      case "/index-claim":
+        return this.handleIndexClaim(request);
+      case "/index-prune":
+        return this.handleIndexPrune(request);
+      case "/index-check":
+        return this.handleIndexCheck(request);
       case "/bucket":
         return this.handleBucket(request);
       case "/index-register":
@@ -762,6 +905,7 @@ export class SessionDO {
       this.clearKeepalive();
       this.clearStreamLifetime();
       this.announceDetached();
+      this.noteHmdSeen();
       return false;
     }
     this.armKeepalive();
@@ -813,25 +957,15 @@ export class SessionDO {
    * hmd is expected back — nor for `POST /revoke`, where hmd is the one ending
    * it. With nothing attached there is nobody to tell: nothing is logged.
    */
-  private endHmdStream(sessionId: string, reason: SessionEndReason): void {
+  private endHmdStream(sessionId: string, reason: SessionEndReason): boolean {
+    let told = false;
     if (this.hmdStreamController !== null || this.liveSocket(HMD_TAG) !== undefined) {
-      const payload: SessionEndedPayload = { reason };
-      const told = this.writeToHmd(
-        JSON.stringify({
-          v: 1,
-          session_id: sessionId,
-          seq: 0,
-          sender: "relay",
-          type: "session_ended",
-          nonce: null,
-          ciphertext: null,
-          payload,
-        }) + "\n"
-      );
+      told = this.writeToHmd(sessionEndedLine(sessionId, reason));
       logEvent("session_end_announced", { session_id: sessionId, reason, delivered: told });
     }
     this.closeHmdStream();
     this.closeHmdSockets(CLOSE_SESSION_ENDED, "session ended");
+    return told;
   }
 
   /** (Re)starts the idle timer that writes the next `keepalive`. A no-op
@@ -880,6 +1014,7 @@ export class SessionDO {
       });
       this.closeHmdStream();
       this.announceDetached();
+      this.noteHmdSeen();
     }, this.streamMaxLifetimeMs());
   }
 
@@ -1057,6 +1192,7 @@ export class SessionDO {
         owner.clearKeepalive();
         owner.clearStreamLifetime();
         owner.announceDetached();
+        owner.noteHmdSeen();
       },
     });
     // The `device_bound` held while hmd's stream was down goes out first, and
@@ -1065,6 +1201,7 @@ export class SessionDO {
     if (pending !== undefined && this.writeToHmdStream(pending)) {
       await this.ctx.storage.delete(PENDING_HMD_CONTROL_KEY);
     }
+    await this.stampHmdSeen();
     // Computed, not assumed: a held frame that failed to write has just dropped this very stream.
     this.announcePresence(record.session_id);
     logEvent("hmd_stream_open", { session_id: record.session_id, transport: "ndjson" });
@@ -1103,6 +1240,7 @@ export class SessionDO {
     this.ctx.acceptWebSocket(server, [HMD_TAG]);
     const attachment: HmdSocketAttachment = { gen: generation, sid: sessionId };
     server.serializeAttachment(attachment);
+    await this.stampHmdSeen();
     // The older hmd sockets are ended right here, the rule an NDJSON open has
     // always applied to the stream it replaces. (The phone leg waits for a
     // delivered frame instead — see supersedeOlderSockets — because the app can
@@ -1402,25 +1540,98 @@ export class SessionDO {
   }
 
   /**
-   * The relay ends a session no phone ever bound: a late claim found the
-   * pairing window lapsed, or the claim throttle tripped (INV-4). Both used to
-   * flip the status and tell hmd nothing, leaving it holding a stream for a
-   * session that could never bind until the purge closed it bare. The record
-   * stays `ENDED_GRACE_MS` so a late phone meets a truthful `410`; hmd is told
-   * now, not then.
+   * The relay ends a session no phone ever bound: a late claim found the pairing window lapsed,
+   * the claim throttle tripped (INV-4), a listed session's laptop stayed away, or its grant was
+   * revoked. hmd is told now, not at the purge; the record stays `ENDED_GRACE_MS` so a late phone
+   * meets a truthful `410`.
    */
   private async endUnboundSession(
     record: SessionRecord,
-    reason: "pairing-expired" | "claim-throttled"
+    reason: "pairing-expired" | "claim-throttled" | "ended"
   ): Promise<void> {
-    const window = record.code_window;
+    const left = await this.markEnded(record);
+    this.endHmdStream(record.session_id, reason);
+    await this.forgetSession(record.session_id, left);
+  }
+
+  /** Flips the record to `ended` and drops everything a phone could still use, returning what
+   *  the account indexes name it by (`forgetSession`). */
+  private async markEnded(record: SessionRecord): Promise<{ window?: CodeWindow; listedUnder?: number }> {
+    const left = { window: record.code_window, listedUnder: record.roster?.gh_id ?? record.account?.gh_id };
     delete record.code_window;
+    delete record.roster;
+    delete record.reservation;
+    delete record.account;
     record.status = "ended";
     await this.saveRecord(record);
     await this.clearLastHmdState();
+    await this.ctx.storage.delete(KEY_REVEAL_KEY);
+    // An ended session is dead weight, but not instantly: the grace keeps the record long enough
+    // that a phone reconnecting right after gets a truthful 410 rather than a 404 that reads like
+    // "wrong session id".
     await this.armPurgeAlarm(Date.now() + ENDED_GRACE_MS);
-    this.endHmdStream(record.session_id, reason);
-    if (window) await this.clearIndexEntry(window, record.session_id);
+    return left;
+  }
+
+  /** Takes a finished session out of the account indexes that name it: its code entry and, for
+   *  one a phone could list, its roster entry. Best effort: it is already over. */
+  private async forgetSession(sessionId: string, left: { window?: CodeWindow; listedUnder?: number }): Promise<void> {
+    const { window, listedUnder } = left;
+    if (window) {
+      await this.clearIndexEntry(window.owner_gh_id, sessionId, window.code, window.owner_gh_id === listedUnder);
+    }
+    if (listedUnder !== undefined && listedUnder !== window?.owner_gh_id) {
+      await this.clearIndexEntry(listedUnder, sessionId, undefined, true);
+    }
+  }
+
+  /** Tells every phone socket why the session is over, then closes it. */
+  private closeDeviceSockets(sessionId: string, reason: "revoked" | "device_left", closeReason: string): void {
+    for (const socket of this.ctx.getWebSockets(DEVICE_TAG)) {
+      try {
+        socket.send(
+          JSON.stringify({
+            v: 1,
+            session_id: sessionId,
+            seq: 0,
+            sender: "relay",
+            type: "session_ended",
+            nonce: null,
+            ciphertext: null,
+            payload: { reason },
+          })
+        );
+      } catch {
+        // Socket may already be closing -- the close() below still proceeds.
+      }
+      this.closeSocket(socket, CLOSE_SESSION_ENDED, closeReason);
+    }
+  }
+
+  /**
+   * `POST /leave`: the phone signs out of, or forgets, this session (contract `session_leave`).
+   * Its device_token is the credential and the session ends for both sides. Works with the kill
+   * switch off: leaving grants nothing.
+   */
+  private async handleLeave(request: Request): Promise<Response> {
+    const record = request.method === "POST" ? await this.loadRecord() : undefined;
+    if (!record) return jsonResponse(404, { error: "not found" });
+    const auth = request.headers.get("Authorization") ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+    if (!(await verifyLeaveToken(this.env.RELAY_SIGNING_SECRET, token, record.session_id, Date.now()))) {
+      return jsonResponse(401, { error: "unauthorized" });
+    }
+    if (record.status === "ended") return jsonResponse(200, { left: true });
+
+    const sessionId = record.session_id;
+    const left = await this.markEnded(record);
+    this.closeDeviceSockets(sessionId, "device_left", "session ended");
+    if (!this.endHmdStream(sessionId, "device_left")) {
+      // hmd is away: it reads this when its next stream attaches.
+      await this.ctx.storage.put(PENDING_HMD_CONTROL_KEY, sessionEndedLine(sessionId, "device_left"));
+    }
+    await this.forgetSession(sessionId, left);
+    return jsonResponse(200, { left: true });
   }
 
   private async handlePairingCodeClaim(
@@ -1428,16 +1639,40 @@ export class SessionDO {
     pairingCode: string,
     devicePubkey: string | null
   ): Promise<Response> {
-    if (record.status !== "pending") {
-      return jsonResponse(410, { error: "session no longer claimable" });
-    }
+    if (record.status !== "pending") return notClaimable();
 
     const now = Date.now();
+    // A listed roster session takes no `/pair/init` code and does not close on its clock.
+    if (record.roster) return this.handleReservedClaim(record, pairingCode, devicePubkey, now);
     if (now > record.pair_exp) {
       await this.endUnboundSession(record, "pairing-expired");
       return jsonResponse(410, { error: "pairing code expired" });
     }
 
+    const refused = await this.throttleClaim(record, now);
+    if (refused) return refused;
+
+    if (!timingSafeEqual(pairingCode, record.pairing_code)) {
+      return jsonResponse(401, { error: "invalid pairing code" });
+    }
+    if (!isValidDevicePubkey(devicePubkey)) return invalidDevicePubkey();
+
+    // How this phone came by the pairing code, read before the window is cleared: from a
+    // released code window, or from the QR. hmd is told, because `code` is what makes it send
+    // key_reveal and put the SAS to the laptop user (spec 5.5).
+    const window = record.code_window;
+    return this.bindDevice(
+      record,
+      devicePubkey,
+      now,
+      window?.released === true
+        ? { via: "code", device_label: window.device_label, gh_login: window.gh_login }
+        : { via: "qr" }
+    );
+  }
+
+  /** INV-4: counts one pairing-code attempt, and ends the session when they come too fast. */
+  private async throttleClaim(record: SessionRecord, now: number): Promise<Response | null> {
     const { attempts, throttled } = recordClaimAttempt(record.claim_attempts, now);
     record.claim_attempts = attempts;
     if (throttled) {
@@ -1449,17 +1684,59 @@ export class SessionDO {
       );
     }
     await this.saveRecord(record);
+    return null;
+  }
 
-    if (!timingSafeEqual(pairingCode, record.pairing_code)) {
-      return jsonResponse(401, { error: "invalid pairing code" });
+  /**
+   * A phone connecting to a listed roster session. Only the code of the live reservation gets in;
+   * the account is asked once more whether it has revoked since the release, and the session is
+   * read again after asking.
+   */
+  private async handleReservedClaim(
+    record: SessionRecord,
+    pairingCode: string,
+    devicePubkey: string | null,
+    now: number
+  ): Promise<Response> {
+    const refused = await this.throttleClaim(record, now);
+    if (refused) return refused;
+
+    const wrongCode = (): Response => jsonResponse(401, { error: "invalid pairing code" });
+    const { roster, reservation } = record;
+    if (
+      !roster ||
+      !reservation ||
+      !this.rosterActive(record, now) ||
+      now >= reservation.exp_ms ||
+      !timingSafeEqual(pairingCode, reservation.pairing_code)
+    ) {
+      return wrongCode();
     }
+    if (!isValidDevicePubkey(devicePubkey)) return invalidDevicePubkey();
 
-    if (!isValidDevicePubkey(devicePubkey)) {
-      return jsonResponse(400, {
-        error: `device_pubkey is required and must decode to ${DEVICE_PUBKEY_BYTES} bytes`,
-      });
+    const verdict = await this.askIndex(roster.gh_id, "index-check", { iats: [roster.grant_iat, reservation.pass_iat] });
+    if (verdict.status === 401) return jsonResponse(401, { error: "identity revoked" });
+    if (verdict.status !== 200) return accountSyncUnavailable();
+
+    const current = await this.loadRecord();
+    if (!current || current.status !== "pending" || current.reservation?.pairing_code !== reservation.pairing_code) {
+      return wrongCode();
     }
+    const { via, device_label, gh_login, gh_id, install_fp } = reservation;
+    current.account = { gh_id, install_fp };
+    return this.bindDevice(current, devicePubkey, Date.now(), { via, device_label, gh_login, gh_id, install_fp });
+  }
 
+  /**
+   * The bind itself, however the pairing code was come by: a device_token for this session and
+   * device, the window and roster gone (INV-41), and hmd told how the phone got in (`from`).
+   */
+  private async bindDevice(
+    record: SessionRecord,
+    devicePubkey: string,
+    now: number,
+    from: Omit<DeviceBoundToHmdPayload, "device_pubkey" | "bound_at">
+  ): Promise<Response> {
     const nowS = Math.floor(now / 1000);
     const exp = nowS + DEVICE_TOKEN_TTL_S;
     // `device_pubkey` goes into the signed claims, so the token is only usable
@@ -1472,22 +1749,12 @@ export class SessionDO {
       exp,
       device_pubkey: devicePubkey,
     });
-    // How this phone came by the pairing code, read before the window is cleared: from a
-    // released code window, or from the QR. hmd is told, because `code` is what makes it send
-    // key_reveal and put the SAS to the laptop user (spec 5.5).
-    const window = record.code_window;
-    const hmdControl: DeviceBoundToHmdPayload =
-      window?.released === true
-        ? {
-            device_pubkey: devicePubkey,
-            bound_at: nowS,
-            via: "code",
-            device_label: window.device_label,
-            gh_login: window.gh_login,
-          }
-        : { device_pubkey: devicePubkey, bound_at: nowS, via: "qr" };
+    const hmdControl: DeviceBoundToHmdPayload = { device_pubkey: devicePubkey, bound_at: nowS, ...from };
     // INV-41: the window's identifying fields end here, with the pairing window they served.
+    const window = record.code_window;
     delete record.code_window;
+    delete record.roster;
+    delete record.reservation;
 
     record.status = "bound";
     record.device_token_exp = exp;
@@ -1509,10 +1776,11 @@ export class SessionDO {
       hmdControl,
       replayEnvelope
     );
-    // A window that was registered but never released (a QR scan got here first) is still in
-    // its owner's index; a released one left it at the release. After the claim, so the
-    // claim never waits on, or fails with, the index.
-    if (window && !window.released) await this.clearIndexEntry(window, record.session_id);
+    // A window that was registered but never released (a QR scan got here first, or a roster
+    // session's, which no release closes) is still in its owner's index; a released one left it
+    // at the release. After the claim, so the claim never waits on, or fails with, the index.
+    // A roster entry stays: it is what lists the session as `yours`.
+    if (window && !window.released) await this.clearIndexEntry(window.owner_gh_id, record.session_id, window.code);
     return accepted;
   }
 
@@ -1627,37 +1895,8 @@ export class SessionDO {
       return jsonResponse(401, { error: "missing or invalid bearer token" });
     }
 
-    const window = record.code_window;
-    delete record.code_window;
-    record.status = "ended";
-    await this.saveRecord(record);
-    await this.clearLastHmdState();
-    await this.ctx.storage.delete(KEY_REVEAL_KEY);
-    // An ended session is dead weight, but not instantly: the grace keeps the
-    // record long enough that a phone reconnecting right after the revoke gets
-    // a truthful 410 rather than a 404 that reads like "wrong session id".
-    await this.armPurgeAlarm(Date.now() + ENDED_GRACE_MS);
-
-    const sockets = this.ctx.getWebSockets(DEVICE_TAG);
-    for (const socket of sockets) {
-      try {
-        socket.send(
-          JSON.stringify({
-            v: 1,
-            session_id: record.session_id,
-            seq: 0,
-            sender: "relay",
-            type: "session_ended",
-            nonce: null,
-            ciphertext: null,
-            payload: { reason: "revoked" },
-          })
-        );
-      } catch {
-        // Socket may already be closing — the close() below still proceeds.
-      }
-      socket.close(4001, "revoked");
-    }
+    const left = await this.markEnded(record);
+    this.closeDeviceSockets(record.session_id, "revoked", "revoked");
 
     // hmd's GET /stream leg (handleStream, above) is a long-lived response
     // this Durable Object otherwise never ends on its own. A revoked session
@@ -1670,8 +1909,8 @@ export class SessionDO {
     this.closeHmdSockets(CLOSE_SESSION_ENDED, "revoked");
 
     // Last, and best effort: the revoke is already done and answered for, and an index entry
-    // that lingers is dead on arrival (it expires with its window and a release finds nothing).
-    if (window) await this.clearIndexEntry(window, record.session_id);
+    // that lingers is dead on arrival (a release or a view behind it finds nothing).
+    await this.forgetSession(record.session_id, left);
 
     return jsonResponse(200, { ok: true });
   }
@@ -1698,8 +1937,9 @@ export class SessionDO {
     if (!this.checkBearer(request, record)) return jsonResponse(401, { error: "unauthorized" });
 
     const now = Date.now();
-    if (record.status !== "pending" || now > record.pair_exp) {
-      return jsonResponse(410, { error: "session no longer claimable" });
+    // A listed session's window stays open past `pair_exp` for the laptop that renews its listing.
+    if (record.status !== "pending" || (now > record.pair_exp && !this.rosterActive(record, now))) {
+      return notClaimable();
     }
 
     const { attempts, throttled } = recordAttempt(
@@ -1714,57 +1954,151 @@ export class SessionDO {
 
     const read = await readJsonObject(request);
     if (!read.ok) return read.response;
-    const { code, gh_token: ghToken, hmd_commit: hmdCommit } = read.body;
+    const { code, hmd_commit: hmdCommit } = read.body;
     if (!isValidSessionCode(code)) return jsonResponse(400, { error: "invalid code" });
     if (decodeFixedBase64Url(hmdCommit, 32) === null) return jsonResponse(400, { error: "invalid hmd_commit" });
-    if (typeof ghToken !== "string" || ghToken.length === 0) {
-      return jsonResponse(400, { error: "gh_token required" });
-    }
-    if (!isPlausibleGithubToken(ghToken)) return githubFailureResponse("rejected");
-
-    const verdict = await verifyLaptopToken(this.env, ghToken);
-    if (!verdict.ok) return githubFailureResponse(verdict.reason);
-    const owner = verdict.user;
+    const registrant = await this.identifyRegistrant(read.body, record, now);
+    if (registrant instanceof Response) return registrant;
+    const { id: ownerId, login, offer } = registrant;
 
     // The write: read again, check again, then no await until it is saved.
     const current = await this.loadRecord();
-    if (!current || current.status !== "pending" || Date.now() > current.pair_exp) {
-      return jsonResponse(410, { error: "session no longer claimable" });
+    const at = Date.now();
+    if (!current || current.status !== "pending" || (at > current.pair_exp && !(offer && this.rosterActive(current, at)))) {
+      return notClaimable();
     }
     // INV-40: a window that has been released stays released. Registering over it would hand
     // the same session to a second phone.
-    if (current.code_window?.released) return jsonResponse(410, { error: "session no longer claimable" });
-    const previous = current.code_window;
-    current.code_window = { code, owner_gh_id: owner.id, hmd_commit: hmdCommit as string, released: false };
+    if (current.code_window?.released) return notClaimable();
+    const before = { code_window: current.code_window, roster: current.roster, reservation: current.reservation };
+    current.code_window = { code, owner_gh_id: ownerId, hmd_commit: hmdCommit as string, released: false };
+    delete current.reservation;
+    if (offer) {
+      current.roster = {
+        gh_id: ownerId,
+        gh_login: login,
+        laptop_id: offer.grant.laptop_id,
+        slot: offer.slot,
+        repo_ref: offer.repo_ref,
+        deny_installs: offer.deny_installs,
+        grant_iat: offer.grant.iat,
+        grant_exp: offer.grant.exp * 1000,
+        registered_at: before.roster?.gh_id === ownerId ? before.roster.registered_at : Math.floor(at / 1000),
+      };
+    } else {
+      delete current.roster;
+    }
     await this.saveRecord(current);
 
-    const registered = await indexStub(this.env, owner.id).fetch("http://do-internal/index-register", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, session_id: current.session_id, exp: current.pair_exp }),
+    const { session_id: sessionId, pair_exp: pairExp, roster } = current;
+    const registered = await this.askIndex(ownerId, "index-register", {
+      code,
+      session_id: sessionId,
+      exp: pairExp,
+      roster: roster && {
+        slot: roster.slot,
+        repo_ref: roster.repo_ref,
+        laptop_id: roster.laptop_id,
+        registered_at: roster.registered_at,
+        until: roster.grant_exp,
+        iat: roster.grant_iat,
+      },
     });
     if (registered.status !== 200) {
-      await this.restoreWindow(code, owner.id, previous);
+      await this.restoreRegistration(code, ownerId, before);
+      if (offer && registered.status === 401) return laptopGrantInvalid();
+      if (offer && registered.status !== 409) return accountSyncUnavailable();
       return jsonResponse(409, { error: "code in use by another open window" });
     }
-    // This session had a different window before (another code, or another GitHub id): its
-    // entry is no longer this session's to keep.
-    if (previous && (previous.code !== code || previous.owner_gh_id !== owner.id)) {
-      await this.clearIndexEntry(previous, current.session_id);
+    const listed = offer !== undefined && ((await registered.json()) as { account: boolean }).account;
+
+    const previous = before.code_window;
+    if (previous && (previous.code !== code || previous.owner_gh_id !== ownerId)) {
+      await this.clearIndexEntry(previous.owner_gh_id, sessionId, previous.code);
+    }
+    // A listing under another account, replaced by this registration: off that account's roster.
+    if (before.roster && before.roster.gh_id !== ownerId) {
+      await this.clearIndexEntry(before.roster.gh_id, sessionId, undefined, true);
     }
 
-    logEvent("code_window_registered", { session_id: current.session_id });
-    return jsonResponse(200, { code, gh_login: owner.login, exp: Math.floor(current.pair_exp / 1000) });
+    // The clock this session closes on: a listed one only when its laptop stays away.
+    const latest = await this.loadRecord();
+    if (latest?.status === "pending") {
+      if (offer && !listed) {
+        delete latest.roster;
+        await this.saveRecord(latest);
+      }
+      if (latest.roster) {
+        await this.stampHmdSeen();
+        await this.armPurgeAlarm(Date.now() + ROSTER_OFFLINE_TTL_MS);
+      } else if (before.roster) {
+        await this.armPurgeAlarm(latest.pair_exp + PURGE_GRACE_MS);
+      }
+    }
+
+    logEvent("code_window_registered", { session_id: sessionId });
+    if (!offer) return jsonResponse(200, { code, gh_login: login, exp: Math.floor(pairExp / 1000) });
+    // `transport` says how many listed sessions keep their Durable Object resident (ndjson).
+    if (listed) logEvent("roster_registered", { session_id: sessionId, transport: this.hmdTransport() });
+    const exp = listed ? offer.grant.exp : Math.floor(pairExp / 1000);
+    return jsonResponse(200, { code, gh_login: login, gh_id: ownerId, exp, account: listed });
   }
 
-  /** A registration the index refused: put back the window the session had, if it still has
-   *  the one that was just written. Re-read first, for the usual reason. */
-  private async restoreWindow(code: string, ownerGhId: number, previous: CodeWindow | undefined): Promise<void> {
+  /**
+   * Who is registering: the laptop's own GitHub token, asked of GitHub (the ordinary window), or
+   * its grant together with the roster to list the session under. Exactly one of the two.
+   */
+  private async identifyRegistrant(
+    body: Record<string, unknown>,
+    record: SessionRecord,
+    now: number
+  ): Promise<
+    | { id: number; login: string; offer?: Pick<Roster, "slot" | "repo_ref" | "deny_installs"> & { grant: LaptopGrantClaims } }
+    | Response
+  > {
+    const { gh_token: ghToken, laptop_grant: laptopGrant, roster } = body;
+    const oneOf = (): Response => jsonResponse(400, { error: "one of gh_token or laptop_grant required" });
+    const invalidRoster = (): Response => jsonResponse(400, { error: "invalid roster" });
+
+    if (laptopGrant === undefined) {
+      if (roster !== undefined) return ghToken === undefined ? oneOf() : invalidRoster();
+      if (typeof ghToken !== "string" || ghToken.length === 0) {
+        return jsonResponse(400, { error: "gh_token required" });
+      }
+      // Only a grant may renew a session whose pairing window has lapsed.
+      if (now > record.pair_exp) return notClaimable();
+      if (!isPlausibleGithubToken(ghToken)) return githubFailureResponse("rejected");
+      const verdict = await verifyLaptopToken(this.env, ghToken);
+      return verdict.ok ? { id: verdict.user.id, login: verdict.user.login } : githubFailureResponse(verdict.reason);
+    }
+
+    if (ghToken !== undefined || typeof laptopGrant !== "string" || laptopGrant.length === 0) return oneOf();
+    if (!accountSyncEnabled(this.env)) return accountSyncDisabled();
+    const config = codePairConfig(this.env);
+    if (!config) return disabledResponse();
+    const offered = parseRosterRequest(roster);
+    if (!offered) return invalidRoster();
+    const grant = await verifyLaptopGrant(config.identitySecret, laptopGrant, now);
+    if (!grant) return laptopGrantInvalid();
+    return { id: grant.gh_id, login: grant.gh_login, offer: { ...offered, grant } };
+  }
+
+  /** A registration the index refused: put back what the session had, if it still has the window
+   *  that was just written. Re-read first, for the usual reason. */
+  private async restoreRegistration(
+    code: string,
+    ownerGhId: number,
+    before: Pick<SessionRecord, "code_window" | "roster" | "reservation">
+  ): Promise<void> {
     const current = await this.loadRecord();
     const written = current?.code_window;
     if (!current || !written || written.code !== code || written.owner_gh_id !== ownerGhId) return;
-    if (previous) current.code_window = previous;
-    else delete current.code_window;
+    delete current.code_window;
+    delete current.roster;
+    delete current.reservation;
+    if (before.code_window) current.code_window = before.code_window;
+    if (before.roster) current.roster = before.roster;
+    if (before.reservation) current.reservation = before.reservation;
     await this.saveRecord(current);
   }
 
@@ -1790,7 +2124,15 @@ export class SessionDO {
       return miss();
     }
     if (typeof input !== "object" || input === null || Array.isArray(input)) return miss();
-    const { gh_id: ghId, gh_login: ghLogin, code, device_label: deviceLabel } = input as Record<string, unknown>;
+    const {
+      gh_id: ghId,
+      gh_login: ghLogin,
+      code,
+      device_label: deviceLabel,
+      install_fp: installFp,
+      iat: passIat,
+      not_before: notBefore,
+    } = input as Record<string, unknown>;
     if (typeof ghId !== "number" || !Number.isSafeInteger(ghId)) return miss();
     if (typeof ghLogin !== "string" || typeof code !== "string") return miss();
     if (!isValidDeviceLabel(deviceLabel)) return miss();
@@ -1798,8 +2140,18 @@ export class SessionDO {
     const record = await this.loadRecord();
     const window = record?.code_window;
     if (!record || !window) return miss();
-    if (record.status !== "pending" || Date.now() > record.pair_exp) return miss();
+    if (record.status !== "pending") return miss();
     if (window.code !== code || window.owner_gh_id !== ghId || window.released) return miss();
+    if (record.roster) {
+      return this.releaseRosterWindow(record, record.roster, window.hmd_commit, {
+        installFp,
+        passIat,
+        notBefore,
+        ghLogin,
+        deviceLabel,
+      });
+    }
+    if (Date.now() > record.pair_exp) return miss();
 
     window.released = true;
     window.device_label = deviceLabel;
@@ -1814,17 +2166,219 @@ export class SessionDO {
     });
   }
 
-  /** Removes a window's entry from its owner's index. Best effort and never fatal: it is
-   *  called on the way out of a bind, a revoke or an end that has already happened, and an
-   *  entry left behind is harmless (it expires with its window, and a release behind it finds
-   *  nothing). */
-  private async clearIndexEntry(window: CodeWindow, sessionId: string): Promise<void> {
+  /**
+   * The typed code on a listed roster session: a reservation for this install instead of the
+   * one-shot release, so the session stays claimable if the phone never connects. To the index,
+   * `404` means drop the entry and `409` keep it: not for this caller, or not now.
+   */
+  private async releaseRosterWindow(
+    record: SessionRecord,
+    roster: Roster,
+    hmdCommit: string,
+    who: { installFp: unknown; passIat: unknown; notBefore: unknown; ghLogin: string; deviceLabel: string }
+  ): Promise<Response> {
+    const miss = (): Response => jsonResponse(404, { error: "no open pairing window" });
+    const held = (): Response => jsonResponse(409, { error: "session busy" });
+    const { installFp, passIat } = who;
+    if (typeof installFp !== "string" || typeof passIat !== "number") return miss();
+    // Switched off, a listed session is inert, not gone.
+    if (!accountSyncEnabled(this.env)) return held();
+    const now = Date.now();
+    if (now >= roster.grant_exp) return miss();
+    if (grantRevoked(roster, who.notBefore)) {
+      await this.endUnboundSession(record, "ended");
+      return miss();
+    }
+    if (await this.expireAbandoned(record, await this.hmdLiveness(now), now)) return miss();
+    if (roster.deny_installs.includes(installFp) || heldByAnother(record, installFp, now)) return held();
+    const released = await this.reserve(
+      record,
+      hmdCommit,
+      {
+        install_fp: installFp,
+        gh_id: roster.gh_id,
+        gh_login: who.ghLogin,
+        device_label: who.deviceLabel,
+        via: "code",
+        pass_iat: passIat,
+      },
+      now
+    );
+    logEvent("code_window_released", { session_id: record.session_id });
+    return jsonResponse(200, { ...released, keep: true });
+  }
+
+  /** A fresh pairing code for one install: what both ways into a roster session release. The
+   *  caller has decided who is asking; this only writes it down. */
+  private async reserve(
+    record: SessionRecord,
+    hmdCommit: string,
+    who: Omit<Reservation, "pairing_code" | "exp_ms">,
+    now: number
+  ): Promise<{ session_id: string; pairing_code: string; hmd_commit: string; exp: number }> {
+    const reservation: Reservation = { ...who, pairing_code: generatePairingCode(), exp_ms: now + CLAIM_RESERVATION_MS };
+    record.reservation = reservation;
+    await this.saveRecord(record);
+    return {
+      session_id: record.session_id,
+      pairing_code: reservation.pairing_code,
+      hmd_commit: hmdCommit,
+      exp: Math.floor(reservation.exp_ms / 1000),
+    };
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // GitHub auto-login (account-sessions contract): a session's half of list and claim.
+  // ------------------------------------------------------------------------------------------
+
+  private rosterActive(record: SessionRecord, now: number): boolean {
+    return accountSyncEnabled(this.env) && record.roster !== undefined && now < record.roster.grant_exp;
+  }
+
+  private hmdTransport(): "ws" | "ndjson" | "none" {
+    if (this.liveSocket(HMD_TAG) !== undefined) return "ws";
+    return this.hmdStreamController !== null ? "ndjson" : "none";
+  }
+
+  /** Online: hmd's NDJSON stream is open, or an open hmd WebSocket was heard from (its accept, a
+   *  registration or a `ping` auto-response) within HMD_LIVE_WINDOW_MS. */
+  private async hmdLiveness(now: number): Promise<HmdLiveness> {
+    if (this.hmdStreamController !== null) return { online: true, offline_since: null };
+    let seen = (await this.ctx.storage.get<number>(HMD_SEEN_KEY)) ?? 0;
+    let open = false;
+    for (const socket of this.ctx.getWebSockets(HMD_TAG)) {
+      seen = Math.max(seen, this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0);
+      open ||= socket.readyState === WebSocket.OPEN;
+    }
+    const online = open && now - seen < HMD_LIVE_WINDOW_MS;
+    return { online, offline_since: online ? null : Math.floor(seen / 1000) };
+  }
+
+  /** Notes when hmd was last heard from, for the sessions a phone asks about (listed, or bound
+   *  through the account); any other session writes nothing. */
+  private async stampHmdSeen(at: number = Date.now()): Promise<void> {
+    const record = await this.loadRecord();
+    if (!record || record.status === "ended" || !(record.roster || record.account)) return;
+    const seen = (await this.ctx.storage.get<number>(HMD_SEEN_KEY)) ?? 0;
+    if (at > seen) await this.ctx.storage.put(HMD_SEEN_KEY, at);
+  }
+
+  /** `stampHmdSeen` from a callback that cannot wait for it. */
+  private noteHmdSeen(): void {
+    this.stampHmdSeen().catch(() => {
+      logEvent("hmd_seen_stamp_failed", { session_id: this.cachedSessionId ?? "unknown" });
+    });
+  }
+
+  /** Ends an unbound listed session hmd has been away from too long; true when it did. */
+  private async expireAbandoned(record: SessionRecord, live: HmdLiveness, now: number): Promise<boolean> {
+    if (live.offline_since === null || now - live.offline_since * 1000 < ROSTER_OFFLINE_TTL_MS) return false;
+    await this.endUnboundSession(record, "pairing-expired");
+    return true;
+  }
+
+  /**
+   * Internal, from `/account/sessions`: what this session is to one phone of one account. `gone`
+   * takes it off that account's roster; `hidden` leaves it there unshown.
+   */
+  private async handleAccountView(request: Request): Promise<Response> {
+    const input = await this.internalBody(request);
+    const { gh_id: ghId, install_fp: installFp, not_before: notBefore } = input ?? {};
+    const answer = (
+      view: "open" | "yours" | "hidden" | "gone",
+      live: HmdLiveness = { online: false, offline_since: null }
+    ): Response => jsonResponse(200, { view, ...live });
+    if (typeof ghId !== "number" || typeof installFp !== "string") return answer("hidden");
+
+    const record = await this.loadRecord();
+    const now = Date.now();
+    if (!record || record.status === "ended") return answer("gone");
+    if (record.status === "bound") {
+      if (record.account?.gh_id !== ghId) return answer("gone");
+      return answer(record.account.install_fp === installFp ? "yours" : "hidden", await this.hmdLiveness(now));
+    }
+    const roster = record.roster;
+    if (!roster || roster.gh_id !== ghId || now >= roster.grant_exp) return answer("gone");
+    if (grantRevoked(roster, notBefore)) {
+      await this.endUnboundSession(record, "ended");
+      return answer("gone");
+    }
+    if (roster.deny_installs.includes(installFp)) return answer("hidden");
+    const live = await this.hmdLiveness(now);
+    if (await this.expireAbandoned(record, live, now)) return answer("gone");
+    return answer("open", live);
+  }
+
+  /**
+   * Internal, from `/account/claim`: release this session to one phone of its own account. Every
+   * reason it is not that phone's to claim is the one `404`. Only storage is awaited between the
+   * read and the write, so two claims cannot both win.
+   */
+  private async handleAccountClaim(request: Request): Promise<Response> {
+    const input = await this.internalBody(request);
+    const {
+      gh_id: ghId,
+      gh_login: ghLogin,
+      install_fp: installFp,
+      device_label: deviceLabel,
+      pass_iat: passIat,
+      not_before: notBefore,
+    } = input ?? {};
+    const noSession = (): Response => jsonResponse(404, { error: "no such session" });
+    if (
+      typeof ghId !== "number" ||
+      typeof ghLogin !== "string" ||
+      typeof installFp !== "string" ||
+      typeof passIat !== "number" ||
+      !isValidDeviceLabel(deviceLabel)
+    ) {
+      return noSession();
+    }
+
+    const record = await this.loadRecord();
+    const now = Date.now();
+    const roster = record?.roster;
+    const hmdCommit = record?.code_window?.hmd_commit;
+    if (!record || record.status !== "pending" || !roster || !hmdCommit) return noSession();
+    if (roster.gh_id !== ghId || !this.rosterActive(record, now) || roster.deny_installs.includes(installFp)) {
+      return noSession();
+    }
+    if (grantRevoked(roster, notBefore)) {
+      await this.endUnboundSession(record, "ended");
+      return noSession();
+    }
+    const live = await this.hmdLiveness(now);
+    if (await this.expireAbandoned(record, live, now)) return noSession();
+    if (!live.online) {
+      return jsonResponse(409, { error: "laptop offline", retry_after_s: LAPTOP_OFFLINE_RETRY_AFTER_S });
+    }
+    if (heldByAnother(record, installFp, now)) {
+      return jsonResponse(409, { error: "session busy", retry_after_s: CLAIM_RESERVATION_MS / 1000 });
+    }
+    const released = await this.reserve(
+      record,
+      hmdCommit,
+      { install_fp: installFp, gh_id: ghId, gh_login: ghLogin, device_label: deviceLabel, via: "account", pass_iat: passIat },
+      now
+    );
+    logEvent("session_claimed", { session_id: record.session_id });
+    return jsonResponse(200, released);
+  }
+
+  private askIndex(ghId: number, path: string, body: Record<string, unknown>): Promise<Response> {
+    return indexStub(this.env, ghId).fetch(`http://do-internal/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Removes a session's entries from one account's index: the code `code`, and with `roster` its
+   *  listing. Best effort and never fatal: it is called on the way out of something that has
+   *  already happened, and what is left behind grants nothing. */
+  private async clearIndexEntry(ghId: number, sessionId: string, code?: string, roster?: boolean): Promise<void> {
     try {
-      await indexStub(this.env, window.owner_gh_id).fetch("http://do-internal/index-clear", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: window.code, session_id: sessionId }),
-      });
+      await this.askIndex(ghId, "index-clear", { session_id: sessionId, code, roster });
     } catch {
       logEvent("code_index_clear_failed", { session_id: sessionId });
     }
@@ -1877,29 +2431,107 @@ export class SessionDO {
    *  same id holds it and has not lapsed. */
   private async handleIndexRegister(request: Request): Promise<Response> {
     const input = await this.internalBody(request);
-    const { code, session_id: sessionId, exp } = input ?? {};
-    if (!isValidSessionCode(code) || typeof sessionId !== "string" || typeof exp !== "number") {
+    const { code, session_id: sessionId, exp, roster } = input ?? {};
+    const listing = roster === undefined ? undefined : parseListing(roster);
+    if (!isValidSessionCode(code) || typeof sessionId !== "string" || typeof exp !== "number" || listing === null) {
       return jsonResponse(400, { error: "invalid index entry" });
     }
+    const inUse = (): Response => jsonResponse(409, { error: "code in use by another open window" });
     const now = Date.now();
     const state = await this.loadIndex(now);
-    if (!registerEntry(state, code, sessionId, exp, now)) {
-      return jsonResponse(409, { error: "code in use by another open window" });
+    if (!listing) {
+      if (!registerEntry(state, code, sessionId, exp, now)) return inUse();
+      // An ordinary window replaces whatever this session was listed as.
+      unlistSession(state, sessionId);
+      await this.saveIndex(state);
+      return jsonResponse(200, { ok: true });
     }
+    const { iat, ...entry } = listing;
+    if (revocationUnreadable(state)) return accountSyncUnavailable();
+    if (isRevoked(state, iat)) return jsonResponse(401, { error: "identity revoked" });
+    // Over the cap the code still works; the session is just not listed.
+    const listed = canList(state, sessionId);
+    if (!registerEntry(state, code, sessionId, listed ? entry.until : exp, now, entry.slot)) return inUse();
+    if (listed) listSession(state, sessionId, entry);
     await this.saveIndex(state);
-    return jsonResponse(200, { ok: true });
+    return jsonResponse(200, { account: listed });
   }
 
   /** Internal: a session that has ended, been bound or been revoked takes its entry out. */
   private async handleIndexClear(request: Request): Promise<Response> {
     const input = await this.internalBody(request);
-    const { code, session_id: sessionId } = input ?? {};
-    if (typeof code !== "string" || typeof sessionId !== "string") {
+    const { code, session_id: sessionId, roster } = input ?? {};
+    if (typeof sessionId !== "string" || (code !== undefined && typeof code !== "string")) {
       return jsonResponse(400, { error: "invalid index entry" });
     }
     const state = await this.loadIndex(Date.now());
-    clearEntry(state, code, sessionId);
+    if (code !== undefined) clearEntry(state, code, sessionId);
+    if (roster === true) unlistSession(state, sessionId);
     await this.saveIndex(state);
+    return jsonResponse(200, { ok: true });
+  }
+
+  /** The account-level gate of the phone's two routes: revocation, then the route's own budget.
+   *  `null` when the request may go on. */
+  private async admitPhone(state: CodeIndexState, iat: number, kind: "list" | "claim", now: number): Promise<Response | null> {
+    if (revocationUnreadable(state)) return accountSyncUnavailable();
+    if (isRevoked(state, iat)) return jsonResponse(401, { error: "identity revoked" });
+    const admitted = admitAccount(state, kind, now);
+    await this.saveIndex(state);
+    return admitted ? null : throttledResponse("too many account requests", ACCOUNT_RETRY_AFTER_S);
+  }
+
+  private async handleIndexList(request: Request): Promise<Response> {
+    const iat = (await this.internalBody(request))?.iat;
+    if (typeof iat !== "number") return jsonResponse(400, { error: "invalid request" });
+    const now = Date.now();
+    const state = await this.loadIndex(now);
+    const refused = await this.admitPhone(state, iat, "list", now);
+    if (refused) return refused;
+    const entries = Object.entries(state.roster ?? {}).map(([sessionId, { slot, repo_ref, laptop_id, registered_at }]) => ({
+      session_id: sessionId,
+      slot,
+      repo_ref,
+      laptop_id,
+      registered_at,
+    }));
+    return jsonResponse(200, { entries, not_before: state.not_before });
+  }
+
+  private async handleIndexClaim(request: Request): Promise<Response> {
+    const input = await this.internalBody(request);
+    const { iat, session_id: sessionId } = input ?? {};
+    if (typeof iat !== "number" || typeof sessionId !== "string") return jsonResponse(400, { error: "invalid request" });
+    const now = Date.now();
+    const state = await this.loadIndex(now);
+    const refused = await this.admitPhone(state, iat, "claim", now);
+    if (refused) return refused;
+    if (state.roster?.[sessionId] === undefined) return jsonResponse(404, { error: "no such session" });
+    return jsonResponse(200, { not_before: state.not_before });
+  }
+
+  /** Sessions that answered `gone` to a view: off the roster, and their codes with them. */
+  private async handleIndexPrune(request: Request): Promise<Response> {
+    const ids = (await this.internalBody(request))?.session_ids;
+    if (!Array.isArray(ids)) return jsonResponse(400, { error: "invalid request" });
+    const gone = new Set(ids.filter((id): id is string => typeof id === "string"));
+    const state = await this.loadIndex(Date.now());
+    for (const sessionId of gone) unlistSession(state, sessionId);
+    for (const [code, entry] of Object.entries(state.codes)) {
+      if (gone.has(entry.session_id)) delete state.codes[code];
+    }
+    await this.saveIndex(state);
+    return jsonResponse(200, { ok: true });
+  }
+
+  /** Whether passes and grants minted at `iats` still stand, asked at connect. */
+  private async handleIndexCheck(request: Request): Promise<Response> {
+    const iats = (await this.internalBody(request))?.iats;
+    const state = await this.loadIndex(Date.now());
+    if (revocationUnreadable(state)) return accountSyncUnavailable();
+    if (!Array.isArray(iats) || iats.length === 0 || iats.some((iat) => typeof iat !== "number" || isRevoked(state, iat))) {
+      return jsonResponse(401, { error: "identity revoked" });
+    }
     return jsonResponse(200, { ok: true });
   }
 
@@ -1925,7 +2557,7 @@ export class SessionDO {
    */
   private async handleIndexResolve(request: Request): Promise<Response> {
     const input = await this.internalBody(request);
-    const { code, gh_id: ghId, gh_login: ghLogin, iat, device_label: deviceLabel } = input ?? {};
+    const { code, gh_id: ghId, gh_login: ghLogin, iat, device_label: deviceLabel, install_fp: installFp } = input ?? {};
     const noWindow = (): Response => jsonResponse(404, { error: NO_WINDOW_ERROR });
     if (
       !isValidSessionCode(code) ||
@@ -1946,22 +2578,37 @@ export class SessionDO {
 
     const entry = state.codes[code];
     let released: Record<string, unknown> | null = null;
+    // The session keeps its window: a roster release, or one that is not this caller's for now.
+    let kept = false;
     if (entry) {
       const answer = await this.env.SESSION.get(this.env.SESSION.idFromName(entry.session_id)).fetch(
         "http://do-internal/code-release",
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ gh_id: ghId, gh_login: ghLogin, code, device_label: deviceLabel }),
+          body: JSON.stringify({
+            gh_id: ghId,
+            gh_login: ghLogin,
+            code,
+            device_label: deviceLabel,
+            install_fp: installFp,
+            iat,
+            not_before: state.not_before,
+          }),
         }
       );
       if (answer.status === 200) released = (await answer.json()) as Record<string, unknown>;
+      kept = answer.status === 409;
+    }
+    if (released?.keep === true) {
+      delete released.keep;
+      kept = true;
     }
 
     const after = await this.loadIndex(Date.now());
-    if (entry) clearEntry(after, code, entry.session_id);
+    if (entry && !kept) clearEntry(after, code, entry.session_id);
     if (released) recordHit(after);
-    else recordMiss(after, Date.now());
+    else if (!kept) recordMiss(after, Date.now());
     await this.saveIndex(after);
     return released ? jsonResponse(200, released) : noWindow();
   }
@@ -2186,9 +2833,10 @@ export class SessionDO {
    * expiry — so every `/pair/init`, including one from an unauthenticated
    * abuse loop, left a persistent row behind forever.
    *
-   * Three deadlines, re-derived from the record on every pass rather than
+   * The deadlines, re-derived from the record on every pass rather than
    * trusted from whenever the alarm was set:
    * - unclaimed → purge once the pairing window plus grace has passed;
+   * - unclaimed and listed (roster) → end once hmd has been away 900 s;
    * - bound → keep until the `device_token` that could reconnect it expires;
    * - ended → purge, the short grace having been the alarm's own schedule.
    *
@@ -2213,6 +2861,14 @@ export class SessionDO {
           await this.armPurgeAlarm(expMs + PURGE_GRACE_MS);
           return;
         }
+      } else if (record.status === "pending" && this.rosterActive(record, now)) {
+        // A listed session does not close on the pairing clock: it goes once hmd has been away
+        // ROSTER_OFFLINE_TTL_MS, and until then it is looked at again.
+        const live = await this.hmdLiveness(now);
+        if (await this.expireAbandoned(record, live, now)) return;
+        const since = live.offline_since === null ? now : live.offline_since * 1000;
+        await this.armPurgeAlarm(Math.min(since, now) + ROSTER_OFFLINE_TTL_MS);
+        return;
       } else if (record.status === "pending" && now <= record.pair_exp) {
         await this.armPurgeAlarm(record.pair_exp + PURGE_GRACE_MS);
         return;
@@ -2225,6 +2881,10 @@ export class SessionDO {
       // hmd is told why before its stream goes (INV-38). Without it, a session
       // nobody bound ended as a bare EOF followed by a 404 — see endHmdStream.
       this.endHmdStream(record.session_id, purgeEndReason(record.status));
+      const listedUnder = record.roster?.gh_id ?? record.account?.gh_id;
+      if (listedUnder !== undefined) {
+        await this.forgetSession(record.session_id, { window: record.code_window, listedUnder });
+      }
     } else {
       // An `oauth-state:` / `oauth-handoff:` instance: one record and nothing else. It goes once
       // its `exp` and the grace have passed; an alarm that fires before that (the platform may run
@@ -2263,6 +2923,7 @@ export class SessionDO {
   ): Promise<void> {
     const record = await this.loadRecord();
     const hmd = this.isHmdSocket(ws);
+    if (hmd) await this.stampHmdSeen(this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? Date.now());
     logEvent(hmd ? "hmd_socket_closed" : "device_socket_closed", {
       session_id: record?.session_id ?? "unknown",
       code,
@@ -2276,6 +2937,7 @@ export class SessionDO {
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     const record = await this.loadRecord();
     const hmd = this.isHmdSocket(ws);
+    if (hmd) await this.stampHmdSeen(this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? Date.now());
     logEvent(hmd ? "hmd_socket_error" : "device_socket_error", {
       session_id: record?.session_id ?? "unknown",
     });
