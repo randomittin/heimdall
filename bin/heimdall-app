@@ -1239,7 +1239,7 @@ _pair_window_holds() {
   [ "$(_doc_field "$doc" .code)" = "$2" ] || return 1
   # a window that offers no code holds none: its one registration lapsed (or it never made one), a phone is paired, or it only holds a phone with no
   # session here -- a connect run then offers the code itself
-  case "$(_doc_field "$doc" .state)" in lapsed|paired|holding) return 1 ;; esac
+  case "$(_doc_field "$doc" .state)" in lapsed|paired|holding|signed-out) return 1 ;; esac
 }
 
 # _pair_window_stop REPO [WAIT_S] -- TERM the live window's supervisor (it stops its client, which revokes its session, and
@@ -2256,6 +2256,10 @@ cmd_connect_relay() {
   elif ! _pair_optin set "$REPO"; then
     echo "hmd app: could not record that this repo pairs by code -- a switch-off recorded earlier may keep the SessionStart pair window off here" >&2
   fi
+  if [ "$NO_CODE" != true ]; then
+    _acct_forget_denials "$REPO"  # `connect` says "pair here": the phones `disconnect --device` refused may sign in again
+    _connect_account "$REPO" "$RELAY_URL"
+  fi
 
   # Pair by code (see the usage block). The token lives in gh_tok only until it has been written to the client's
   # pipe; it is never passed as an argument or exported. The repo's pair window, when open, holds the
@@ -2557,7 +2561,7 @@ _pw_stop() {
 # with no phone paired starts nothing, and nothing is asked of gh or the relay. A gh that is not signed in starts nothing either and says so once,
 # on stderr: nothing here fails or waits on it (the probe is bounded to 10 s and every refusal is exit 0), so a session never blocks.
 _pw_start() {
-  local repo="$1" sid="$2" owner="$3" relay="$4" transcript="$5" code pid="" i=0 probe="" kept=0 paired=0 offer=false
+  local repo="$1" sid="$2" owner="$3" relay="$4" transcript="$5" code probe="" kept=0 paired=0 offer=false acct=false signed_out=false
   case "$transcript" in /*) ;; *) transcript="" ;; esac
   if [ -n "$PY3" ]; then
     "$PY3" "$LIB_DIR/hmd_session_code.py" --record-session --repo "$repo" --session-id "$sid" --pid "$owner" ${transcript:+--transcript "$transcript"} >/dev/null 2>&1 || true
@@ -2588,13 +2592,22 @@ _pw_start() {
   # phone paired under 2.4.7 included) resumes at every session start whatever the choice and with or without gh. A repo that is off with nothing
   # paired gets nothing started: no gh call, no token, no relay call, no supervisor.
   _pair_optin check "$repo" && offer=true
+  # Account sync (on unless HMD_ACCOUNT_SYNC=0, the repo is off, the relay is not approved ...): the window also serves phones signed into this
+  # GitHub account, so it runs even while gh has no login (and waits for one).
+  if [ "$offer" = true ] && _acct on "$repo" "$relay" >/dev/null 2>&1; then acct=true; fi
   kept="$(_pw_phones "$repo" "$relay")"
   [ "$offer" = true ] || [ "$kept" -gt 0 ] || return 0
   code="$("$PY3" "$LIB_DIR/hmd_session_code.py" --repo "$repo" 2>/dev/null)" || return 0
   printf '%s' "$code" | grep -Eq "$SESSION_CODE_RE" || return 0
   if _pw_live "$repo" >/dev/null; then
-    echo "hmd app: pair window already open -- session code $code"
-    return 0
+    if ! _pw_outdated "$repo" "$acct"; then
+      echo "hmd app: pair window already open -- session code $code"
+      return 0
+    fi
+    # an earlier version's supervisor (no account sync), or one that syncs while this session says no: replaced. Its TERM stops only the client that
+    # still offers a code; every paired phone keeps its client.
+    _app_note "$repo" "pair window of $repo replaced: it is of an earlier version or keeps account sync on against HMD_ACCOUNT_SYNC"
+    _pair_window_stop "$repo" 2 || true
   fi
   if _pw_confirm_connect_live "$repo"; then
     echo "hmd app: a connect --confirm is running here and compares every phone -- no pair window beside it (it would pair phones with no compare)"
@@ -2614,22 +2627,15 @@ _pw_start() {
     # stdout (a hook's stdout can reach the model), and the session goes on: this returns 0.
     if [ "$kept" -eq 0 ]; then
       echo "hmd app: code pairing off — laptop not signed in to GitHub (gh auth login). Scan the QR." >&2
-      return 0
+      [ "$acct" = true ] || return 0
+      signed_out=true  # account sync: the supervisor stays and asks gh again, so signing in needs no restart
+    else
+      echo "hmd app: code pairing off — laptop not signed in to GitHub (gh auth login) -- the $kept paired phone(s) are resumed and kept" >&2
     fi
-    echo "hmd app: code pairing off — laptop not signed in to GitHub (gh auth login) -- the $kept paired phone(s) are resumed and kept" >&2
   fi
   printf -v probe '%s' ""  # the probe only asked whether gh can give a token; the supervisor reads its own
-  # the supervisor is this script run again as its own top-level process: its $$ is its real pid (a subshell's is the
-  # parent's), and nohup + disown + /dev/null detach it from the hook so it outlives it, as heimdall-presence's keeper does
-  nohup "$SELF" pair-window-loop --repo "$repo" --relay "$relay" </dev/null >/dev/null 2>&1 &
-  disown 2>/dev/null || true
-  while [ "$i" -lt 60 ]; do
-    pid="$(_doc_field "$(_state_read "$repo" pair-window.json)" .pid)"
-    _pid_is_pair_window "$pid" "$repo" && break
-    i=$((i + 1))
-    sleep 0.1
-  done
-  if _pid_is_pair_window "$pid" "$repo"; then
+  if _pw_spawn "$repo" "$relay"; then
+    [ "$signed_out" != true ] || return 0  # nothing is offered until there is a login; the hint is printed
     if [ "$offer" = true ]; then
       echo "hmd app: pair window open -- session code $code"
     else
@@ -2661,6 +2667,395 @@ PW_RENEW_MIN_S=300  # the client's floor between two registrations of the code, 
 PW_RENEW_LEAD_S=10
 PW_WHY=""           # why this supervisor ended, for the app log (set where it decides to end; a signal's trap sets it to the signal)
 PW_HELD=false       # true while the supervisor only HOLDS a paired phone (no Claude session here, no connect client): no code is offered
+PW_ACCT=false       # account mode: account sync applies to this window right now
+PW_SYNC=true        # false when this supervisor's environment says HMD_ACCOUNT_SYNC=0
+PW_ACCT_REG=""      # what the running client registered: true (an account roster), false (code only), "" not known yet
+PW_ACCT_SHA=""      # sha256 of the gh token the running client was given
+PW_ACCT_NEXT=0      # $SECONDS of the next gh check
+PW_ACCT_CHECK_S=60  # the least often gh is asked whether it still has the same login (HMD_ACCOUNT_CHECK_S, only ever faster)
+PW_ACCT_RETRY_S=60  # the first wait before an account registration is tried again (HMD_ACCOUNT_RETRY_S), doubling to 600 s
+PW_ACCT_FAILS=0     # account tries in a row that did not last
+PW_SIGNED_OUT=0     # gh's explicit "no login" answers in a row
+PW_RECONCILED=""    # the gh_id the paired phones were last checked against
+PW_RECHECK=false    # set by USR1 (connect, add-device, disconnect --device): look again now
+PW_GH="" PW_TOKEN="" PW_GRANT="" PW_TOKEN_SHA="" PW_GH_ID="" PW_DELAY=0 PW_WAIT_STATE="" PW_WAIT_WHY=""
+
+# ── account sync (GitHub auto-login, docs/superpowers/specs/2026-12-26-github-auto-login.md) ──────────────────────────────────────
+# A phone signed into the same GitHub account as this laptop pairs with no code and no QR: the window also registers the account's roster
+# session (`--account`), and a new one is opened as soon as a phone takes it. bin/lib/hmd_account_sync.py keeps the grant and the deny list in
+# the ACCOUNT's home (nothing the environment or a repository says moves it) and decides whether account sync is allowed; ACCT_PY below is
+# the one way this script reaches it. It is off by HMD_ACCOUNT_SYNC=0, for a repo switched off, a relay not approved, a HOME that is not this
+# account's home, an unreadable or full deny list -- and whatever gh says about a token that only the environment names.
+read -r -d '' ACCT_PY <<'ACCT_PY_END' || true
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import hashlib, importlib.util, json, os, pwd, re, shutil, subprocess, time
+
+LIB, OP, ARGS = sys.argv[1], sys.argv[2], sys.argv[3:]
+# what would name another account, or another place for gh's login, than this account's own: never used for account sync
+GH_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GH_HOST", "XDG_CONFIG_HOME")
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(LIB, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+S = load("hmd_account_sync")
+
+
+def own_home():
+    try:
+        return os.path.realpath(os.environ.get("HOME") or "") == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return False
+
+
+def blocked_name(repo):
+    return "blocked-%s.json" % hashlib.sha256(os.fsencode(S.OPTIN.canonical_dir(repo))).hexdigest()[:16]
+
+
+def off_reason(relay, repo):
+    """Why account sync is off here, or None. Sends nothing."""
+    if not S.enabled():
+        return "switched off: HMD_ACCOUNT_SYNC"
+    if not own_home():
+        return "HOME is not this account's home"
+    reason = S.status(relay, repo)["reason"]
+    if reason == "repo-off":
+        return "this repo is switched off: hmd app connect turns it on"
+    if reason == "untrusted-relay":
+        return "relay not approved: hmd app connect --relay URL approves it"
+    if reason == "denylist-unreadable":
+        return "deny list unreadable: hmd app connect clears it"
+    if S._read(S.OPTIN.real_home(), blocked_name(repo)) is not S._MISSING:
+        return "deny list full: hmd app connect clears it"
+    return None
+
+
+def gh_probe(repo):
+    """(state, token): ok; none, which only gh saying it has no login is; missing (no gh); error (anything else, a timeout too)."""
+    env = {k: v for k, v in os.environ.items() if k not in GH_ENV}
+    real = os.path.realpath(repo) + os.sep
+    path = [p for p in env.get("PATH", "").split(os.pathsep) if os.path.isabs(p) and not (os.path.realpath(p) + os.sep).startswith(real)]
+    gh = shutil.which("gh", path=os.pathsep.join(path))
+    if not gh:
+        return "missing", ""
+    try:
+        run = subprocess.run([gh, "auth", "token", "--hostname", "github.com"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "error", ""
+    token = run.stdout.split("\n", 1)[0].strip()
+    if run.returncode == 0 and re.fullmatch(r"[\x21-\x7e]{1,255}", token):
+        return "ok", token
+    if run.returncode != 0 and re.search(r"no oauth token|not logged in", run.stderr, re.IGNORECASE):
+        return "none", ""
+    return "error", ""
+
+
+def login_of(grant):
+    return re.sub(r"[^A-Za-z0-9-]", "", str((grant or {}).get("gh_login") or ""))[:64] or "-"
+
+
+def status_text(repo, relay):
+    why = off_reason(relay, repo)
+    if why is None:
+        state = gh_probe(repo)[0]
+        if state != "ok" and any(os.environ.get(k) for k in GH_ENV):
+            why = "gh signed out; a token from the environment is not used for account sync"
+        elif state != "ok":
+            why = {"none": "gh signed out", "missing": "gh not installed"}.get(state, "gh did not answer")
+        else:
+            seen = S.status(relay, repo)
+            if seen["grant"]:
+                return "on (@%s)" % login_of(seen)
+            why = {"unsupported": "relay has no account sync", "disabled": "relay has no account sync", "rejected": "github rejected token",
+                   "unavailable": "github unavailable", "rate-limited": "github unavailable"}.get(seen["reason"])
+            why = why or "no relay grant yet: a Claude session here signs in"
+    return "off (%s)" % why
+
+
+def records(repo):
+    return load("hmd_devices"), os.path.realpath(repo)
+
+
+if OP == "on":
+    why = off_reason(ARGS[1], ARGS[0])
+    if why:
+        print(why)
+        sys.exit(1)
+elif OP == "look":
+    state, token = gh_probe(ARGS[0])
+    print(state)
+    if state == "ok":
+        grant = S.grant_load(ARGS[1], ARGS[0])
+        sha = S.token_sha256(token)
+        kind = "none" if grant is None else ("same" if grant["token_sha256"] == sha else "other")
+        print(token)
+        print(kind, sha, grant["gh_id"] if grant else "-", login_of(grant))
+elif OP == "granted":
+    grant = S.grant_load(ARGS[1], ARGS[0])
+    if grant is None or grant["token_sha256"] != ARGS[2]:
+        sys.exit(1)
+    print(grant["gh_id"], login_of(grant))
+elif OP == "fetch":
+    grant, reason = S.grant_fetch(ARGS[1], sys.stdin.readline().rstrip("\n"), ARGS[0])
+    print(reason, grant["gh_id"] if grant else "-", login_of(grant))
+elif OP == "delete":
+    S.grant_delete(ARGS[0])
+elif OP == "stale":
+    HD, root = records(ARGS[0])
+    for rec in HD.records(root):
+        gh_id = rec.get("gh_id")
+        if rec.get("via") in ("code", "account") and not rec.get("revoked") and isinstance(gh_id, int) and gh_id != int(ARGS[1]):
+            print(rec["id"])
+elif OP == "evict":
+    HD, root = records(ARGS[0])
+    found = S.evictable(HD.live(root), int(time.time()))
+    if not found:
+        sys.exit(1)
+    print(found)
+elif OP == "deny":
+    if not own_home():
+        sys.exit(4)
+    try:
+        S.deny(ARGS[0], ARGS[1])
+    except OSError:
+        S.PRIVATE.write(S._writable_home(), S.REL, blocked_name(ARGS[0]), json.dumps({"v": 1, "at": int(time.time())}).encode("utf-8"))
+        sys.exit(3)
+elif OP == "clear":
+    if not own_home():
+        sys.exit(4)
+    S.clear_denied(ARGS[0])
+    S.PRIVATE.remove(S.OPTIN.real_home(), S.REL, blocked_name(ARGS[0]))
+elif OP == "status":
+    print(status_text(ARGS[0], ARGS[1]))
+ACCT_PY_END
+
+# _acct OP [ARG..] -- one call of ACCT_PY. 9 when python3 or the library is missing.
+_acct() {
+  [ -n "$PY3" ] && [ -r "$LIB_DIR/hmd_account_sync.py" ] || return 9
+  "$PY3" -c "$ACCT_PY" "$LIB_DIR" "$@"
+}
+
+_acct_sync_off() {
+  case "$(printf '%s' "${HMD_ACCOUNT_SYNC:-}" | tr '[:upper:]' '[:lower:]')" in 0|off|false|no) return 0 ;; esac
+  return 1
+}
+
+# _acct_env_token -- 0 when the environment names a gh login of its own that gives a token: today's code window may use it, account sync never
+_acct_env_token() {
+  local probe=""
+  [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_CONFIG_DIR:-}${XDG_CONFIG_HOME:-}" ] && _gh_token_into probe && [ -n "$probe" ]
+}
+
+# _acct_forget_denials REPO -- `connect` / `add-device`: the phones `disconnect --device` refused may sign in again
+_acct_forget_denials() {
+  _acct clear "$1" >/dev/null
+  case $? in
+    0|4|9) ;;  # 4: HOME is not this account's home (a sandbox): nothing is kept there
+    *) echo "hmd app: the deny list of this repo could not be cleared -- a phone removed with disconnect --device may stay refused" >&2 ;;
+  esac
+}
+
+# _acct_deny_device REPO WANTED -- before `disconnect --device` removes the phone's record: its install fingerprint may not sign back in through
+# account sync until `connect` or `add-device`. A phone with none (QR, an older app) has nothing to remember.
+_acct_deny_device() {
+  local repo="$1" wanted="$2" found rc id fp
+  [ -n "$PY3" ] && [ -n "$wanted" ] || return 0
+  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --repo "$repo" "$wanted" 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -eq 1 ]; then found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --dead --repo "$repo" "$wanted" 2>/dev/null)" && rc=0; fi
+  [ "$rc" -eq 0 ] || return 0  # none, or a name that fits several: the disconnect says so
+  id="${found%% *}"
+  fp="$("$PY3" "$LIB_DIR/hmd_devices.py" install-fp --repo "$repo" "$id" 2>/dev/null)" || return 0
+  _acct deny "$repo" "$fp"
+  case $? in
+    0) ;;
+    3) echo "hmd app disconnect: the deny list is full (16) -- account sync offers nothing in this repo until hmd app connect clears it" >&2 ;;
+    4) echo "hmd app disconnect: not recorded as refused (HOME is not this account's home) -- this phone may sign back in through account sync" >&2 ;;
+    *) echo "hmd app disconnect: could not record this phone as refused -- it may sign back in through account sync" >&2 ;;
+  esac
+}
+
+# _status_account REPO RELAY -- the one `account sync:` line of `hmd app status`; nothing is sent anywhere
+_status_account() {
+  local line
+  line="$(_acct status "$1" "$2" 2>/dev/null)" || line="off (unavailable here: python3 or bin/lib/hmd_account_sync.py is missing)"
+  echo "account sync: $line"
+}
+
+# _pw_poke REPO -- tell a running pair window to look again now (deny list, account). Only one that knows how (v 2): USR1 would end an older one.
+_pw_poke() {
+  local doc
+  doc="$(_pw_live "$1")" || return 0
+  [ "$(_doc_field "$doc" .v)" = 2 ] || return 0
+  kill -USR1 "$(_doc_field "$doc" .pid)" 2>/dev/null || true
+}
+
+# _connect_account REPO RELAY -- make a running pair window take account sync up now: one that knows how is poked, one of an earlier version replaced
+_connect_account() {
+  local real
+  _acct on "$1" "$2" >/dev/null 2>&1 || return 0
+  real="$(_real_dir "$1")" || return 0
+  _pw_live "$real" >/dev/null || return 0
+  if ! _pw_outdated "$real" true; then
+    _pw_poke "$real"
+    return 0
+  fi
+  _pair_window_stop "$real" 2 || true
+  case "$(_pw_sessions "$real")" in ""|"0 "*) ;; *) _pw_spawn "$real" "$2" || true ;; esac
+}
+
+# _pw_outdated REPO ACCT -- 0 when the live window of REPO cannot do what this caller needs: a supervisor of an earlier version (no `v`: it knows
+# nothing of account sync) while account sync applies (ACCT = true), or one that syncs while this session says HMD_ACCOUNT_SYNC=0
+_pw_outdated() {
+  local doc
+  doc="$(_state_read "$1" pair-window.json)" || return 1
+  if [ "$2" = true ] && [ "$(_doc_field "$doc" .v)" != 2 ]; then return 0; fi
+  _acct_sync_off && [ "$(_doc_field "$doc" .sync)" = true ]
+}
+
+# _acct_on -- PW_ACCT=true while account sync applies to this window's repo and relay right now
+_acct_on() {
+  PW_ACCT=false
+  _acct on "$PW_REPO" "$PW_RELAY" >/dev/null 2>&1 && PW_ACCT=true
+  [ "$PW_ACCT" = true ]
+}
+
+# _acct_look -- one look at gh and at the grant: PW_GH ok|none|missing|error; for ok also PW_TOKEN, PW_GRANT same|other|none (held by the relay for
+# this token, for another one, or not at all), PW_TOKEN_SHA and the grant's PW_GH_ID. The token stays in a shell variable and pipes.
+_acct_look() {
+  local login=""
+  PW_GH=error PW_TOKEN="" PW_GRANT=none PW_TOKEN_SHA="" PW_GH_ID=""
+  {
+    IFS= read -r PW_GH || PW_GH=error
+    IFS= read -r PW_TOKEN
+    IFS=' ' read -r PW_GRANT PW_TOKEN_SHA PW_GH_ID login
+  } < <(_acct look "$PW_REPO" "$PW_RELAY")
+}
+
+# _acct_check -- at most every PW_ACCT_CHECK_S: look, and drop the grant once gh has said twice that it has no login (a timeout or an error
+# never counts). 1 when a client still offering the code must be replaced: signed out, or the token (perhaps the account) changed.
+_acct_check() {
+  [ "$SECONDS" -ge "$PW_ACCT_NEXT" ] || return 0
+  PW_ACCT_NEXT=$((SECONDS + PW_ACCT_CHECK_S))
+  _acct_look
+  case "$PW_GH" in
+    none)
+      PW_SIGNED_OUT=$((PW_SIGNED_OUT + 1))
+      if [ "$PW_SIGNED_OUT" -lt 2 ]; then
+        [ "$PW_ACCT_CHECK_S" -le 5 ] || PW_ACCT_NEXT=$((SECONDS + 5))
+        return 0
+      fi
+      _acct delete "$PW_RELAY" || _app_note "$PW_REPO" "account sync: the grant of the signed-out account could not be removed yet; it is tried again"
+      return 1 ;;
+    ok)
+      PW_SIGNED_OUT=0
+      [ "$PW_GRANT" != other ] || return 1 ;;
+  esac
+  return 0
+}
+
+# _acct_backoff N -- the wait before try N+1: PW_ACCT_RETRY_S, doubled, at most 600 s
+_acct_backoff() {
+  local d="$PW_ACCT_RETRY_S" n="$1"
+  while [ "$n" -gt 1 ] && [ "$d" -lt 600 ]; do d=$((d * 2)); n=$((n - 1)); done
+  [ "$d" -le 600 ] || d=600
+  printf '%s' "$d"
+}
+
+# _acct_reconcile GH_ID -- the laptop's GitHub account is GH_ID: every phone paired by code or account under another one is revoked (QR
+# phones are not touched). One that cannot be revoked yet (no relay) is tried again at the next launch.
+_acct_reconcile() {
+  local id ids failed=false
+  case "$1" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$1" != "$PW_RECONCILED" ] || return 0
+  ids="$(_acct stale "$PW_REPO" "$1")" || return 0
+  for id in $ids; do
+    _app_note "$PW_REPO" "account sync: this laptop's GitHub account changed -- revoking phone $id, paired as the previous account"
+    _disconnect_device "$PW_REPO" "$id" >/dev/null 2>&1 || failed=true
+  done
+  [ "$failed" = true ] || PW_RECONCILED="$1"
+}
+
+# _acct_prepare -- before a client is launched in account mode: a fresh look at gh and a grant for that token. 0: launch with --account, the
+# token in PW_TOKEN; 1: launch today's way (the relay has no account sync, or only an environment token exists); 2: wait PW_DELAY seconds in
+# state PW_WAIT_STATE, for PW_WAIT_WHY.
+_acct_prepare() {
+  local reason="" ghid="" rest=""
+  PW_ACCT_NEXT=0
+  _acct_check || true
+  if [ "$PW_GH" != ok ]; then
+    _acct_env_token && return 1
+    PW_WAIT_STATE=waiting PW_WAIT_WHY="gh did not give a token; it is asked again"
+    PW_DELAY="$PW_ACCT_CHECK_S"
+    if [ "$PW_GH" = none ]; then
+      if [ "$PW_SIGNED_OUT" -ge 2 ]; then
+        PW_WAIT_STATE=signed-out PW_WAIT_WHY="gh is signed out: no code is offered, paired phones are kept"
+      else
+        PW_DELAY=$((PW_ACCT_NEXT - SECONDS))
+        [ "$PW_DELAY" -gt 0 ] || PW_DELAY=1
+      fi
+    fi
+    return 2
+  fi
+  if [ "$PW_GRANT" != same ]; then
+    read -r reason ghid rest < <(printf '%s\n' "$PW_TOKEN" | _acct fetch "$PW_REPO" "$PW_RELAY")
+    case "$reason" in
+      ok) PW_GH_ID="$ghid" PW_ACCT_FAILS=0 ;;
+      unsupported|disabled) return 1 ;;
+      *)
+        PW_ACCT_FAILS=$((PW_ACCT_FAILS + 1))
+        PW_WAIT_STATE=waiting PW_WAIT_WHY="no relay grant (${reason:-no answer}); tried again"
+        PW_DELAY="$(_acct_backoff "$PW_ACCT_FAILS")"
+        return 2 ;;
+    esac
+  fi
+  _acct_reconcile "$PW_GH_ID"
+  return 0
+}
+
+# _acct_reg_look -- what the running client registered, from the marker it writes while its code is unclaimed: PW_ACCT_REG true|false, or
+# empty while the marker does not say
+_acct_reg_look() {
+  local doc
+  [ -z "$PW_ACCT_REG" ] || return 0
+  doc="$(_state_read "$PW_REPO" "registered-$PW_CODE.json")" || return 0
+  [ "$(_doc_field "$doc" .pid)" = "$PW_CLIENT_PID" ] || return 0
+  case "$(printf '%s' "$doc" | jq -r '.account' 2>/dev/null)" in true) PW_ACCT_REG=true ;; false) PW_ACCT_REG=false ;; esac
+}
+
+# _acct_sweep_orphan -- a supervisor that was killed leaves its unbound account client offering the code; a new one must not add a second
+_acct_sweep_orphan() {
+  local doc pid real
+  doc="$(_state_read "$PW_REPO" "registered-$PW_CODE.json")" || return 0
+  pid="$(_doc_field "$doc" .pid)"
+  real="$(_real_dir "$PW_REPO")" || return 0
+  _pid_is_relay_client "$pid" "$real" || return 0
+  case "$(ps -ww -o command= -p "$pid" 2>/dev/null)" in *" --account"*) ;; *) return 0 ;; esac
+  "$PY3" "$LIB_DIR/hmd_devices.py" has-pid --repo "$PW_REPO" "$pid" >/dev/null 2>&1 && return 0
+  _relay_stop_client "$pid" TERM || true
+}
+
+# _pw_spawn REPO RELAY -- the supervisor, this script run again as its own top-level process: its $$ is its real pid (a subshell's is the
+# parent's), and nohup + disown + /dev/null detach it from a hook so it outlives it, as heimdall-presence's keeper does. Waits up to 6 s for it.
+_pw_spawn() {
+  local pid="" i=0 real
+  real="$(_real_dir "$1")" || return 1
+  nohup "$SELF" pair-window-loop --repo "$1" --relay "$2" </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+  while [ "$i" -lt 60 ]; do
+    pid="$(_doc_field "$(_state_read "$1" pair-window.json)" .pid)"
+    _pid_is_pair_window "$pid" "$real" && break
+    i=$((i + 1))
+    sleep 0.1
+  done
+  _pid_is_pair_window "$pid" "$real"
+}
 
 # _pw_write_state STATE [REASON] -- this supervisor's state file, <repo>/.heimdall/app/pair-window.json: what
 # `hmd app connect|disconnect` and the SessionEnd hook find it by. Written through bin/lib/hmd_private_state.py (no
@@ -2669,7 +3064,8 @@ _pw_write_state() {
   [ -n "$PY3" ] || return 1
   jq -cn --argjson pid "$$" --arg code "$PW_CODE" \
     --arg state "$1" --arg reason "${2:-}" --arg started "$PW_STARTED" --argjson crc "${PW_LAST_RC:-null}" \
-    '{pid: $pid, code: $code, state: $state, reason: $reason, started_at: $started, last_client_exit: $crc}' \
+    --argjson account "$PW_ACCT" --argjson sync "$PW_SYNC" \
+    '{v: 2, pid: $pid, code: $code, state: $state, reason: $reason, started_at: $started, last_client_exit: $crc, account: $account, sync: $sync}' \
     | "$PY3" "$LIB_DIR/hmd_private_state.py" write --root "$PW_REPO" --rel .heimdall/app --name pair-window.json 2>/dev/null
 }
 
@@ -2924,7 +3320,7 @@ _pw_idle() {
 # same floor for a renewal an event asks for, which a HMD_RELAY_CODE_RENEW_EVENT_MIN_S in the environment (meant for --confirm)
 # must not lower for a window nobody attends.
 _pw_launch_client() {
-  local __var="$1" ctl win_s
+  local __var="$1" account="${2:-}" ctl win_s
   win_s="$PW_RENEW_MIN_S"  # ONE registration: the client's window ends before its first renewal falls due, so the token goes out once
   _code_renewal_on && win_s="${HMD_RELAY_CODE_WINDOW_S:-86400}"
   ctl="$(umask 077; mktemp -d)" || return 1
@@ -2939,7 +3335,7 @@ _pw_launch_client() {
     HMD_RELAY_CODE_RENEW_MIN_S="$PW_RENEW_MIN_S" HMD_RELAY_CODE_RENEW_LEAD_S="$PW_RENEW_LEAD_S" \
     HMD_RELAY_CODE_RENEW_EVENT_MIN_S="$PW_RENEW_MIN_S" \
     "$RELAY_CLIENT_BIN" --relay "$PW_RELAY" --repo "$PW_REPO" --ui-port 0 --public-host "$PW_RELAY_HOST" \
-      --code "$PW_CODE" --no-confirm --code-only <&4 3>&- 4>&- >/dev/null 2>&1 &
+      --code "$PW_CODE" --no-confirm --code-only ${account:+--account} <&4 3>&- 4>&- >/dev/null 2>&1 &
   PW_CLIENT_PID=$!
   exec 4<&-
   printf '%s\n' "${!__var}" >&3
@@ -2966,8 +3362,13 @@ _pw_launch_client() {
 # `offered` is set and nothing offers a code again: the loop only looks (_resume_phones) for a paired phone whose client died. `offered` is
 # also how a window that must not offer a code at all behaves, whichever the schedule: a repo that is switched off (the supervisor then exists
 # only to RESUME the phones a stored login names, which needs neither the choice nor a token), and, by default, a repo with a phone paired.
+# ACCOUNT MODE (account sync applies, _acct_on): the window starts even with gh signed out, the client is launched with --account and registers
+# this laptop's roster beside the code, and `offered` is not used: a client whose phone bound is left to it and the next one opens at once, up to the
+# device limit (evicting a day-silent account phone). gh is asked every PW_ACCT_CHECK_S: signed out (twice) drops the grant and offers nothing, a
+# switched account revokes the phones of the other one. A relay with no account sync, or only an environment token, falls back to today's rules.
 cmd_pair_window_loop() {
   local fails=0 started rc ran delay tok="" restart_s retry_s poll_s idle_h full_noted=false limit offered=false
+  local fallback=false launched_acct=false detached=false replaced=false victim="" other=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo) PW_REPO="${2:-}"; if [ $# -ge 2 ]; then shift 2; else shift 1; fi ;;
@@ -2996,49 +3397,79 @@ cmd_pair_window_loop() {
   printf '%s' "$idle_h" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || idle_h=0
   PW_IDLE_S="$(awk -v h="$idle_h" 'BEGIN { printf "%d", h * 3600 }')"
   PW_ACTIVE_AT="$(_pw_now)"
+  # account sync's two waits, each only ever tighter than its default
+  PW_ACCT_CHECK_S="${HMD_ACCOUNT_CHECK_S:-60}"
+  case "$PW_ACCT_CHECK_S" in ''|*[!0-9]*|0*) PW_ACCT_CHECK_S=60 ;; esac
+  [ "$PW_ACCT_CHECK_S" -le 60 ] || PW_ACCT_CHECK_S=60
+  PW_ACCT_RETRY_S="${HMD_ACCOUNT_RETRY_S:-60}"
+  case "$PW_ACCT_RETRY_S" in ''|*[!0-9]*|0*) PW_ACCT_RETRY_S=60 ;; esac
+  [ "$PW_ACCT_RETRY_S" -le 600 ] || PW_ACCT_RETRY_S=600
+  if _acct_sync_off; then PW_SYNC=false; fi
   trap 'PW_WHY="signal TERM"; _pw_cleanup; exit 0' TERM
   trap 'PW_WHY="signal INT"; _pw_cleanup; exit 0' INT
   trap 'PW_WHY="signal HUP"; _pw_cleanup; exit 0' HUP
+  trap 'PW_RECHECK=true' USR1
   trap _pw_cleanup EXIT
   # no state file, no way to stop this by name: a supervisor that cannot be found does not run
   limit="$(_dev_limit)"
+  _acct_on || true
   _pw_write_state starting || return 1
+  [ "$PW_ACCT" != true ] || _acct_sweep_orphan
   _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"  # after a restart every paired phone comes back before the window offers its code
   while :; do
+    if [ "$PW_RECHECK" = true ]; then  # connect, add-device or disconnect --device changed something: from the newest state, now
+      PW_RECHECK=false fallback=false PW_ACCT_FAILS=0 PW_ACCT_NEXT=0
+    fi
+    if [ "$fallback" = true ]; then PW_ACCT=false; else _acct_on || true; fi
+    if [ "$PW_ACCT" = true ]; then  # one window per repo offers the account roster: a supervisor that another has replaced goes
+      other="$(_doc_field "$(_state_read "$PW_REPO" pair-window.json)" .pid)"
+      if [ -n "$other" ] && [ "$other" != "$$" ] && _pid_is_pair_window "$other" "$(_real_dir "$PW_REPO")"; then
+        PW_WHY="another pair window supervisor of this repo (pid $other) runs"
+        break
+      fi
+    fi
     _pw_refresh_owners
     if ! _pw_owner_alive; then
       # nobody is here (no Claude session of the repo, no connect client): a window with no phone paired closes; a paired phone is held, no code offered
+      [ "$PW_ACCT" != true ] || _acct_check || true  # signed out: the grant goes (no token is sent while a phone is only held)
       _pw_give_up "no session of the repo has a live Claude process, no connect client runs and no phone is paired" && break
       _pw_hold "$poll_s"
       continue
     fi
     if [ "$PW_HELD" = true ]; then  # a session of the repo is back: the phone is no longer held with nobody here
       PW_HELD=false
-      [ "$offered" != true ] || _pw_write_offered_state
+      [ "$offered" != true ] || [ "$PW_ACCT" = true ] || _pw_write_offered_state
     fi
     if _pw_idle; then  # the operator's idle bound (opt-in), nobody here for the whole period: no new registration, so no token goes out again
       PW_WHY="idle for $PW_IDLE_S s (HMD_PAIR_WINDOW_IDLE_H) with no phone paired"
       break
     fi
-    if [ "$offered" != true ]; then
-      # Whether this window offers a code at all is settled here, before any gh call. Two things say no, and neither is a failure: this repo is
-      # switched off (`hmd app disconnect` or `connect --no-code`, also after this supervisor started: it then exists only to RESUME the phones a
-      # stored login names -- resuming needs neither the choice nor a token), or a phone is paired (the default: a code is for a pairing that is
-      # waiting for a phone).
-      if ! _pair_optin check "$PW_REPO" || { ! _code_renewal_on && _pw_paired; }; then
-        offered=true
-        _pw_write_offered_state
+    if [ "$PW_ACCT" != true ]; then
+      if [ "$offered" != true ]; then
+        # Whether this window offers a code at all is settled here, before any gh call. Two things say no, and neither is a failure: this repo is
+        # switched off (`hmd app disconnect` or `connect --no-code`, also after this supervisor started: it then exists only to RESUME the phones a
+        # stored login names -- resuming needs neither the choice nor a token), or a phone is paired (the default: a code is for a pairing that is
+        # waiting for a phone).
+        if ! _pair_optin check "$PW_REPO" || { ! _code_renewal_on && _pw_paired; }; then
+          offered=true
+          _pw_write_offered_state
+        fi
+      fi
+      if [ "$offered" = true ]; then
+        # ONE registration per window: it lapsed, a phone was paired when the window opened, or this repo never asked for a code. Nothing offers the
+        # code again -- no gh call, no token -- until it is asked for (hmd app connect, hmd app add-device, or a window opened afresh by a session
+        # start). What stays is the look for a paired phone whose client died.
+        if _resume_due; then _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"; fi
+        _pw_nap "$poll_s"
+        continue
       fi
     fi
-    if [ "$offered" = true ]; then
-      # ONE registration per window: it lapsed, a phone was paired when the window opened, or this repo never asked for a code. Nothing offers the
-      # code again -- no gh call, no token -- until it is asked for (hmd app connect, hmd app add-device, or a window opened afresh by a session
-      # start). What stays is the look for a paired phone whose client died.
-      if _resume_due; then _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"; fi
-      _pw_nap "$poll_s"
-      continue
-    fi
     if [ "$(_dev_count "$PW_REPO")" -ge "$limit" ]; then
+      # in account mode room is made by the phone, paired by account, that has been silent for more than a day -- never by a code or QR one
+      if [ "$PW_ACCT" = true ] && victim="$(_acct evict "$PW_REPO")" && [ -n "$victim" ]; then
+        _app_note "$PW_REPO" "account sync: the device limit ($limit) is reached -- dropping phone $victim, paired by account and silent for more than a day"
+        if _disconnect_device "$PW_REPO" "$victim" >/dev/null 2>&1; then continue; fi
+      fi
       # every place is taken: the code is not offered (nothing is sent to the relay, no token goes out) until a phone is disconnected
       [ "$full_noted" = true ] || _pw_write_state full "device limit reached ($limit)"
       full_noted=true
@@ -3050,17 +3481,30 @@ cmd_pair_window_loop() {
       _pw_nap "$poll_s"  # a connect --confirm holds the code and compares every phone: nothing is offered beside it
       continue
     fi
-    if ! _gh_token_into tok; then  # signed out since the session began: no window (the QR still pairs) -- and a paired phone is held all the same
+    launched_acct=false
+    if [ "$PW_ACCT" = true ]; then
+      _acct_prepare
+      case $? in
+        0) launched_acct=true ;;
+        1) fallback=true; continue ;;  # the relay has no account sync (or only an environment token exists): today's way, until a recheck
+        *)
+          _pw_write_state "$PW_WAIT_STATE" "$PW_WAIT_WHY"
+          _pw_nap "$PW_DELAY"
+          continue ;;
+      esac
+      tok="$PW_TOKEN" PW_TOKEN="" PW_ACCT_SHA="$PW_TOKEN_SHA" PW_ACCT_REG=""
+    elif ! _gh_token_into tok; then  # signed out since the session began: no window (the QR still pairs) -- and a paired phone is held all the same
       _pw_give_up "gh gave no token (signed out since the session began) and no phone is paired" && break
       _pw_hold "$poll_s"
       continue
     fi
-    if ! _pw_launch_client tok; then
+    if ! _pw_launch_client tok "$([ "$launched_acct" = true ] && echo account)"; then
       _pw_give_up "the window's relay client could not be started and no phone is paired" && break
       _pw_hold "$poll_s"
       continue
     fi
     started="$(date +%s)"
+    detached=false replaced=false
     _pw_write_state running
     while kill -0 "$PW_CLIENT_PID" 2>/dev/null; do
       if _resume_due; then _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"; fi  # a phone whose client died comes back
@@ -3085,8 +3529,31 @@ cmd_pair_window_loop() {
         _pw_stop_clients  # an unclaimed code window: its TERM revokes that session (a window whose client serves a phone is never idle)
         break 2
       fi
+      if [ "$launched_acct" = true ]; then
+        _acct_reg_look
+        if _pw_client_serves_phone; then
+          # no marker was seen (the phone claimed within one look): a grant for this token means the client registered the roster
+          [ -n "$PW_ACCT_REG" ] || { _acct granted "$PW_REPO" "$PW_RELAY" "$PW_ACCT_SHA" >/dev/null 2>&1 && PW_ACCT_REG=true; }
+          if [ "$PW_ACCT_REG" = true ]; then detached=true; break; fi  # this phone's client is its own from now: the next phone needs its own session
+        elif [ "$PW_RECHECK" = true ] || ! _acct_on || [ "$(_dev_count "$PW_REPO")" -ge "$limit" ] || ! _acct_check; then
+          replaced=true
+          break
+        fi
+      fi
       _pw_nap "$poll_s"
     done
+    if [ "$detached" = true ]; then
+      disown "$PW_CLIENT_PID" 2>/dev/null || true
+      _app_note "$PW_REPO" "account sync: a phone signed in to this laptop's GitHub account is paired; its client is its own, the next window opens beside it"
+      PW_CLIENT_PID="" PW_ACCT_FAILS=0
+      continue
+    fi
+    if [ "$replaced" = true ]; then
+      _pw_stop_clients  # the client that offered the code and the roster goes, its session revoked; one that just took a phone stays
+      disown "$PW_CLIENT_PID" 2>/dev/null || true
+      PW_CLIENT_PID=""
+      continue
+    fi
     wait "$PW_CLIENT_PID" 2>/dev/null
     rc=$?
     PW_CLIENT_PID=""
@@ -3094,6 +3561,25 @@ cmd_pair_window_loop() {
     # the client that ended may have been a phone's (killed, crashed): its phone comes back now, not after the retry delay below -- a no-op
     # when no stored login is left without a client, and after `hmd app disconnect` marked them there is none
     _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"
+    ran=$(( $(date +%s) - started ))
+    if [ "$launched_acct" = true ]; then
+      [ -n "$PW_ACCT_REG" ] || { _acct granted "$PW_REPO" "$PW_RELAY" "$PW_ACCT_SHA" >/dev/null 2>&1 && PW_ACCT_REG=true; }
+      # an account registration (or a relay that could not be reached, exit 4) is tried again, backing off; anything else follows today's rules
+      if [ "$PW_ACCT_REG" = true ] || [ "$rc" -eq 4 ]; then
+        case "$rc" in 2|11) _pw_give_up "its client exited $rc (a bad call, or no E2E crypto) and no phone is paired" && break ;; esac
+        if [ "$ran" -ge 30 ]; then
+          PW_ACCT_FAILS=0
+          delay="$restart_s"
+        else
+          PW_ACCT_FAILS=$((PW_ACCT_FAILS + 1))
+          delay="$(_acct_backoff "$PW_ACCT_FAILS")"
+        fi
+        _pw_write_state waiting
+        _pw_nap "$delay"
+        continue
+      fi
+      fallback=true  # not registered through the account (the relay answered without it): today's one registration from here
+    fi
     # 2 a call this script got wrong, 3 the relay will not take the code (no usable GitHub token, code pairing off
     # there), 11 no E2E crypto: another try changes nothing -- and ends the supervisor unless a phone is paired, which it stays to hold
     case "$rc" in 2|3|11) _pw_give_up "its client exited $rc (no usable GitHub token, code pairing off at the relay, or no E2E crypto) and no phone is paired" && break ;; esac
@@ -3102,7 +3588,6 @@ cmd_pair_window_loop() {
       _pw_write_offered_state
       continue
     fi
-    ran=$(( $(date +%s) - started ))
     case "$rc" in
       0|5) fails=0; delay="$restart_s" ;;  # a clean end, or the window's whole lifetime passed unclaimed
       *)
@@ -3301,6 +3786,7 @@ cmd_status() {
   fi
 
   _status_devices "$REPO"
+  _status_account "$REPO" "${HMD_RELAY_URL:-$DEFAULT_RELAY_URL}"
   _status_tmux_line "$connect_doc"
   [ "$orphaned" = true ] && return 1
   return 0
@@ -3394,6 +3880,7 @@ cmd_status_relay() {
   echo "  local port: ${port:-?}"
   echo "  started at: ${started_at:-?}"
   _status_devices "$REPO"
+  _status_account "$REPO" "${HMD_RELAY_URL:-$DEFAULT_RELAY_URL}"
 
   # Orphan rules, mirroring cmd_status's ORPHANED FUNNEL check above: the
   # relay client is the only thing that can revoke the session, so its death
@@ -3653,8 +4140,11 @@ cmd_disconnect() {
   # the one explicit way to end a pairing leaves its mark in the app log, so a phone that went is never a mystery
   _app_note "$REPO" "hmd app disconnect (pid $$) in $REPO$([ "$DEVICE_GIVEN" = true ] && printf ' for device %s' "$(_clean_text "$DEVICE")"): the explicit end of a pairing -- stored logins are marked revoking, windows and clients stopped, each relay session revoked"
   if [ "$DEVICE_GIVEN" = true ]; then
-    _disconnect_device "$REPO" "$DEVICE"
-    return $?
+    _acct_deny_device "$REPO" "$DEVICE"  # first: its record, and so its install fingerprint, goes below
+    local drc=0
+    _disconnect_device "$REPO" "$DEVICE" || drc=$?
+    _pw_poke "$REPO"  # the next account registration carries the new deny list
+    return "$drc"
   fi
   local connect_doc repo_real vrc pw_stopped devs=""
   # the switch-off goes FIRST: a session starting while this runs finds the repo off and opens no pair window (it stays off until `hmd app connect`)
@@ -3925,6 +4415,8 @@ cmd_add_device() {
     echo "hmd app add-device: laptop not signed in to GitHub (gh auth login) -- the code cannot be offered" >&2
     return 3
   fi
+  _acct_forget_denials "$REPO"  # adding a phone says "it may come in": the refusals of `disconnect --device` are cleared
+  _pw_poke "$REPO"
   win_s="$(_add_device_window_s)"
   port=0
   if _pw_connect_live "$REPO"; then
