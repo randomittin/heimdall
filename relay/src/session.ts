@@ -108,6 +108,11 @@ interface CodeWindow {
   device_label?: string;
   /** Set at release: the login the phone's assertion proved. */
   gh_login?: string;
+  /** Both from a grant registration: the installs its laptop refuses, and when the grant was
+   *  minted. On the window as well as the roster, because an unlisted (roster full) window is
+   *  released without one. */
+  deny_installs?: string[];
+  grant_iat?: number; // epoch seconds
 }
 
 /** What a laptop registered with its grant (`POST /code` with `laptop_grant` and `roster`) on a
@@ -555,11 +560,11 @@ function parseListing(value: unknown): (RosterEntry & { iat: number }) | null {
   return { slot, repo_ref: repoRef, laptop_id: laptopId, registered_at: registeredAt, until, iat };
 }
 
-/** Whether the account's revoke (`not_before`, as its index answered it) has killed this roster's
- *  grant. Anything but "no marker" or "minted at or after it" counts as revoked. */
-function grantRevoked(roster: Roster, notBefore: unknown): boolean {
+/** Whether the account's revoke (`not_before`, as its index answered it) has killed the grant
+ *  minted at `grantIat`. Anything but "no marker" or "minted at or after it" counts as revoked. */
+function grantRevoked(grantIat: number, notBefore: unknown): boolean {
   if (notBefore === undefined) return false;
-  return typeof notBefore !== "number" || !(roster.grant_iat >= notBefore);
+  return typeof notBefore !== "number" || !(grantIat >= notBefore);
 }
 
 /** Another install holds a release that has not lapsed. */
@@ -1971,7 +1976,13 @@ export class SessionDO {
     // the same session to a second phone.
     if (current.code_window?.released) return notClaimable();
     const before = { code_window: current.code_window, roster: current.roster, reservation: current.reservation };
-    current.code_window = { code, owner_gh_id: ownerId, hmd_commit: hmdCommit as string, released: false };
+    current.code_window = {
+      code,
+      owner_gh_id: ownerId,
+      hmd_commit: hmdCommit as string,
+      released: false,
+      ...(offer && { deny_installs: offer.deny_installs, grant_iat: offer.grant.iat }),
+    };
     delete current.reservation;
     if (offer) {
       current.roster = {
@@ -2144,11 +2155,21 @@ export class SessionDO {
     if (!record || !window) return miss();
     if (record.status !== "pending") return miss();
     if (window.code !== code || window.owner_gh_id !== ghId || window.released) return miss();
+    // What the laptop's grant registration said holds however the window is released.
+    if (window.grant_iat !== undefined && grantRevoked(window.grant_iat, notBefore)) {
+      if (record.roster) await this.endUnboundSession(record, "ended");
+      return miss();
+    }
+    const denied = window.deny_installs ?? [];
+    // A release that names no install cannot be told from a denied one. `409`: the index keeps
+    // the entry, for an install that is not refused.
+    if (denied.length > 0 && (typeof installFp !== "string" || denied.includes(installFp))) {
+      return jsonResponse(409, { error: "session busy" });
+    }
     if (record.roster) {
       return this.releaseRosterWindow(record, record.roster, window.hmd_commit, {
         installFp,
         passIat,
-        notBefore,
         ghLogin,
         deviceLabel,
       });
@@ -2177,7 +2198,7 @@ export class SessionDO {
     record: SessionRecord,
     roster: Roster,
     hmdCommit: string,
-    who: { installFp: unknown; passIat: unknown; notBefore: unknown; ghLogin: string; deviceLabel: string }
+    who: { installFp: unknown; passIat: unknown; ghLogin: string; deviceLabel: string }
   ): Promise<Response> {
     const miss = (): Response => jsonResponse(404, { error: "no open pairing window" });
     const held = (): Response => jsonResponse(409, { error: "session busy" });
@@ -2187,12 +2208,8 @@ export class SessionDO {
     if (!accountSyncEnabled(this.env)) return held();
     const now = Date.now();
     if (now >= roster.grant_exp) return miss();
-    if (grantRevoked(roster, who.notBefore)) {
-      await this.endUnboundSession(record, "ended");
-      return miss();
-    }
     if (await this.expireAbandoned(record, await this.hmdLiveness(now), now)) return miss();
-    if (roster.deny_installs.includes(installFp) || heldByAnother(record, installFp, now)) return held();
+    if (heldByAnother(record, installFp, now)) return held();
     const released = await this.reserve(
       record,
       hmdCommit,
@@ -2303,7 +2320,7 @@ export class SessionDO {
     }
     const roster = record.roster;
     if (!roster || roster.gh_id !== ghId || now >= roster.grant_exp) return answer("gone");
-    if (grantRevoked(roster, notBefore)) {
+    if (grantRevoked(roster.grant_iat, notBefore)) {
       await this.endUnboundSession(record, "ended");
       return answer("gone");
     }
@@ -2347,7 +2364,7 @@ export class SessionDO {
     if (roster.gh_id !== ghId || !this.rosterActive(record, now) || roster.deny_installs.includes(installFp)) {
       return noSession();
     }
-    if (grantRevoked(roster, notBefore)) {
+    if (grantRevoked(roster.grant_iat, notBefore)) {
       await this.endUnboundSession(record, "ended");
       return noSession();
     }

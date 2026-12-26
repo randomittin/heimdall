@@ -86,6 +86,35 @@ async function ready(user: FakeUser = newUser()) {
   return { user, identity, session };
 }
 
+/** Fills the account's roster, so the next grant registration cannot be listed. */
+async function fillRoster(user: FakeUser): Promise<void> {
+  await patchIndex(user.id, (index) => {
+    index.roster = Object.fromEntries(
+      Array.from({ length: contract.constants.ROSTER_MAX_ENTRIES }, () => [
+        crypto.randomUUID(),
+        {
+          slot: newDigest(),
+          repo_ref: newDigest(),
+          laptop_id: newLaptopId(),
+          registered_at: nowS(),
+          until: Date.now() + 3_600_000,
+        },
+      ])
+    );
+  });
+}
+
+/** A grant registration past the roster limit: an ordinary code window, listed nowhere. */
+async function openUnlistedSession(user: FakeUser, deny: string[] = []) {
+  await fillRoster(user);
+  const grant = await fetchGrant(fake, user);
+  const init = await pairInit();
+  const code = randomCode();
+  const res = await postCode(init, registration(grant.laptop_grant, { code, roster: newRoster(deny) }));
+  expect(((await res.json()) as { account: boolean }).account, "listed").toBe(false);
+  return { init, code };
+}
+
 /** The next frame of `type` on hmd's leg, skipping any other; null when none comes. */
 async function nextOfType(hmd: HmdSocket, type: string, withinMs = 3000): Promise<Record<string, unknown> | null> {
   const deadline = Date.now() + withinMs;
@@ -344,20 +373,7 @@ describe("POST /session/:id/code with a laptop grant and a roster", () => {
 
   it("past 32 listed sessions the code still works but the session is not listed (account:false)", async () => {
     const user = newUser();
-    await patchIndex(user.id, (index) => {
-      index.roster = Object.fromEntries(
-        Array.from({ length: contract.constants.ROSTER_MAX_ENTRIES }, () => [
-          crypto.randomUUID(),
-          {
-            slot: newDigest(),
-            repo_ref: newDigest(),
-            laptop_id: newLaptopId(),
-            registered_at: nowS(),
-            until: Date.now() + 3_600_000,
-          },
-        ])
-      );
-    });
+    await fillRoster(user);
     const grant = await fetchGrant(fake, user);
     const init = await pairInit();
     const code = randomCode();
@@ -826,6 +842,40 @@ describe("a denied install", () => {
     await expectRow(await pairCode(denied, session.code), "pair_code.no_window");
     expect((await listOk(allowed)).sessions.map((s) => s.state)).toEqual(["open"]);
     await claimOk(allowed, session.init.session_id);
+  });
+});
+
+describe("a denied install or a revoked grant on a window the account could not list (roster full)", () => {
+  it("cannot type the code; the refusal leaves it for an install that is not denied", async () => {
+    const user = newUser();
+    const denied = await signIn(fake, user);
+    const allowed = await signIn(fake, user, newPhone());
+    const { code } = await openUnlistedSession(user, [installFp(denied.phone)]);
+    await expectRow(await pairCode(denied, code), "pair_code.no_window");
+    expect((await pairCode(allowed, code)).status).toBe(200);
+  });
+
+  it("dies with its grant: a phone that signs in again after the revoke cannot type the code", async () => {
+    const user = newUser();
+    const { code } = await openUnlistedSession(user);
+    await revokeIdentity(user);
+    await expectRow(await pairCode(await signIn(fake, user), code), "pair_code.no_window");
+  });
+
+  // The relay derives install_fp from the signed pass, so every /pair/code request has one: this
+  // is the session object's own answer to a release that names no install.
+  it("refuses a release that names no install while any is denied, and releases it when none is", async () => {
+    const release = (sessionId: string, user: FakeUser, code: string): Promise<Response> =>
+      sessionStub(sessionId).fetch("http://do-internal/code-release", {
+        method: "POST",
+        body: JSON.stringify({ gh_id: user.id, gh_login: user.login, code, device_label: "old app", iat: nowS() }),
+      });
+    const guarded = newUser();
+    const held = await openUnlistedSession(guarded, [newDigest()]);
+    expect((await release(held.init.session_id, guarded, held.code)).status).toBe(409);
+    const unguarded = newUser();
+    const open = await openUnlistedSession(unguarded);
+    expect((await release(open.init.session_id, unguarded, open.code)).status).toBe(200);
   });
 });
 
