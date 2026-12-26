@@ -2529,11 +2529,10 @@ class RelayClient:
         Where the relay told us our numeric id, a listed session's claim must carry that one; the relay sends none for an unlisted session, whose claim
         is compared by login (_claim_is_mine)."""
         via = payload.get("via")
-        if via == "account" and self._account_listed:
-            if not valid_install_fp(payload.get("install_fp")):
-                return "unverified-bind"
-        elif via != "code":
+        if via != "code" and not (via == "account" and self._account_listed):
             return "unverified-bind"
+        if self._account_listed and not valid_install_fp(payload.get("install_fp")):
+            return "unverified-bind"  # the relay names the install on every claim of a listed session: one it does not name may be a removed phone
         gh_id = payload.get("gh_id")
         if self._gh_id is not None and (self._account_listed or gh_id is not None) and not (valid_gh_id(gh_id) and gh_id == self._gh_id):
             return "identity-mismatch"
