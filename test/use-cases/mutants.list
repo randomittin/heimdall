@@ -26,3 +26,8 @@
 08_pair_a_phone	bin/heimdall-relay-client	s/^        if self\._no_confirm and not self\._claim_is_mine(login):$/        if False:/	M08a-a-claim-for-another-account-pairs-the-phone
 08_pair_a_phone	bin/heimdall-relay-client	s/^                INBOX\.append(self\.root, text)$/                last = None/	M08b-pairing-leaves-no-notice-in-the-session
 08_pair_a_phone	bin/heimdall-app	s#^    rm -f "\$UI_OUT" 2>/dev/null || true$#    true#	M08c-connect-exits-without-removing-its-temp-files
+
+# 12: off switches, removed phones, one session after another
+12_sessions_follow_your_github	bin/heimdall-app	s/^    0|off|false|no) echo "hmd app: pair window off (HMD_PAIR_WINDOW=\${HMD_PAIR_WINDOW})"; return 0 ;;$/    x) ;;/	M12a-the-pair-window-off-switch-is-ignored
+12_sessions_follow_your_github	bin/heimdall-app	s/^  _acct deny "\$repo" "\$fp"$/  true/	M12b-a-removed-phone-is-not-remembered
+12_sessions_follow_your_github	bin/heimdall-app	s/then detached=true; break; fi  # this phone/then :; fi  # this phone/	M12c-no-next-session-after-a-phone-binds
