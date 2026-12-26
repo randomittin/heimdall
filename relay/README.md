@@ -467,12 +467,12 @@ real Worker and Durable Objects with it and fails if a row of it is never assert
 | Route | Who | What |
 |---|---|---|
 | `POST /identity/github` | phone, once per 30 days | The device-flow token is checked against **our** GitHub App (`POST /applications/{client_id}/token`), deleted at GitHub (`DELETE` the same), and replaced by a `gh_assertion` bound to the phone's Ed25519 install key. 10/min per IP. |
-| `POST /session/:id/code` | hmd, the session's bearer | Registers a window: the code, the laptop's `gh auth token` (one `GET /user`, forwarded once, never stored) and hmd's commitment to its X25519 key. 6/min per session. `409` if another live session of the same GitHub user holds the code. |
+| `POST /session/:id/code` | hmd, the session's bearer | Registers a window: the code, the laptop's `gh auth token` (one `GET /user`, forwarded once, never stored) and hmd's commitment to its X25519 key; or a `laptop_grant` and `roster` in the token's place (Account sync, below). 6/min per session. `409` if another live session of the same GitHub user holds the code. |
 | `POST /pair/code` | phone | Assertion + Ed25519 signature over `hmd-pair-code-v1\n<code>\n<ts>` -> `{session_id, pairing_code, hmd_commit, exp}`; the phone then claims over the existing socket. 20/min per IP, 10/min per GitHub id, 10 consecutive 404s lock the id out for 600 s. |
 | `POST /identity/github/revoke` | laptop | `not_before = now` for that GitHub id: every assertion minted before it is dead. Shares the sign-in route's per-IP bucket. |
 
-hmd's `device_bound` now carries `via: "code" | "qr"` (and, for `code`, the phone's `device_label`
-and the `gh_login` its assertion proved). On `code`, hmd POSTs one plaintext `key_reveal`
+hmd's `device_bound` now carries `via: "code" | "qr" | "account"` (and, except for `qr`, the phone's
+`device_label` and the `gh_login` its assertion proved; a listed session also sends `gh_id` and `install_fp`). On `code`, hmd POSTs one plaintext `key_reveal`
 (`{hmd_pubkey, nonce}`) through `POST /frames`; the relay forwards it, replays it first to a phone
 that reconnects, and refuses a second. The phone checks it against the commitment it was given
 before the key was known; both screens show a 6-digit SAS and the laptop user approves it.
@@ -523,6 +523,38 @@ own credentials being refused, so `502` and a `github_error` line, never a verdi
 token; `not_before` honours an assertion minted at or after it (`iat >= not_before`); the lockout
 counts consecutive misses within 600 s and is judged by the newest of them; request bodies on these
 routes are capped at 4 KiB and read as a stream.
+
+## Account sync: GitHub auto-login
+
+A phone signed in to the same GitHub account as a laptop lists that laptop's sessions and connects
+with nothing typed. Design: `../docs/superpowers/specs/2026-12-26-github-auto-login.md`; wire:
+`contract/account-sessions.json` (it wins over this section); scenarios R1-R10: `test/account.spec.ts`.
+
+| Route | Who | What |
+|---|---|---|
+| `POST /identity/github/laptop` | laptop | `{gh_token, laptop_id}`: one `GET /user`, the token neither stored nor logged; answers a 30-day `laptop_grant`, which is never a phone pass (nor a pass a grant). Shares the sign-in route's per-IP bucket. |
+| `POST /session/:id/code` | hmd, the session's bearer | `laptop_grant` + `roster` (`slot`, `repo_ref`, `deny_installs`) in place of `gh_token` lists the session under the grant's GitHub id. |
+| `POST /account/sessions` | phone | Assertion + Ed25519 signature over `hmd-account-list-v1\n<ts>` -> the account's listed sessions (`open` or `yours`), each with `online`. |
+| `POST /account/claim` | phone | Signature over `hmd-account-claim-v1\n<session_id>\n<ts>` -> a `pairing_code` for this install, live 60 s; then the ordinary socket. |
+| `POST /session/:id/leave` | the bound phone | `Authorization: Bearer <device_token>`: ends the session and tells hmd `device_left`. |
+
+- **Kill switch**: `ACCOUNT_SYNC` in `[vars]`; only `"1"` is on. Off, the grant, list, claim and grant
+  registration answer `503 account sync disabled` and a listed session releases nothing. Code and QR
+  pairing are unaffected. It needs the same three settings as pairing by code.
+- **A listed session** takes no QR code, only a live reservation. It is not reclaimed at `pair_exp`: it
+  ends `pairing-expired` once hmd has been away 900 s. `online` means hmd's stream is open or its
+  WebSocket was heard from within 90 s.
+- **Full roster** (32 per account): the registration is an ordinary code window (`account: false`,
+  `exp` the pairing window's) that still carries the deny list and the grant's revocation.
+- **Deny list** (`deny_installs`, at most 16 `install_fp`s, each the base64url SHA-256 of an install
+  public key): those phones see nothing, claim nothing and cannot type the code. It cannot apply to the
+  QR, which names no phone. A later `gh_token` registration carries no list.
+- **Revocation**: `POST /identity/github/revoke` kills grants as well as passes. A listed session ends
+  at the next list, claim or typed code that finds its grant revoked, and a connect is refused. State
+  that cannot be read grants nothing (`503 account sync unavailable`).
+- **Isolation**: the account routes read only the caller's own `code-index:<gh_id>`; a session that is
+  not this caller's to claim is the one `404 no such session`.
+- **Limits**: 120/min per IP, 60 lists and 30 claims a minute per account, one live reservation per session.
 
 ## GitHub sign-in through the browser
 
@@ -613,6 +645,7 @@ trusting whenever the alarm happened to be set:
 | Session state | Reclaimed at |
 |---|---|
 | `pending`, unclaimed | `pair_exp` + 60s grace (i.e. ~7 minutes after `/pair/init`) |
+| `pending`, listed (account sync) | not at `pair_exp`: once hmd has been away 900 s (checked every 900 s) |
 | `bound` | the `device_token`'s `exp` + 60s grace — 30 days, the last moment it could reconnect |
 | `ended` (revoked, expired, or claim-throttled) | 5 minutes after it ended |
 | `/pair/init` throttle bucket | one window + grace after the IP's last request |
@@ -656,10 +689,11 @@ plaintext control frame, then closes the stream:
 
 | `payload.reason` | When |
 |---|---|
-| `pairing-expired` | the ~6 min pairing window lapsed with no phone bound — at the purge, or when a late claim finds it so. Re-run `hmd app connect` for a fresh code |
+| `pairing-expired` | the ~6 min pairing window lapsed with no phone bound — at the purge, or when a late claim finds it so — or hmd stayed away from a listed session for 900 s. Re-run `hmd app connect` for a fresh code |
 | `claim-throttled` | more than 10 claim attempts in 60 s ended the session (INV-4) |
 | `expired` | a bound session's `device_token` lapsed and storage was reclaimed |
-| `ended` | an already-ended session was reclaimed with a stream still attached |
+| `ended` | an already-ended session was reclaimed with a stream still attached, or a listed session's grant was revoked |
+| `device_left` | the bound phone left (`POST /session/:id/leave`); held for hmd's next stream if it is away |
 
 hmd's client already treats `session_ended` as terminal and logs `payload.reason`, so no client
 change is needed. Not announced, because the session is not over or hmd is ending it: a superseding
