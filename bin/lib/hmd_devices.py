@@ -6,13 +6,17 @@ code at the bind), so a repo with more than one phone runs one relay client per 
 repo's one code in turn and all reading the same repo state. What ties those clients together on this machine is one small record each,
 <repo>/.heimdall/app/device-<id>.json (0600, written and read through bin/lib/hmd_private_state.py: no link followed, a file of ours):
 
-    {"v":1,"id":"<8 hex>","label":"..","gh_login":"..","via":"code"|"qr","code":"<code>"|null,"bound_at":N,"last_seen":N,
-     "caps":[..],"push_fps":["<16 hex>",..],"pid":N}
+    {"v":1,"id":"<8 hex>","label":"..","gh_login":"..","via":"code"|"qr"|"account","code":"<code>"|null,"bound_at":N,"last_seen":N,
+     "caps":[..],"push_fps":["<16 hex>",..],"pid":N,"install_fp":"<43 b64url>","gh_id":N,"last_delivered_at":N}
 
 `id` is the first 8 hex of the SHA-256 of the phone's raw public key (INV-29's {device_pubkey_fp}), so a phone that pairs again is the same
 device. `label` and `gh_login` are what the relay CLAIMED, already cleaned. `push_fps` are fingerprints (never the tokens) of the push tokens
 that phone registered, which is how a revoke takes out ITS registrations and nobody else's (bin/lib/companion_push_store.py keeps the tokens;
 its signed store is only ever written through its own register / remove_tokens). `pid` is the relay client serving the phone.
+
+The last three are what account sync (bin/lib/hmd_account_sync.py) keeps and may be missing or null: `install_fp`, the fingerprint of the phone's
+install key, which `disconnect --device` puts on the repo's denylist; `gh_id`, the GitHub numeric id it bound with; `last_delivered_at`, when a
+frame last reached it (eviction goes by it). A record whose value for one of them is not of that shape is not believed.
 
 A record is believed while that pid is a live bin/heimdall-relay-client: the client removes its own record when it ends, and one a killed
 client left behind is a dead record, never a listed device. At most MAX_DEVICES are live at once.
@@ -25,6 +29,7 @@ client left behind is a dead record, never a listed device. At most MAX_DEVICES 
     hmd_devices.py forget   --repo R ID        remove the push tokens only that device held, then its record; exit 1, record kept, when the
                                                tokens could not be removed
     hmd_devices.py signal   --repo R ID        the signal that revokes ID's phone: USR1, or TERM for a client older than the records
+    hmd_devices.py install-fp --repo R ID      the install_fp of ID's record, live or not (a dead client's too); exit 1 when it has none
     hmd_devices.py limit                       how many phones one repo may have paired at once (HMD_PAIR_MAX_DEVICES, default 4)
 
 UPGRADE WHILE PAIRED. A relay client that v2.4.6 (or earlier) started and that is still running has its phone bound but wrote no record
@@ -66,6 +71,7 @@ MAX_DEVICES = 4  # the most one repo may have: a ceiling HMD_PAIR_MAX_DEVICES ca
 REL = ".heimdall/app"
 _NAME_RE = re.compile(r"device-([0-9a-f]{8})\.json\Z")
 _ID_RE = re.compile(r"[0-9a-f]{8}\Z")
+_DIGEST_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")  # an install_fp: b64url of a SHA-256
 CLIENT_MARK = "heimdall-relay-client"
 _MARKER_RE = re.compile(r"paired-([A-HJ-NP-Z2-9]{5})\.json\Z")  # the marker a client leaves for a phone that paired by code
 
@@ -147,12 +153,20 @@ def client_alive(pid, root=None):
     return repo is not None and os.path.realpath(repo.group(1)) == root
 
 
+def _account_fields_ok(rec):
+    """The account-sync fields of a record, each optional: absent, null or of its own shape."""
+    install_fp, gh_id, delivered = rec.get("install_fp"), rec.get("gh_id"), rec.get("last_delivered_at")
+    return (install_fp is None or isinstance(install_fp, str) and _DIGEST_RE.match(install_fp) is not None) \
+        and (gh_id is None or isinstance(gh_id, int) and not isinstance(gh_id, bool) and gh_id > 0) \
+        and (delivered is None or isinstance(delivered, int) and not isinstance(delivered, bool))
+
+
 def _valid(rec, dev_id):
     if rec.get("v") != 1 or rec.get("id") != dev_id:
         return False
     return all(isinstance(rec.get(k), int) and not isinstance(rec.get(k), bool) for k in ("pid", "bound_at", "last_seen")) \
         and isinstance(rec.get("label"), str) and isinstance(rec.get("gh_login"), str) \
-        and isinstance(rec.get("caps"), list) and isinstance(rec.get("push_fps"), list)
+        and isinstance(rec.get("caps"), list) and isinstance(rec.get("push_fps"), list) and _account_fields_ok(rec)
 
 
 def _whole(value):
@@ -309,7 +323,7 @@ def resolve(root, wanted, dead=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="hmd_devices.py", description=__doc__.split("\n")[0])
-    ap.add_argument("action", choices=("list", "count", "has-pid", "resolve", "forget", "signal", "limit"))
+    ap.add_argument("action", choices=("list", "count", "has-pid", "resolve", "forget", "signal", "install-fp", "limit"))
     ap.add_argument("--repo", default="")
     ap.add_argument("--dead", action="store_true", help="resolve: the phones whose client is gone, not the running ones")
     ap.add_argument("arg", nargs="?")
@@ -317,13 +331,18 @@ def main(argv=None):
     if args.action != "limit" and not args.repo:
         ap.error("%s needs --repo" % args.action)
     root = os.path.realpath(args.repo)
-    if args.action in ("has-pid", "resolve", "forget", "signal") and not args.arg:
+    if args.action in ("has-pid", "resolve", "forget", "signal", "install-fp") and not args.arg:
         ap.error("%s needs an argument" % args.action)
     if args.action == "limit":
         print(max_devices())
     elif args.action == "signal":
         rec = next((r for r in records(root) if r["id"] == args.arg), None)
         print("TERM" if rec is not None and rec.get("legacy") else "USR1")
+    elif args.action == "install-fp":
+        found = next((r["install_fp"] for r in records(root) if r["id"] == args.arg and r.get("install_fp")), None)
+        if found is None:
+            return 1
+        print(found)
     elif args.action == "list":
         print(json.dumps([shown(r) for r in live(root)], sort_keys=True))
     elif args.action == "count":
