@@ -879,6 +879,69 @@ describe("a denied install or a revoked grant on a window the account could not 
   });
 });
 
+describe("a code released on an unlisted grant window is asked about again at connect", () => {
+  async function released() {
+    const user = newUser();
+    const phone = await signIn(fake, user);
+    const { init, code } = await openUnlistedSession(user);
+    const res = await pairCode(phone, code);
+    expect(res.status, "typed code").toBe(200);
+    const { pairing_code: pairingCode } = (await res.json()) as { pairing_code: string };
+    return { user, init, pairingCode };
+  }
+
+  async function refused(res: Response, status: number, error: string, sessionId: string): Promise<void> {
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual({ error });
+    expect((await accountRecord(sessionId))?.status, "nothing bound").toBe("pending");
+  }
+
+  it("binds the phone when nothing was revoked", async () => {
+    const { init, pairingCode } = await released();
+    expect((await (await claimSocket(init.session_id, pairingCode)).next())?.type).toBe("device_bound");
+  });
+
+  it("refuses a phone released before the revoke, and binds nothing", async () => {
+    const { user, init, pairingCode } = await released();
+    await revokeIdentity(user);
+    await refused(await upgradePhone(init.session_id, pairingCode), 401, "identity revoked", init.session_id);
+  });
+
+  it("refuses while the account cannot say what it revoked, and binds nothing", async () => {
+    const { user, init, pairingCode } = await released();
+    await patchIndex(user.id, (index) => {
+      (index as { not_before?: unknown }).not_before = "unreadable";
+    });
+    await refused(await upgradePhone(init.session_id, pairingCode), 503, "account sync unavailable", init.session_id);
+  });
+});
+
+describe("a listing whose window lost its copy of what the grant registration said", () => {
+  const dropWindowCopy = (sessionId: string): Promise<void> =>
+    patchRecord(sessionId, (record) => {
+      const window = record.code_window as unknown as Record<string, unknown>;
+      delete window.deny_installs;
+      delete window.grant_iat;
+    });
+
+  it("still holds the typed code to the roster's deny list", async () => {
+    const user = newUser();
+    const denied = await signIn(fake, user);
+    const session = await openRosterSession(fake, user, { roster: newRoster([installFp(denied.phone)]) });
+    await dropWindowCopy(session.init.session_id);
+    await expectRow(await pairCode(denied, session.code), "pair_code.no_window");
+    expect((await pairCode(await signIn(fake, user, newPhone()), session.code)).status).toBe(200);
+  });
+
+  it("still holds the typed code to the roster's grant", async () => {
+    const user = newUser();
+    const session = await openRosterSession(fake, user);
+    await dropWindowCopy(session.init.session_id);
+    await revokeIdentity(user);
+    await expectRow(await pairCode(await signIn(fake, user), session.code), "pair_code.no_window");
+  });
+});
+
 // ============================================================================================
 // What list and claim check before anything else, and their limits
 // ============================================================================================

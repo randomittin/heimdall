@@ -113,6 +113,8 @@ interface CodeWindow {
    *  released without one. */
   deny_installs?: string[];
   grant_iat?: number; // epoch seconds
+  /** Set at release on a grant window: `iat` of the pass, asked about again at connect. */
+  pass_iat?: number;
 }
 
 /** What a laptop registered with its grant (`POST /code` with `laptop_grant` and `roster`) on a
@@ -562,9 +564,18 @@ function parseListing(value: unknown): (RosterEntry & { iat: number }) | null {
 
 /** Whether the account's revoke (`not_before`, as its index answered it) has killed the grant
  *  minted at `grantIat`. Anything but "no marker" or "minted at or after it" counts as revoked. */
-function grantRevoked(grantIat: number, notBefore: unknown): boolean {
+function grantRevoked(grantIat: number | undefined, notBefore: unknown): boolean {
   if (notBefore === undefined) return false;
-  return typeof notBefore !== "number" || !(grantIat >= notBefore);
+  return typeof notBefore !== "number" || grantIat === undefined || !(grantIat >= notBefore);
+}
+
+/** What the laptop's grant registration holds the session to: the code window's own copy, else
+ *  the roster's. No `grant_iat` means no grant registered this window. */
+function grantTerms(record: SessionRecord): { deny_installs: string[]; grant_iat?: number } {
+  return {
+    deny_installs: record.code_window?.deny_installs ?? record.roster?.deny_installs ?? [],
+    grant_iat: record.code_window?.grant_iat ?? record.roster?.grant_iat,
+  };
 }
 
 /** Another install holds a release that has not lapsed. */
@@ -1666,14 +1677,36 @@ export class SessionDO {
     // released code window, or from the QR. hmd is told, because `code` is what makes it send
     // key_reveal and put the SAS to the laptop user (spec 5.5).
     const window = record.code_window;
+    let target = record;
+    const grantIat = grantTerms(record).grant_iat;
+    if (window?.released === true && grantIat !== undefined) {
+      // The release checked the grant and the pass: a revoke since then still counts.
+      const refusal = await this.refuseRevoked(window.owner_gh_id, [grantIat, window.pass_iat]);
+      if (refusal) return refusal;
+      const current = await this.loadRecord();
+      if (!current || current.status !== "pending") return notClaimable();
+      if (current.code_window?.code !== window.code || !timingSafeEqual(pairingCode, current.pairing_code)) {
+        return jsonResponse(401, { error: "invalid pairing code" });
+      }
+      target = current;
+    }
     return this.bindDevice(
-      record,
+      target,
       devicePubkey,
-      now,
+      Date.now(),
       window?.released === true
         ? { via: "code", device_label: window.device_label, gh_login: window.gh_login }
         : { via: "qr" }
     );
+  }
+
+  /** The account asked once more, at connect: the refusal to send when one of these (a grant, a
+   *  pass) has been revoked, or when the account cannot say; null when neither is so. */
+  private async refuseRevoked(ghId: number, iats: (number | undefined)[]): Promise<Response | null> {
+    const verdict = await this.askIndex(ghId, "index-check", { iats }).catch(() => null);
+    if (verdict?.status === 200) return null;
+    if (verdict?.status === 401) return jsonResponse(401, { error: "identity revoked" });
+    return accountSyncUnavailable();
   }
 
   /** INV-4: counts one pairing-code attempt, and ends the session when they come too fast. */
@@ -1719,9 +1752,8 @@ export class SessionDO {
     }
     if (!isValidDevicePubkey(devicePubkey)) return invalidDevicePubkey();
 
-    const verdict = await this.askIndex(roster.gh_id, "index-check", { iats: [roster.grant_iat, reservation.pass_iat] });
-    if (verdict.status === 401) return jsonResponse(401, { error: "identity revoked" });
-    if (verdict.status !== 200) return accountSyncUnavailable();
+    const refusal = await this.refuseRevoked(roster.gh_id, [grantTerms(record).grant_iat, reservation.pass_iat]);
+    if (refusal) return refusal;
 
     const current = await this.loadRecord();
     if (!current || current.status !== "pending" || current.reservation?.pairing_code !== reservation.pairing_code) {
@@ -2156,11 +2188,11 @@ export class SessionDO {
     if (record.status !== "pending") return miss();
     if (window.code !== code || window.owner_gh_id !== ghId || window.released) return miss();
     // What the laptop's grant registration said holds however the window is released.
-    if (window.grant_iat !== undefined && grantRevoked(window.grant_iat, notBefore)) {
+    const { deny_installs: denied, grant_iat: grantIat } = grantTerms(record);
+    if (grantIat !== undefined && grantRevoked(grantIat, notBefore)) {
       if (record.roster) await this.endUnboundSession(record, "ended");
       return miss();
     }
-    const denied = window.deny_installs ?? [];
     // A release that names no install cannot be told from a denied one. `409`: the index keeps
     // the entry, for an install that is not refused.
     if (denied.length > 0 && (typeof installFp !== "string" || denied.includes(installFp))) {
@@ -2175,6 +2207,10 @@ export class SessionDO {
       });
     }
     if (Date.now() > record.pair_exp) return miss();
+    if (grantIat !== undefined) {
+      if (typeof passIat !== "number") return miss();
+      window.pass_iat = passIat;
+    }
 
     window.released = true;
     window.device_label = deviceLabel;
@@ -2361,10 +2397,11 @@ export class SessionDO {
     const roster = record?.roster;
     const hmdCommit = record?.code_window?.hmd_commit;
     if (!record || record.status !== "pending" || !roster || !hmdCommit) return noSession();
-    if (roster.gh_id !== ghId || !this.rosterActive(record, now) || roster.deny_installs.includes(installFp)) {
+    const terms = grantTerms(record);
+    if (roster.gh_id !== ghId || !this.rosterActive(record, now) || terms.deny_installs.includes(installFp)) {
       return noSession();
     }
-    if (grantRevoked(roster.grant_iat, notBefore)) {
+    if (grantRevoked(terms.grant_iat, notBefore)) {
       await this.endUnboundSession(record, "ended");
       return noSession();
     }

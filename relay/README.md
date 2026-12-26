@@ -550,8 +550,9 @@ with nothing typed. Design: `../docs/superpowers/specs/2026-12-26-github-auto-lo
   public key): those phones see nothing, claim nothing and cannot type the code. It cannot apply to the
   QR, which names no phone. A later `gh_token` registration carries no list.
 - **Revocation**: `POST /identity/github/revoke` kills grants as well as passes. A listed session ends
-  at the next list, claim or typed code that finds its grant revoked, and a connect is refused. State
-  that cannot be read grants nothing (`503 account sync unavailable`).
+  at the next list, claim or typed code that finds its grant revoked. A code already released from a grant
+  registration (listed or not) is refused at connect once the grant or the pass is revoked. State that
+  cannot be read grants nothing (`503 account sync unavailable`).
 - **Isolation**: the account routes read only the caller's own `code-index:<gh_id>`; a session that is
   not this caller's to claim is the one `404 no such session`.
 - **Limits**: 120/min per IP, 60 lists and 30 claims a minute per account, one live reservation per session.
