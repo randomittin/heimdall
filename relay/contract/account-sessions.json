@@ -1,0 +1,485 @@
+{
+  "contract": "account-sessions",
+  "version": 1,
+  "about": [
+    "GitHub auto-login: a phone and a laptop verified as the same GitHub numeric user id bind with no code, QR, compare or tap.",
+    "Design: docs/superpowers/specs/2026-12-26-github-auto-login.md. This file is the wire truth; hmdapp/relay/contract holds a byte copy.",
+    "Every string below starting FIXTURE is a fixture, not a credential."
+  ],
+  "constants": {
+    "LAPTOP_GRANT_TTL_S": 2592000,
+    "POP_SKEW_S": 60,
+    "POLL_AFTER_S": 15,
+    "CLAIM_RESERVATION_S": 60,
+    "ROSTER_OFFLINE_TTL_S": 900,
+    "HMD_LIVE_WINDOW_S": 90,
+    "ROSTER_MAX_ENTRIES": 32,
+    "DENY_INSTALLS_MAX": 16,
+    "ACCOUNT_IP_MAX_PER_MIN": 120,
+    "ACCOUNT_LIST_MAX_PER_MIN": 60,
+    "ACCOUNT_CLAIM_MAX_PER_MIN": 30,
+    "MAX_BODY_BYTES": 4096,
+    "APP_MAX_SESSIONS": 32,
+    "LAPTOP_EVICT_AFTER_S": 86400
+  },
+  "derivations": {
+    "install_fp": {
+      "rule": "b64url_nopad(sha256(raw 32-byte install Ed25519 public key))",
+      "vector": {
+        "raw_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+        "out": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU"
+      }
+    },
+    "repo_ref": {
+      "rule": "b64url_nopad(sha256('hmd-roster-v1' 0x00 haid '|' basename(repo)))",
+      "vector": {
+        "haid": "haid:rj.example",
+        "repo_basename": "hmdapp",
+        "out": "g_wO8jC1V1S3wWqQUC_R3fTPTsN-USshTuKhEgpqHPg"
+      }
+    },
+    "slot": {
+      "rule": "b64url_nopad(sha256('hmd-slot-v1' 0x00 laptop_id 0x00 realpath(repo)))",
+      "vector": {
+        "laptop_id": "AAAAAAAAAAAAAAAAAAAAAA",
+        "repo_realpath": "/home/dev/hmdapp",
+        "out": "crbvl5qH9ORujp8xSFil5pSIIS1dTeCp6SuXTLt1hkM"
+      }
+    },
+    "list_pop_message": {
+      "rule": "'hmd-account-list-v1' LF ts",
+      "vector": {
+        "ts": 1798300000,
+        "out": "hmd-account-list-v1\n1798300000"
+      }
+    },
+    "claim_pop_message": {
+      "rule": "'hmd-account-claim-v1' LF session_id LF ts",
+      "vector": {
+        "ts": 1798300000,
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "out": "hmd-account-claim-v1\n00000000-0000-4000-8000-000000000001\n1798300000"
+      }
+    }
+  },
+  "bindings": {
+    "laptop_id": {
+      "match": "^[A-Za-z0-9_-]{22}$",
+      "example": "AAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "digest32": {
+      "match": "^[A-Za-z0-9_-]{43}$",
+      "example": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU"
+    },
+    "session_id": {
+      "match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "example": "00000000-0000-4000-8000-000000000001"
+    }
+  },
+  "errors_common": [
+    {
+      "status": 503,
+      "body": {
+        "error": "account sync disabled"
+      },
+      "when": "ACCOUNT_SYNC is not '1'"
+    },
+    {
+      "status": 503,
+      "body": {
+        "error": "code pairing disabled"
+      },
+      "when": "identity secrets not configured"
+    },
+    {
+      "status": 404,
+      "body": {
+        "error": "not found"
+      },
+      "when": "old relay: client treats the whole feature as unsupported"
+    }
+  ],
+  "laptop_grant": {
+    "method": "POST",
+    "path": "/identity/github/laptop",
+    "request": {
+      "gh_token": "FIXTUREnotASecretGhToken",
+      "laptop_id": "AAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "grant_claims": {
+      "v": 1,
+      "role": "laptop",
+      "gh_id": 1,
+      "gh_login": "octocat",
+      "laptop_id": "AAAAAAAAAAAAAAAAAAAAAA",
+      "iat": 1798300000,
+      "exp": 1800892000
+    },
+    "verification": "GET /user with gh_token (verifyLaptopToken); token not stored, not logged",
+    "check_order": [
+      "kill switch",
+      "identity-throttle bucket",
+      "body",
+      "laptop_id",
+      "gh_token",
+      "GitHub"
+    ],
+    "responses": [
+      {
+        "status": 200,
+        "body": {
+          "laptop_grant": "FIXTUREnotASecretLaptopGrant",
+          "gh_id": 1,
+          "gh_login": "octocat",
+          "exp": 1800892000
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "invalid laptop_id"
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "gh_token required"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "github token rejected"
+        }
+      },
+      {
+        "status": 429,
+        "body": {
+          "error": "too many identity requests",
+          "retry_after_s": 60
+        }
+      },
+      {
+        "status": 502,
+        "body": {
+          "error": "github unavailable"
+        }
+      }
+    ]
+  },
+  "session_code_register": {
+    "method": "POST",
+    "path": "/session/:id/code",
+    "auth": "Authorization: Bearer <relay_session_token> (unchanged)",
+    "request_grant": {
+      "code": "ABCDE",
+      "hmd_commit": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+      "laptop_grant": "FIXTUREnotASecretLaptopGrant",
+      "roster": {
+        "slot": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+        "repo_ref": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+        "deny_installs": []
+      }
+    },
+    "rules": [
+      "exactly one of gh_token | laptop_grant, else 400",
+      "roster is accepted only with laptop_grant",
+      "a roster session accepts no QR pairing_code from pair_init: only a released reservation"
+    ],
+    "responses": [
+      {
+        "status": 200,
+        "body": {
+          "code": "ABCDE",
+          "gh_login": "octocat",
+          "exp": 1800892000
+        },
+        "when": "gh_token form, unchanged"
+      },
+      {
+        "status": 200,
+        "body": {
+          "code": "ABCDE",
+          "gh_login": "octocat",
+          "gh_id": 1,
+          "exp": 1800892000,
+          "account": true
+        },
+        "when": "roster registered"
+      },
+      {
+        "status": 200,
+        "body": {
+          "code": "ABCDE",
+          "gh_login": "octocat",
+          "gh_id": 1,
+          "exp": 1800892000,
+          "account": false
+        },
+        "when": "roster full: code works, session not listed"
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "one of gh_token or laptop_grant required"
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "invalid roster"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "laptop grant invalid"
+        },
+        "when": "bad MAC, wrong role, expired, or iat < not_before: laptop deletes the grant"
+      },
+      {
+        "status": 409,
+        "body": {
+          "error": "code in use by another open window"
+        },
+        "when": "held by a different slot; same slot supersedes"
+      },
+      {
+        "status": 410,
+        "body": {
+          "error": "session no longer claimable"
+        }
+      }
+    ]
+  },
+  "account_list": {
+    "method": "POST",
+    "path": "/account/sessions",
+    "request": {
+      "gh_assertion": "FIXTUREnotASecretAssertion",
+      "ts": 1798300000,
+      "sig": "b64url Ed25519 over list_pop_message"
+    },
+    "check_order": [
+      "kill switch",
+      "account-throttle bucket (per IP)",
+      "body",
+      "assertion (role device)",
+      "ts skew",
+      "sig",
+      "revocation",
+      "per-gh_id list rate"
+    ],
+    "responses": [
+      {
+        "status": 200,
+        "body": {
+          "gh_id": 1,
+          "gh_login": "octocat",
+          "poll_after_s": 15,
+          "sessions": [
+            {
+              "session_id": "00000000-0000-4000-8000-000000000001",
+              "laptop_id": "AAAAAAAAAAAAAAAAAAAAAA",
+              "slot": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+              "repo_ref": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+              "state": "open",
+              "online": true,
+              "offline_since": null,
+              "registered_at": 1798300000
+            }
+          ]
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "invalid request"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "identity expired"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "identity revoked"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "bad signature"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "stale timestamp"
+        }
+      },
+      {
+        "status": 429,
+        "body": {
+          "error": "too many account requests",
+          "retry_after_s": 15
+        }
+      }
+    ],
+    "state": {
+      "open": "unbound, claimable by this account",
+      "yours": "bound to this install_fp"
+    },
+    "omitted": "sessions bound to another install, sessions denying this install_fp, sessions the relay has purged"
+  },
+  "account_claim": {
+    "method": "POST",
+    "path": "/account/claim",
+    "request": {
+      "gh_assertion": "FIXTUREnotASecretAssertion",
+      "ts": 1798300000,
+      "sig": "b64url Ed25519 over claim_pop_message",
+      "session_id": "00000000-0000-4000-8000-000000000001",
+      "device_label": "Pixel 9"
+    },
+    "responses": [
+      {
+        "status": 200,
+        "body": {
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "pairing_code": "FIXTUREpairingcode",
+          "hmd_commit": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU",
+          "exp": 1798300060
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "invalid request"
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "error": "invalid device_label"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "identity expired"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "identity revoked"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "bad signature"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "stale timestamp"
+        }
+      },
+      {
+        "status": 404,
+        "body": {
+          "error": "no such session"
+        },
+        "when": "unknown, other account, bound, denied: one answer"
+      },
+      {
+        "status": 409,
+        "body": {
+          "error": "session busy",
+          "retry_after_s": 60
+        },
+        "when": "reserved by another install"
+      },
+      {
+        "status": 409,
+        "body": {
+          "error": "laptop offline",
+          "retry_after_s": 15
+        }
+      },
+      {
+        "status": 429,
+        "body": {
+          "error": "too many account requests",
+          "retry_after_s": 15
+        }
+      }
+    ],
+    "then": "GET /session/:id/ws?pairing_code=&device_pubkey=&device_name= within 60 s (unchanged upgrade)"
+  },
+  "session_leave": {
+    "method": "POST",
+    "path": "/session/:id/leave",
+    "auth": "Authorization: Bearer <device_token>",
+    "request": {},
+    "effect": "session ends; hmd receives session_ended {reason:'device_left'}; sockets close 4001",
+    "responses": [
+      {
+        "status": 200,
+        "body": {
+          "left": true
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "unauthorized"
+        }
+      },
+      {
+        "status": 404,
+        "body": {
+          "error": "not found"
+        }
+      }
+    ]
+  },
+  "hmd_frames": {
+    "device_bound": {
+      "sender": "relay",
+      "payload": {
+        "device_pubkey": "b64url",
+        "bound_at": 1798300000,
+        "via": "account",
+        "device_label": "Pixel 9",
+        "gh_login": "octocat",
+        "gh_id": 1,
+        "install_fp": "Zmh6rfhivXdsj8GLjp-OIAiXFIVu4jOzkCpZHQ1fKSU"
+      },
+      "via_values": [
+        "account",
+        "code",
+        "qr"
+      ],
+      "laptop_rule": "--code-only client: 'account' and 'code' run the identity approval; any other or missing via is refused and the session revoked"
+    },
+    "session_ended": {
+      "sender": "relay",
+      "payload": {
+        "reason": "device_left"
+      }
+    }
+  },
+  "hmd_state_additions": {
+    "session": {
+      "attended": true
+    },
+    "rule": "absent means unknown (old laptop); false means no live Claude session in the repo"
+  }
+}
