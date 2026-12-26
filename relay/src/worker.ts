@@ -21,6 +21,7 @@
 // never had — a 404, whatever the method, not a 503.
 
 import type { Env } from "./types";
+import { handleAccountClaim, handleAccountSessions, handleLaptopGrant } from "./account";
 import {
   codePairConfig,
   disabledResponse,
@@ -53,7 +54,7 @@ const SESSION_ID_RE =
 // authenticated by the session's own bearer inside the Durable Object, like `frames` and
 // `revoke`. The index and release handlers it feeds (`code-release`, `index-*`, `bucket`)
 // are internal in exactly the way `init` is, and stay out of this set for the same reason.
-const PUBLIC_SESSION_SUBPATHS = new Set(["stream", "frames", "ws", "revoke", "code"]);
+const PUBLIC_SESSION_SUBPATHS = new Set(["stream", "frames", "ws", "revoke", "code", "leave"]);
 
 const SESSION_PATH_RE = /^\/session\/([^/]+)\/([^/]+)$/;
 
@@ -78,6 +79,15 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/pair/code") {
       return handlePairCode(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/identity/github/laptop") {
+      return handleLaptopGrant(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/account/sessions") {
+      return handleAccountSessions(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/account/claim") {
+      return handleAccountClaim(request, env);
     }
 
     // Ahead of the session-path match, though none of its four paths could match it.

@@ -32,10 +32,18 @@ compatibility_date = "2026-08-22"
 #                          GitHub App's Callback URL for THAT Worker is registered
 #                          (<origin>/identity/github/oauth/callback), or the app would offer a
 #                          browser sign-in that fails at GitHub. No new secret is needed.
+#
+# GitHub auto-login (README.md, "GitHub auto-login") lets a phone and a laptop signed in as the
+# same GitHub user pair with no code. It needs the three code-pairing values above and:
+#   ACCOUNT_SYNC           [vars] below AND [env.canary.vars] (vars are not inherited). The kill
+#                          switch: exactly "1" is on; anything else answers 503 `account sync
+#                          disabled` on the laptop grant, list and claim, and leaves registered
+#                          sessions inert. Sessions already paired keep working. Not a secret.
 
 [vars]
 GITHUB_CLIENT_ID = "Iv23liawqpKieqqpgIPj"
 GITHUB_OAUTH_WEB = "1"
+ACCOUNT_SYNC = "1"
 
 [[durable_objects.bindings]]
 name = "SESSION"
@@ -67,3 +75,4 @@ class_name = "SessionDO"
 [env.canary.vars]
 GITHUB_CLIENT_ID = "Iv23liawqpKieqqpgIPj"
 GITHUB_OAUTH_WEB = "0"
+ACCOUNT_SYNC = "1"

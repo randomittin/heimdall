@@ -28,6 +28,7 @@ import { jsonResponse } from "./http";
 import {
   GH_ASSERTION_TTL_S,
   decodeFixedBase64Url,
+  installFingerprint,
   mintGhAssertion,
   verifyGhAssertion,
   verifyInstallSignature,
@@ -183,7 +184,7 @@ export const BUCKET_RETRY_AFTER_S = 60;
 
 /** `/identity/github` and `/identity/github/revoke` share one bucket per source IP: both
  *  make the relay call GitHub on an anonymous caller's behalf. */
-const IDENTITY_MAX_PER_WINDOW = 10;
+export const IDENTITY_MAX_PER_WINDOW = 10;
 const PAIR_CODE_MAX_PER_WINDOW = 20;
 
 /** Counts one request against the source IP's bucket `name`; true when it is over. The
@@ -336,6 +337,8 @@ export async function handlePairCode(request: Request, env: Env): Promise<Respon
       gh_login: claims.gh_login,
       iat: claims.iat,
       device_label: deviceLabel,
+      // What a roster session reserves its window to, and tells hmd (GitHub auto-login).
+      install_fp: await installFingerprint(claims.install_pubkey),
     }),
   });
 }
