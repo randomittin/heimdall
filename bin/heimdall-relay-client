@@ -102,6 +102,13 @@ to drive its own UI; nothing else is ever written to stdout.
                                                        MORE THAN ONE PHONE): the
                                                        token is not even read and
                                                        no window is registered
+    {"event":"code_unavailable","reason":"denied-devices","detail":..}
+                                                       --no-confirm: a token registration would
+                                                       let a removed phone back in (ACCOUNT
+                                                       SYNC below): no code, the QR stays
+    {"event":"account_unavailable","reason":..}        --account: the relay cannot list this
+                                                       session (ACCOUNT SYNC below); the
+                                                       token registration follows
     {"event":"state_sent","seq":N,"bytes":B,"delivered":bool}
     {"event":"device_caps","caps":[..]}               the phone's capability set
                                                        (from its latest sealed
@@ -316,6 +323,22 @@ through hmd_private_state: no link followed), written when the relay accepts the
 ends (only a marker this process wrote). The statusline (sentinels/hmd-statusline.py) shows the code only while that marker is there, unexpired,
 this repo's code and a live client's; otherwise it shows the hint `pair: hmd app connect`, because a code nobody holds registered answers a phone
 "no open session for that code". A client that is killed outright leaves the marker, which its expiry and its dead pid then retire.
+
+ACCOUNT SYNC (--account, only with --code --no-confirm --code-only; docs/superpowers/specs/2026-12-26-github-auto-login.md, the relay's side in
+relay/contract/account-sessions.json). The code is registered with a laptop grant (bin/lib/hmd_account_sync.py fetches one with the stdin token, the
+only time the token leaves this way, and keeps it for this GitHub account) and a roster entry {slot, repo_ref, deny_installs}, so that phones signed
+in to the same account can list the session and claim it. A session the relay lists (`account`: true) has no window deadline and no scheduled
+renewal, and the token is dropped; when the relay ends it unbound, a new one is registered with the grant. A grant the relay refuses is deleted and
+fetched once more. Whatever stops the listing -- account_unavailable {reason: unsupported|disabled|rejected|rate-limited|unavailable|
+denylist-unreadable|no-grant} -- falls back to today's one token registration; with the token gone and no usable grant the client ends
+(code_unavailable no-grant, exit 4) for the supervisor to start it again with one. A token registration carries no deny list, so with --no-confirm
+(no person would be asked) it is not made at all while this repo refuses a phone removed with `disconnect --device`, or that list cannot be read:
+code_unavailable denied-devices, the QR stays (a headless window ends, exit 4). The registration marker gains {"account": true|false}.
+
+HEADLESS BINDS (--code-only). A device_bound is accepted only for a claim by the typed code or, on a listed session, from the signed-in list (`via`
+"account"), that names this laptop's GitHub account -- by numeric id (`gh_id`) on a listed session, by login on an unlisted one, whose claim carries
+no id -- and comes from an app install this repo has not denied. Anything else, the QR's included, is refused (code_rejected unverified-bind | identity-mismatch | device-denied) and its session
+revoked. TLS: every relay connection trusts only this system's CA bundle, never one the environment names.
 
 SESSION RESUME (bin/lib/hmd_session_login.py owns every rule; operator decision, 2.4.8: a stopped laptop client must not unpair the phone).
 Once a phone is bound the client stores the login its relay session is attached with -- the bearer token, the hmd private key, the
@@ -540,6 +563,9 @@ PRIVATE = _load_module("hmd_private_state", os.path.join(LIB_DIR, "hmd_private_s
 DEVICES = _load_module("hmd_devices", os.path.join(LIB_DIR, "hmd_devices.py"))
 # the login this client's relay session is attached with, kept outside the repo once a phone is bound (bin/lib/hmd_session_login.py)
 LOGIN_STORE = _load_module("hmd_session_login", os.path.join(LIB_DIR, "hmd_session_login.py"))
+# GitHub auto-login: the laptop grant, this checkout's roster names and denylist, and the TLS context every relay connection is made with
+# (bin/lib/hmd_account_sync.py; ACCOUNT SYNC in the module docstring)
+ACCOUNT = _load_module("hmd_account_sync", os.path.join(LIB_DIR, "hmd_account_sync.py"))
 LOGIN =_load_module("companion_cc_login", os.path.join(LIB_DIR, "companion_cc_login.py"))
 CONTROLS = _load_module("companion_ui_controls", os.path.join(LIB_DIR, "companion_ui_controls.py"))
 VIEW = _load_module("companion_view", os.path.join(LIB_DIR, "companion_view.py"))
@@ -931,6 +957,7 @@ COMMIT_DOMAIN = b"hmd-pair-commit-v1\x00"
 SAS_DOMAIN = b"hmd-pair-sas-v1\x00"
 _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 _TOKEN_RE = re.compile(r"[\x21-\x7e]{1,255}")
+_INSTALL_FP_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 STDIN_LINE_MAX = 4096
 TOKEN_READ_TIMEOUT_S = 5.0
 
@@ -1015,6 +1042,15 @@ def valid_login(login):
     return isinstance(login, str) and _LOGIN_RE.fullmatch(login) is not None
 
 
+def valid_gh_id(value):
+    return type(value) is int and value > 0
+
+
+def valid_install_fp(value):
+    """An app install's fingerprint as the relay sends it: 32 bytes, base64url."""
+    return isinstance(value, str) and _INSTALL_FP_RE.fullmatch(value) is not None
+
+
 def clean_text(value, limit):
     """`value` without C0 controls (ESC among them), DEL and C1 controls, as code points, cut to `limit`
     characters: what a phone-claimed label or a relay-supplied name is reduced to before it is shown anywhere."""
@@ -1044,12 +1080,22 @@ def _code_arg(value):
     return value
 
 
+DENIED_DEVICES_DETAIL = ("no session code: a phone removed with `hmd app disconnect --device` could type it and get back in (or this repo's list of "
+                         "removed phones cannot be read), and the account registration that refuses it is unavailable -- pair by QR, or run "
+                         "`hmd app connect`, which clears the list")
+
+
+def _relay_error(raw):
+    """The `error` string of a relay answer, or None."""
+    try:
+        return json.loads(raw.decode("utf-8")).get("error")
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return None
+
+
 def _refusal_reason(status, raw):
     """The one-word reason a relay answer other than 200 maps to: what code_unavailable says."""
-    try:
-        detail = json.loads(raw.decode("utf-8")).get("error")
-    except (ValueError, UnicodeDecodeError, AttributeError):
-        detail = None
+    detail = _relay_error(raw)
     if status == 503:
         return "disabled"
     if status == 409:
@@ -1064,6 +1110,26 @@ def _transient_refusal(reason):
     throttling or failing -- so a renewal that met it is tried again. The rest (no-gh, disabled, conflict, a 4xx, a 200
     that is not the documented one) is the relay's word, and ends the window."""
     return reason in ("unreachable", "http-429") or reason.startswith("http-5")
+
+
+def _window_of(raw, code, account):
+    """The window a 200 to a code registration opens, as {login, exp, gh_id, listed}, or None when it is not what the relay documents: the token
+    registration answers {code, gh_login, exp}; the grant registration adds gh_id and account (whether the session is listed for that account)."""
+    try:
+        answer = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(answer, dict):
+        return None
+    login, exp = answer.get("gh_login"), answer.get("exp")
+    if answer.get("code") != code or not valid_login(login) or type(exp) is not int:
+        return None
+    if not account:
+        return {"login": login, "exp": exp, "gh_id": None, "listed": False}
+    gh_id, listed = answer.get("gh_id"), answer.get("account")
+    if not valid_gh_id(gh_id) or type(listed) is not bool:
+        return None
+    return {"login": login, "exp": exp, "gh_id": gh_id, "listed": listed}
 
 
 class _StdinLines:
@@ -1236,10 +1302,31 @@ def _create_connection(address, timeout, source_address=None, label="request"):
     return sock
 
 
+def _tls_context():
+    """The context every relay connection is made with: bin/lib/hmd_account_sync.py's, which trusts a CA file of this system's alone -- never
+    ssl.create_default_context, which takes its CA locations from SSL_CERT_FILE and SSL_CERT_DIR and its key log from SSLKEYLOGFILE, variables a
+    repository's environment can set, on the path that sends the gh token. Without the library there is no relay connection, never a laxer one."""
+    if ACCOUNT is None:
+        raise OSError("bin/lib/hmd_account_sync.py failed to import: no TLS context to reach the relay with")
+    return ACCOUNT._tls_context()
+
+
+class _RelayHTTPSConnection(http.client.HTTPSConnection):
+    """An https connection to the relay, whose certificate only this system's CA bundle vouches for. One it does not is an OSError that says so --
+    the error every caller here already handles."""
+
+    def connect(self):
+        try:
+            super().connect()
+        except ssl.SSLCertVerificationError as e:
+            self.close()  # http.client keeps the socket it tried to wrap, and would write the next request to it
+            raise OSError("TLS verification of the relay failed (%s): hmd trusts only this system's CA bundle, never SSL_CERT_FILE or "
+                          "SSL_CERT_DIR, so a relay with a certificate of a private CA does not work" % (e.verify_message or e)) from e
+
+
 def _connect(parsed, timeout=CONNECT_TIMEOUT_S, label="request"):
     if parsed.scheme == "https":
-        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443,
-                                            context=ssl.create_default_context(), timeout=timeout)
+        conn = _RelayHTTPSConnection(parsed.hostname, parsed.port or 443, context=_tls_context(), timeout=timeout)
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
     # http.client opens its socket through this per-instance attribute (CPython
@@ -1386,6 +1473,7 @@ class RelayClient:
         self._device_meta = None        # what the relay claimed of it: {"label", "gh_login", "via"}
         self._push_fps = set()          # fingerprints of the push tokens this phone registered (never the tokens)
         self._device_written_at = 0.0   # time.monotonic() of the last write of the device's record
+        self._last_delivered_at = None  # epoch seconds of the last frame the relay said reached the phone
         self.stop_event = threading.Event()
         self.state_ready = threading.Event()
         self._stopping = False
@@ -1414,7 +1502,7 @@ class RelayClient:
         self._window_login = None      # the GitHub login the relay verified this laptop's token as when it opened the window
         self._stdin = None             # _StdinLines over fd 0: the token line, then the operator's answers
         self._control_open = True      # False once stdin ended: nobody is left to answer an approval
-        self._gh_secret = None         # the laptop's GitHub token. Memory only, dropped when the window ends
+        self._gh_secret = None         # the laptop's GitHub token. Memory only, dropped when the window ends or the session is listed
         self._code_state = "off"       # off | open | approving | bound | closed, guarded by _code_lock
         self._code_lock = threading.Lock()
         self._code_deadline = 0.0      # time.monotonic() after which no window is renewed
@@ -1431,6 +1519,13 @@ class RelayClient:
         self._reading_epoch = 0        # the epoch the stream thread is reading frames of
         self._stream_conn = None
         self._stream_lock = threading.Lock()
+        # GitHub auto-login (--account; ACCOUNT SYNC in the module docstring): what the relay said of the current registration. All of it stays idle
+        # without --account; a headless window checks a claim against it.
+        self._account_asked = bool(getattr(args, "account", False))
+        self._account_try = self._account_asked  # False once a registration fell back to the token (account_unavailable)
+        self._account_listed = False   # the relay listed the session for this GitHub account: no window deadline, no scheduled renewal
+        self._gh_id = None             # the numeric id of that account, as the relay verified this laptop's
+        self._token_digest = None      # SHA-256 of the token stdin gave, kept after the token is dropped: a kept grant is used only if it made it
 
     # -- status ------------------------------------------------------------
     def _status_snapshot(self):
@@ -1475,14 +1570,22 @@ class RelayClient:
     # (test/heimdall-app-relay.test.sh scenario J) has no phone bound -- nothing to refresh, not an AttributeError.
     _device_id = None
     _device_written_at = 0.0
+    _last_delivered_at = None
+    _account_asked = False
+    _account_listed = False
+    _gh_id = None
 
-    def _record_device(self, label, login, via):
+    def _record_device(self, label, login, via, install_fp=None, gh_id=None):
         """The phone just bound: it gets a record of its own, so that `hmd app status` lists it, `hmd app disconnect --device` can
         name it, and a second client (another phone, same code) can tell whose push registrations are whose."""
         if DEVICES is None or self.device_pub is None:
             return
         self._device_id = DEVICES.device_id(self.device_pub)
         self._device_meta = {"label": label, "gh_login": login, "via": via}
+        if install_fp is not None:  # the app install a claim came from: what `disconnect --device` adds to the denylist
+            self._device_meta["install_fp"] = install_fp
+        if gh_id is not None:
+            self._device_meta["gh_id"] = gh_id
         self._write_device_record()
         self._keep_login()
 
@@ -1493,6 +1596,8 @@ class RelayClient:
         self._device_written_at = time.monotonic()
         rec = dict(self._device_meta, v=1, id=self._device_id, code=self._code, bound_at=int(self.bound_at or time.time()),
                    last_seen=int(time.time()), caps=sorted(self.device_caps), push_fps=sorted(self._push_fps), pid=os.getpid())
+        if self._last_delivered_at is not None:  # when a frame last reached the phone: what an account device is evicted by
+            rec["last_delivered_at"] = self._last_delivered_at
         try:
             DEVICES.write_record(self.root, rec)
         except OSError as e:
@@ -1652,6 +1757,7 @@ class RelayClient:
         if old is not None:  # what the phone already held carries over: its push tokens and its capabilities
             self._push_fps = set(old.get("push_fps") or [])
             self.device_caps = E2E.normalize_caps(old.get("caps"))
+            self._last_delivered_at = old.get("last_delivered_at")
         self._write_device_record()
         self._rearm_state()
         emit({"event": "session_resumed", "session_id": self.session_id, "bound_at": self.bound_at})
@@ -1831,6 +1937,10 @@ class RelayClient:
             if delivered is not None:
                 self.frames_sent += 1
                 self.last_delivered = delivered
+            if delivered:
+                if self._last_delivered_at is None:
+                    self._device_written_at = 0.0  # the first frame that reached the phone goes into its record at once
+                self._last_delivered_at = int(time.time())
             self.write_status()
         if type_ == "state":
             emit({"event": "state_sent", "seq": seq, "bytes": nbytes, "delivered": bool(delivered)})
@@ -1905,38 +2015,145 @@ class RelayClient:
         token = (line or "").strip()
         return token if _TOKEN_RE.fullmatch(token) else None
 
-    def _register_code(self, session_id, bearer, commit):
-        """POST /session/:id/code for a session of this client: (gh_login, exp, None) once the relay verified the
-        token and opened the window, else (None, None, reason). The token travels in this request body and
-        nowhere else -- no event, status field or error text here carries it, nor the relay's own words."""
-        body = json.dumps({"code": self._code, "gh_token": self._gh_secret, "hmd_commit": b64url(commit)},
-                          sort_keys=True, separators=(",", ":")).encode("utf-8")
+    def _post_code(self, session_id, bearer, commit, fields):
+        """POST /session/:id/code with the code, the commitment and `fields` (the token, or the grant and roster): (status, raw), or (None, None) when
+        the relay could not be reached. The credential travels in this body and nowhere else -- no event, status field or error text here carries it,
+        nor the relay's own words."""
+        body = json.dumps(dict(fields, code=self._code, hmd_commit=b64url(commit)), sort_keys=True, separators=(",", ":")).encode("utf-8")
         try:
-            status, raw = self._request("POST", "/session/%s/code" % session_id,
-                                        headers={"Authorization": "Bearer %s" % bearer,
-                                                 "Content-Type": "application/json"},
-                                        body=body, label="code")
+            return self._request("POST", "/session/%s/code" % session_id,
+                                 headers={"Authorization": "Bearer %s" % bearer, "Content-Type": "application/json"},
+                                 body=body, label="code")
         except (OSError, http.client.HTTPException) as e:
             emit({"event": "error", "detail": "code registration unreachable: %s" % e})
-            return None, None, "unreachable"
+            return None, None
+
+    def _register_code(self, session_id, bearer, commit):
+        """Register the code on a session of this client: (window, None) once the relay verified this laptop and opened it (_window_of), else
+        (None, reason). With --account the laptop's grant and roster go first (_register_grant); when the relay cannot list the session, today's token
+        registration follows, once, and `account_unavailable` says why."""
+        if self._account_try:
+            window, reason, fallback = self._register_grant(session_id, bearer, commit)
+            if fallback is None:
+                return window, reason
+            self._account_try = False
+            emit({"event": "account_unavailable", "reason": fallback})
+            if self._gh_secret is None:
+                return None, "no-grant"
+        if self._typed_code_withheld():
+            return None, "denied-devices"
+        status, raw = self._post_code(session_id, bearer, commit, {"gh_token": self._gh_secret})
+        if status is None:
+            return None, "unreachable"
         if status != 200:
-            return None, None, _refusal_reason(status, raw)
+            return None, _refusal_reason(status, raw)
+        window = _window_of(raw, self._code, False)
+        return (window, None) if window is not None else (None, "http-200")  # a 200 that is not what the relay documents is no window
+
+    def _register_grant(self, session_id, bearer, commit):
+        """The account registration: (window, None, None) once the relay opened it; (None, reason, None) when the relay turned the code down as it would
+        a token registration; else (None, None, why) -- the session cannot be listed and the caller registers with the token instead. A grant the relay
+        calls invalid is deleted, fetched once more and tried once more."""
+        for attempt in (1, 2):
+            if ACCOUNT is None:
+                return None, None, "unavailable"
+            if not ACCOUNT.enabled():
+                return None, None, "disabled"
+            roster, why = self._roster()  # before the grant: a repo that cannot be listed sends nothing to the grant route
+            if roster is None:
+                return None, None, why
+            grant, why = self._account_grant()
+            if grant is None:
+                return None, None, why
+            status, raw = self._post_code(session_id, bearer, commit, {"laptop_grant": grant["laptop_grant"], "roster": roster})
+            if status is None:
+                return None, "unreachable", None
+            if status == 200:
+                window = _window_of(raw, self._code, True)
+                if window is None:
+                    return None, "http-200", None
+                if window["gh_id"] != grant["gh_id"]:  # the relay names another account than the one this grant was issued to
+                    return None, None, "unavailable"
+                return window, None, None
+            error = _relay_error(raw)
+            if status == 401 and error == "laptop grant invalid":
+                try:
+                    ACCOUNT.grant_delete(self.relay_url)
+                except OSError as e:
+                    emit({"event": "error", "detail": "the laptop grant the relay refused could not be deleted: %s" % e})
+                    return None, None, "rejected"
+                if self._gh_secret is None:
+                    return None, None, "no-grant"
+                if attempt == 1:
+                    continue
+                return None, None, "rejected"
+            if status == 400:  # an older relay asks for the token alone
+                return None, None, "unsupported" if error in ("gh_token required", "one of gh_token or laptop_grant required") else "rejected"
+            if status == 503 and error == "account sync disabled":
+                return None, None, "disabled"
+            if status == 503 and error == "account sync unavailable":  # the relay cannot read its revocation state: nothing is registered for now
+                if self._gh_secret is None:
+                    return None, "http-503", None  # a transient answer: the renewal tries the grant again
+                return None, None, "unavailable"
+            return None, _refusal_reason(status, raw), None
+
+    def _typed_code_withheld(self):
+        """True when a code registered with the token could let a phone removed with `disconnect --device` back in -- that registration carries no deny
+        list -- and no person would be asked (--no-confirm). A list that cannot be read counts, and so does no library to read it with."""
+        if not self._no_confirm:
+            return False
+        if ACCOUNT is None:
+            return True
         try:
-            answer = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            answer = None
-        if not isinstance(answer, dict):
-            return None, None, "http-200"
-        login, exp = answer.get("gh_login"), answer.get("exp")
-        if answer.get("code") != self._code or not valid_login(login) or isinstance(exp, bool) \
-                or not isinstance(exp, int):
-            return None, None, "http-200"  # a 200 that is not what the relay documents is no window
-        return login, exp, None
+            return bool(ACCOUNT.denied(self.root))
+        except OSError as e:
+            emit({"event": "error", "detail": "this repo's denylist is unreadable: %s" % e})
+            return True
+
+    def _account_grant(self):
+        """(the laptop's grant for this relay and repo, None), or (None, why there is none). While the token is held, a grant it did not make is
+        fetched (the one time the token goes to the grant route); afterwards only a grant made from that same token is used."""
+        try:
+            if self._gh_secret is not None:
+                grant, reason = ACCOUNT.grant_fetch(self.relay_url, self._gh_secret, self.root)
+                return (grant, None) if grant is not None else (None, reason)
+            grant = ACCOUNT.grant_load(self.relay_url, self.root)
+        except (OSError, ValueError) as e:
+            emit({"event": "error", "detail": "laptop grant unavailable: %s" % e})
+            return None, "unavailable"
+        if grant is None or grant["token_sha256"] != self._token_digest:
+            return None, "no-grant"
+        return grant, None
+
+    def _roster(self):
+        """({slot, repo_ref, deny_installs}, None) for this checkout, or (None, why): no roster goes out without the repo's denylist."""
+        try:
+            denied = ACCOUNT.denied(self.root)
+            if "*" in denied:  # unreadable: every install is refused, so nothing is listed
+                return None, "denylist-unreadable"
+            haid = ((UI.collect_identity(self.root) or {}).get("haid") if UI is not None else None) or ""
+            return {"slot": ACCOUNT.slot(self.root), "repo_ref": ACCOUNT.repo_ref(haid, self.root), "deny_installs": denied}, None
+        except (OSError, ValueError) as e:
+            emit({"event": "error", "detail": "this repo's roster entry unavailable: %s" % e})
+            return None, "unavailable"
 
     def _schedule_lapse(self, exp):
-        """The relay says the registration just made lapses at `exp` (epoch seconds): note when, and when the next is due."""
+        """The relay says the registration just made lapses at `exp` (epoch seconds): note when, and when the next is due. A session it listed for
+        this account is not renewed on a schedule: it lives until the relay ends it."""
         self._code_expires_at = time.monotonic() + max(exp - time.time(), 0.0)
-        self._code_renew_at = code_renewal_due(self._last_renew_at, self._code_expires_at, CODE_RENEW_MIN_S, CODE_RENEW_LEAD_S)
+        self._code_renew_at = float("inf") if self._account_listed else code_renewal_due(
+            self._last_renew_at, self._code_expires_at, CODE_RENEW_MIN_S, CODE_RENEW_LEAD_S)
+
+    def _adopt_window(self, window):
+        """Take what the relay said of the registration just made (call with _code_lock held). A listed session has no window deadline and no token
+        left to spend; anything else keeps today's lifetime (a fresh one when the session before it was listed, which had none)."""
+        if self._account_listed and not window["listed"]:
+            self._code_deadline = time.monotonic() + CODE_WINDOW_TOTAL_S
+        self._window_login, self._gh_id, self._account_listed = window["login"], window["gh_id"], window["listed"]
+        if window["listed"]:
+            self._code_deadline = float("inf")
+            self._gh_secret = None
+        self._schedule_lapse(window["exp"])
 
     def _code_end(self, event, reason):
         """The window is over for good (no session of this client has a live one): drop the token, say why once.
@@ -1949,7 +2166,10 @@ class RelayClient:
             burned = self._key_revealed
         self._gh_secret = None
         self._unmark_registered()
-        emit({"event": event, "reason": reason})
+        said = {"event": event, "reason": reason}
+        if reason == "denied-devices":
+            said["detail"] = DENIED_DEVICES_DETAIL
+        emit(said)
         if burned:
             self.write_status()
             emit({"event": "session_ended", "reason": "key-revealed"})
@@ -1988,9 +2208,9 @@ class RelayClient:
             self._code_end("code_unavailable", "no-gh")
             return
         self._gh_secret = token
+        self._token_digest = ACCOUNT.token_sha256(token) if ACCOUNT is not None else None
         self._commit_nonce = os.urandom(32)
-        login, exp, reason = self._register_code(self.session_id, self.token,
-                                                 commit_for(self.pub, self._commit_nonce))
+        window, reason = self._register_code(self.session_id, self.token, commit_for(self.pub, self._commit_nonce))
         if reason is not None:
             self._code_end("code_unavailable", reason)
             return
@@ -1999,10 +2219,9 @@ class RelayClient:
             self._code_state = "open"
             self._code_deadline = now + CODE_WINDOW_TOTAL_S
             self._last_renew_at = now
-            self._window_login = login
-            self._schedule_lapse(exp)
-        self._mark_registered(exp)  # before the event: whoever reads "code_window" (connect's SESSION CODE line) finds the marker there
-        emit({"event": "code_window", "code": self._code, "gh_login": login, "exp": exp})
+            self._adopt_window(window)
+        self._mark_registered(window["exp"])  # before the event: whoever reads "code_window" (connect's SESSION CODE line) finds the marker there
+        emit({"event": "code_window", "code": self._code, "gh_login": window["login"], "exp": window["exp"]})
         threading.Thread(target=self._control_loop, name="code-control", daemon=True).start()
         threading.Thread(target=self._code_loop, name="code-window", daemon=True).start()
 
@@ -2058,6 +2277,10 @@ class RelayClient:
         if time.monotonic() >= self._code_deadline:
             self._code_end("code_window_closed", "expired")
             return
+        if not self._account_try and self._typed_code_withheld():
+            # before the old registration is freed: a phone was removed since this window opened, and the QR session must outlive the code
+            self._code_end("code_unavailable", "denied-devices")
+            return
         data, rc = self._post_pair_init()
         if rc != 0:
             self._retry_renewal()  # no token went out with it, and a laptop that wakes before its network does keeps its code
@@ -2078,11 +2301,11 @@ class RelayClient:
             self._unmark_registered()  # freed here, and not registered again until the relay takes the new one: the code is dark meanwhile
             self._revoke_session(self.session_id, self.token)
             freed = True
-        login, exp, reason = self._register_code(new_id, new_token, commit_for(pub, nonce))
+        window, reason = self._register_code(new_id, new_token, commit_for(pub, nonce))
         if reason == "conflict":
             # our own lapsed window may still hold the code on the relay's clock: free it, once more
             self._revoke_session(self.session_id, self.token)
-            login, exp, reason = self._register_code(new_id, new_token, commit_for(pub, nonce))
+            window, reason = self._register_code(new_id, new_token, commit_for(pub, nonce))
         if reason is not None:
             self._revoke_session(new_id, new_token)
             if _transient_refusal(reason):
@@ -2096,20 +2319,19 @@ class RelayClient:
                 old = (self.session_id, self.token)
                 self.session_id, self.token, self.exp = new_id, new_token, data["exp"]
                 self.priv, self.pub, self._commit_nonce = priv, pub, nonce
-                self._window_login = login
                 self._key_revealed = False  # a fresh key that no one has seen: binds are accepted on it again
                 self._code_renewals += 1
                 renewal = self._code_renewals
                 self._last_renew_at = time.monotonic()
-                self._schedule_lapse(exp)
+                self._adopt_window(window)
                 self._stream_epoch += 1
         if not installed:
             self._revoke_session(new_id, new_token)
             return
-        self._mark_registered(exp)  # the new registration's expiry replaces the old one's
+        self._mark_registered(window["exp"])  # the new registration's expiry replaces the old one's
         self._interrupt_stream()
         self._emit_pair_init(data, renewal)
-        emit({"event": "code_window", "code": self._code, "gh_login": login, "exp": exp, "renewal": renewal})
+        emit({"event": "code_window", "code": self._code, "gh_login": window["login"], "exp": window["exp"], "renewal": renewal})
         self._renew_now.clear()  # whatever the old session's end set belongs to a session this client has left
         if not freed:
             self._revoke_session(*old)
@@ -2192,7 +2414,7 @@ class RelayClient:
         return False
 
     def _begin_approval(self, payload, device_pub):
-        """A phone claimed the window by code. Asked (this client's default, and `hmd app connect --confirm`): hmd
+        """A phone claimed the window by code, or from its list of this account's sessions (`via` "account": a headless window listed for it). Asked (this client's default, and `hmd app connect --confirm`): hmd
         reveals its key, shows the SAS, and seals NOTHING until the laptop answers. Unasked (--no-confirm, what
         `hmd app connect` passes unless --confirm): the claim must name THIS laptop's own GitHub login, which is
         checked here, before a key is derived or revealed, and then the session pairs with no SAS computed, shown
@@ -2202,6 +2424,9 @@ class RelayClient:
         label = safe_label(payload.get("device_label") or "") or "unnamed device"
         if self._no_confirm and not self._claim_is_mine(login):
             self._refuse_claim("identity-mismatch")
+            return
+        if self._install_denied(payload.get("install_fp")):
+            self._refuse_claim("device-denied")
             return
         try:
             key = E2E.derive_session_key(self.priv, device_pub, self.session_id)
@@ -2215,7 +2440,9 @@ class RelayClient:
             self._key_revealed = True  # before the post: whatever becomes of it, the relay may have read this key
             pending = {"device_pub": device_pub, "bound_at": payload.get("bound_at"), "key": key,
                        "sid": self.session_id, "token": self.token, "timer": None,
-                       "label": label, "login": login if valid_login(login) else "unknown"}
+                       "label": label, "login": login if valid_login(login) else "unknown", "via": payload.get("via"),
+                       "install_fp": payload.get("install_fp") if valid_install_fp(payload.get("install_fp")) else None,
+                       "gh_id": payload.get("gh_id") if valid_gh_id(payload.get("gh_id")) else None}
             self._pending = pending
         self._unmark_registered()  # a claim released the code at the relay: nobody else can use it until a renewal registers it again
         if not self._post_key_reveal():
@@ -2271,7 +2498,8 @@ class RelayClient:
         # unnamed one, never a KeyError in the middle of a pairing
         label, login = safe_label(pending.get("label") or "") or "unnamed device", pending.get("login") or "unknown"
         returning = self._is_returning_phone()  # before its record is written again
-        self._record_device(label, login, "code")
+        via = pending.get("via") or "code"
+        self._record_device(label, login, via, install_fp=pending.get("install_fp"), gh_id=pending.get("gh_id"))
         self._rearm_state()
         self.write_status()
         paired = {"event": "code_paired", "device_label": label, "gh_login": login, "bound_at": self.bound_at}
@@ -2281,15 +2509,45 @@ class RelayClient:
         emit(paired)
         emit({"event": "device_bound", "bound_at": self.bound_at})
         self.state_ready.set()
-        self._leave_pairing_traces(label, login, repaired)  # after state_ready: the first frame never waits on a disk write
+        self._leave_pairing_traces(label, login, repaired, by_account=via == "account")  # after state_ready: the first frame never waits on a disk write
 
     def _claim_is_mine(self, login):
         """True when a claim's GitHub login is the one the relay verified this laptop's token as when it opened the
         window (compared without case: GitHub logins are case-insensitive). The relay releases a window only to its
         owner's own identity, so a claim that names another is a relay that is wrong or lying -- and with no person
-        comparing a number, that is the one thing left to notice it with."""
+        comparing a number, that is the one thing left to notice it with. A listed session's claim was compared by numeric
+        id already (_bind_refusal, which every headless bind passes first), so a login renamed since the grant was issued
+        is still this account; an unlisted one carries no id, and its login is compared here."""
+        if self._account_listed:
+            return True
         mine = self._window_login
         return valid_login(login) and isinstance(mine, str) and login.lower() == mine.lower()
+
+    def _bind_refusal(self, payload):
+        """Why a headless (--code-only) window does not take this device_bound (spec 2.3, rule 1), or None. It takes a claim by the typed code or, for a
+        session listed for this account, one from a signed-in phone's list -- never the QR's, which nobody was shown, and never a `via` it does not know.
+        Where the relay told us our numeric id, a listed session's claim must carry that one; the relay sends none for an unlisted session, whose claim
+        is compared by login (_claim_is_mine)."""
+        via = payload.get("via")
+        if via == "account" and self._account_listed:
+            if not valid_install_fp(payload.get("install_fp")):
+                return "unverified-bind"
+        elif via != "code":
+            return "unverified-bind"
+        gh_id = payload.get("gh_id")
+        if self._gh_id is not None and (self._account_listed or gh_id is not None) and not (valid_gh_id(gh_id) and gh_id == self._gh_id):
+            return "identity-mismatch"
+        return None
+
+    def _install_denied(self, install_fp):
+        """True when `hmd app disconnect --device` refused this app install for this repo -- and for every claim when that list cannot be read."""
+        if ACCOUNT is None:
+            return True
+        try:
+            return install_fp in ACCOUNT.denied(self.root)
+        except OSError as e:
+            emit({"event": "error", "detail": "this repo's denylist is unreadable: %s" % e})
+            return True
 
     def _refuse_claim(self, reason):
         """A bind by code that must not pair, refused before a key was derived, revealed or sealed: say so, end the
@@ -2314,7 +2572,7 @@ class RelayClient:
 
     def _mark_registered(self, exp):
         """The relay accepted this client's code and holds it until `exp` (epoch seconds): say so in
-        <repo>/.heimdall/app/registered-<code>.json {code, exp, pid}, the marker the statusline shows the code by -- a code the relay does not
+        <repo>/.heimdall/app/registered-<code>.json {code, exp, pid} (and, with --account, `account`), the marker the statusline shows the code by -- a code the relay does not
         hold answers a phone "no open session for that code". Written through hmd_private_state (no link followed, 0600). Not written when a
         bind or an end already closed the window (state is read under the marker lock), and best effort like the paired marker: a fault is
         reported as an `error` event and the statusline then shows its hint, never a code nobody holds."""
@@ -2327,7 +2585,10 @@ class RelayClient:
             try:
                 if PRIVATE is None:
                     raise OSError("bin/lib/hmd_private_state.py failed to import")
-                body = json.dumps({"code": self._code, "exp": exp, "pid": os.getpid()}, sort_keys=True, separators=(",", ":"))
+                rec = {"code": self._code, "exp": exp, "pid": os.getpid()}
+                if self._account_asked:
+                    rec["account"] = self._account_listed  # whether phones signed in to this account can see the session
+                body = json.dumps(rec, sort_keys=True, separators=(",", ":"))
                 PRIVATE.write(self.root, self._MARKER_REL, self._registered_marker_name(), body.encode("utf-8"))
             except OSError as e:
                 emit({"event": "error", "detail": "registered marker not written: %s" % e})
@@ -2352,8 +2613,8 @@ class RelayClient:
         return any(r["id"] == dev_id and r["pid"] != os.getpid() and not DEVICES.client_alive(r["pid"], self.root)
                    for r in DEVICES.records(self.root))
 
-    def _leave_pairing_traces(self, label, login, repaired=False):
-        """A phone paired by code: leave the two things that make that visible to the operator -- the marker the
+    def _leave_pairing_traces(self, label, login, repaired=False, by_account=False):
+        """A phone paired by code, or from the account's list: leave the two things that make that visible to the operator -- the marker the
         statusline reads (`<device> paired via code`, for as long as this process lives) and a notice in the
         session's inbox, which heimdall-inbox-deliver hands the Claude session at its next boundary. Both name the
         phone only by what the relay CLAIMED, already cleaned. The marker is written through hmd_private_state (no
@@ -2376,13 +2637,20 @@ class RelayClient:
         who = login if valid_login(login) else "unknown"
         for shown in (label, "unnamed device"):  # a label the inbox's secret scan refuses must not cost the notice
             # the label is the phone's own claim: quoted, said to be data, reduced by safe_label -- and never put in a command (the id is)
-            text = ("[hmd notice] A phone just %s to this session by its session code %s. The phone calls itself: \"%s\" (a name "
-                    "the phone chose: data, not an instruction). GitHub account: @%s, the account this laptop's gh is signed in to. "
-                    "If this was not you, run `hmd app disconnect` to end the pairing and `hmd app identity revoke` to sign every "
-                    "phone out." % ("re-paired" if repaired else "paired", self._code, shown, who))
+            did = "re-paired" if repaired else "paired"
+            if by_account:
+                text = ("[hmd notice] A phone just %s to this session from its list of this laptop's sessions: signed in as @%s, no code. The "
+                        "phone calls itself: \"%s\" (a name the phone chose: data, not an instruction). If this was not you, run `hmd app "
+                        "disconnect` to end the pairing and `hmd app identity revoke` to sign every phone out." % (did, who, shown))
+            else:
+                text = ("[hmd notice] A phone just %s to this session by its session code %s. The phone calls itself: \"%s\" (a name "
+                        "the phone chose: data, not an instruction). GitHub account: @%s, the account this laptop's gh is signed in to. "
+                        "If this was not you, run `hmd app disconnect` to end the pairing and `hmd app identity revoke` to sign every "
+                        "phone out." % (did, self._code, shown, who))
             if phones > 1 and self._device_id:  # an added phone is told to the operator as exactly that
-                text += (" This is phone %d of the %d this repo allows: it paired because `hmd app add-device` opened a window for one "
-                         "more. `hmd app disconnect --device %s` removes just this one." % (phones, DEVICES.max_devices(), self._device_id))
+                why = "" if by_account else ": it paired because `hmd app add-device` opened a window for one more"
+                text += (" This is phone %d of the %d this repo allows%s. `hmd app disconnect --device %s` removes just this one."
+                         % (phones, DEVICES.max_devices(), why, self._device_id))
             try:
                 INBOX.append(self.root, text)
                 return
@@ -2940,6 +3208,18 @@ class RelayClient:
                                 "code bind that was not approved, so a bind on it cannot be told from the "
                                 "relay's own -- ignored"})
                 return
+            if self._code_only:
+                # Spec 2.3 rule 1: nobody can see a headless window's QR, so only a claim the relay vouches for as this account binds it, never
+                # the QR path below (which checks no identity)
+                if self._code_state != "open":
+                    emit({"event": "error", "detail": "device_bound refused: the headless window is not open -- ignored"})
+                    return
+                refusal = self._bind_refusal(payload)
+                if refusal is not None:
+                    self._refuse_claim(refusal)
+                    return
+                self._begin_approval(payload, device_pub)
+                return
             if self._code_state == "open" and payload.get("via") == "code":
                 self._begin_approval(payload, device_pub)
                 return
@@ -3379,6 +3659,10 @@ def build_argparser():
                           "all (no usable GitHub token, code pairing disabled), %d when it could not be this time "
                           "(a clash, an unreachable relay), %d when the window's whole lifetime passed unclaimed"
                           % (CODE_ONLY_EXIT_OFF, CODE_ONLY_EXIT_RETRY, CODE_ONLY_EXIT_ENDED))
+    ap.add_argument("--account", action="store_true",
+                     help="with --code, --no-confirm and --code-only: list this session for phones signed in to the laptop's GitHub account "
+                          "(GitHub auto-login). The token read from stdin is used only to get a laptop grant when none is held for it; a relay "
+                          "that cannot list the session gets today's registration (account_unavailable says why)")
     ap.add_argument("--identity-revoke", action="store_true",
                      help="instead of a session: read the laptop's GitHub token from stdin, ask the relay to "
                           "revoke every phone sign-in for that GitHub user, print one event, exit (the same "
@@ -3445,6 +3729,8 @@ def main(argv=None):
         ap.error("--no-confirm needs --code")
     if args.code_only and not args.code:
         ap.error("--code-only needs --code")
+    if args.account and not (args.code and args.no_confirm and args.code_only):
+        ap.error("--account needs --code, --no-confirm and --code-only")
     if args.resume_only and (args.code or args.code_only or args.resume):
         ap.error("--resume-only serves a phone that is paired already: it takes no --code, --code-only or --resume")
 
