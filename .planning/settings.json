@@ -100,7 +100,7 @@
     "condition": "in hmdapp -- all the sessions with same github ID should be loggedin automatically, synced and shown in the app as working sessions without extra validation -- the extra validation will be there where github signin isn't working -- get it done end to end",
     "source": "manual"
   },
-  "auto_checkpoint_at": "2026-12-27T20:10:52Z",
+  "auto_checkpoint_at": "2026-12-27T20:11:14Z",
   "ai_backend": {
     "selected": "claude-code",
     "selected_at": "2026-08-18T07:28:54Z",
