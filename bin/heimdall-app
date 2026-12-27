@@ -2488,11 +2488,10 @@ cmd_pair_window() {
 # _pw_sessions REPO -- "N ACTIVITY": how many of the sessions recorded for REPO have a live Claude process, and the newest
 # modification time (epoch second, 0 when there is none) of their transcripts. Nothing, and failure, when it cannot be told.
 _pw_sessions() {
-  local out n t
+  local out n="" t=""
   [ -n "$PY3" ] || return 1
   out="$("$PY3" "$LIB_DIR/hmd_session_code.py" --live-sessions --repo "$1" 2>/dev/null)" || return 1
-  n="$(printf '%s' "$out" | jq -r '.sessions // empty' 2>/dev/null)"
-  t="$(printf '%s' "$out" | jq -r '.activity // 0' 2>/dev/null)"
+  IFS=' ' read -r n t < <(printf '%s' "$out" | jq -r '"\(.sessions // "") \(.activity // 0)"' 2>/dev/null)
   case "$n" in ''|*[!0-9]*) return 1 ;; esac
   case "$t" in ''|*[!0-9]*) t=0 ;; esac
   printf '%s %s' "$n" "$t"
@@ -2511,6 +2510,7 @@ _pw_connect_live() {
 # _pw_confirm_connect_live REPO -- 0 while a `hmd app connect --confirm` of REPO runs: it holds the code and compares every phone, so a pair
 # window (which pairs with no compare) is not opened beside it -- not for the first phone, and not for the phones after it.
 _pw_confirm_connect_live() {
+  [ -e "$1/$APP_REL/connect.json" ] || return 1  # there is no connect here: nothing is asked of python or jq (a window asks this every turn)
   _pw_connect_live "$1" && [ "$(_doc_field "$(_connect_doc "$1")" .confirm)" = "true" ]
 }
 
@@ -2691,6 +2691,10 @@ PW_SIGNED_OUT=0     # gh's explicit "no login" answers in a row
 PW_RECONCILED=""    # the gh_id the paired phones were last checked against
 PW_RECHECK=false    # set by USR1 (connect, add-device, disconnect --device): look again now
 PW_GH="" PW_TOKEN="" PW_GRANT="" PW_TOKEN_SHA="" PW_GH_ID="" PW_DELAY=0 PW_WAIT_STATE="" PW_WAIT_WHY=""
+# the last look (_pw_look): what it saw, when the next one is due at the latest, and the file whose time says "since the last look"
+PW_ON=false PW_SERVES=false PW_WITHHOLDS=false PW_CONFIRM=false PW_COUNT=0 PW_FRESH=false
+PW_STAMP="" PW_SET="" PW_LOOK_SET="" PW_LOOK_PID="" PW_LOOK_NEXT=0 PW_LOOK_EVERY_S=30
+PW_WATCH=()
 
 # ── account sync (GitHub auto-login, docs/superpowers/specs/2026-12-26-github-auto-login.md) ──────────────────────────────────────
 # A phone signed into the same GitHub account as this laptop pairs with no code and no QR: the window also registers the account's roster
@@ -2849,6 +2853,20 @@ elif OP == "clear":
     S.clear_denied(ARGS[0])
 elif OP == "status":
     print(status_text(ARGS[0], ARGS[1]))
+elif OP == "turn":  # a window's look in one process: does account sync apply, has this client a phone, how many phones, is a typed code withheld
+    HD, root = records(ARGS[0])
+    live = HD.live(root)
+    print(*("true" if x else "false" for x in (off_reason(ARGS[1], ARGS[0]) is None, any(str(r["pid"]) == ARGS[2] for r in live),
+                                               bool(S.denied(ARGS[0])) or S.blocked(ARGS[0]) is not None)), len(live))
+elif OP == "watch":  # the account store's and opt-in directories: a window looks again when one of them moves
+    seen = []
+    for home in S.OPTIN.canonical_homes() + [S.APPROVAL.home()]:
+        if home:
+            for rel in (S.REL, S.OPTIN.REL):
+                path = os.path.join(home, rel)
+                if path not in seen:
+                    seen.append(path)
+                    print(path)
 elif OP == "denials":  # "none" only when this repo refuses nobody, its list can be read and no removal is marked
     if not S.denied(ARGS[0]) and S.blocked(ARGS[0]) is None:
         print("none")
@@ -3010,10 +3028,51 @@ _pw_outdated() {
   _acct_sync_off && [ "$(_doc_field "$doc" .sync)" = true ]
 }
 
+# ── looking only when something moved ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+# A window idles for hours, polling every few seconds. What it decides by -- whether account sync applies, whether its client has a phone, how many
+# phones are paired, whether a typed code is withheld, whether a connect --confirm runs -- is asked of python and jq again only when a file behind it is
+# new, gone or written since the last look, on USR1, when the client changes, or after PW_LOOK_EVERY_S. The presence and times of those files decide no
+# more than whether to ask: none of them is read here.
+
+# _pw_watched -- PW_SET names the watched files that are there now; 1 when one of them was written since the last look
+_pw_watched() {
+  local f rc=0 app="$PW_REPO/$APP_REL"
+  [ -n "$PW_STAMP" ] && [ -e "$PW_STAMP" ] || return 1
+  PW_SET=""
+  for f in "$app"/device-*.json "$app/connect.json" "$app/pair-window.json" "$app/registered-$PW_CODE.json" ${PW_WATCH[@]+"${PW_WATCH[@]}"}; do
+    [ -e "$f" ] || continue
+    PW_SET="$PW_SET|$f"
+    [ "$f" -ot "$PW_STAMP" ] || rc=1
+  done
+  return "$rc"
+}
+
+# _pw_look -- PW_ON, PW_SERVES, PW_COUNT, PW_WITHHOLDS and PW_CONFIRM as of the last look, made again only when something moved (PW_FRESH=true then)
+_pw_look() {
+  local on="" serves="" withholds="" count=""
+  PW_FRESH=false
+  if [ -n "$PW_STAMP" ] && [ -e "$PW_STAMP" ] && _pw_watched && [ "$PW_SET" = "$PW_LOOK_SET" ] && [ "$PW_RECHECK" != true ] && [ "$SECONDS" -lt "$PW_LOOK_NEXT" ] \
+    && [ "$PW_CLIENT_PID" = "$PW_LOOK_PID" ] && [ "$PW_CONFIRM" != true ]; then
+    return 0
+  fi
+  [ -z "$PW_STAMP" ] || : > "$PW_STAMP"  # before the look: what moves while it is made is seen next turn
+  _pw_watched || true
+  PW_FRESH=true PW_LOOK_SET="$PW_SET" PW_LOOK_PID="$PW_CLIENT_PID" PW_LOOK_NEXT=$((SECONDS + PW_LOOK_EVERY_S))
+  IFS=' ' read -r on serves withholds count < <(_acct turn "$PW_REPO" "$PW_RELAY" "${PW_CLIENT_PID:-0}" 2>/dev/null)
+  if [ -n "$count" ]; then
+    PW_ON="$on" PW_SERVES="$serves" PW_WITHHOLDS="$withholds" PW_COUNT="$count"
+  else  # no answer (no python, no library): account sync is off, nothing typed is offered, the rest is asked the plain way
+    PW_ON=false PW_SERVES=false PW_WITHHOLDS=true PW_COUNT="$(_dev_count "$PW_REPO")"
+    ! _pw_client_serves_phone || PW_SERVES=true
+  fi
+  PW_CONFIRM=false
+  ! _pw_confirm_connect_live "$PW_REPO" || PW_CONFIRM=true
+}
+
 # _acct_on -- PW_ACCT=true while account sync applies to this window's repo and relay right now
 _acct_on() {
-  PW_ACCT=false
-  _acct on "$PW_REPO" "$PW_RELAY" >/dev/null 2>&1 && PW_ACCT=true
+  _pw_look
+  PW_ACCT="$PW_ON"
   [ "$PW_ACCT" = true ]
 }
 
@@ -3147,6 +3206,7 @@ _acct_prepare() {
 _acct_reg_look() {
   local doc
   [ -z "$PW_ACCT_REG" ] || return 0
+  [ -e "$PW_REPO/$APP_REL/registered-$PW_CODE.json" ] || return 0  # not written yet: nothing to read
   doc="$(_state_read "$PW_REPO" "registered-$PW_CODE.json")" || return 0
   [ "$(_doc_field "$doc" .pid)" = "$PW_CLIENT_PID" ] || return 0
   case "$(printf '%s' "$doc" | jq -r '.account' 2>/dev/null)" in true) PW_ACCT_REG=true ;; false) PW_ACCT_REG=false ;; esac
@@ -3197,6 +3257,7 @@ _pw_cleanup() {
   [ "$PW_CLEANED" = true ] && return 0
   PW_CLEANED=true
   [ -z "$PW_NAP" ] || kill "$PW_NAP" 2>/dev/null
+  [ -z "$PW_STAMP" ] || { rm -f "$PW_STAMP"; rmdir "${PW_STAMP%/*}" 2>/dev/null; }
   _pw_stop_clients  # the client still offering the code goes (it revokes that unclaimed session); a client that serves a phone does not
   exec 3>&-
   if [ -n "$PW_REPO" ] && [ "$(_doc_field "$(_state_read "$PW_REPO" pair-window.json)" .pid)" = "$$" ]; then
@@ -3533,6 +3594,13 @@ cmd_pair_window_loop() {
   trap 'PW_WHY="signal HUP"; _pw_cleanup; exit 0' HUP
   trap 'PW_RECHECK=true' USR1
   trap _pw_cleanup EXIT
+  local stamp_dir="" wd=""
+  stamp_dir="$(umask 077; mktemp -d)" 2>/dev/null || stamp_dir=""
+  [ -z "$stamp_dir" ] || PW_STAMP="$stamp_dir/stamp"
+  PW_WATCH=()
+  while IFS= read -r wd; do
+    [ -z "$wd" ] || PW_WATCH+=("$wd")
+  done < <(_acct watch 2>/dev/null)
   # no state file, no way to stop this by name: a supervisor that cannot be found does not run
   limit="$(_dev_limit)"
   _acct_on || true
@@ -3543,8 +3611,9 @@ cmd_pair_window_loop() {
     if [ "$PW_RECHECK" = true ]; then  # connect, add-device or disconnect --device changed something: from the newest state, now
       PW_RECHECK=false fallback=false PW_ACCT_FAILS=0 PW_ACCT_NEXT=0
     fi
-    if [ "$fallback" = true ]; then PW_ACCT=false; else _acct_on || true; fi
-    if [ "$PW_ACCT" = true ]; then  # one window per repo offers the account roster: a supervisor that another has replaced goes
+    _pw_look
+    if [ "$fallback" = true ]; then PW_ACCT=false; else PW_ACCT="$PW_ON"; fi
+    if [ "$PW_ACCT" = true ] && [ "$PW_FRESH" = true ]; then  # one window per repo offers the account roster: a supervisor that another has replaced goes
       other="$(_doc_field "$(_state_read "$PW_REPO" pair-window.json)" .pid)"
       if [ -n "$other" ] && [ "$other" != "$$" ] && _pid_is_pair_window "$other" "$(_real_dir "$PW_REPO")"; then
         PW_WHY="another pair window supervisor of this repo (pid $other) runs"
@@ -3588,7 +3657,7 @@ cmd_pair_window_loop() {
         continue
       fi
     fi
-    if [ "$(_dev_count "$PW_REPO")" -ge "$limit" ]; then
+    if [ "$PW_COUNT" -ge "$limit" ]; then
       # in account mode room is made by the phone, paired by account, that has been silent for more than a day -- never by a code or QR one
       if [ "$PW_ACCT" = true ] && victim="$(_acct evict "$PW_REPO")" && [ -n "$victim" ]; then
         _app_note "$PW_REPO" "account sync: the device limit ($limit) is reached -- dropping phone $victim, paired by account and silent for more than a day"
@@ -3601,7 +3670,7 @@ cmd_pair_window_loop() {
       continue
     fi
     full_noted=false
-    if _pw_confirm_connect_live "$PW_REPO"; then
+    if [ "$PW_CONFIRM" = true ]; then
       _pw_write_state confirm "a connect --confirm is running and compares every phone: nothing is offered beside it"
       _pw_nap "$poll_s"
       continue
@@ -3613,13 +3682,13 @@ cmd_pair_window_loop() {
         0) launched_acct=true ;;
         1) fallback=true; continue ;;  # the relay has no account sync (or only an environment token exists): today's way, until a recheck
         *)
-          [ "$PW_WAIT_STATE" != waiting ] || ! _acct_withholds "$PW_REPO" || PW_WAIT_STATE=qr-only PW_WAIT_WHY="$(_qr_only_why "$PW_REPO")"
+          [ "$PW_WAIT_STATE" != waiting ] || [ "$PW_WITHHOLDS" != true ] || PW_WAIT_STATE=qr-only PW_WAIT_WHY="$(_qr_only_why "$PW_REPO")"
           _pw_write_state "$PW_WAIT_STATE" "$PW_WAIT_WHY"
           _pw_nap "$PW_DELAY"
           continue ;;
       esac
       tok="$PW_TOKEN" PW_TOKEN="" PW_ACCT_SHA="$PW_TOKEN_SHA" PW_ACCT_REG=""
-    elif _acct_withholds "$PW_REPO"; then  # no typed code, and no respawn: only the QR, until connect or add-device clears the list
+    elif [ "$PW_WITHHOLDS" = true ]; then  # no typed code, and no respawn: only the QR, until connect or add-device clears the list
       _pw_write_state qr-only "$(_qr_only_why "$PW_REPO")"
       _pw_nap "$poll_s"
       continue
@@ -3640,15 +3709,16 @@ cmd_pair_window_loop() {
     while kill -0 "$PW_CLIENT_PID" 2>/dev/null; do
       if _resume_due; then _resume_phones "$PW_REPO" "$PW_RELAY" 0 "$PW_RELAY_HOST"; fi  # a phone whose client died comes back
       _pw_refresh_owners
-      if _pw_confirm_connect_live "$PW_REPO" && ! _pw_client_serves_phone; then replaced=true; break; fi  # nothing is offered beside a compare
-      if [ "$vetted" = false ] && _pw_client_serves_phone; then  # before it is kept: a phone removed meanwhile, or one the list cannot clear, is revoked
+      _pw_look
+      if [ "$PW_CONFIRM" = true ] && [ "$PW_SERVES" != true ]; then replaced=true; break; fi  # nothing is offered beside a compare
+      if [ "$vetted" = false ] && [ "$PW_SERVES" = true ]; then  # before it is kept: a phone removed meanwhile, or one the list cannot clear, is revoked
         vetted=true
         if _acct_refuse_serving; then replaced=true; break; fi
       fi
       stale=false
       [ "$PW_ACCT" != true ] || _acct_follow || stale=true
       if ! _pw_owner_alive; then
-        if ! _pw_client_serves_phone; then
+        if [ "$PW_SERVES" != true ] && ! _pw_client_serves_phone; then
           # nobody is here and this client has no phone: the code stops being offered (its unclaimed session is revoked)
           _pw_stop_clients
           _pw_give_up "no session of the repo has a live Claude process, no connect client runs and no phone is paired" && break 2
@@ -3669,17 +3739,18 @@ cmd_pair_window_loop() {
       fi
       if [ "$launched_acct" = true ]; then
         _acct_reg_look
-        if _pw_client_serves_phone; then
+        if [ "$PW_SERVES" = true ]; then
           # no marker was seen (the phone claimed within one look): a grant for this token means the client registered the roster
           [ -n "$PW_ACCT_REG" ] || { _acct granted "$PW_REPO" "$PW_RELAY" "$PW_ACCT_SHA" >/dev/null 2>&1 && PW_ACCT_REG=true; }
           if [ "$PW_ACCT_REG" = true ]; then detached=true; break; fi  # this phone's client is its own from now: the next phone needs its own session
-        elif [ "$PW_RECHECK" = true ] || [ "$stale" = true ] || ! _acct_on || [ "$(_dev_count "$PW_REPO")" -ge "$limit" ]; then
+        elif [ "$PW_RECHECK" = true ] || [ "$stale" = true ] || [ "$PW_ON" != true ] || [ "$PW_COUNT" -ge "$limit" ]; then
+          PW_ACCT="$PW_ON"
           replaced=true
           break
         fi
       elif [ "$PW_RECHECK" = true ]; then
         PW_RECHECK=false  # a code registered with the token carries no deny list: once a phone is removed it goes
-        if ! _pw_client_serves_phone && _acct_withholds "$PW_REPO"; then replaced=true; break; fi
+        if [ "$PW_SERVES" != true ] && [ "$PW_WITHHOLDS" = true ]; then replaced=true; break; fi
       fi
       _pw_nap "$poll_s"
     done

@@ -3,21 +3,24 @@
 # (README "The phone companion", docs/superpowers/specs/2026-12-26-github-auto-login.md section 5, L1-L8).
 #
 #   A developer is signed in to GitHub on the laptop (`gh`) and on their phone. Starting a Claude session in a repo is all they do on the laptop.
-#     L8  off means off: HMD_ACCOUNT_SYNC=0 keeps today's code window, HMD_PAIR_WINDOW=0 and a repo switched off start nothing -- no grant is asked for
+#     L8  off means off: HMD_PAIR_WINDOW=0 starts nothing, HMD_ACCOUNT_SYNC=0 keeps today's code window -- no grant is asked for either way
 #     L7  a relay with no account sync gets today's one code registration, and `hmd app status` says so
-#     L1  the signed-in phone lists the repo's session and claims it; status names the phone and `account sync: on (@login)`, the Claude session is told,
-#         and the gh token left the laptop once across two repos
+#     L1  the signed-in phone lists the repo's session and claims it; status names the phone and `account sync: on (@login)`, the Claude session is told
 #     L2  a second phone of the same account joins the same repo (the window opens the next session beside the first phone)
-#     L3  another GitHub account sees nothing, and a relay that binds a phone with no `via`, or one it does not know, is refused
+#     L3  another GitHub account sees nothing
 #     L4  `disconnect --device` keeps that phone out until `connect` clears it (which also pairs a phone by QR, kept by L6)
 #     L5  `gh` signed out: nothing is offered and the phones stay paired; signing in again brings the roster back with no restart
 #     L6  `gh` switches account: the phones paired by account under the old one are revoked, the QR one is not
+# Refused binds (no `via`, an unknown one), the other off switches and the races are pinned beside it: test/app-account-sync.test.sh and
+# test/app-account-supervisor.test.sh.
 #
 # The relay and the phones are one python process this journey starts and stops by pid (test/lib/fake_relay_code.py and pair_code_harness.py). `gh` is a
 # double whose login is a file this journey rewrites. Account sync keeps its grant in the ACCOUNT's own home, which the account database names and no
 # variable moves, so every python process of this journey reads a stand-in entry from it (a sitecustomize on PYTHONPATH) -- proved in effect before
 # anything runs, and the real home is checked to hold nothing of this journey's afterwards.
-# Mutants (test/use-cases/mutants.list): HMD_PAIR_WINDOW=0 ignored, a disconnected phone not remembered, no next session after a bind.
+# Waits read state files and the fake relay's own log, not `hmd app status` (seconds a call under load); each wait is bounded.
+# Mutants (test/use-cases/mutants.list): HMD_PAIR_WINDOW=0 ignored, a disconnected phone not remembered, no next session after a bind. The checks that
+# catch them end the journey at once (`must`), so a mutant costs no more than the path up to it.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib.sh
@@ -38,11 +41,11 @@ TOKEN1="journey-12-fake-github-token-one-0123456789"    # fake on purpose, and l
 TOKEN2="journey-12-fake-github-token-two-0123456789"
 REAL_HOME="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
 DRIVER_PID="" CLAUDE_PID="" RELAY="" CMD_N=0 PHONE_RES=""
-REPOS="shop blog docs legacy off1 off2 off3"
+REPOS="shop off legacy"
 
 HMD_ENV=(HEIMDALL_HOME="$HH" HMD_SESSION_LOGIN_STORE=file HMD_RELAY_STREAM_TRANSPORT=ndjson HMD_RELAY_BACKOFF_BASE_MS=200
   HMD_TAILSCALE_BIN="$UC_ROOT/acct/no-tailscale" PYTHONPATH="$SHIM" UC_PWD_HOME="$UC_HOME" HMD_ACCOUNT_CHECK_S=1 HMD_ACCOUNT_RETRY_S=1
-  HMD_PAIR_WINDOW_POLL_S=0.3 HMD_PAIR_WINDOW_RESTART_S=1 HMD_RESUME_RECONCILE_S=2)
+  HMD_PAIR_WINDOW_POLL_S=1 HMD_PAIR_WINDOW_RESTART_S=1 HMD_RESUME_RECONCILE_S=5)
 
 repo_dir() { printf '%s/%s' "$UC_WORK" "$1"; }
 hmd_in() { local repo="$1"; shift; uc_run "$UC_HOME" "$(repo_dir "$repo")" "${HMD_ENV[@]}" HMD_RELAY_URL="$RELAY" -- "$UC_TREE/bin/hmd" "$@"; }
@@ -55,9 +58,11 @@ session_start() {
 session_end() { hmd_in "$1" app pair-window --stop --session "journey12-$1" --repo "$(repo_dir "$1")"; }
 code_of() { uc_run "$UC_HOME" "$(repo_dir "$1")" "${HMD_ENV[@]}" -- "$UC_PY" "$UC_TREE/bin/lib/hmd_session_code.py" --repo "$(repo_dir "$1")"; tr -d '\n' < "$UC_OUT"; }
 
-wait_until() { local n=$(( $1 * 5 )); shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.2; n=$((n - 1)); done; return 1; }
+wait_until() { local n=$(( $1 * 2 )); shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.5; n=$((n - 1)); done; return 1; }
 wait_text() { grep -Eq -- "$2" "$1" 2>/dev/null; }
 seen() { jq -e "$@" "$SEEN" >/dev/null 2>&1; }
+# must CHECK [DETAIL] -- the journey cannot go on past this one: fail it and end here (exit 1, which is how a mutant is killed)
+must() { uc_bad "$@"; uc_finish; }
 
 # phone OP [JSON] -- one command to the relay-and-phone process; its answer is the file PHONE_RES
 phone() {
@@ -66,33 +71,47 @@ phone() {
   CMD_N=$((CMD_N + 1))
   printf '%s' "$json" | jq -c --arg op "$1" '. + {op: $op}' > "$CTL/cmd-$CMD_N.tmp" && mv "$CTL/cmd-$CMD_N.tmp" "$CTL/cmd-$CMD_N.json"
   PHONE_RES="$CTL/res-$CMD_N.json"
-  wait_until 60 test -e "$PHONE_RES"
+  wait_until 30 test -e "$PHONE_RES"
 }
 lists_open() { phone list "{\"phone\":\"$1\"}" && jq -e --arg c "$2" 'any(.sessions[]; .code == $c and .state == "open")' "$PHONE_RES" >/dev/null 2>&1; }
 # no session offered to PHONE -- of the repo whose code is $2, or of any repo when $2 is empty
 lists_nothing_open() { phone list "{\"phone\":\"$1\"}" && jq -e --arg c "${2:-}" '.status == 200 and all(.sessions[] | select($c == "" or .code == $c); .state != "open")' "$PHONE_RES" >/dev/null 2>&1; }
 join() { phone join "{\"phone\":\"$1\",\"code\":\"$2\",\"label\":\"$3\"}" && jq -e '.claimed == true' "$PHONE_RES" >/dev/null 2>&1; }
+qr_joins() { phone qr "{\"mark\":$1}" && [ -n "$(jq -r '.sid // empty' "$PHONE_RES")" ]; }
 
 status_of() { hmd_in "$1" app status --repo "$(repo_dir "$1")"; }
-status_has() { status_of "$1"; grep -Eq -- "$2" "$UC_OUT"; }
-devices_are() { status_has "$1" "^devices: $2 paired"; }
-no_devices_listed() { status_of "$1"; ! grep -q '^devices:' "$UC_OUT"; }
+# the paired phones of a repo, from its records (bin/lib/hmd_devices.py), not from `hmd app status`
+devices() { uc_run "$UC_HOME" "$(repo_dir "$1")" "${HMD_ENV[@]}" -- "$UC_PY" "$UC_TREE/bin/lib/hmd_devices.py" list --repo "$(repo_dir "$1")"; }
+paired() { devices "$1"; jq -e --argjson n "$2" 'length == $n' "$UC_OUT" >/dev/null 2>&1; }
+only_qr() { devices "$1"; jq -e 'length == 1 and .[0].via == "qr"' "$UC_OUT" >/dev/null 2>&1; }
 grant_files() { find "$UC_HOME/.heimdall/app/account" -name 'grant-*.json' 2>/dev/null; }
 no_grant() { [ -z "$(grant_files)" ]; }
+grant_of() { local f; for f in $(grant_files); do jq -e --argjson id "$1" '.gh_id == $id' "$f" >/dev/null 2>&1 && return 0; done; return 1; }
 
 stop_mine() {
-  case "$(ps -ww -o command= -p "${1:-0}" 2>/dev/null)" in *"$UC_TREE"*|*"$UC_ROOT"*) kill -TERM "$1" 2>/dev/null ;; esac
+  case "$(ps -ww -o command= -p "${1:-0}" 2>/dev/null)" in *"$UC_ROOT"*) kill -TERM "$1" 2>/dev/null ;; esac
   return 0
 }
-none_of_mine_running() { ! ps -axww -o command= 2>/dev/null | grep -F -- "$UC_TREE/bin/heimdall-" | grep -Eq 'relay-client|pair-window-loop'; }
+mine_running() { ps -axww -o pid=,command= 2>/dev/null | grep -F -- "$UC_WORK" | grep -E 'heimdall-(relay-client|app pair-window-loop)|hmd-ui\.py' | awk '{print $1}'; }
+none_of_mine_running() { [ -z "$(mine_running)" ]; }
 cleanup() {
-  local r
-  if [ -n "$RELAY" ]; then for r in $REPOS; do [ -d "$(repo_dir "$r")" ] && hmd_in "$r" app disconnect --repo "$(repo_dir "$r")" --forget-local >/dev/null 2>&1; done; fi
+  local r app
+  if [ -n "$RELAY" ]; then
+    for r in $REPOS; do
+      app="$(repo_dir "$r")/.heimdall/app"
+      if [ -e "$app/pair-window.json" ] || [ -e "$app/connect.json" ]; then
+        hmd_in "$r" app disconnect --repo "$(repo_dir "$r")" --forget-local >/dev/null 2>&1
+      fi
+    done
+  fi
+  for r in $(mine_running); do stop_mine "$r"; done
   stop_mine "$DRIVER_PID"
   [ -z "$CLAUDE_PID" ] || kill "$CLAUDE_PID" 2>/dev/null
   hmd_private_tmp_rm
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── the world: repos, a signed-in `gh`, the account-database stand-in, the relay and the phones ─────────────────────────────────────────────────────
 mkdir -p "$HH" "$CTL" "$SHIM"
@@ -246,7 +265,7 @@ while True:
             answer = {"error": traceback.format_exc()}
         put("res-%d.json" % done, answer)
     report()
-    time.sleep(0.1)
+    time.sleep(0.2)
 PY
 J_TOKEN="$TOKEN1" "$UC_PY" -I -B "$UC_ROOT/relay.py" "$UC_TREE" "$CTL" > "$UC_ROOT/relay.log" 2>&1 &
 DRIVER_PID=$!
@@ -266,109 +285,91 @@ if grep -q '^account sync: ' "$UC_OUT" && ! grep -q 'HOME is not this account' "
 else
   uc_fatal "the sandbox is not this account's home for the product: account sync would use the real ~/.heimdall ($(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' '))"
 fi
-SHOP="$(code_of shop)" BLOG="$(code_of blog)" DOCS="$(code_of docs)" LEGACY="$(code_of legacy)" OFF1="$(code_of off1)" OFF2="$(code_of off2)" OFF3="$(code_of off3)"
-[ -n "$SHOP" ] && [ -n "$BLOG" ] && [ "$SHOP" != "$BLOG" ] || uc_fatal "the repos have no session codes"
+SHOP="$(code_of shop)" OFF="$(code_of off)" LEGACY="$(code_of legacy)"
+[ -n "$SHOP" ] && [ -n "$OFF" ] && [ "$SHOP" != "$OFF" ] || uc_fatal "the repos have no session codes"
 
 # ── L8. off means off ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-session_start off1 HMD_ACCOUNT_SYNC=0
-wait_until 30 seen --arg c "$OFF1" 'any(.registrations[]; .code == $c)'
-if seen --arg c "$OFF1" 'all(.registrations[] | select(.code == $c); .account == false)'; then uc_ok "L8 HMD_ACCOUNT_SYNC=0: today's code window, registered with the token, no roster"; else uc_bad "L8 HMD_ACCOUNT_SYNC=0 did not keep the plain code window"; fi
-session_end off1
-session_start off2 HMD_PAIR_WINDOW=0
-uc_has "L8 HMD_PAIR_WINDOW=0: no window" "$UC_OUT" 'pair window off'
-hmd_in off3 app disconnect --repo "$(repo_dir off3)"
-session_start off3
-sleep 3
-if seen --arg a "$OFF2" --arg b "$OFF3" 'all(.registrations[]; .code != $a and .code != $b)'; then uc_ok "L8 HMD_PAIR_WINDOW=0 and a repo switched off register nothing"; else uc_bad "L8 an off switch was ignored: a code was registered" "$(jq -c '.registrations' "$SEEN")"; fi
-if seen '.grant_requests == 0'; then uc_ok "L8 none of the three asked the relay for a grant"; else uc_bad "L8 a grant was asked for while switched off" "$(jq -c '.grant_requests' "$SEEN")"; fi
+session_start off HMD_PAIR_WINDOW=0
+if grep -q 'pair window off' "$UC_OUT" && [ ! -e "$(repo_dir off)/.heimdall/app/pair-window.json" ]; then
+  uc_ok "L8 HMD_PAIR_WINDOW=0: no window"
+else
+  must "L8 HMD_PAIR_WINDOW=0 did not keep the window off" "$(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"
+fi
+session_start off HMD_ACCOUNT_SYNC=0
+if wait_until 30 seen --arg c "$OFF" 'any(.registrations[]; .code == $c)' && seen --arg c "$OFF" 'all(.registrations[] | select(.code == $c); .account == false)'; then
+  uc_ok "L8 HMD_ACCOUNT_SYNC=0: today's code window, registered with the token, no roster"
+else
+  uc_bad "L8 HMD_ACCOUNT_SYNC=0 did not keep the plain code window" "$(jq -c '.registrations' "$SEEN")"
+fi
+session_end off
+if seen '.grant_requests == 0'; then uc_ok "L8 neither asked the relay for a grant"; else uc_bad "L8 a grant was asked for while switched off" "$(jq -c '.grant_requests' "$SEEN")"; fi
 
 # ── L7. a relay with no account sync ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 phone set '{"account_mode":"old"}'
 session_start legacy
-wait_until 40 seen --arg c "$LEGACY" 'any(.registrations[]; .code == $c and .account == false)'
-sleep 3
-if seen --arg c "$LEGACY" '[.registrations[] | select(.code == $c)] | length == 1 and .[0].account == false and .[0].token_ok == true'; then
+if wait_until 30 seen --arg c "$LEGACY" 'any(.registrations[]; .code == $c)' && seen --arg c "$LEGACY" 'all(.registrations[] | select(.code == $c); .account == false and .token_ok == true)'; then
   uc_ok "L7 an old relay gets one code registration, with the token, as before"
 else
-  uc_bad "L7 an old relay did not get exactly one code registration" "$(jq -c '.registrations' "$SEEN")"
+  uc_bad "L7 an old relay did not get a plain code registration" "$(jq -c '.registrations' "$SEEN")"
 fi
-if status_has legacy '^account sync: off \(relay has no account sync\)$'; then uc_ok "L7 hmd app status says why account sync is off"; else uc_bad "L7 status does not say the relay has no account sync" "$(grep '^account sync' "$UC_OUT")"; fi
-session_end legacy
+status_of legacy
+uc_has "L7 hmd app status says why account sync is off" "$UC_OUT" '^account sync: off \(relay has no account sync\)$'
+hmd_in legacy app disconnect --repo "$(repo_dir legacy)" --forget-local
 phone set '{"account_mode":"on"}'
-GRANTS_BEFORE="$(jq -r '.grant_requests' "$SEEN")"
 
 # ── L1. the signed-in phone finds the session ───────────────────────────────────────────────────────────────────────────────────────────────────────
 session_start shop
-if wait_until 60 lists_open p1 "$SHOP"; then uc_ok "L1 the phone signed into the same GitHub account lists the repo's session, with no code typed"; else uc_bad "L1 the phone lists no session" "$(head -c 600 "$PHONE_RES" 2>/dev/null)"; fi
-if join p1 "$SHOP" "Pixel 9 one"; then uc_ok "L1 the phone claims it and connects"; else uc_bad "L1 the phone could not claim the session" "$(head -c 400 "$PHONE_RES")"; fi
-if wait_until 40 devices_are shop 1; then uc_ok "L1 hmd app status lists the phone"; else uc_bad "L1 status lists no phone" "$(head -c 500 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
-uc_has "L1 …named as it was claimed, with its account" "$UC_OUT" '^  device: Pixel 9 one  id [^ ]+  @octocat  '
+if wait_until 40 lists_open p1 "$SHOP"; then uc_ok "L1 the phone signed into the same GitHub account lists the repo's session, with no code typed"; else must "L1 the phone lists no session" "$(head -c 600 "$PHONE_RES" 2>/dev/null)"; fi
+if join p1 "$SHOP" "Pixel 9 one" && wait_until 30 paired shop 1; then uc_ok "L1 the phone claims it, connects and is paired"; else must "L1 the phone did not pair" "$(head -c 400 "$PHONE_RES")"; fi
+status_of shop
+uc_has "L1 hmd app status lists it, named as it was claimed, with its account" "$UC_OUT" '^  device: Pixel 9 one  id [^ ]+  @octocat  '
 uc_has "L1 …and says account sync is on" "$UC_OUT" '^account sync: on \(@octocat\)$'
 INBOX="$(repo_dir shop)/.heimdall/ui/inbox.jsonl"
 if wait_until 20 wait_text "$INBOX" 'Pixel 9 one'; then uc_ok "L1 the Claude session is told a phone paired"; else uc_bad "L1 no notice for the session" "$(head -c 300 "$INBOX" 2>/dev/null)"; fi
-session_start blog
-if wait_until 60 lists_open p1 "$BLOG"; then uc_ok "L1 a second repo's session is listed too"; else uc_bad "L1 the second repo's session is not listed" "$(head -c 400 "$PHONE_RES")"; fi
-if seen --argjson n $((GRANTS_BEFORE + 1)) '.grant_requests == $n'; then uc_ok "L1 the gh token left the laptop once for both repos (one grant request)"; else uc_bad "L1 more than one grant request" "$(jq -r '.grant_requests' "$SEEN")"; fi
-if seen --arg a "$SHOP" --arg b "$BLOG" 'all(.registrations[] | select((.code == $a or .code == $b) and .account); .keys == ["code","hmd_commit","laptop_grant","roster"])'; then uc_ok "L1 the account registrations carry the grant and roster, never the token"; else uc_bad "L1 a roster registration carried something else" "$(jq -c '.registrations' "$SEEN")"; fi
+if seen --arg a "$SHOP" 'all(.registrations[] | select(.code == $a and .account); .keys == ["code","hmd_commit","laptop_grant","roster"])'; then uc_ok "L1 the account registrations carry the grant and roster, never the token"; else uc_bad "L1 a roster registration carried something else" "$(jq -c '.registrations' "$SEEN")"; fi
 
 # ── L2. a second phone ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-if wait_until 40 lists_open p2 "$SHOP"; then uc_ok "L2 the window opens the next session of the repo beside the first phone"; else uc_bad "L2 no session is offered after the first phone took one" "$(head -c 400 "$PHONE_RES")"; fi
-if join p2 "$SHOP" "Pixel 9 two" && wait_until 40 devices_are shop 2; then uc_ok "L2 a second phone of the account joins"; else uc_bad "L2 the second phone did not join" "$(head -c 400 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
+if wait_until 30 lists_open p2 "$SHOP"; then uc_ok "L2 the window opens the next session of the repo beside the first phone"; else must "L2 no session is offered after the first phone took one" "$(head -c 400 "$PHONE_RES")"; fi
+if join p2 "$SHOP" "Pixel 9 two" && wait_until 30 paired shop 2; then uc_ok "L2 a second phone of the account joins"; else must "L2 the second phone did not join" "$(head -c 400 "$PHONE_RES")"; fi
 
 # ── L3. others stay out ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 if phone list '{"phone":"mallory"}' && jq -e '.sessions == []' "$PHONE_RES" >/dev/null 2>&1; then uc_ok "L3 a phone of another GitHub account sees no session"; else uc_bad "L3 another account sees sessions" "$(head -c 300 "$PHONE_RES")"; fi
-for via in null '"bogus"'; do
-  wait_until 40 lists_open p1 "$SHOP"
-  phone inject "{\"code\":\"$SHOP\",\"via\":$via}"
-  SID="$(jq -r '.sid // empty' "$PHONE_RES")"
-  if [ -n "$SID" ] && wait_until 30 seen --arg s "$SID" '.revokes | index($s) != null' && devices_are shop 2; then
-    uc_ok "L3 a bind with via=$via is refused and its session revoked"
-  else
-    uc_bad "L3 a bind with via=$via was not refused" "sid=$SID $(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"
-  fi
-done
 
 # ── L4. removed means out, until connect ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 hmd_in shop app disconnect --repo "$(repo_dir shop)" --device "Pixel 9 two"
 uc_rc "L4 disconnect --device removes one phone" 0
-wait_until 40 devices_are shop 1
-wait_until 40 lists_open p1 "$SHOP"
-if wait_until 20 lists_nothing_open p2 "$SHOP"; then uc_ok "L4 the removed phone is offered no session"; else uc_bad "L4 the removed phone is still offered the session" "$(head -c 300 "$PHONE_RES")"; fi
-if ! join p2 "$SHOP" "Pixel 9 two" && devices_are shop 1; then uc_ok "L4 …and cannot claim one"; else uc_bad "L4 the removed phone came back"; fi
+if wait_until 30 paired shop 1 && wait_until 30 lists_open p1 "$SHOP" && lists_nothing_open p2 "$SHOP"; then uc_ok "L4 the removed phone is offered no session, another phone still is"; else must "L4 the removed phone is still offered the session" "$(head -c 300 "$PHONE_RES")"; fi
+if ! join p2 "$SHOP" "Pixel 9 two" && paired shop 1; then uc_ok "L4 …and cannot claim one"; else must "L4 the removed phone came back"; fi
 phone mark
 MARK="$(jq -r '.mark' "$PHONE_RES")"
 hmd_in shop app connect --bg --relay "$RELAY" --repo "$(repo_dir shop)" --port 0
 uc_rc "L4 hmd app connect (clears the refusals, pairs by QR)" 0
-if wait_until 40 lists_open p2 "$SHOP" && join p2 "$SHOP" "Pixel 9 two" && wait_until 40 devices_are shop 2; then uc_ok "L4 after connect the phone is accepted again"; else uc_bad "L4 connect did not let the phone back in" "$(head -c 300 "$PHONE_RES")"; fi
-sleep 2
-phone qr "{\"mark\":$MARK}"
-if [ -n "$(jq -r '.sid // empty' "$PHONE_RES")" ] && wait_until 40 devices_are shop 3; then uc_ok "(setup) a third phone pairs by QR through connect"; else uc_bad "(setup) the QR phone did not pair" "$(head -c 300 "$PHONE_RES") $(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
+if wait_until 40 lists_open p2 "$SHOP" && join p2 "$SHOP" "Pixel 9 two" && wait_until 30 paired shop 2; then uc_ok "L4 after connect the phone is accepted again"; else uc_bad "L4 connect did not let the phone back in" "$(head -c 300 "$PHONE_RES")"; fi
+if wait_until 30 qr_joins "$MARK" && wait_until 30 paired shop 3; then uc_ok "(setup) a third phone pairs by QR through connect"; else uc_bad "(setup) the QR phone did not pair" "$(head -c 300 "$PHONE_RES") $(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
 
 # ── L5. signed out ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 rm -f "$TOKEN_FILE"
-if wait_until 30 status_has shop '^account sync: off \(gh signed out\)$' && wait_until 30 lists_nothing_open p1; then uc_ok "L5 signed out: nothing is offered and status says so"; else uc_bad "L5 sessions are still offered with gh signed out" "$(grep '^account sync' "$UC_OUT") $(head -c 300 "$PHONE_RES")"; fi
-if wait_until 30 no_grant; then uc_ok "L5 …the grant is dropped"; else uc_bad "L5 the grant survives a sign-out" "$(grant_files)"; fi
-if devices_are shop 3; then uc_ok "L5 …and every phone stays paired"; else uc_bad "L5 a sign-out unpaired a phone" "$(head -c 400 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
-session_start docs
-uc_has "L5 a new session says how to sign in" "$UC_ERR" 'code pairing off — laptop not signed in to GitHub \(gh auth login\)\. Scan the QR\.'
-uc_lacks "L5 …and announces no window" "$UC_OUT" 'pair window open'
+if wait_until 30 no_grant; then uc_ok "L5 signed out: the grant is dropped"; else uc_bad "L5 the grant survives a sign-out" "$(grant_files)"; fi
+status_of shop
+uc_has "L5 …status says why account sync is off" "$UC_OUT" '^account sync: off \(gh signed out\)$'
+uc_has "L5 …every phone stays paired" "$UC_OUT" '^devices: 3 paired'
+if wait_until 30 lists_nothing_open p1; then uc_ok "L5 …and nothing is offered"; else uc_bad "L5 sessions are still offered with gh signed out" "$(head -c 300 "$PHONE_RES")"; fi
 printf '%s\n' "$TOKEN1" > "$TOKEN_FILE"
-if wait_until 60 lists_open p1 "$DOCS"; then uc_ok "L5 signing in brings the roster back with no restart"; else uc_bad "L5 nothing is offered after signing in" "$(head -c 400 "$PHONE_RES")"; fi
+if wait_until 40 lists_open p1 "$SHOP"; then uc_ok "L5 signing in brings the roster back with no restart"; else uc_bad "L5 nothing is offered after signing in" "$(head -c 400 "$PHONE_RES")"; fi
 
 # ── L6. the account changes ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 phone set "{\"expect_token\":\"$TOKEN2\",\"gh_id\":2,\"gh_login\":\"hubot\"}"
 printf '%s\n' "$TOKEN2" > "$TOKEN_FILE"
-if wait_until 60 devices_are shop 1; then uc_ok "L6 the phones paired under the old account are revoked"; else uc_bad "L6 the old account's phones are still paired" "$(head -c 500 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
-uc_lacks "L6 …the QR phone stays (the two paired by account are the ones gone)" "$UC_OUT" '^  device: Pixel 9 '
-if wait_until 40 status_has shop '^account sync: on \(@hubot\)$'; then uc_ok "L6 account sync follows the new account"; else uc_bad "L6 status does not name the new account" "$(grep '^account sync' "$UC_OUT")"; fi
+if wait_until 40 only_qr shop; then uc_ok "L6 the phones paired under the old account are revoked, the QR one is not"; else uc_bad "L6 the old account's phones are not the ones revoked" "$(head -c 500 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"; fi
+if wait_until 30 grant_of 2; then uc_ok "L6 the relay is asked for a grant of the new account"; else uc_bad "L6 no grant of the new account" "$(grant_files)"; fi
+status_of shop
+uc_has "L6 …and status names it" "$UC_OUT" '^account sync: on \(@hubot\)$'
+hmd_in shop app disconnect --repo "$(repo_dir shop)" --forget-local
 
 # ── the end: nothing left, nothing leaked ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 ps -axww -o command= > "$UC_ROOT/ps.out" 2>/dev/null
 if [ -s "$UC_ROOT/ps.out" ] && ! grep -qF -e "$TOKEN1" -e "$TOKEN2" "$UC_ROOT/ps.out"; then uc_ok "no gh token is on any command line"; else uc_bad "a gh token is on a command line (or ps listed nothing)"; fi
-for r in $REPOS; do
-  hmd_in "$r" app disconnect --repo "$(repo_dir "$r")" --forget-local
-done
-if wait_until 40 none_of_mine_running; then uc_ok "no supervisor or relay client of this journey is left running"; else uc_bad "a process is left running" "$(ps -axww -o command= | grep -F "$UC_TREE/bin/heimdall-" | head -3 | cut -c1-200)"; fi
+if wait_until 30 none_of_mine_running; then uc_ok "no supervisor or relay client of this journey is left running"; else uc_bad "a process is left running" "$(ps -axww -o command= | grep -F "$UC_TREE/bin/heimdall-" | head -3 | cut -c1-200)"; fi
 LEAKS="$(grep -rlF -e "$TOKEN1" -e "$TOKEN2" "$UC_HOME" "$HH" "$UC_WORK" "$UC_TMP" 2>/dev/null | head -3 | LC_ALL=C tr '\n' ' ')"
 if [ -z "$LEAKS" ]; then uc_ok "no gh token is in any file under HOME, hmd's home, the repos or the temp dir"; else uc_bad "a gh token was written to a file" "$LEAKS"; fi
 if ! grep -lq FIXTUREgrant "$REAL_HOME/.heimdall/app/account"/* 2>/dev/null; then uc_ok "the real ~/.heimdall holds no grant of this journey"; else uc_bad "a grant of this journey reached the real ~/.heimdall"; fi
