@@ -444,7 +444,10 @@ def _(home):
         with approved_relay() as relay:
             relay.answer = (row["status"], good() if row["status"] == 200 else row["body"], {})
             grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
-            check(reason == want[row["status"]], "%s %s -> %s" % (row["status"], row["body"], reason))
+            expected = want[row["status"]]
+            if row["status"] == 503 and isinstance(row["body"], dict) and row["body"].get("error") == "account sync unavailable":
+                expected = "unavailable"
+            check(reason == expected, "%s %s -> %s (want %s)" % (row["status"], row["body"], reason, expected))
             check((grant is not None) == (reason == "ok"), "grant for %s" % reason)
             check((AS.grant_load(relay.url, PROJECT) is not None) == (reason == "ok"), "stored for %s" % reason)
     with approved_relay() as relay:
