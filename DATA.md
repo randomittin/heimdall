@@ -20,7 +20,7 @@ code with the relay at a session start, §9) are on by default; the other three 
 | **`rr` cloud maintainer** (`bin/rr`) | Yes — **only when you run it.** Sends your BYO Claude credential, your GitHub App installation id, and the literal task text you typed. | off — inert unless invoked | don't run `rr` (`RR_NO_CONTEXT=1` drops the context capsule) |
 | **Phone companion relay** (`bin/heimdall-relay-client`) | Yes — **only once a phone is paired** (by `hmd app connect`, or by typing the pair window's code, §9). End-to-end sealed frames to *your own* paired phone through the hosted relay (`https://hmd-relay.therishabh16.workers.dev`): session state with repo-relative paths, and — only when the phone asks — a file diff, transcript tail or PR summary. The relay forwards ciphertext and cannot read it (§9). | off — no frame is sent until a phone pairs | `hmd app disconnect` (or Ctrl-C); `hmd app controls off` / `HMD_UI_CONTROLS=0` refuse phone views and controls; `--relay URL` / `HMD_RELAY_URL` to self-host (your GitHub token goes only to the hosted relay or one you approved — §9) |
 | **Phone push notifications** (`bin/lib/companion_push.py`) | Yes — **only once a paired phone registered an Expo push token.** hmd POSTs straight to `exp.host`: not through the relay, and **not end-to-end sealed** — Expo, and Apple or Google behind it, can read the text. Title ≤ 48 and body ≤ 120 UTF-16 units: fixed templates plus allowlisted fields (§9). | off — nothing is sent until a phone registers | `HMD_PUSH=0` (exactly `0`); `hmd app disconnect`; delete `<repo>/.heimdall/app/push.json` |
-| **Pair-by-code** (a session start, `hmd app connect`, `hmd app add-device`) | Yes — **once for each code registered; the relay keeps it about six minutes.** Your `gh auth token` goes to the hosted relay — or a relay you approved, never one that only an environment variable names (§9) — in a TLS request body; the relay spends it on one `GET /user` to GitHub to learn your numeric GitHub id and, by its INV-39, never stores or logs it (§9). | on for every repo, whenever `gh auth token` yields a token | `HMD_PAIR_WINDOW=0` (the machine); `hmd app disconnect` or `hmd app connect --no-code` (one repo; `--no-code` also pairs by QR, no token leaves); `hmd app identity revoke` |
+| **Pair-by-code** (a session start, `hmd app connect`, `hmd app add-device`) | Yes — **once for each code registered; the relay keeps it about six minutes** — and, with account sync (§9), once per 30-day laptop grant instead. Your `gh auth token` goes to the hosted relay — or a relay you approved, never one that only an environment variable names (§9) — in a TLS request body; the relay spends it on one `GET /user` to GitHub to learn your numeric GitHub id and, by its INV-39, never stores or logs it (§9). | on for every repo, whenever `gh auth token` yields a token | `HMD_PAIR_WINDOW=0` (the machine); `HMD_ACCOUNT_SYNC=0` (account sync only, §9); `hmd app disconnect` or `hmd app connect --no-code` (one repo; `--no-code` also pairs by QR, no token leaves); `hmd app identity revoke` |
 
 Everything below documents the *real* shapes emitted by the code, field by field.
 
@@ -709,6 +709,29 @@ POST /session/:id/code      Authorization: Bearer <relay session token>
 | `hmd app disconnect` | records the repo as off: the pair window registers no code and sends no token for it until `hmd app connect` is run in it again |
 | `HMD_PAIR_WINDOW=0`, `hmd hooks disable pair-window-start` | the SessionStart hook opens no window, in any repo of the machine |
 | `hmd app identity revoke` | sends your `gh auth token` to the relay once more (same pipe, same https rule) and invalidates every phone sign-in made with your GitHub identity — each phone signs in again. Revoking the GitHub App at github.com does not do this by itself |
+
+### Account sync: GitHub auto-login
+
+On by default, for every repo whose pair window may offer a code. A phone signed in to the same GitHub account as the laptop (`gh`) lists this laptop's sessions and connects with no code and no QR.
+
+**With GitHub sign-in alone, the relay and GitHub are trusted.** There is no number to compare: the relay decides which phones are yours, from GitHub's answer, and delivers the keys, so a relay that lied about either — or anyone who controls your GitHub account — could reach your sessions. If that is not acceptable, turn it off (below) and pair by QR, or compare each phone with `hmd app connect --confirm`.
+
+- **What leaves, and when.** `gh auth token --hostname github.com` is sent to the hosted relay, or a relay you approved, once per GitHub account: it answers a 30-day laptop grant (`POST /identity/github/laptop`, with a random id for this laptop), kept 0600 in your account's own `~/.heimdall/app/account/`. A code registration then carries the grant, not the token, plus a roster entry: two opaque hashes naming this checkout, and the fingerprints of the phones you removed from it.
+- **Only your real sign-in.** `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` and `GH_HOST` are not used, and account sync runs only when `HOME` is your account's home directory, so a repository cannot point it at another account. With only an environment token, the plain code window of the section above runs instead.
+- **Sign-out and switch.** Signed out (`gh` says so twice; a timeout or an error never counts): the grant is deleted, nothing is offered, phones stay paired. Signed in as another account: every phone paired by account or session code under the old one is revoked, however many are paired. QR-paired phones are never revoked by this.
+- **Removing a phone.** `hmd app disconnect --device NAME` revokes it and refuses that app install until `hmd app connect` or `add-device` in the repo. Every client still offering the old list (the pair window's, `connect`'s, `add-device`'s) is withdrawn first. A phone that reported no install fingerprint (one paired by QR, or by an older app) cannot be on that list, so removing it withholds automatic and typed-code pairing for the repo and only the QR is offered. The relay keeps a removed phone out of a code it cannot vouch for only through that list, so when the relay cannot check it (account sync off, not supported, or unreachable) **no typed code is registered**: pair by QR.
+- **Device limit.** At the limit, a phone paired by account that has been silent for more than a day is dropped to make room; code and QR phones are not.
+- **An older hmd's window** (no account sync) is replaced at the next session start or `hmd app connect`; only its unclaimed client is stopped, paired phones keep theirs.
+
+| Switch | Effect |
+|---|---|
+| `HMD_ACCOUNT_SYNC=0` | today's code window only: no grant, no roster |
+| `hmd app connect --confirm` | the pair window stops; you compare each new phone's number, no roster |
+| `hmd app disconnect`, `hmd app connect --no-code` | the repo is off: nothing is offered for it |
+| `HMD_PAIR_WINDOW=0`, disabling the hook, an unattended session, a relay that is not the default or approved | no window at all |
+| `hmd app identity revoke` | ends every phone sign-in and laptop grant of your GitHub identity |
+
+No environment variable or repository content can turn account sync on for a repo you switched off.
 
 ---
 

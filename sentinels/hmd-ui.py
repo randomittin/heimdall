@@ -457,6 +457,15 @@ def collect_session_code(root):
     return code if isinstance(code, str) and code else None
 
 
+def collect_session(root):
+    """`session.attended`: whether a Claude Code session of this repo is running -- one is recorded and its process is alive (the same
+    bin/lib/hmd_session_code.py records the pair window reads). The phone shows "No Claude session" only for False; None, when that
+    module cannot be loaded, leaves the key out, which it reads as unknown."""
+    if SESSION_CODE is None:
+        return None
+    return {"attended": bool(SESSION_CODE.live_sessions(root))}
+
+
 def collect_identity(root):
     ident = _run_json_cached(("heimdall-identity", "--json"), root)
     handle = ident.get("handle") if isinstance(ident, dict) else None
@@ -1239,6 +1248,9 @@ def collect_state(root, transport=None):
     }
     # Derived AFTER the slices it reads, so it sees this pass's parallelism/receipt/checkpoint/gate.
     state["attention"] = safe(lambda r: collect_attention(r, state), attention_empty)
+    session = safe(collect_session)
+    if session is not None:
+        state["session"] = session
     controls = safe(lambda r: collect_controls(r, state))
     if controls is not None:
         state["controls"] = controls

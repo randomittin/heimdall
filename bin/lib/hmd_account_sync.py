@@ -15,9 +15,10 @@ switched accounts, and a fetch that failed leaves the older grant where it was).
 
 WHERE. <pw_dir>/.heimdall/app/account/, 0700 with 0600 files, written and read through bin/lib/hmd_private_state.py (no link followed; a file of this user's
 with no group or other permission bits, or it is not believed). pw_dir is the account database's, never $HOME, and neither HEIMDALL_HOME nor hmd_pair_optin's
-test seam (HMD_TEST_CANONICAL_HOME) moves anything: a session's environment, which a repository sets, names all three. The seam only ADDS a denylist, read and
-cleared with the real one. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there is no account sync
-there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json.
+test seam (HMD_TEST_CANONICAL_HOME) moves anything: a session's environment, which a repository sets, names all three. The seam only ADDS a denylist or block mark,
+read and cleared with the real one. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there is no account sync
+there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json,
+blocked-<repo>.json (a removal the denylist could not take).
 
 A REPOSITORY IS A DIRECTORY, NOT A SPELLING. slot() and the denylist go by the directory's own path (hmd_pair_optin.canonical_dir: links resolved, every name
 as its parent lists it), so a case-insensitive volume (APFS, macOS's default) cannot give one checkout two slots or two lists.
@@ -56,6 +57,7 @@ REL = "app/account"  # under the account's own heimdall home
 LAPTOP_ID_FILE = "laptop-id.json"
 VERSION = 1
 DENY_INSTALLS_MAX = 16  # the most a roster registration may carry
+BLOCK_WHY = ("unnamed", "full")  # why a removal could not be put on the denylist: the phone named no install, or the list is full
 LAPTOP_EVICT_AFTER_S = 86400
 HTTP_TIMEOUT_S = 15
 RESPONSE_LIMIT = 16384
@@ -437,15 +439,47 @@ def deny(repo, install_fp):
 
 
 def clear_denied(repo):
-    """Forget the repo's denylist in every home it is read from (`hmd app connect`, `add-device`). Fine when there is none; OSError when one stays."""
+    """Forget the repo's denylist and block mark in every home they are read from (`hmd app connect`, `add-device`). Fine when there are none; OSError when one
+    stays."""
     real = OPTIN.canonical_dir(repo)
-    name = _denied_name(real)
     if OPTIN.real_home() is None:
         raise OSError("the account database names no home directory, so no denylist can be cleared")
     for base in OPTIN.canonical_homes():
-        PRIVATE.remove(base, REL, name)
-        if _read(base, name) is not _MISSING:
-            raise OSError("the denylist of %s could not be removed from %s/%s" % (real, base, REL))
+        for name in (_denied_name(real), _blocked_name(real)):
+            PRIVATE.remove(base, REL, name)
+            if _read(base, name) is not _MISSING:
+                raise OSError("the denylist of %s could not be removed from %s/%s" % (real, base, REL))
+
+
+# ── the block mark ───────────────────────────────────────────────────────────
+
+def _blocked_name(real):
+    return "blocked-%s.json" % _key(real)
+
+
+def blocked(repo):
+    """Why this repo offers only the QR -- a phone removed with `disconnect --device` that the denylist could not take: "unnamed" (it named no install) or
+    "full" -- or None. "full" too when the mark cannot be read or there is no real home: nothing automatic or typed is offered then. Read across the same
+    homes as denied()."""
+    real = OPTIN.canonical_dir(repo)
+    if OPTIN.real_home() is None:
+        return "full"
+    for base in OPTIN.canonical_homes():
+        record = _read(base, _blocked_name(real))
+        if record is _MISSING:
+            continue
+        if isinstance(record, dict) and record.get("v") == VERSION and record.get("repo") == real and record.get("why") in BLOCK_WHY:
+            return record["why"]
+        return "full"
+    return None
+
+
+def block(repo, why):
+    """Mark the repo as unable to refuse a removed phone on its own (see blocked()). clear_denied() lifts it."""
+    if why not in BLOCK_WHY:
+        raise ValueError("not a reason to block: %r" % (why,))
+    real = OPTIN.canonical_dir(repo)
+    PRIVATE.write(_writable_home(), REL, _blocked_name(real), _body({"v": VERSION, "repo": real, "why": why}))
 
 
 # ── eviction and status ──────────────────────────────────────────────────────
