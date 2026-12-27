@@ -3,12 +3,12 @@
   "branch": "main",
   "claimed_surfaces": [],
   "haid": "haid:rj.rishabhs-macbook-air-2185",
-  "head_sha": "ccbd84df",
+  "head_sha": "beba8f9e",
   "human": "rj",
   "phase": "unknown",
-  "progress_pct": 100,
+  "progress_pct": 27,
   "resumable": true,
   "schema": "team_checkpoint_v1",
   "task_ref": "[dropped]",
-  "updated_at": "2026-12-03T03:34:52Z"
+  "updated_at": "2026-12-27T20:08:37Z"
 }
