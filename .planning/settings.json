@@ -61,7 +61,8 @@
     "test_one": "bash test/<name>.test.sh",
     "live_verify_tool": "bin/heimdall-live-verify (read-only; writes evals/live-isolation/LATEST.{md,json})",
     "test_push": "bash test/use-cases/run.sh",
-    "release": "export PATH=/opt/homebrew/bin:$PATH; release/ship.sh --no-npm (operator: --npm-only). Same PATH for run-all.sh and mark-clean: the receipt is salted with the python3 version."
+    "release": "export PATH=/opt/homebrew/bin:$PATH; release/ship.sh --no-npm (operator: --npm-only). Same PATH for run-all.sh and mark-clean: the receipt is salted with the python3 version.",
+    "e2e_account_sync": "cd ../hmdapp && bash scripts/e2e/account-sync.sh (real relay + laptop client + app engine; needs npm ci in relay/)"
   },
   "git_identity": {
     "name": "RJ",
@@ -95,8 +96,11 @@
     "/tmp/mut-*",
     "/tmp/heimdall-*"
   ],
-  "goal": null,
-  "auto_checkpoint_at": "2026-12-26T07:12:09Z",
+  "goal": {
+    "condition": "in hmdapp -- all the sessions with same github ID should be loggedin automatically, synced and shown in the app as working sessions without extra validation -- the extra validation will be there where github signin isn't working -- get it done end to end",
+    "source": "manual"
+  },
+  "auto_checkpoint_at": "2026-12-27T19:32:58Z",
   "ai_backend": {
     "selected": "claude-code",
     "selected_at": "2026-08-18T07:28:54Z",
