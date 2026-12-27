@@ -686,3 +686,77 @@ describe("closes and errors are logged by the leg they happened on", () => {
     ]);
   });
 });
+
+describe("GET /session/:id/stream: ended vs active failed-bearer 401 body", () => {
+  it("answers 401 { error: 'session ended' } when the record is ended and bearer fails (NDJSON and Upgrade)", async () => {
+    const init = await pairInit();
+    await bindPhone(init);
+    await revoke(init.session_id, init.relay_session_token);
+
+    const ndjsonNoAuth = await SELF.fetch(`${BASE}/session/${init.session_id}/stream`);
+    expect(ndjsonNoAuth.status).toBe(401);
+    expect(await ndjsonNoAuth.json()).toEqual({ error: "session ended" });
+
+    const ndjsonWrongAuth = await SELF.fetch(`${BASE}/session/${init.session_id}/stream`, {
+      headers: { Authorization: "Bearer not-this-session's-token" },
+    });
+    expect(ndjsonWrongAuth.status).toBe(401);
+    expect(await ndjsonWrongAuth.json()).toEqual({ error: "session ended" });
+
+    const wsNoAuth = await requestHmdSocket(BASE, init.session_id, {});
+    expect(wsNoAuth.status).toBe(401);
+    expect(wsNoAuth.webSocket).toBeNull();
+    expect(await wsNoAuth.json()).toEqual({ error: "session ended" });
+
+    const wsWrongAuth = await requestHmdSocket(BASE, init.session_id, {
+      Authorization: "Bearer not-this-session's-token",
+    });
+    expect(wsWrongAuth.status).toBe(401);
+    expect(wsWrongAuth.webSocket).toBeNull();
+    expect(await wsWrongAuth.json()).toEqual({ error: "session ended" });
+
+    // Once purged, the record is gone and answers 404.
+    expect(await runDurableObjectAlarm(sessionStub(init.session_id))).toBe(true);
+    const purged = await SELF.fetch(`${BASE}/session/${init.session_id}/stream`);
+    expect(purged.status).toBe(404);
+    expect(await purged.json()).toEqual({ error: "session not found" });
+
+    // A session ended via POST /leave also answers 401 { error: "session ended" } to a failed bearer.
+    const left = await pairInit();
+    const { deviceToken } = await bindPhone(left);
+    const leaveRes = await SELF.fetch(`${BASE}/session/${left.session_id}/leave`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    expect(leaveRes.status).toBe(200);
+    const afterLeave = await SELF.fetch(`${BASE}/session/${left.session_id}/stream`);
+    expect(afterLeave.status).toBe(401);
+    expect(await afterLeave.json()).toEqual({ error: "session ended" });
+  });
+
+  it("answers 401 { error: 'missing or invalid bearer token' } for non-ended (pending and bound) records when bearer fails", async () => {
+    const pending = await pairInit();
+    const pendingNoAuth = await SELF.fetch(`${BASE}/session/${pending.session_id}/stream`);
+    expect(pendingNoAuth.status).toBe(401);
+    expect(await pendingNoAuth.json()).toEqual({ error: "missing or invalid bearer token" });
+
+    const pendingWrongAuth = await SELF.fetch(`${BASE}/session/${pending.session_id}/stream`, {
+      headers: { Authorization: "Bearer not-this-session's-token" },
+    });
+    expect(pendingWrongAuth.status).toBe(401);
+    expect(await pendingWrongAuth.json()).toEqual({ error: "missing or invalid bearer token" });
+
+    const bound = await pairInit();
+    await bindPhone(bound);
+    const boundNoAuth = await SELF.fetch(`${BASE}/session/${bound.session_id}/stream`);
+    expect(boundNoAuth.status).toBe(401);
+    expect(await boundNoAuth.json()).toEqual({ error: "missing or invalid bearer token" });
+
+    const boundWsWrongAuth = await requestHmdSocket(BASE, bound.session_id, {
+      Authorization: "Bearer not-this-session's-token",
+    });
+    expect(boundWsWrongAuth.status).toBe(401);
+    expect(boundWsWrongAuth.webSocket).toBeNull();
+    expect(await boundWsWrongAuth.json()).toEqual({ error: "missing or invalid bearer token" });
+  });
+});
