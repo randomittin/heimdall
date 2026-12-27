@@ -151,7 +151,9 @@ hmd re-registers a session code, so that code is never unclaimable between renew
 - `200` — chunked body, one JSON `Envelope` (see below) per line (NDJSON), for frames the phone
   sent (`command` / `ack` / `state` — whatever the phone side emits), interleaved with
   `keepalive` control frames (see "Stream lifetime" below).
-- `401` — missing or incorrect bearer.
+- `401` — missing or incorrect bearer (`{"error": "missing or invalid bearer token"}` while the
+  session is active, or `{"error": "session ended"}` when the session record is `ended` and still in
+  its 5-minute purge grace).
 - `400` — malformed `:id` (not a UUID) — rejected before reaching the Durable Object.
 - `404` — well-formed `:id` that was never initialized via `/pair/init`.
 

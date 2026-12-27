@@ -1178,6 +1178,7 @@ export class SessionDO {
     const record = await this.loadRecord();
     if (!record) return jsonResponse(404, { error: "session not found" });
     if (!this.checkBearer(request, record)) {
+      if (record.status === "ended") return jsonResponse(401, { error: "session ended" });
       return jsonResponse(401, { error: "missing or invalid bearer token" });
     }
 
