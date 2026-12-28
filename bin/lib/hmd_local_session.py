@@ -17,10 +17,21 @@ from hmd_local_gateway import Gateway
 REMOVED = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
            "CLAUDE_CODE_USE_BEDROCK": "0", "CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_USE_FOUNDRY": "0"}
 LOOPBACK = "127.0.0.1,localhost,::1"
+# Claude Code takes a claude-* model's own window (up to 1M) for granted and would compact long after a local model is full. It compacts
+# at CLAUDE_CODE_AUTO_COMPACT_WINDOW instead, which it raises to 100000 when lower. The reserve is room for the answer.
+MIN_COMPACT_WINDOW = 100000
+ANSWER_RESERVE = 31072
 
 
-def routing(url, token, base):
-    """What must be true of every model call in the session."""
+def compact_window(context):
+    """The auto-compact window for a model holding `context` tokens; None when unknown or too small for one."""
+    if not context or context - ANSWER_RESERVE < MIN_COMPACT_WINDOW:
+        return None
+    return context - ANSWER_RESERVE
+
+
+def routing(url, token, base, context=None):
+    """What must be true of every model call in the session. `context`: the tokens its largest model holds."""
     values = {
         "ANTHROPIC_BASE_URL": url,
         "ANTHROPIC_AUTH_TOKEN": token,
@@ -30,12 +41,15 @@ def routing(url, token, base):
     }
     for name in ("NO_PROXY", "no_proxy"):
         values[name] = ",".join(part for part in (base.get(name), LOOPBACK) if part)
+    window = compact_window(context)
+    if window:
+        values["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(window)
     return values
 
 
-def child_env(url, token, base):
+def child_env(url, token, base, context=None):
     env = {name: value for name, value in base.items() if name not in REMOVED}
-    env.update(routing(url, token, base))
+    env.update(routing(url, token, base, context))
     env.setdefault("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     env.setdefault("API_TIMEOUT_MS", "1800000")
     return env
@@ -47,10 +61,10 @@ def with_settings(command, path):
     return command[:end] + ["--settings", path] + command[end:]
 
 
-def _write_settings(directory, url, token, base):
+def _write_settings(directory, url, token, base, context):
     path = os.path.join(directory, "settings.json")
     values = dict(REMOVED)
-    values.update(routing(url, token, base))
+    values.update(routing(url, token, base, context))
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(handle, "w") as stream:
         json.dump({"env": values}, stream)
@@ -62,16 +76,16 @@ def _outlive(signum, frame):
     return None
 
 
-def run(engine, command):
-    """Run command against a fresh gateway and return its exit status (128+N when signal N ended it)."""
+def run(engine, command, context=None):
+    """Run command against a fresh gateway (`context`: see routing) and return its exit status (128+N when signal N ended it)."""
     gateway = Gateway(engine)
     gateway.start()
     directory = tempfile.mkdtemp(prefix="hmd-local-")
     previous = {signal.SIGINT: signal.signal(signal.SIGINT, _outlive)}
     try:
         base = dict(os.environ)
-        settings = _write_settings(directory, gateway.url, gateway.token, base)
-        child = subprocess.Popen(with_settings(command, settings), env=child_env(gateway.url, gateway.token, base))
+        settings = _write_settings(directory, gateway.url, gateway.token, base, context)
+        child = subprocess.Popen(with_settings(command, settings), env=child_env(gateway.url, gateway.token, base, context))
 
         def forward(signum, frame):
             child.send_signal(signum)

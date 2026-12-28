@@ -17,7 +17,8 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
 
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
   512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
-  three loaded; with fewer, models are reloaded between calls.
+  three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own prompt
+  takes about 34,000 tokens, and Claude Code does not compact below 100,000. Set cache-ram too: it defaults to 8192 MiB per model.
 
 LOCAL SESSION (hmd via local, or local as the backend)
   claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
@@ -123,14 +124,20 @@ def status(words):
 
 
 def _preflight(config, client):
-    """1 (said) when nothing could answer a session, 0 otherwise; a missing model is named either way."""
+    """(1, None), said, when nothing could answer a session; else 0 and the context of the model long requests go to (None: unknown). A
+    missing model, or a context too small for Claude Code to compact in time, is named."""
     served = client.models()
     if not _usable(config, served):
         _say("%s serves neither %r nor %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
-        return 1
+        return 1, None
     for role, model, effect in _role_problems(config, served):
         _say("the %s model %r is not served: %s" % (role, model, effect))
-    return 0
+    model = next(config["roles"][role] for role in ("fast", "strong") if config["roles"][role] in served)
+    context = served[model]
+    if context and not hmd_local_session.compact_window(context):
+        _say("%r holds %d tokens; below %d a long session fills it before Claude Code compacts (raise its ctx-size)"
+             % (model, context, hmd_local_session.MIN_COMPACT_WINDOW + hmd_local_session.ANSWER_RESERVE))
+    return 0, context
 
 
 def run(words):
@@ -139,10 +146,11 @@ def run(words):
         _say("run: give the command after --")
         return 2
     config, engine = _build()
-    if _preflight(config, engine.client):
-        return 1
+    failed, context = _preflight(config, engine.client)
+    if failed:
+        return failed
     try:
-        return hmd_local_session.run(engine, command)
+        return hmd_local_session.run(engine, command, context)
     except FileNotFoundError as exc:
         _say("cannot start %s: %s" % (command[0], exc))
         return 127

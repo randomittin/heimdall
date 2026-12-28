@@ -49,6 +49,12 @@ def served():
         return list(CTX)
 
 
+def ctx(model):
+    """What /v1/models says; the file qwen-ctx changes it for qwen."""
+    path = os.path.join(work, "qwen-ctx")
+    return open(path).read().strip() if model == "qwen" and os.path.exists(path) else CTX[model]
+
+
 def texts(body):
     out = []
     for message in body.get("messages", []):
@@ -76,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.send(200, {"data": [{"id": m, "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", str(CTX[m])]}} for m in served()]})
+        self.send(200, {"data": [{"id": m, "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", str(ctx(m))]}} for m in served()]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -360,6 +366,14 @@ done < "$WORK/session.out"
 [ -s "$WORK/session.out" ] || bad "session: the client ran" "$(cat "$WORK/session.err")"
 expect "session: the settings file is removed afterwards" "$([ -e "$(cat "$WORK/settings-path" 2>/dev/null || echo /)" ] && echo kept || echo removed)" "removed"
 if curl -s -m 2 "http://127.0.0.1:$(cat "$WORK/gateway-port" 2>/dev/null || echo "$DEAD")/" >/dev/null 2>&1; then bad "session: the gateway stops with claude"; else ok "session: the gateway stops with claude"; fi
+# shellcheck disable=SC2016  # expanded by the child
+window() { CLAUDE_CODE_AUTO_COMPACT_WINDOW="${1:-}" "$BIN/heimdall-local" run -- sh -c 'echo "$CLAUDE_CODE_AUTO_COMPACT_WINDOW $(jq -r .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW "$2")"' x 2> "$WORK/window.err"; }
+expect "compaction: a context too small for a window sets none" "$(window)" " null"
+has "compaction: and says so" "$(cat "$WORK/window.err")" "'qwen' holds 65536 tokens; below 131072"
+echo 131072 > "$WORK/qwen-ctx"
+expect "compaction: claude compacts before the local model is full, whatever the user set" "$(window 900000)" "100000 100000"
+lacks "compaction: nothing to warn about then" "$(cat "$WORK/window.err")" "holds"
+rm -f "$WORK/qwen-ctx"
 "$BIN/heimdall-local" run -- sh -c 'echo ready > "$0"; exec sleep 30' "$WORK/ready" >/dev/null 2>&1 & RUNNER=$!
 for _ in $(seq 1 100); do [ -s "$WORK/ready" ] && break; sleep 0.05; done
 kill -TERM "$RUNNER" 2>/dev/null; wait "$RUNNER"; expect "session: SIGTERM is passed to claude" "$?" "143"
@@ -541,7 +555,7 @@ mutant token token hmd_local_gateway.py 'if not (hmac.compare_digest(bearer, b"B
 mutant origin origin hmd_local_gateway.py 'if origin is not None and not _own_origin(origin):' 'if False:'
 mutant host host hmd_local_gateway.py 'if self.headers.get("Host", "") not in self.server.own_hosts:' 'if False:'
 mutant env-scrub env hmd_local_session.py 'env = {name: value for name, value in base.items() if name not in REMOVED}' 'env = dict(base)'
-mutant preflight preflight hmd_local.py $'    if _preflight(config, engine.client):\n        return 1\n' ''
+mutant preflight preflight hmd_local.py '    failed, context = _preflight(config, engine.client)' '    failed, context = 0, None'
 
 mkdir -p "$WORK/shim"; cp "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-endpoint.sh" "$WORK/shim/"
 sed 's/^\( *\)_hrc_refuse_local_judgment$/\1true/' "$BIN/lib/hmd-route-claude" > "$WORK/shim/hmd-route-claude"; chmod +x "$WORK/shim/hmd-route-claude"
