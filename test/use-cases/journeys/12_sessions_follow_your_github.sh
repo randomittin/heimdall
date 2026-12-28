@@ -338,8 +338,33 @@ if phone list '{"phone":"mallory"}' && jq -e '.sessions == []' "$PHONE_RES" >/de
 # ── L4. removed means out, until connect ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 hmd_in shop app disconnect --repo "$(repo_dir shop)" --device "Pixel 9 two"
 uc_rc "L4 disconnect --device removes one phone" 0
-if wait_until 30 paired shop 1 && wait_until 30 lists_open p1 "$SHOP" && lists_nothing_open p2 "$SHOP"; then uc_ok "L4 the removed phone is offered no session, another phone still is"; else must "L4 the removed phone is still offered the session" "$(head -c 300 "$PHONE_RES")"; fi
-if ! join p2 "$SHOP" "Pixel 9 two" && paired shop 1; then uc_ok "L4 …and cannot claim one"; else must "L4 the removed phone came back"; fi
+wait_until 30 paired shop 1 || must "L4 the removed phone is still paired" "$(head -c 300 "$UC_OUT" 2>/dev/null)"
+l4_sid="" l4_ok=false l4_n=60
+while [ "$l4_n" -gt 0 ]; do
+  if lists_open p1 "$SHOP"; then
+    l4_sid="$(jq -r --arg c "$SHOP" '.sessions[] | select(.code == $c and .state == "open") | .session_id' "$PHONE_RES" 2>/dev/null | head -n 1)"
+    if lists_nothing_open p2 "$SHOP"; then
+      if join p2 "$SHOP" "Pixel 9 two"; then
+        must "L4 the removed phone came back" "$(head -c 300 "$PHONE_RES")"
+      fi
+      # Re-read p1 on the same session_id so a window replacement between p1 and p2 cannot make a broken denylist look excluded.
+      if [ -n "$l4_sid" ] && lists_open p1 "$SHOP" && jq -e --arg id "$l4_sid" 'any(.sessions[]; .session_id == $id and .state == "open")' "$PHONE_RES" >/dev/null 2>&1 && paired shop 1; then
+        l4_ok=true
+        break
+      fi
+    elif jq -e --arg c "$SHOP" 'any(.sessions[]; .code == $c and .state == "open")' "$PHONE_RES" >/dev/null 2>&1; then
+      must "L4 the removed phone is still offered the session" "$(head -c 300 "$PHONE_RES")"
+    fi
+  fi
+  sleep 0.5
+  l4_n=$((l4_n - 1))
+done
+if [ "$l4_ok" = true ]; then
+  uc_ok "L4 the removed phone is offered no session, another phone still is"
+  uc_ok "L4 …and cannot claim one"
+else
+  must "L4 no open session stayed up to check the removed phone" "$(head -c 300 "$PHONE_RES" 2>/dev/null)"
+fi
 phone mark
 MARK="$(jq -r '.mark' "$PHONE_RES")"
 hmd_in shop app connect --bg --relay "$RELAY" --repo "$(repo_dir shop)" --port 0
