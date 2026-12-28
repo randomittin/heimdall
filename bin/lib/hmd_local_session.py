@@ -15,7 +15,10 @@ from hmd_local_gateway import Gateway
 
 # Removed from the environment; blanked (or turned off) in --settings, where they cannot be removed.
 REMOVED = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
-           "CLAUDE_CODE_USE_BEDROCK": "0", "CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_USE_FOUNDRY": "0"}
+           "ANTHROPIC_UNIX_SOCKET": "", "CLAUDE_CODE_API_BASE_URL": "",
+           "CLAUDE_CODE_USE_BEDROCK": "0", "CLAUDE_CODE_USE_VERTEX": "0", "CLAUDE_CODE_USE_FOUNDRY": "0",
+           "CLAUDE_CODE_USE_ANTHROPIC_AWS": "0", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "0", "CLAUDE_CODE_USE_MANTLE": "0",
+           "CLAUDE_CODE_USE_GATEWAY": "0", "CLAUDE_CODE_USE_GATEWAY_AUTH": "0"}
 LOOPBACK = "127.0.0.1,localhost,::1"
 # Claude Code takes a claude-* model's own window (up to 1M) for granted and would compact long after a local model is full. It compacts
 # at CLAUDE_CODE_AUTO_COMPACT_WINDOW instead, which it raises to 100000 when lower. The reserve is room for the answer.

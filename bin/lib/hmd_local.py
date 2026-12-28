@@ -18,7 +18,8 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
   512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
   three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own prompt
-  takes about 34,000 tokens, and Claude Code does not compact below 100,000. Set cache-ram too: it defaults to 8192 MiB per model.
+  takes about 34,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
+  --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
 
 LOCAL SESSION (hmd via local, or local as the backend)
   claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
@@ -134,7 +135,10 @@ def _preflight(config, client):
         _say("the %s model %r is not served: %s" % (role, model, effect))
     model = next(config["roles"][role] for role in ("fast", "strong") if config["roles"][role] in served)
     context = served[model]
-    if context and not hmd_local_session.compact_window(context):
+    if not context:
+        _say("the server does not say how much context %r holds, so compaction cannot be set and a long session can fill it "
+             "(give it a ctx-size)" % model)
+    elif not hmd_local_session.compact_window(context):
         _say("%r holds %d tokens; below %d a long session fills it before Claude Code compacts (raise its ctx-size)"
              % (model, context, hmd_local_session.MIN_COMPACT_WINDOW + hmd_local_session.ANSWER_RESERVE))
     return 0, context

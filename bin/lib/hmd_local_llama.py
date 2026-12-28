@@ -135,17 +135,28 @@ def _upstream_error(status, raw):
     return LocalError(message, 502)
 
 
-def _context_size(args):
-    """The --ctx-size the model was started with, from the router's rendered argument list; None when it does not say."""
-    for index, item in enumerate(args or []):
+def _number(args, names):
+    """The positive number given to one of the flags `names` in an argument list; None when there is none."""
+    for index, item in enumerate(args):
         value = None
-        if item in ("--ctx-size", "-c") and index + 1 < len(args):
+        if item in names and index + 1 < len(args):
             value = args[index + 1]
-        elif isinstance(item, str) and item.startswith("--ctx-size="):
+        elif isinstance(item, str) and "=" in item and item.split("=", 1)[0] in names:
             value = item.split("=", 1)[1]
         if value is not None and str(value).isdigit() and int(value) > 0:
             return int(value)
     return None
+
+
+def _context_size(args):
+    """The tokens one request can hold, from the router's rendered argument list: --ctx-size, split between the --parallel slots unless
+    the KV buffer is unified. None when the list does not say."""
+    args = args or []
+    total = _number(args, ("--ctx-size", "-c"))
+    unified = [item for item in args if item in ("--kv-unified", "-kvu", "--no-kv-unified", "-no-kvu")]
+    if total is None or (unified and unified[-1] in ("--kv-unified", "-kvu")):
+        return total
+    return total // (_number(args, ("--parallel", "-np")) or 1)
 
 
 class Llama(object):

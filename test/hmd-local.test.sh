@@ -55,6 +55,12 @@ def ctx(model):
     return open(path).read().strip() if model == "qwen" and os.path.exists(path) else CTX[model]
 
 
+def flags(model):
+    """Further server flags for qwen, from the file qwen-args."""
+    path = os.path.join(work, "qwen-args")
+    return open(path).read().split() if model == "qwen" and os.path.exists(path) else []
+
+
 def texts(body):
     out = []
     for message in body.get("messages", []):
@@ -82,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.send(200, {"data": [{"id": m, "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", str(ctx(m))]}} for m in served()]})
+        self.send(200, {"data": [{"id": m, "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", str(ctx(m))] + flags(m)}} for m in served()]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -286,12 +292,16 @@ def answered(body):
 
 
 check("env: no API key or OAuth token reaches claude", not {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & set(os.environ), sorted(os.environ))
+SWITCHES = ["CLAUDE_CODE_USE_" + name for name in ("ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "GATEWAY", "GATEWAY_AUTH")]
+ENDPOINTS = ["ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_API_BASE_URL"]
+check("env: no other provider switch or endpoint reaches claude", not set(SWITCHES + ENDPOINTS) & set(os.environ), sorted(os.environ))
 check("env: base url is a loopback gateway, marked", base.startswith("http://127.0.0.1:") and os.environ.get("HMD_LOCAL_SESSION_URL") == base, base)
 check("env: loopback bypasses proxies, headroom off", "127.0.0.1" in os.environ.get("NO_PROXY", "") and os.environ.get("HMD_HEADROOM_DISABLE") == "1")
 settings = sys.argv[sys.argv.index("--settings") + 1]
 values = json.load(open(settings))["env"]
 check("settings: override the routing variables", values["ANTHROPIC_BASE_URL"] == base and values["ANTHROPIC_AUTH_TOKEN"] == token
       and values["ANTHROPIC_API_KEY"] == "" and values["CLAUDE_CODE_USE_BEDROCK"] == "0", values)
+check("settings: other providers switched off, other endpoints blank", [values.get(n) for n in SWITCHES + ENDPOINTS] == ["0"] * 5 + [""] * 2, values)
 check("settings: readable by the owner only", stat.S_IMODE(os.stat(settings).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(settings)).st_mode) == 0o700)
 open(os.path.join(work, "settings-path"), "w").write(settings)
 open(os.path.join(work, "gateway-port"), "w").write(str(port))
@@ -357,7 +367,9 @@ check("count_tokens is answered", (status, json.loads(raw).get("input_tokens")) 
 sys.exit(7)
 PY
 reset_log
-ANTHROPIC_API_KEY=sk-real-key CLAUDE_CODE_OAUTH_TOKEN=oauth-real "$BIN/heimdall-local" run -- python3 -I "$WORK/session.py" "$WORK" > "$WORK/session.out" 2> "$WORK/session.err"
+ANTHROPIC_API_KEY=sk-real-key CLAUDE_CODE_OAUTH_TOKEN=oauth-real CLAUDE_CODE_USE_ANTHROPIC_AWS=1 CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD=1 \
+  CLAUDE_CODE_USE_MANTLE=1 CLAUDE_CODE_USE_GATEWAY=1 CLAUDE_CODE_USE_GATEWAY_AUTH=1 ANTHROPIC_UNIX_SOCKET="$WORK/no.sock" \
+  CLAUDE_CODE_API_BASE_URL=http://192.0.2.1 "$BIN/heimdall-local" run -- python3 -I "$WORK/session.py" "$WORK" > "$WORK/session.out" 2> "$WORK/session.err"
 expect "session: claude's exit status is passed on" "$?" "7"
 has "session: the ubatch-size hint is said once claude has exited" "$(cat "$WORK/session.err")" "raise ubatch-size"
 while IFS="$(printf '\t')" read -r verdict name detail; do
@@ -373,6 +385,16 @@ has "compaction: and says so" "$(cat "$WORK/window.err")" "'qwen' holds 65536 to
 echo 131072 > "$WORK/qwen-ctx"
 expect "compaction: claude compacts before the local model is full, whatever the user set" "$(window 900000)" "100000 100000"
 lacks "compaction: nothing to warn about then" "$(cat "$WORK/window.err")" "holds"
+echo 262144 > "$WORK/qwen-ctx"; echo "--parallel 2" > "$WORK/qwen-args"
+expect "compaction: each parallel slot holds its share of the context" "$(window)" "100000 100000"
+echo "--parallel=2 --kv-unified" > "$WORK/qwen-args"
+expect "compaction: a unified KV buffer is not split" "$(window)" "231072 231072"
+echo "-np 4" > "$WORK/qwen-args"
+expect "compaction: a slot too small for a window sets none" "$(window)" " null"
+has "compaction: and names the slot's share" "$(cat "$WORK/window.err")" "'qwen' holds 65536 tokens"
+: > "$WORK/qwen-ctx"; rm -f "$WORK/qwen-args"
+expect "compaction: an unknown context sets none" "$(window)" " null"
+has "compaction: and says it cannot be set" "$(cat "$WORK/window.err")" "compaction cannot be set"
 rm -f "$WORK/qwen-ctx"
 "$BIN/heimdall-local" run -- sh -c 'echo ready > "$0"; exec sleep 30' "$WORK/ready" >/dev/null 2>&1 & RUNNER=$!
 for _ in $(seq 1 100); do [ -s "$WORK/ready" ] && break; sleep 0.05; done
@@ -519,6 +541,15 @@ elif name == "host":
 elif name == "env":
     import hmd_local_session
     holds = "ANTHROPIC_API_KEY" not in hmd_local_session.child_env("http://127.0.0.1:1", "t", {"ANTHROPIC_API_KEY": "real"})
+elif name == "switches":
+    import hmd_local_session
+    names = ["CLAUDE_CODE_USE_" + n for n in ("ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "GATEWAY", "GATEWAY_AUTH")]
+    names += ["ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_API_BASE_URL"]
+    holds = not set(names) & set(hmd_local_session.child_env("http://127.0.0.1:1", "t", dict.fromkeys(names, "1")))
+elif name == "slots":
+    import hmd_local_llama
+    args = ["llama-server", "--ctx-size", "262144"]
+    holds = [hmd_local_llama._context_size(args + extra) for extra in ([], ["--parallel", "2"], ["-np", "4"], ["-np", "2", "-kvu"])] == [262144, 131072, 65536, 262144]
 elif name == "pings":
     import hmd_local_gateway, hmd_local_llama, hmd_local_strategy
     config = hmd_local_llama.load_config(os.path.join(work, "no-such.json"))
@@ -555,6 +586,8 @@ mutant token token hmd_local_gateway.py 'if not (hmac.compare_digest(bearer, b"B
 mutant origin origin hmd_local_gateway.py 'if origin is not None and not _own_origin(origin):' 'if False:'
 mutant host host hmd_local_gateway.py 'if self.headers.get("Host", "") not in self.server.own_hosts:' 'if False:'
 mutant env-scrub env hmd_local_session.py 'env = {name: value for name, value in base.items() if name not in REMOVED}' 'env = dict(base)'
+mutant provider-switches switches hmd_local_session.py '"CLAUDE_CODE_USE_MANTLE": "0",' ''
+mutant parallel-slots slots hmd_local_llama.py 'return total // (_number(args, ("--parallel", "-np")) or 1)' 'return total'
 mutant preflight preflight hmd_local.py '    failed, context = _preflight(config, engine.client)' '    failed, context = 0, None'
 
 mkdir -p "$WORK/shim"; cp "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-endpoint.sh" "$WORK/shim/"
