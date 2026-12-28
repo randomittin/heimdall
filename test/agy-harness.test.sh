@@ -568,9 +568,9 @@ fi
 # ai-select detects all 5 CLIs when on PATH and resolves openai -> codex
 DETECT_MULTI="$(PATH="$STUBBIN:$MULTI_BIN:$ISO_PATH" "$BIN/heimdall-ai-select" detect)"
 SEL_CODEX="$(PATH="$STUBBIN:$MULTI_BIN:$ISO_PATH" "$BIN/heimdall-ai-select" select openai "$WORK/sel-repo" 2>/dev/null | head -1)"
-if printf '%s' "$DETECT_MULTI" | jq -e '([.[] | select(.available) | .id] | sort) == ["agy","claude-code","codex","cursor-cli","grok"]' >/dev/null 2>&1 \
+if printf '%s' "$DETECT_MULTI" | jq -e '([.[] | select(.available) | .id] | sort) == ["agy","claude-code","codex","cursor-cli","grok","local"]' >/dev/null 2>&1 \
    && [ "$(jq -r '.ai_backend.selected' "$WORK/sel-repo/.planning/settings.json" 2>/dev/null)" = "codex" ]; then
-  ok "heimdall-ai-select detects all 5 backends and resolves openai alias to codex"
+  ok "heimdall-ai-select detects all 6 backends and resolves openai alias to codex"
 else
   bad "heimdall-ai-select multi-backend failed" "DETECT=$DETECT_MULTI SEL=$SEL_CODEX"
 fi

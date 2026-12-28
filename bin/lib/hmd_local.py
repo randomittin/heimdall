@@ -4,8 +4,8 @@
 Usage:
   heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
   heimdall-local status               the server, its models, the strategy
-  heimdall-local check                preflight for a session: fails when nothing could answer, warns about a missing model
-  heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does
+  heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
+                                      start it when nothing could answer
   heimdall-local -h | --help
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
@@ -108,9 +108,9 @@ def status(words):
     return 0 if _usable(config, served) else 1
 
 
-def check(words):
-    config = load_config()
-    served = Llama(config["base_url"]).models()
+def _preflight(config, client):
+    """1 (said) when nothing could answer a session, 0 otherwise; a missing model is named either way."""
+    served = client.models()
     if not _usable(config, served):
         _say("%s serves neither %r nor %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
         return 1
@@ -124,7 +124,9 @@ def run(words):
     if not command:
         _say("run: give the command after --")
         return 2
-    _, engine = _build()
+    config, engine = _build()
+    if _preflight(config, engine.client):
+        return 1
     try:
         return hmd_local_session.run(engine, command)
     except FileNotFoundError as exc:
@@ -133,7 +135,7 @@ def run(words):
 
 
 def main(argv):
-    verbs = {"ask": ask, "status": status, "check": check, "run": run}
+    verbs = {"ask": ask, "status": status, "run": run}
     if argv[:1] in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(__doc__)
         return 0

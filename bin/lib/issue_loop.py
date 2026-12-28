@@ -730,6 +730,7 @@ def _run_claude_fix(issue, orient_result, repo):
     Returns one of:
       {invoked:False, enabled:False, reason:'claude-fix-disabled'}          (suite default)
       {invoked:False, enabled:True,  reason:'claude-not-found', bin:...}     (no binary)
+      {invoked:False, enabled:True,  reason:'local-session'}                (inside `hmd via local`)
       {invoked:True,  enabled:True, exit:int, duration_ms:int,
        output_tail:str, files_changed:int|None}                             (ran)
       {invoked:True,  enabled:True, timed_out:True, duration_ms:int}        (killed)
@@ -749,6 +750,9 @@ def _run_claude_fix(issue, orient_result, repo):
     if not _claude_fix_enabled():
         return {"invoked": False, "enabled": False, "reason": "claude-fix-disabled"}
     backend = _fix_backend(repo)
+    if backend == "claude-code" and os.environ.get("HMD_LOCAL_SESSION_URL"):
+        # The fix child gets a scrubbed environment without the local gateway, so it would reach the cloud.
+        return {"invoked": False, "enabled": True, "reason": "local-session"}
     prompt = build_fix_prompt(issue, orient_result)
     if backend != "claude-code":
         hmd_exec = os.path.join(_bindir(), "hmd-exec")

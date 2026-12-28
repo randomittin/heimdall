@@ -35,13 +35,17 @@ hmd_backend_to_wrap_tool() {
 
 # Isolate cross-provider credentials and honor --skip-creds / HMD_SKIP_CREDS=1.
 hmd_skip_creds_env() {
-  local backend skip_creds="${2:-${HMD_SKIP_CREDS:-0}}"
+  local backend skip_creds="${2:-${HMD_SKIP_CREDS:-0}}" keep_route=0
   backend="$(hmd_normalize_backend "${1:-claude-code}")"
-  if [ "$backend" != "claude-code" ]; then
+  # On the local backend, and inside a local session, ANTHROPIC_BASE_URL and its token are hmd's own loopback gateway: removing them
+  # would send the next claude to the cloud.
+  if [ "$backend" = "local" ] || [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then keep_route=1; fi
+  if [ "$backend" != "claude-code" ] && [ "$keep_route" = 0 ]; then
     unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
   fi
   if [ "$skip_creds" = "1" ]; then
-    unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \
+    if [ "$keep_route" = 0 ]; then unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL; fi
+    unset ANTHROPIC_API_KEY \
           CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY \
           CURSOR_API_KEY XAI_API_KEY GROK_API_KEY GH_TOKEN GITHUB_TOKEN \
           AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \

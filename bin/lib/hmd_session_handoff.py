@@ -43,6 +43,7 @@ _BACKEND_ALIASES = {
     "codex": "codex",
     "openai": "codex",
     "grok": "grok",
+    "local": "claude-code",
 }
 
 
