@@ -93,6 +93,10 @@ if [ -r "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" ]; then
   # shellcheck source=lib/hmd-harness-guards.sh
   . "$PLUGIN_DIR/bin/lib/hmd-harness-guards.sh" 2>/dev/null || true
 fi
+if [ -r "$PLUGIN_DIR/bin/lib/project-dir.sh" ]; then
+  # shellcheck source=lib/project-dir.sh
+  . "$PLUGIN_DIR/bin/lib/project-dir.sh" 2>/dev/null || true
+fi
 _hmd_normalize_backend() {
   if command -v hmd_normalize_backend >/dev/null 2>&1; then
     hmd_normalize_backend "${1:-claude-code}"
@@ -1939,6 +1943,9 @@ print_banner() {
   if [ -f "$WORK_DIR/.heimdall-no-autocommit" ] || [ -f "$WORK_DIR/.superx-no-autocommit" ]; then
     printf "  %b[auto-commit: off]%b" "$D" "$R"
   fi
+  if [ -f "$WORK_DIR/.heimdall/pending-rename" ]; then
+    printf "  %b[pending rename: hmd rename <name>]%b" "$D" "$R"
+  fi
   printf "\n\n"
 }
 
@@ -2196,7 +2203,7 @@ _hmd_resolve_backend_runtime() {
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -2981,6 +2988,26 @@ case "${1:-}" in
       esac
     done
     exec "$INIT_BIN" "$@"
+    ;;
+  new)
+    shift
+    NEW_BIN="$PLUGIN_DIR/bin/heimdall-new"
+    if [ ! -x "$NEW_BIN" ]; then
+      echo "  Error: heimdall-new not found at $NEW_BIN" >&2
+      echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
+      exit 1
+    fi
+    exec "$NEW_BIN" "$@"
+    ;;
+  rename)
+    shift
+    RENAME_BIN="$PLUGIN_DIR/bin/heimdall-rename"
+    if [ ! -x "$RENAME_BIN" ]; then
+      echo "  Error: heimdall-rename not found at $RENAME_BIN" >&2
+      echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
+      exit 1
+    fi
+    exec "$RENAME_BIN" "$@"
     ;;
   verdict)
     # Pass-through to heimdall-verdict: print the repo's last gate result (the CLI
@@ -5105,6 +5132,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall \"build X\"       Run a task end-to-end in the current directory"
   echo "  heimdall -- <word>       Run a ONE-word task (a lone word alone is read as a command)"
   echo "  heimdall                  Interactive Claude session with heimdall powers"
+  echo "  heimdall new [name]       Start a new project in its own git repo"
+  echo "  heimdall rename <name>    Rename an auto-named project folder"
   echo "  heimdall --resume [id]    Resume last session (conversation + .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
@@ -6307,6 +6336,29 @@ fi
 ensure_node_path
 ensure_claude
 
+# Isolate generic root directories (~, ~/Downloads, ~/Desktop, ~/Documents, /tmp, /)
+# into a fresh hmd-project-<YYYYMMDD-HHMM> subfolder before orientation or file writes;
+# normal non-generic non-git directories get `git init` directly.
+_HMD_AUTO_GIT_INIT=0
+_HMD_AUTO_CREATED_SUBFOLDER=0
+if command -v hmd_prepare_project_dir >/dev/null 2>&1; then
+  if hmd_prepare_project_dir "$WORK_DIR"; then
+    if [ "$HMD_PROJECT_ACTION" = "created-subfolder" ] && [ -n "$HMD_PROJECT_DIR" ]; then
+      cd "$HMD_PROJECT_DIR" && WORK_DIR="$HMD_PROJECT_DIR"
+      _HMD_AUTO_GIT_INIT=1
+      _HMD_AUTO_CREATED_SUBFOLDER=1
+      if [ "$HMD_PROJECT_FROM_ROOT" = "/" ]; then
+        printf "  \033[38;2;0;212;255m▸ Isolated project folder\033[0m (cannot init in '/'): %s\n" "$WORK_DIR"
+      fi
+    elif [ "$HMD_PROJECT_ACTION" = "inited-direct" ]; then
+      _HMD_AUTO_GIT_INIT=1
+    fi
+  fi
+elif [ ! -d "$WORK_DIR/.git" ] && ! git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  git -C "$WORK_DIR" init -q 2>/dev/null || true
+  _HMD_AUTO_GIT_INIT=1
+fi
+
 # ── F1 resolution order, phase 1: ORIENT ──────────────────────────────────────
 # Classify the directory (front door) + load/derive the SI-1 comprehension capsule
 # BEFORE setup, so the cold-vs-warm decision (onboard-if-cold) and the resume
@@ -6371,6 +6423,12 @@ $HANDOFF_CONTINUE_CTX}
 "
   fi
 fi
+if [ -f "$WORK_DIR/.heimdall/pending-rename" ]; then
+  _pending_def="$(basename "$WORK_DIR")"
+  CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
+PROJECT RENAME PENDING: This folder (${_pending_def}) has an auto-generated default name (.heimdall/pending-rename). Once project context is clear, pick a short descriptive kebab-case project name and run \`hmd rename <name>\` (then \`cd\` into the new path for subsequent commands).
+"
+fi
 
 # ── F1 resolution order, phases 2–4: RESUME → PERSONA-CHECK → ONBOARD-IF-COLD ──
 # These run AFTER setup (auth+companion+skills) so the ORDERING CONTRACT holds:
@@ -6388,10 +6446,15 @@ f1_persona_check
 f1_onboard_if_cold
 
 # Ensure git repo exists — coder agents use worktree isolation which requires git
-if [ ! -d "$WORK_DIR/.git" ] && ! git -C "$WORK_DIR" rev-parse --git-dir &>/dev/null; then
+if [ "$_HMD_AUTO_GIT_INIT" = "1" ] || { [ ! -d "$WORK_DIR/.git" ] && ! git -C "$WORK_DIR" rev-parse --git-dir &>/dev/null; }; then
   printf "  \033[38;2;0;212;255m▸ Initializing git repo\033[0m (required for agent worktree isolation)\n"
-  git -C "$WORK_DIR" init -q
-  git -C "$WORK_DIR" add -A 2>/dev/null
+  git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1 || git -C "$WORK_DIR" init -q
+  if [ "$_HMD_AUTO_CREATED_SUBFOLDER" = "1" ]; then
+    if [ ! -f "$WORK_DIR/.gitignore" ] || ! grep -qxF ".heimdall/pending-rename" "$WORK_DIR/.gitignore" 2>/dev/null; then
+      printf '.heimdall/pending-rename\n' >> "$WORK_DIR/.gitignore" 2>/dev/null || true
+    fi
+  fi
+  git -C "$WORK_DIR" add -A 2>/dev/null || true
   git -C "$WORK_DIR" commit -q -m "initial commit (auto-created by heimdall)" --allow-empty --no-verify 2>/dev/null || true
 fi
 

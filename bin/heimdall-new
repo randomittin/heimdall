@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# heimdall-new — start a new project cleanly in its own git repository.
+#
+# Usage:
+#   hmd new [name] [--dir <parent>]
+#   hmd new -h | --help
+#
+# Creates <parent>/<name> (or hmd-project-<YYYYMMDD-HHMM> when [name] is omitted,
+# marked pending rename), runs `git init` and `heimdall-init` inside it, and
+# prints the created path. Refuses nested `git init` inside an existing repo and
+# falls back from `/` to `$HOME/Downloads` or `$HOME`.
+#
+# Exit: 0 = created & initialized; 1 = IO/repo error; 2 = usage / invalid name.
+set -euo pipefail
+
+SELF="$0"
+while [ -h "$SELF" ]; do
+  _d="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$_d/$SELF" ;; esac
+done
+BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+PROJ_LIB="$BIN_DIR/lib/project-dir.sh"
+INIT_BIN="$BIN_DIR/heimdall-init"
+
+usage() {
+  cat <<'EOF'
+heimdall-new — start a new project cleanly in its own git repository
+
+Usage:
+  hmd new [name] [--dir <parent>]
+  hmd new -h | --help
+
+Options:
+  --dir <parent>   Create the project folder inside <parent> (default: current dir)
+  -h, --help       Show this help
+
+Notes:
+  - When [name] is omitted, creates hmd-project-<YYYYMMDD-HHMM> (with -2, -3...
+    on collision) and marks .heimdall/pending-rename until renamed with `hmd rename`.
+  - When run from `/`, falls back cleanly to ~/Downloads (or ~) instead of `/`.
+  - Refuses to create a nested `.git` inside an existing git repository.
+EOF
+}
+
+if [ ! -r "$PROJ_LIB" ]; then
+  echo "  Error: missing helper library at $PROJ_LIB" >&2
+  exit 1
+fi
+# shellcheck source=lib/project-dir.sh
+. "$PROJ_LIB"
+
+ARG_DIR=""
+NAME=""
+HAS_NAME=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    --dir)
+      [ $# -ge 2 ] || { echo "  Error: --dir requires a directory path" >&2; exit 2; }
+      ARG_DIR="$2"
+      shift 2
+      ;;
+    --dir=*)
+      ARG_DIR="${1#*=}"
+      shift
+      ;;
+    -*)
+      if [ "$HAS_NAME" -eq 0 ] && [ $# -eq 1 ]; then
+        # Let hmd_validate_project_name reject flag-shaped names like `-bad` cleanly.
+        NAME="$1"
+        HAS_NAME=1
+        shift
+      else
+        echo "  Error: unknown option: $1" >&2
+        usage >&2
+        exit 2
+      fi
+      ;;
+    *)
+      if [ "$HAS_NAME" -eq 1 ]; then
+        echo "  Error: unexpected extra argument: $1" >&2
+        usage >&2
+        exit 2
+      fi
+      NAME="$1"
+      HAS_NAME=1
+      shift
+      ;;
+  esac
+done
+
+if [ "$HAS_NAME" -eq 1 ]; then
+  if ! hmd_validate_project_name "$NAME"; then
+    echo "  Error: invalid project name '$NAME' (use letters, digits, '.', '_', '-'; no path separators, whitespace, '..', or leading '-' / '.')" >&2
+    exit 2
+  fi
+fi
+
+RAW_BASE="${ARG_DIR:-$PWD}"
+if [ ! -d "$RAW_BASE" ]; then
+  echo "  Error: base directory does not exist: $RAW_BASE" >&2
+  exit 1
+fi
+
+if git -C "$RAW_BASE" rev-parse --git-dir >/dev/null 2>&1; then
+  OUTER="$(git -C "$RAW_BASE" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$RAW_BASE")"
+  echo "  Error: current directory is already inside a git repository ($OUTER)." >&2
+  echo "  cd outside that repository (e.g. ~/Downloads or ~/projects) or pass --dir <parent>." >&2
+  exit 1
+fi
+
+RAW_PHYS="$(hmd_phys_dir "$RAW_BASE")" || { echo "  Error: cannot resolve directory: $RAW_BASE" >&2; exit 1; }
+BASE="$RAW_PHYS"
+if [ "$RAW_PHYS" = "/" ]; then
+  BASE="$(hmd_safe_generic_base "$RAW_PHYS")" || {
+    echo "  Error: cannot create project in '/' and no writable HOME fallback found" >&2
+    exit 1
+  }
+  printf "  Note: cannot create project in '/'; using fallback base: %s\n" "$BASE"
+fi
+
+TARGET=""
+IS_DEFAULT=0
+if [ "$HAS_NAME" -eq 1 ]; then
+  TARGET="$BASE/$NAME"
+  if [ -e "$TARGET" ]; then
+    echo "  Error: target already exists: $TARGET" >&2
+    exit 1
+  fi
+  mkdir -p "$TARGET" || { echo "  Error: could not create directory: $TARGET" >&2; exit 1; }
+  TARGET="$(hmd_phys_dir "$TARGET" 2>/dev/null || printf '%s' "$TARGET")"
+else
+  IS_DEFAULT=1
+  TARGET="$(hmd_mkdir_unique_project "$BASE")" || {
+    echo "  Error: could not create project directory under $BASE" >&2
+    exit 1
+  }
+fi
+
+if ! git -C "$TARGET" init -q; then
+  echo "  Error: git init failed in $TARGET" >&2
+  exit 1
+fi
+
+if [ "$IS_DEFAULT" -eq 1 ]; then
+  hmd_mark_pending_rename "$TARGET" "$(basename "$TARGET")" || true
+fi
+
+if [ -x "$INIT_BIN" ]; then
+  ( cd "$TARGET" && "$INIT_BIN" ) || {
+    echo "  Error: heimdall-init failed in $TARGET" >&2
+    exit 1
+  }
+fi
+
+printf '  Created project: %s\n' "$TARGET"
+if [ "$IS_DEFAULT" -eq 1 ]; then
+  printf "  Pending rename: default name '%s' — run 'hmd rename <name>' once project context is clear.\n" "$(basename "$TARGET")"
+fi
+printf '  Next: cd "%s"\n' "$TARGET"
+exit 0
