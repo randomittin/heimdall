@@ -2,14 +2,11 @@
 # hmd-local-launch.sh — what bin/heimdall needs for the `local` backend (`hmd via local`). Functions only: sourcing it runs nothing.
 # `local` is claude itself, with every model call answered by models on this machine through bin/heimdall-local's loopback gateway.
 
-_hmd_is_local_backend() { [ "${HMD_BACKEND:-claude-code}" = "local" ]; }
-
-# hmd_local_activate <plugin_dir> — once the backend is known to be local, every claude this launcher starts runs behind the gateway:
-# the two interactive launches (hmd_supervised_claude) and the print launch (_HMD_CLAUDE_RUN, used by capture_and_emit_usage).
+# hmd_local_activate <plugin_dir> — once the backend is known to be local: _HMD_LOCAL_BIN, and the print launch (_HMD_CLAUDE_RUN, used by
+# capture_and_emit_usage) goes behind the gateway. bin/heimdall redirects its interactive launches itself.
 hmd_local_activate() {
   _HMD_LOCAL_BIN="$1/bin/heimdall-local"
   _HMD_CLAUDE_RUN=("$_HMD_LOCAL_BIN" run -- claude)
-  hmd_supervised_claude() { hmd_supervised_launch claude-code "$_HMD_LOCAL_BIN" run -- "${HMD_CLAUDE_BIN:-claude}" "$@"; }
 }
 
 # hmd_local_team_line <plugin_dir> <work_dir> <permission_flag> [task_file] — the line a team pane types. Uses the launcher's shell_quote.

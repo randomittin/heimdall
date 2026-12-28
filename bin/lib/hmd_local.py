@@ -15,6 +15,10 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
   disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
   A request too long for the strong model goes to the fast one.
 
+SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
+  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
+  three loaded; with fewer, models are reloaded between calls.
+
 LOCAL SESSION (hmd via local, or local as the backend)
   claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
   endpoint, no prompt is logged. This covers model calls only: tools that use the network, and other plugins that call a model on
@@ -142,6 +146,9 @@ def run(words):
     except FileNotFoundError as exc:
         _say("cannot start %s: %s" % (command[0], exc))
         return 127
+    finally:
+        for hint in engine.hints:  # said after claude has given the terminal back
+            _say(hint)
 
 
 def main(argv):

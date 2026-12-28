@@ -18,6 +18,9 @@ HARD_QUESTION = ("Does answering this request correctly need careful multi-step 
                  "rather than simple recall or a one-step answer?")
 AGREE_QUESTION = "Do answer A and answer B reach the same conclusion?"
 AGREE_CUT = 0.5
+# What a failed judge call counts as. A judge that cannot answer never fails the request: the prompt is treated as hard, and two
+# drafts (being below AGREE_CUT) as disagreeing.
+JUDGE_FAILED = -1.0
 JUDGE_STATE_CHARS = 8000
 DRAFT_CHARS = 6000
 OUTPUT_RESERVE = 4096
@@ -123,6 +126,7 @@ class Engine(object):
         self._lock = threading.Lock()
         self._pins = collections.OrderedDict()
         self._learned_ctx = {}
+        self.hints = {}  # setup problems met on the way, once each, in order
 
     # -- models ---------------------------------------------------------------
 
@@ -152,6 +156,7 @@ class Engine(object):
         return model
 
     def _judge(self, served, key, question, state, notes):
+        """The judge's probability, None when the server does not serve a judge, JUDGE_FAILED when its call fails."""
         judge = self.name("judge")
         if judge not in served:
             notes.append("the judge model %r is not served" % judge)
@@ -159,14 +164,20 @@ class Engine(object):
         try:
             return self.client.noul(judge, key, question, clip(state, JUDGE_STATE_CHARS))
         except LocalError as exc:
-            notes.append("the judge %r failed: %s" % (judge, exc.message))
-            return None
+            hint = "the judge %r failed: %s" % (judge, exc.message)
+            if "batch size" in exc.message:
+                hint = "the judge %r refused its input: raise ubatch-size on llama-server (default 512; 8192, with batch-size 8192, works)" % judge
+            notes.append(hint)
+            self.hints[hint] = True
+            return JUDGE_FAILED
 
     def _hard_role(self, served, text, notes):
-        """'strong' when the judge calls the request hard; the fast model when it does not, or when there is no judge."""
+        """'strong' when the judge calls the request hard or cannot answer; 'fast' when it calls it easy, or when there is no judge."""
         probability = self._judge(served, "hard", HARD_QUESTION, "User request: " + text, notes)
         if probability is None:
             return "fast"
+        if probability == JUDGE_FAILED:
+            return "strong"
         hard = probability >= self.config["threshold"]
         notes.append("judged %s (%.2f)" % ("hard" if hard else "easy", probability))
         return "strong" if hard else "fast"
