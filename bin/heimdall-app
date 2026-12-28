@@ -3703,6 +3703,7 @@ cmd_pair_window_loop() {
       continue
     fi
     if _pw_confirm_connect_live "$PW_REPO"; then tok=""; continue; fi  # a connect --confirm began while gh or the relay were asked
+    if [ "$PW_RECHECK" = true ]; then tok=""; continue; fi  # connect, add-device or disconnect --device changed something while gh or the relay were asked
     if ! _pw_launch_client tok "$([ "$launched_acct" = true ] && echo account)"; then
       _pw_give_up "the window's relay client could not be started and no phone is paired" && break
       _pw_hold "$poll_s"
