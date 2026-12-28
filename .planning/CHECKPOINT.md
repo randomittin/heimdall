@@ -1,31 +1,32 @@
 <!-- heimdall-auto-checkpoint:begin -->
-## Auto-checkpoint — 2026-12-28T06:17:59Z
+## Auto-checkpoint — 2026-12-28T06:28:05Z
 
 > Written automatically at session end (mechanical, no LLM). Run `/hmd:save`
 > for a richer human/LLM-authored handoff — it enriches this same file.
 
 - **Branch:** main
-- **HEAD:** 5819ad77
+- **HEAD:** 935c1297
 - **Phase:** unknown
 - **Active goal:** none
-- **Uncommitted files:** 0
+- **Uncommitted files:** 3
 
 ### What must never be lost (the resume contract)
 > Graded on the next restart by `heimdall-resume-probe` against the digests in
 > `.planning/RESUME-KEY.json`, written at save time — while the knowledge is
 > still present. A field that does not survive this write FAILS the save.
 
-- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-12-28T05:35:30Z session 5ea145fe-4e72-40a6-a871-32492911f109 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:36:12Z session 3deffb8d-18e7-480d-a50e-5acbab24fdda — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:37:56Z session 69681802-52f9-4ed2-a50e-6aa07c652793 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:38:53Z session 3deffb8d-18e7-480d-a50e-5acbab24fdda — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:47:13Z session 3044c028-c603-45f2-a767-4e807afec957 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T06:17:58Z session 9544285d-e646-4308-b235-d5d6e197a07d — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 0 uncommitted files
+- **In progress:** phase=unknown · goal=none · compaction (auto) at 2026-12-28T05:37:56Z session 69681802-52f9-4ed2-a50e-6aa07c652793 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:38:53Z session 3deffb8d-18e7-480d-a50e-5acbab24fdda — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T05:47:13Z session 3044c028-c603-45f2-a767-4e807afec957 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T06:17:58Z session 9544285d-e646-4308-b235-d5d6e197a07d — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T06:19:28Z session ac64394c-5bbd-4afe-93b0-00f99f97a8e9 — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail wentcompaction (auto) at 2026-12-28T06:28:05Z session 258e040f-6f51-441e-9a0b-549e9aba269e — checkpoint auto-taken by the PreCompact hook before context was rewritten; if the resumed session feels thin, this is where the detail went · in flight: 3 uncommitted file(s) — .planning/CHECKPOINT.md.planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json.planning/settings.json
 - **Gated decisions:** push gate FAILING — nothing may be pushed until it clearsfirst live hmd send to @madhavan (operator, dry run first)npm publish (operator); full cold sweep for the heimdall release (developer's call); first live hmd send to @madhavan (operator)approve relay-deploy production environment in GitHub Actions (canary PASS on 68229eee)iOS TestFlight 1.3.0 (15) needs ASC_ISSUER_ID and key choice (CZXH54SPBZ or L9THS5BZYH)heimdall npm publish (operator runs release/ship.sh --npm-only)git init + mkdir in generic root folders needs confirmation on root list and prompt vs silent naming
-- **Held branches:** subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938)subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643)subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7 (9 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7)subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84)worktree-agent-a02e0b61662c89dd2 (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2)worktree-agent-a21537b121081222d (5 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d)worktree-agent-a9af528198b7e6a9f (8 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f)worktree-agent-af5ad2fe39acaf38e (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e)feat/auto-git-init-new (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/feat-auto-git-init-new)fix/broken-manifest-plugins (1 commit(s) not on main)perf-app-pair (4 commit(s) not on main)perf-attach (1 commit(s) not on main)perf-mutants (4 commit(s) not on main)perf-shell-heavy (1 commit(s) not on main)perf-view (1 commit(s) not on main)readme-launch (2 commit(s) not on main)worktree-agent-a01812998a16c79bf (2 commit(s) not on main)worktree-agent-a0b3b29e1ead39351 (5 commit(s) not on main)worktree-agent-a3236595ab3b3adbd (1 commit(s) not on main)worktree-agent-a4ddcfc5c10a426d1 (4 commit(s) not on main)worktree-agent-a540397c1f134aa66 (1 commit(s) not on main)worktree-agent-a58aa859c281c70a8 (13 commit(s) not on main)worktree-agent-a5e40bbcd8616400e (6 commit(s) not on main)worktree-agent-a748f2d5d2d8b8d87 (1 commit(s) not on main)worktree-agent-a757edcc7298ab070 (3 commit(s) not on main)worktree-agent-ab644b92c05a00b17 (1 commit(s) not on main)
-- **Unpushed:** 11 commit(s) unpushed on main (HEAD 5819ad77, upstream origin/main)
+- **Held branches:** subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938)subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643)subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7 (9 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Layer-1-and-Claude-Wake-Fix-Coder-coder-16df9fb7)subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84 (2 commit(s) not on main, at /Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Quota-Detect-and-Recorder-Coder-coder-c929bd84)worktree-agent-a02e0b61662c89dd2 (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a02e0b61662c89dd2)worktree-agent-a21537b121081222d (5 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a21537b121081222d)worktree-agent-a9af528198b7e6a9f (8 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f)worktree-agent-af5ad2fe39acaf38e (1 commit(s) not on main, at /Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e)perf-app-pair (4 commit(s) not on main)perf-attach (1 commit(s) not on main)perf-mutants (4 commit(s) not on main)perf-shell-heavy (1 commit(s) not on main)perf-view (1 commit(s) not on main)readme-launch (2 commit(s) not on main)worktree-agent-a01812998a16c79bf (2 commit(s) not on main)worktree-agent-a0b3b29e1ead39351 (5 commit(s) not on main)worktree-agent-a3236595ab3b3adbd (1 commit(s) not on main)worktree-agent-a4ddcfc5c10a426d1 (4 commit(s) not on main)worktree-agent-a540397c1f134aa66 (1 commit(s) not on main)worktree-agent-a58aa859c281c70a8 (13 commit(s) not on main)worktree-agent-a5e40bbcd8616400e (6 commit(s) not on main)worktree-agent-a748f2d5d2d8b8d87 (1 commit(s) not on main)worktree-agent-a757edcc7298ab070 (3 commit(s) not on main)worktree-agent-ab644b92c05a00b17 (1 commit(s) not on main)
+- **Unpushed:** 23 commit(s) unpushed on main (HEAD 935c1297, upstream origin/main)
 - **Open warnings:** hmdapp app-side needed: refusal ack must parse detail=='non-increasing-seq' + numeric last; phone register_push loop = 99% of 5,200 acks/day; restart hmd app connect for push-test + WebSocket hmd leg; launch-brief handbacks not yet written to hmdapp/docs.⚠ push gate is RED⚠ 10 worktree(s) flagged dirty or unmerged
 - **Refuted claims:** module-consent-waiver's 7 failures were real defects → they were starvation artifacts from my own stray load generators; solo run is 65/0the OmniRoute gateway is wedged at the HTTP layer → it is a webpack DEV server recompiling per request; it answered / with 307 after 141.78sthe 6 sweep reds on f166096a were code regressions → 5 were timing budgets under external load 18-45 (A/B: main faster than fd256c80), 1 was a 30-day reachability exemption that expired on 2026-09-21companion-view zlib size red was a load flake → a real test race: a plain frame in flight answered the wait; fixed 97aa9527temp-dir leaks do not fail a sweep → leaks over 50 MB count as red, even when another program made themthe arming of 2026-12-24 was released by a session in another repository → this session's own auto PreCompact at 14:22:25Z ran the release hook, and no compaction finished
 
-### Worktree ledger — nothing-lost proof (25 of 31 worktree(s) scanned (+6 more not scanned))
+### Worktree ledger — nothing-lost proof (25 of 32 worktree(s) scanned (+7 more not scanned))
 > Base ref: `main`. Clean = zero uncommitted files AND HEAD merged into base.
 
 - 15/25 clean, 10 flagged — rescue these before restarting:
+- DIRTY `/Users/rj/Downloads/heimdall` — 3 uncommitted file(s)
 - DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938` — 3 uncommitted file(s)
 - UNMERGED `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Agy-Sidecar-and-Fork-Resume-Coder-coder-6e06a938` — HEAD has commits not on `main`
 - DIRTY `/Users/rj/.gemini/antigravity-cli/worktrees/ee18b81e-dd38-4162-b404-b12b5145b7d9/subagent-Claude-Wake-and-Agent-Resume-Coder-coder-c0b58643` — 3 uncommitted file(s)
@@ -39,11 +40,10 @@
 - DIRTY `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a3024b7db20746604` — 3 uncommitted file(s)
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-a9af528198b7e6a9f` — HEAD has commits not on `main`
 - UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/agent-af5ad2fe39acaf38e` — HEAD has commits not on `main`
-- UNMERGED `/Users/rj/Downloads/heimdall/.claude/worktrees/feat-auto-git-init-new` — HEAD has commits not on `main`
 
 ### This session's edited files (edit-tracker — git log cannot attribute these)
 ```
-[heimdall] edit tracker: 58 files, 79 operations
+[heimdall] edit tracker: 61 files, 84 operations
   /Users/rj/Downloads/heimdall/.claude/worktrees/fix-session-ended-answer/relay/test/hmd-ws.spec.ts (2x) [ok]
   /Users/rj/Downloads/heimdall/.claude/worktrees/fix-session-ended-answer/relay/src/session.ts (1x) [ok]
   /Users/rj/Downloads/heimdall/.claude/worktrees/fix-session-ended-answer/relay/README.md (1x) [ok]
@@ -102,29 +102,41 @@
   /Users/rj/Downloads/heimdall/.claude/worktrees/feat-auto-git-init-new/test/auto-git-init-new.test.sh (1x) [ok]
   /Users/rj/Downloads/heimdall/.claude/worktrees/feat-auto-git-init-new/bin/heimdall-init (1x) [ok]
   /Users/rj/Downloads/heimdall/.claude/worktrees/feat-auto-git-init-new/bin/heimdall (1x) [ok]
+  /Users/rj/Downloads/heimdall/.claude/worktrees/fix-claim-check-hermetic/test/heimdall-claim-check.test.sh (3x) [ok]
+  /Users/rj/Downloads/heimdall/.claude/worktrees/fix-install-reset-leak/test/install-reset.test.sh (1x) [ok]
+  /Users/rj/Downloads/heimdall/.claude/worktrees/fix-install-lean-profile-leak/test/install-lean-profile.test.sh (1x) [ok]
 ```
 
 ### Gate state (push-gate verdict — FAILING)
 > RED — do not push until this clears. Detail:
 ```
 GATE FAILED: Tests not passing
+GATE FAILED: Lint not clean -- uncovered: 20 lintable file(s) changed since the last push are not covered by the lint receipt (e.g. bin/heimdall, bin/heimdall-init, bin/heimdall-new) - run: /Users/rj/.heimdall/.agy-plugin/bin/heimdall-stop-lint --since-push
+  Fix it and let bin/heimdall-stop-lint re-run, or waive explicitly (logged): HMD_LINT_WAIVER='<reason>' heimdall-state mark-clean
 GATE FAILED: Changes pending re-test
-GATE FAILED: sweep receipt is STALE — receipt HEAD 417334aa6555464e029afb6292368aebb77fdf3d != current HEAD 5819ad77ea9c84d064cdf77bf518587b637485e6 (commits landed since the sweep ran, including non-hook-owned paths: .planning/CHECKPOINT.md,.planning/STATE.md). Run: bash test/run-all.sh --since-green
-GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for 68229eee766e, HEAD is 5819ad77ea9c (commits landed since the journeys ran, including paths that are not the hooks' own: .gitleaks.toml, .planning/CHECKPOINT.md, .planning/STATE.md and 6 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
+GATE FAILED: sweep receipt is STALE — receipt HEAD 417334aa6555464e029afb6292368aebb77fdf3d != current HEAD 935c1297aeb5a13dd5fce0e5eb8a676e384b8a90 (commits landed since the sweep ran, including non-hook-owned paths: .planning/CHECKPOINT.md,.planning/STATE.md,.planning/settings.json). Run: bash test/run-all.sh --since-green
+GATE FAILED: no use-case journey receipt vouches for HEAD either: STALE: the use-case journey receipt is for 68229eee766e, HEAD is 935c1297aeb5 (commits landed since the journeys ran, including paths that are not the hooks' own: .gitleaks.toml, .planning/CHECKPOINT.md, .planning/STATE.md and 32 more). Run: bash test/use-cases/run.sh (a green full run on a clean, committed tree writes /Users/rj/Downloads/heimdall/.heimdall/receipts/use-cases.json, which this gate takes in place of a full sweep; only a release needs the sweep).
 Quality gates not met. Push blocked.
 ```
 
 ### Recent commits
-- 5819ad77 journal: [COMMUNICATION] wip: 21 edit-op checkpoint (heimdall-wip)
-- 07971ca5 wip: 21 edit-op checkpoint (heimdall-wip)
-- 417334aa journal: [COMMUNICATION] fix(relay): deduplicate device-record write errors per outage
-- 7d1e7c39 fix(relay): deduplicate device-record write errors per outage
-- cccbc322 wip: 6 edit-op checkpoint (heimdall-wip)
-- 990906de heimdall: auto-checkpoint (3 files)
-- 30730b4f journal: [COMMUNICATION] fix(secrets): clear PW_TOKEN without quotes and allowlist c5fd5694 false positive
-- a8e5e066 fix(secrets): clear PW_TOKEN without quotes and allowlist c5fd5694 false positive
-- 0aa57f65 journal: [COMMUNICATION] fix(secrets): split empty PW_TOKEN reset and allowlist f9c3d192 false positive
-- 08edcb6b fix(secrets): split empty PW_TOKEN reset and allowlist f9c3d192 false positive
+- 935c1297 Merge branch 'fix/install-lean-profile-leak'
+- 6ef47820 Merge branch 'fix/install-reset-leak'
+- 830a6413 Merge branch 'fix/claim-check-hermetic'
+- ddd4451f Merge branch 'feat/auto-git-init-new'
+- f7341f70 Merge branch 'fix/broken-manifest-plugins'
+- af2490df test(lean): prune finished sandboxes in install-lean-profile
+- cb35db44 fix(test): prune scenario sandboxes and trap temp cleanup in install-reset
+- fbc08b1f journal: [COMMUNICATION] wip: 6 edit-op checkpoint (heimdall-wip)
+- 7e435f5c test(claim-check): isolate PREMATURE_REPORT cases from host env
+- cfcdfcb3 wip: 6 edit-op checkpoint (heimdall-wip)
+
+### Uncommitted changes (git status --porcelain)
+```
+ M .planning/CHECKPOINT.md
+ M .planning/ledger/checkpoints/haid_rj.rishabhs-macbook-air-2185.json
+ M .planning/settings.json
+```
 
 ### Resume
 Runnable, in order:
