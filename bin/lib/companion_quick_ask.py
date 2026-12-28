@@ -332,12 +332,12 @@ def parse_choice(raw, known):
     return op, ids
 
 
-def _run_model(prompt):
+def _run_model(prompt, root=None):
     producers = _sibling("dashboard_producers")
     if producers is None:
         raise Failed("timeout")
     try:
-        return producers.run_model(prompt, timeout_s=MODEL_TIMEOUT_S)
+        return producers.run_model(prompt, timeout_s=MODEL_TIMEOUT_S, root=root)
     except Exception as e:           # a GenerationError (timeout, failed) or a runner that is missing: one outcome for the phone
         sys.stderr.write("companion_quick_ask: model call failed: %s\n" % type(e).__name__)
         raise Failed("timeout") from None
@@ -348,7 +348,7 @@ def answer(root, text, model=None):
     cands = candidates(root)
     if not cands:
         raise Failed("no-tile")
-    op, ids = parse_choice((model or _run_model)(build_prompt(text, cands)), {c["id"] for c in cands})
+    op, ids = parse_choice((model or (lambda p: _run_model(p, root)))(build_prompt(text, cands)), {c["id"] for c in cands})
     return ids, compose(op, [next(c for c in cands if c["id"] == i) for i in ids], time.time())
 
 

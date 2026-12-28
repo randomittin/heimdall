@@ -94,7 +94,8 @@ def run_one_mutant(index, source, base, old, new):
     target = os.path.join(directory, "dashboard_producers.py")
     with open(target, "w", encoding="utf-8") as f:
         f.write(source.replace(old, new))
-    os.symlink(os.path.join(os.path.dirname(MODULE), "companion_ui_panels.py"), os.path.join(directory, "companion_ui_panels.py"))
+    for sibling in ("companion_ui_panels.py", "hmd_local_context.py"):  # what the module loads from beside itself
+        os.symlink(os.path.join(os.path.dirname(MODULE), sibling), os.path.join(directory, sibling))
     try:
         done = subprocess.run([sys.executable, os.path.realpath(__file__), target, STORE_FILE], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240,

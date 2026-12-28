@@ -57,6 +57,16 @@ _hrc_is_judgment() {
   return 1
 }
 
+_hrc_is_local() { [ -n "${HMD_LOCAL_SESSION_URL:-}" ] || [ "${HMD_BACKEND:-}" = "local" ]; }
+
+# A local session (`hmd via local`) keeps model calls on this machine, and judgment may only go to the real Anthropic API. Both cannot
+# hold, so judgment is refused there: it is neither run on local models nor sent out from a session that was promised to stay local.
+_hrc_refuse_local_judgment() {
+  _hrc_is_local || return 0
+  echo "hmd-route-claude: refusing to run judgment inside a local session: judgment goes only to the Anthropic API, which a local session does not contact, and never to local models. Run it from a session that is not local." >&2
+  exit 3
+}
+
 # _hrc_route_bin — resolve the routing binary, repo-relative first, then PATH. Prints
 # the path and returns 0, or prints nothing and returns 1 (fail-open case).
 _hrc_route_bin() {
@@ -78,6 +88,7 @@ _hrc_route_bin() {
 # route to, hermetically, with no real launch and no real binary required.
 if [ "${1:-}" = "--print-endpoint" ]; then
   if _hrc_is_judgment; then
+    _hrc_refuse_local_judgment
     if . "$HRC_LIB_DIR/hmd-gate-endpoint.sh" 2>/dev/null; then
       printf '%s\n' "$HMD_PROVIDER_BASE_URL"
       exit 0
@@ -98,6 +109,7 @@ if [ -z "$REAL_CLAUDE" ]; then
 fi
 
 if _hrc_is_judgment; then
+  _hrc_refuse_local_judgment
   if . "$HRC_LIB_DIR/hmd-gate-endpoint.sh" 2>/dev/null; then
     # Apply hmd_gate_exec's own pin ourselves, via a real, direct `exec` (never routed
     # through `env`, so no wrapper process is left supervising the real one). Same
@@ -119,5 +131,9 @@ if HRC_ROUTE_BIN="$(_hrc_route_bin)"; then
 fi
 
 # No routing binary resolvable — fail open onto the unrouted real binary, exactly the
-# call this shim replaces.
+# call this shim replaces. Not on the local backend: unrouted would mean the cloud.
+if _hrc_is_local; then
+  echo "hmd-route-claude: the backend is local and the routing binary is missing — refusing to launch claude unrouted" >&2
+  exit 3
+fi
 exec "$REAL_CLAUDE" "$@"
