@@ -368,6 +368,8 @@ ALLOW = [
       "docstring of the push-configuration probe: says what a bare push would send; the code reads `git config` and sends nothing"),
     A("bin/lib/hmd_repo_receipt.py", "git-push", "for example: git push <remote> HEAD", "HINT",
       "printed for the human inside a refusal: the push shape a repo-checks receipt can cover (one named branch of the commit it was recorded for); the receipt checker never pushes"),
+    A("bin/heimdall-state", "git-push", '--rerun "git push"', "HINT",
+      "display string passed via --rerun to heimdall-suite-closure verify-receipt for python3-mismatch guidance; heimdall-state never pushes"),
     A("bin/lib/rule-inventory.sh", "git-push", "before .*git push", "DATA",
       "a row in the rule-inventory table mapping a CLAUDE.md rule to the hook that enforces it"),
     A("bin/lib/phone_deny_risk.py", "git-push", "git push (any form)", "DATA",

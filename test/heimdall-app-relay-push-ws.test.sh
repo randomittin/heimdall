@@ -1041,12 +1041,25 @@ PYEOF
   fi
   ws_stop
 
-  # Z10: wss. The real client over TLS to a fake relay with a throwaway certificate (trusted through SSL_CERT_FILE): the
-  # upgrade, the SSLSocket reads, a command and its ack
+  # Z10: wss. The real client over TLS to a fake relay with a throwaway certificate (loaded via the library's CA_FILES
+  # test seam, since 1c119e18 intentionally ignores SSL_CERT_FILE/SSL_CERT_DIR): the upgrade, the SSLSocket reads, a command and its ack
   if command -v openssl >/dev/null 2>&1 \
      && openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TMPROOT/z.key" -out "$TMPROOT/z.crt" -days 2 \
           -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1; then
-    W_RELAY_ARGS="--ws --tls $TMPROOT/z.crt $TMPROOT/z.key" XS_SCHEME=https ws_start Z10 env SSL_CERT_FILE="$TMPROOT/z.crt"
+    cat > "$TMPROOT/z_tls_run.py" <<'PYEOF'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+cert, client_path = sys.argv[1], sys.argv[2]
+loader = SourceFileLoader("heimdall_relay_client_z10", client_path)
+mod = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+mod.ACCOUNT.CA_FILES = (cert,)
+sys.argv = [client_path] + sys.argv[3:]
+sys.exit(mod.main())
+PYEOF
+    W_RELAY_ARGS="--ws --tls $TMPROOT/z.crt $TMPROOT/z.key" XS_SCHEME=https ws_start Z10 python3 "$TMPROOT/z_tls_run.py" "$TMPROOT/z.crt"
     ws_command 1 '{"action":"send-message","params":{"text":"z10 over wss"}}'
     Z10_ACK="$(ws_ack 1)"
     if grep -q '"event":"stream_open","transport":"ws"' "$W_OUT" && [ "$(head -1 "$W_LOG/stream-transport.log" 2>/dev/null)" = "ws asked=yes" ] \
