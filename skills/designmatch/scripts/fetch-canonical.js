@@ -70,6 +70,7 @@ async function main() {
   const session = await launchBrowser({
     headless: !args.headed,
     headed: Boolean(args.headed),
+    targetUrl: url,
   });
   const browser = session.browser;
   let savedCount = 0;
