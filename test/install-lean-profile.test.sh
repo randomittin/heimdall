@@ -38,11 +38,21 @@ lp_missing() {
   LC_ALL=C comm -23 "$UC_ROOT/lp-tracked.txt" "$UC_ROOT/lp-disk.txt"
 }
 
+# lp_drop PATH... -- free a finished scenario's sandbox or release clone so peak disk stays small and exit cleanup is instant.
+lp_drop() {
+  local d
+  for d in "$@"; do
+    [ -e "$d" ] || continue
+    chmod -R u+rwX "$d" 2>/dev/null || true
+    rm -rf "$d" 2>/dev/null || true
+  done
+}
+
 # lp_release NAME TAG CMD... -- a copy of the tree under test with ONE more commit (CMD runs in the copy), tagged TAG: a release the installer can be pointed at.
 lp_release() {
   local name="$1" tag="$2" dir="$UC_ROOT/rel-$1"
   shift 2
-  git clone -q --no-hardlinks "$UC_TREE" "$dir" || uc_fatal "cannot copy the tree under test for the $name release"
+  git clone -q "$UC_TREE" "$dir" || uc_fatal "cannot copy the tree under test for the $name release"
   ( cd "$dir" && "$@" ) || uc_fatal "the $name release edit failed"
   git -c core.hooksPath=/dev/null -C "$dir" add -A -f || uc_fatal "cannot stage the $name release"
   git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=use-case@example.invalid -c user.name=use-case \
@@ -130,6 +140,7 @@ if [ ! -e "$CLONE/test" ]; then uc_ok "INV-L7: the upgraded tree is still lean (
 if [ ! -e "$CLONE/test/lean-probe-suite.test.sh" ]; then uc_ok "the new release's non-runtime file stays off disk"; else uc_bad "the new release's test file is on disk"; fi
 if [ -x "$CLONE/bin/lib/lean_probe.sh" ]; then uc_ok "the new release's new runtime file is on disk and executable (the lean set was re-derived)"; else uc_bad "bin/lib/lean_probe.sh, new in this release, is missing from the lean tree"; fi
 if [ "$(git -C "$CLONE" config --bool --get core.sparseCheckout 2>/dev/null || true)" = true ]; then uc_ok "the clone is still a sparse checkout"; else uc_bad "the upgrade left the sparse checkout"; fi
+lp_drop "$UC_ROOT/lean" "$UC_ROOT/rel-next"
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
 # 3. marker present, or grandfathered: the install is full
@@ -141,6 +152,7 @@ uc_rc "3. a fresh install.sh whose runtime home holds the setup marker finishes"
 uc_jq "the profile recorded is full" '.profile == "full"' "$RT/profile.json"
 lp_full_tree "marker present" "$CLONE"
 if ! grep -q 'Applying lean profile' "$UC_OUT"; then uc_ok "marker present: the installer applied nothing"; else uc_bad "the installer applied the lean profile over a marker"; fi
+lp_drop "$UC_ROOT/marker"
 
 uc_sandbox grandfathered
 RT="$UC_ROOT/grandfathered/runtime-home"; mkdir -p "$RT"
@@ -150,6 +162,7 @@ uc_install "$UC_HOME" "$UC_WORK" SHELL=/bin/zsh HEIMDALL_HOME="$RT"
 uc_rc "a fresh install.sh whose skills-config.json says grandfathered finishes" 0
 uc_jq "the profile recorded is full" '.profile == "full"' "$RT/profile.json"
 lp_full_tree "grandfathered" "$CLONE"
+lp_drop "$UC_ROOT/grandfathered"
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
 # 4. INV-L8: a plain re-run over an install with no record writes nothing and changes nothing
@@ -169,6 +182,7 @@ lp_full_tree "plain re-run" "$CLONE"
 git -C "$CLONE" config --local --list | LC_ALL=C sort > "$UC_ROOT/norecord-config-after.txt"
 if cmp -s "$UC_ROOT/norecord-config-before.txt" "$UC_ROOT/norecord-config-after.txt"; then uc_ok "INV-L8: the clone's git config is byte-identical"; else uc_bad "the plain re-run changed the clone's git config"; fi
 if ! grep -Eq '[Ll]ean profile' "$UC_ROOT/norecord-2.out" "$UC_ERR"; then uc_ok "INV-L8: the plain re-run says nothing about profiles"; else uc_bad "the plain re-run mentions the lean profile"; fi
+lp_drop "$UC_ROOT/norecord"
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
 # 5. lean never costs an install
@@ -180,6 +194,7 @@ uc_rc "5. a ref with no release/runtime-files.txt still installs" 0
 uc_has "...and says on stderr that the lean profile was not applied" "$UC_ERR" 'lean profile not applied'
 lp_full_tree "no runtime list" "$CLONE"
 uc_jq "...the decision stays recorded, so the next run tries again" '.profile == "lean"' "$CLONE/profile.json"
+lp_drop "$UC_ROOT/nolist" "$UC_ROOT/rel-nolist"
 
 uc_sandbox oldref
 CLONE="$UC_HOME/.heimdall"
@@ -189,5 +204,6 @@ uc_rc "a ref older than the profile library installs as before" 0
 if [ ! -e "$CLONE/profile.json" ]; then uc_ok "...with no record written"; else uc_bad "a record was written without the library"; fi
 lp_full_tree "old ref" "$CLONE"
 if ! grep -Eq '[Ll]ean profile' "$UC_OUT" "$UC_ERR"; then uc_ok "...and no noise about profiles"; else uc_bad "an old ref install mentions the lean profile"; fi
+lp_drop "$UC_ROOT/oldref" "$UC_ROOT/rel-oldref"
 
 uc_finish
