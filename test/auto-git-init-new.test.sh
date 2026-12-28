@@ -23,10 +23,6 @@ set -uo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
 BIN="$REPO/bin"
-HEIMDALL="$BIN/heimdall"
-INIT_BIN="$BIN/heimdall-init"
-NEW_BIN="$BIN/heimdall-new"
-RENAME_BIN="$BIN/heimdall-rename"
 PROJ_LIB="$BIN/lib/project-dir.sh"
 
 . "$REPO/test/lib/net-default-guard.sh"

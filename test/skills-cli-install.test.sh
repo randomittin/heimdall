@@ -365,7 +365,9 @@ eq "C/--recommended: the 3 that are not installed are suggested rows, the instal
 
 newcase
 CLIPATH="$SBX/bin/lib/skills_cli_install.py"
-enable $(printf '%s@claude-plugins-official ' $RECOMMENDED)
+_refs=()
+for _id in $RECOMMENDED; do _refs+=("${_id}@claude-plugins-official"); done
+enable "${_refs[@]}"
 cli consent auto
 eq "C/explicit_consent: (the sandbox manifest) consent auto" "0" "$RC"
 cli install --recommended --yes
