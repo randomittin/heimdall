@@ -504,7 +504,45 @@ spawn; lacks "and not refused when nothing is rerouted" "$OUT" "adjudication den
 FIX="$(HEIMDALL_FIX_WITH_CLAUDE=1 HMD_LOCAL_SESSION_URL=$MARK python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import issue_loop; print(issue_loop._run_claude_fix({}, {}, None)["reason"])' "$BIN/lib" 2>&1)"
 expect "the issue loop starts no cloud fix child from a local session" "$FIX" "local-session"
 
+echo "── commands that would start a model of their own ──"
+# A copy of bin whose targets only record that they were reached: nothing real can start, with or without the guard.
+mkdir -p "$WORK/gtree"; cp -R "$BIN" "$WORK/gtree/bin"; GBIN="$WORK/gtree/bin"
+for tool in heimdall-drain heimdall-queue rr heimdall-connect heimdall-caveman-eval heimdall-route heimdall-wrap heimdall-agy-sidecar heimdall-app heimdall-dash heimdall-ui; do
+  printf '#!/usr/bin/env bash\necho "ran %s $*" >> "%s"\n' "$tool" "$WORK/ran.log" > "$GBIN/$tool"; chmod +x "$GBIN/$tool"
+done
+guarded() { : > "$WORK/ran.log"; GOUT="$(cd "$WORK/repo" && PATH="$WORK/stubbin:$PATH" "${GHMD:-$GBIN/heimdall}" "$@" 2>&1 </dev/null)"; GRC=$?; RAN="$(cat "$WORK/ran.log")"; }
+for args in "queue drain" "rr fix-it" "rr connect" "connect" "caveman-eval refresh" "route claude" "wrap codex" "agy-sidecar daemon" "app connect" "dash run" "ui"; do
+  # shellcheck disable=SC2086  # split on purpose
+  guarded via local $args
+  expect "local backend refuses: hmd $args" "$GRC/${RAN:-nothing}" "3/nothing"
+  has "and names it, with the way to run it: hmd $args" "$GOUT" "hmd via claude-code ${args%% *}"
+done
+for args in "queue list" "queue drain --help" "rr status" "connect --status" "caveman-eval report" "route --url" "wrap claude" "app status" "dash ls"; do
+  # shellcheck disable=SC2086  # split on purpose
+  guarded via local $args
+  has "local backend still runs: hmd $args" "$RAN" "ran "
+done
+guarded backend select local; guarded queue drain
+expect "a saved local backend refuses the same way" "$GRC/${RAN:-nothing}" "3/nothing"
+guarded backend select claude-code
+HMD_LOCAL_SESSION_URL=$MARK guarded via claude-code queue drain
+expect "inside a local session another backend does not open the door" "$GRC/${RAN:-nothing}" "3/nothing"
+has "and it says to run it outside the session" "$GOUT" "outside this local session"
+HMD_LOCAL_SESSION_URL=$MARK guarded route claude
+has "inside a local session hmd route claude still runs (it gets the session settings)" "$RAN" "ran heimdall-route claude"
+HMD_LOCAL_SESSION_URL=$MARK launch via claude-code --no-goal "do the task"
+has "inside a local session a claude-code launch still goes behind a gateway" "$LOG" "--settings"
+has "and is answered locally" "$LOG" "answer: qwen answer=7"
+
+(cd "$WORK/repo" && "$BIN/heimdall-queue" add "a queued task" >/dev/null 2>&1)
+drain() { rm -f "$WORK/drained"; (cd "$WORK/repo" && HEIMDALL_WATCH_FORK="touch $WORK/drained #" HEIMDALL_WATCH_VERDICT_CMD='echo PROVEN' "${DRAIN:-$BIN/heimdall-drain}" >/dev/null 2>&1); DRC="$?/$([ -e "$WORK/drained" ] && echo ran || echo not)"; }
+HMD_BACKEND=local drain; expect "the drainer itself refuses on the local backend and runs no task" "$DRC" "3/not"
+HMD_LOCAL_SESSION_URL=$MARK drain; expect "and inside a local session" "$DRC" "3/not"
+
 echo "── safety checks fail when the check is removed ──"
+sed 's/^\( *\)hmd_local_guard "\$@"$/\1true/' "$BIN/heimdall" > "$GBIN/heimdall-open"; chmod +x "$GBIN/heimdall-open"
+GHMD="$GBIN/heimdall-open" guarded via local queue drain
+has "central guard: goes red without the call" "$RAN" "ran heimdall-drain"
 cat > "$WORK/checks.py" <<'PY'
 import http.client, json, os, subprocess, sys
 lib, work, port, dead, name = sys.argv[1:6]
@@ -609,17 +647,21 @@ mutant provider-switches switches hmd_local_session.py '"CLAUDE_CODE_USE_MANTLE"
 mutant parallel-slots slots hmd_local_llama.py 'return total // (_number(args, ("--parallel", "-np")) or 1)' 'return total'
 mutant preflight preflight hmd_local.py '    failed, context = _preflight(config, engine.client)' '    failed, context = 0, None'
 
+cp -R "$BIN" "$WORK/mutbin"
 mkdir -p "$WORK/shim"; cp "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-endpoint.sh" "$WORK/shim/"
 sed 's/^\( *\)_hrc_refuse_local_judgment$/\1true/' "$BIN/lib/hmd-route-claude" > "$WORK/shim/hmd-route-claude"; chmod +x "$WORK/shim/hmd-route-claude"
 ROUTE_SHIM="$WORK/shim/hmd-route-claude" HMD_LOCAL_SESSION_URL=$MARK judge
 expect "judgment refusal: goes red without the check" "$JRC/$([ -s "$WORK/stub.log" ] && echo ran || echo not)" "0/ran"
+sed 's/^\( *\)exit 3$/\1:/' "$BIN/heimdall-drain" > "$WORK/mutbin/heimdall-drain"
+(cd "$WORK/repo" && "$BIN/heimdall-queue" add "another queued task" >/dev/null 2>&1)
+DRAIN="$WORK/mutbin/heimdall-drain" HMD_BACKEND=local drain
+expect "drain refusal: goes red without the check" "${DRC#*/}" "ran"
 gate_url() { bash -c '. "$1"; hmd_gate_exec sh -c "printf %s \"\$ANTHROPIC_BASE_URL\""' _ "$1"; }
 expect "gate exec in a local session: a model call has nowhere to go" "$(HMD_LOCAL_SESSION_URL=$MARK gate_url "$BIN/lib/hmd-gate-endpoint.sh")" "http://127.0.0.1:9"
 expect "gate exec in a local session: a gate without a model still runs" "$(HMD_LOCAL_SESSION_URL=$MARK bash -c '. "$1"; hmd_gate_exec sh -c "echo ran; exit 7"; echo $?' _ "$BIN/lib/hmd-gate-endpoint.sh" | tr '\n' ' ')" "ran 7 "
 expect "gate exec elsewhere is pinned to Anthropic as before" "$(gate_url "$BIN/lib/hmd-gate-endpoint.sh")" "https://api.anthropic.com"
 sed 's/endpoint="$HMD_NO_ENDPOINT"/:/' "$BIN/lib/hmd-gate-endpoint.sh" > "$WORK/shim/gate-endpoint.sh"
 expect "gate exec: goes red without the check" "$(HMD_LOCAL_SESSION_URL=$MARK gate_url "$WORK/shim/gate-endpoint.sh")" "https://api.anthropic.com"
-mkdir -p "$WORK/mutbin/lib"; cp "$BIN/heimdall-route" "$WORK/mutbin/"; cp "$BIN/lib/hmd-headroom-chain.sh" "$WORK/mutbin/lib/"
 sed 's/_args+=(--settings "$HMD_LOCAL_SESSION_SETTINGS")/true/g' "$BIN/heimdall-route" > "$WORK/mutbin/heimdall-route"
 ROUTE_BIN="$WORK/mutbin/heimdall-route" HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SESSION_SETTINGS="$SETTINGS" route_claude -p x
 expect "route settings: goes red without the fix" "$RLOG" "argv: -p x"

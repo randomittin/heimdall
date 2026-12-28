@@ -2337,10 +2337,13 @@ done
 
 if [ "${HMD_LIB_ONLY:-0}" -eq 0 ]; then
   _hmd_resolve_backend_runtime "${1:-}"
+  # Inside a local session nothing runs anywhere else, whatever backend was asked for.
+  if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then HMD_BACKEND=local; export HMD_BACKEND HMD_EXEC_BACKEND=claude-code; fi
 fi
 # A tree without the library stops here (set -e): local never falls back to an ordinary, cloud, launch.
 if _hmd_is_local_backend; then
   hmd_local_activate "$PLUGIN_DIR"
+  hmd_local_guard "$@"
   hmd_supervised_claude() { hmd_supervised_launch claude-code "$_HMD_LOCAL_BIN" run -- "${HMD_CLAUDE_BIN:-claude}" "$@"; }
 fi
 

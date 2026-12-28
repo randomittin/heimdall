@@ -39,6 +39,8 @@
 #
 # Honest verdict: the recorded verdict comes from the attestation/verdict seam over
 # the real run, NOT from the executor claiming success.
+#
+# Refused (exit 3) with the local backend (HMD_BACKEND=local) and inside a local session.
 
 set -uo pipefail
 
@@ -59,7 +61,7 @@ PY="$(command -v python3 || command -v python || true)"
 [ -n "$PY" ] || { echo "error: python3 not found" >&2; exit 2; }
 [ -x "$QUEUE" ] || { echo "error: missing $QUEUE" >&2; exit 2; }
 
-usage() { sed -n '2,42p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,44p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 CONCURRENCY=4
 MODE="drain-empty"
@@ -81,6 +83,12 @@ while [ $# -gt 0 ]; do
     *)             echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# Each task starts its own claude with no gateway in front of it, so it would leave this machine.
+if [ "${HMD_BACKEND:-}" = "local" ] || [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then
+  echo 'hmd: "queue drain" does not run on the local backend: each task starts its own claude. Nothing was started. Outside a local session: hmd via claude-code queue drain' >&2
+  exit 3
+fi
 
 # jq-free JSON field reader over stdin.
 jget() {

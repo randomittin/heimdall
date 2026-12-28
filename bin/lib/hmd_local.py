@@ -25,6 +25,10 @@ LOCAL SESSION (hmd via local, or local as the backend)
   claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
   endpoint, no prompt is logged. This covers model calls only: tools that use the network, and other plugins that call a model on
   their own (claude-mem), are not covered.
+  hmd subcommands that would start a model past the gateway, or send a credential, are refused on the local backend and inside a
+  local session: queue drain, rr, connect, caveman-eval refresh, route (except claude inside a session), wrap (except claude),
+  agy-sidecar daemon, ui, and all but the read-only verbs of app and dash. Run them with hmd via claude-code, outside the session.
+  Inside a session every other hmd launch stays local, and hmd route claude passes the session's --settings file on.
   Judgment is never rerouted and never runs on local models, so in a local session: reviewer, verifier, security-auditor and
   incident-responder subagents are refused by hmd's spawn guard, headless judgment (hmd-route-claude) refuses, goal mode stays off and
   the issue-loop fix child is not started. Run reviews from a session that is not local. A model call made
