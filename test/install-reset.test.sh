@@ -150,7 +150,15 @@ ir_is_lean() {   # LABEL CLONE -- sparse checkout on, test/ .planning/ and the o
   done
   if [ -z "$bad" ]; then uc_ok "$1: what runs is on disk"; else uc_bad "$1: lost:$bad"; fi
 }
-ir_backups() { ls -1 "$1/backups" 2>/dev/null | grep -v -e '^lean-reset-pending$' -e '^\.partial' || true; }
+ir_backups() {
+  local e b
+  for e in "$1/backups"/*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    b="${e##*/}"
+    case "$b" in lean-reset-pending|.partial*) continue ;; esac
+    printf '%s\n' "$b"
+  done
+}
 ir_sha() { shasum -a 256 < "$1" | cut -c1-64; }
 ir_mode() { perl -e 'printf "%o\n", (stat $ARGV[0])[2] & 07777' "$1"; }
 ir_line() { sed -n "s/^   $1: //p" "$2" | head -1; }   # NAME FILE -- the text after "   N/8 key: " of a step line

@@ -174,15 +174,20 @@ hmd_prepare_project_dir() {
     git -C "$sub" init -q || return 1
     hmd_mark_pending_rename "$sub" "$(basename "$sub")" || true
     HMD_PROJECT_DIR="$sub"
+    # shellcheck disable=SC2034  # exported globals read by callers sourcing project-dir.sh
     HMD_PROJECT_ACTION="created-subfolder"
+    # shellcheck disable=SC2034
     HMD_PROJECT_PENDING_RENAME=1
+    # shellcheck disable=SC2034
     HMD_PROJECT_FROM_ROOT="$phys"
     return 0
   fi
 
   git -C "$phys" init -q || return 1
   HMD_PROJECT_DIR="$phys"
+  # shellcheck disable=SC2034  # exported globals read by callers sourcing project-dir.sh
   HMD_PROJECT_ACTION="inited-direct"
+  # shellcheck disable=SC2034
   HMD_PROJECT_PENDING_RENAME=0
   return 0
 }

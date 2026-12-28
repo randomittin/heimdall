@@ -1130,7 +1130,7 @@ cmd_regen_all() {
   canons=$(find "$canon_dir" -maxdepth 2 -type f \( -iname '*.canonical.jsx' -o -iname '*.canonical.tsx' \) 2>/dev/null || true)
   [ -n "$canons" ] || die "no canonicals (*.canonical.jsx) under $canon_dir"
 
-  local count=0 noop=0
+  local count=0
   while IFS= read -r canon; do
     [ -n "$canon" ] || continue
     local base name
