@@ -25,8 +25,8 @@ LOCAL SESSION (hmd via local, or local as the backend)
   their own (claude-mem), are not covered.
   Judgment is never rerouted and never runs on local models, so in a local session: reviewer, verifier, security-auditor and
   incident-responder subagents are refused by hmd's spawn guard, headless judgment (hmd-route-claude) refuses, goal mode stays off and
-  the issue-loop fix child is not started. Run reviews from a session that is not local. Gates run through hmd_gate_exec still pin
-  api.anthropic.com as always: a claude started there from a local session is sent to Anthropic with the local token and rejected.
+  the issue-loop fix child is not started. Run reviews from a session that is not local. A model call made
+  through hmd_gate_exec gets a dead loopback address and fails; gates that call no model run as usual.
 
 EXIT  0 ok | 1 the server or its models cannot answer | 2 bad usage or config | run: CMD's own status
 """
