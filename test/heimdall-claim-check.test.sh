@@ -39,8 +39,9 @@
 # HMD_AGENT_TASKDIR is sufficient to enumerate as exactly one live subagent
 # (verified by reading bin/heimdall-agents' _collect_candidates/enumerate
 # directly, not assumed). HMD_AGENT_SUBAGENTS_DIR/HMD_AGENT_PROJECTS_DIR/
-# HMD_AGENT_REAPED_FILE are also pinned to sandbox paths so this never reads
-# or writes real ~/.heimdall or ~/.claude state. bin/heimdall-agents' own
+# HMD_AGENT_REAPED_FILE/HEIMDALL_HOME/HOME/HMD_AGENT_LIVE_SLUGS are also
+# pinned to sandbox values so this never reads or writes real ~/.heimdall,
+# ~/.claude, ~/.gemini, or host agy-subagent / process state. bin/heimdall-agents' own
 # correctness is test/heimdall-agents.test.sh's job, not this file's — this
 # suite only proves heimdall-claim-check reacts correctly to what
 # heimdall-agents reports.
@@ -316,10 +317,16 @@ fi
 # the fixture rationale).
 # ─────────────────────────────────────────────────────────────────────────
 AGENTS_ENV_SANDBOX="$SANDBOX/agents-env"
-mkdir -p "$AGENTS_ENV_SANDBOX/empty-subagents" "$AGENTS_ENV_SANDBOX/empty-projects" "$AGENTS_ENV_SANDBOX/no-siblings-tasks"
+mkdir -p "$AGENTS_ENV_SANDBOX/empty-subagents" "$AGENTS_ENV_SANDBOX/empty-projects" "$AGENTS_ENV_SANDBOX/no-siblings-tasks" "$AGENTS_ENV_SANDBOX/heimdall-home" "$AGENTS_ENV_SANDBOX/home"
+_ORIG_HOME="${HOME:-}"
+_ORIG_HEIMDALL_HOME_SET="${HEIMDALL_HOME+set}"
+_ORIG_HEIMDALL_HOME="${HEIMDALL_HOME:-}"
+export HOME="$AGENTS_ENV_SANDBOX/home"
+export HEIMDALL_HOME="$AGENTS_ENV_SANDBOX/heimdall-home"
 export HMD_AGENT_SUBAGENTS_DIR="$AGENTS_ENV_SANDBOX/empty-subagents"
 export HMD_AGENT_PROJECTS_DIR="$AGENTS_ENV_SANDBOX/empty-projects"
 export HMD_AGENT_REAPED_FILE="$AGENTS_ENV_SANDBOX/reaped.json"
+export HMD_AGENT_LIVE_SLUGS=""
 
 # mk_live_sibling_taskdir — builds a fresh taskdir containing one live-shaped
 # *.output fixture (see header note above) and prints its path.
@@ -425,7 +432,13 @@ else
   bad "invocation took ${ELAPSED_S}s, exceeding the 5s bound"
 fi
 
-unset HMD_AGENT_SUBAGENTS_DIR HMD_AGENT_PROJECTS_DIR HMD_AGENT_REAPED_FILE
+unset HMD_AGENT_SUBAGENTS_DIR HMD_AGENT_PROJECTS_DIR HMD_AGENT_REAPED_FILE HMD_AGENT_LIVE_SLUGS
+if [ "$_ORIG_HEIMDALL_HOME_SET" = "set" ]; then
+  export HEIMDALL_HOME="$_ORIG_HEIMDALL_HOME"
+else
+  unset HEIMDALL_HOME
+fi
+[ -n "$_ORIG_HOME" ] && export HOME="$_ORIG_HOME"
 
 echo ""
 echo "RESULT: $PASS passed, $FAIL failed"
