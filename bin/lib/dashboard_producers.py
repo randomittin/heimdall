@@ -805,16 +805,27 @@ def build_catalogue(connectors, drivers=None, environ=None):
     return out
 
 
-def run_model(prompt, timeout_s=None, home=None):
+def run_model(prompt, timeout_s=None, home=None, root=None):
     """The model's raw text. One hmd-exec spawn at the bare tier alias, argv only, no tools, an empty working directory and an environment
-    without any connector credential; the call follows the user's existing routing (heimdall-fallback). GenerationError on failure."""
+    without any connector credential; the call follows the user's existing routing (heimdall-fallback). Where the repo `root` is local
+    (hmd_local_context.why_local) the spawn is bin/heimdall-local instead, behind a gateway of its own: the local models answer or
+    nothing does. GenerationError on failure."""
     limit = GENERATE_TIMEOUT_S if timeout_s is None else timeout_s
-    runner = os.environ.get(MODEL_BIN_ENV) or os.path.join(BIN_DIR, "hmd-exec")
+    where = _sibling("hmd_local_context")
+    if where is None:  # without it nothing says the call may leave this machine
+        _log("model-run-refused", why="hmd_local_context did not load")
+        raise GenerationError("generation-failed")
+    local = where.why_local(root or os.getcwd(), home=home)
+    if local:
+        _log("model-run-local", why=local)
+        runner = [os.path.join(BIN_DIR, "heimdall-local"), "run", "--", "claude"]
+    else:
+        runner = [os.environ.get(MODEL_BIN_ENV) or os.path.join(BIN_DIR, "hmd-exec"), "run"]
     hidden = credential_env_names(home)
     env = {k: v for k, v in os.environ.items() if k not in hidden}
     scratch = tempfile.mkdtemp(prefix="hmd-dash-gen-")
     try:
-        proc = subprocess.Popen([runner, "run", "-p", prompt, "--model", MODEL_TIER, "--output-format", "text", "--tools", ""],
+        proc = subprocess.Popen(runner + ["-p", prompt, "--model", MODEL_TIER, "--output-format", "text", "--tools", ""],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=scratch,
                                 start_new_session=True, close_fds=True)
         try:
@@ -833,6 +844,8 @@ def run_model(prompt, timeout_s=None, home=None):
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if proc.returncode != 0:
+        if local:
+            _log("model-run-refused", why="the local models did not answer (check: hmd local status); nothing was sent to the cloud")
         raise GenerationError("generation-failed")
     return out.decode("utf-8", "replace")
 
@@ -908,7 +921,7 @@ def validate_proposal(raw, connectors):
     return {"shape": dict(shape), "producer": {"kind": "sql", "connector": name, "statement": statement, "columns": list(columns)}}
 
 
-def generate(text, siblings=(), model=None, home=None, drivers=None, environ=None, shape_hint=None):
+def generate(text, siblings=(), model=None, home=None, drivers=None, environ=None, shape_hint=None, root=None):
     """The proposal {shape, producer} for a description, or GenerationError(detail): no-connector (none registered, or the model named
     one that is not), ambiguous, unsafe-query, generation-failed, timeout. A `shape_hint` (the phone's own choice) overrides the model's
     shape. Never runs anything it generated."""
@@ -916,7 +929,7 @@ def generate(text, siblings=(), model=None, home=None, drivers=None, environ=Non
     if not connectors:
         raise GenerationError("no-connector")
     prompt = build_prompt(text, build_catalogue(connectors, drivers, environ), siblings, shape_hint)
-    raw = (model or (lambda p: run_model(p, home=home)))(prompt)
+    raw = (model or (lambda p: run_model(p, home=home, root=root)))(prompt)
     proposal = validate_proposal(raw, connectors)
     if shape_hint:
         merged = dict(proposal["shape"], **shape_hint)
@@ -1248,7 +1261,7 @@ def generate_next(root, store=None, model=None, home=None, drivers=None, environ
     tile_id, rid = job["tile_id"], job["rid"]
     try:
         proposal = generate(job["text"], job.get("context") or (), model=model, home=home, drivers=drivers, environ=environ,
-                            shape_hint=job.get("shape"))
+                            shape_hint=job.get("shape"), root=root)
     except GenerationError as e:
         store.fail_generation(root, tile_id, rid, e.detail)
         return True

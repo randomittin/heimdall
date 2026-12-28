@@ -9,8 +9,10 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 
+import hmd_local_context
 from hmd_local_gateway import Gateway
 
 # Removed from the environment; blanked (or turned off) in --settings, where they cannot be removed.
@@ -86,6 +88,10 @@ def run(engine, command, context=None):
     gateway.start()
     directory = tempfile.mkdtemp(prefix="hmd-local-")
     previous = {signal.SIGINT: signal.signal(signal.SIGINT, _outlive)}
+    mark = hmd_local_context.mark()  # tells the phone companion's processes that this repo is local right now
+    if mark is None:
+        sys.stderr.write("hmd local: this session could not be recorded under HEIMDALL_HOME: a phone paired outside it is not told "
+                         "that it is local\n")
     try:
         base = dict(os.environ)
         settings = _write_settings(directory, gateway.url, gateway.token, base, context)
@@ -104,4 +110,6 @@ def run(engine, command, context=None):
             signal.signal(signum, handler)
         gateway.stop()
         shutil.rmtree(directory, ignore_errors=True)
+        if mark and os.path.exists(mark):
+            os.unlink(mark)
     return status if status >= 0 else 128 - status
