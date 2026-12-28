@@ -3080,7 +3080,11 @@ _acct_on() {
 # this token, for another one, or not at all), PW_TOKEN_SHA and the grant's PW_GH_ID. The token stays in a shell variable and pipes.
 _acct_look() {
   local login=""
-  PW_GH=error PW_TOKEN="" PW_GRANT=none PW_TOKEN_SHA="" PW_GH_ID=""
+  PW_GH=error
+  PW_TOKEN=""
+  PW_GRANT=none
+  PW_TOKEN_SHA=""
+  PW_GH_ID=""
   {
     IFS= read -r PW_GH || PW_GH=error
     IFS= read -r PW_TOKEN
