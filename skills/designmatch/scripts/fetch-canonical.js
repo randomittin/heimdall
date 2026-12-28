@@ -20,10 +20,10 @@
  * Deps: playwright
  */
 
-const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const { launchBrowser } = require('./browser');
 
 function parseArgs(argv) {
   const out = { headed: false };
@@ -67,74 +67,81 @@ async function main() {
 
   fs.mkdirSync(outDir, { recursive: true });
 
-  const browser = await chromium.launch({ headless: !args.headed });
-  const ctx = await browser.newContext({
-    viewport: { width: 1080, height: 2444, deviceScaleFactor: 1 },
+  const session = await launchBrowser({
+    headless: !args.headed,
+    headed: Boolean(args.headed),
   });
-  const page = await ctx.newPage();
-
+  const browser = session.browser;
   let savedCount = 0;
-  page.on('response', async (response) => {
-    try {
-      const status = response.status();
-      if (status < 200 || status >= 400) return;
+  let entryTarget;
+  try {
+    const ctx = await browser.newContext({
+      viewport: { width: 1080, height: 2444, deviceScaleFactor: 1 },
+    });
+    const page = await ctx.newPage();
 
-      const respUrl = new URL(response.url());
-      if (!['http:', 'https:'].includes(respUrl.protocol)) return;
-
-      const ct = (response.headers()['content-type'] || '').toLowerCase();
-      const keepByCt = KEEP_CT.test(ct);
-      const keepByExt = KEEP_EXT.test(respUrl.pathname);
-      if (!keepByCt && !keepByExt) return;
-
-      let rel = decodeURIComponent(respUrl.pathname).replace(/^\/+/, '');
-      if (!rel || rel.endsWith('/')) rel = (rel || '') + 'index.html';
-
-      let target;
-      try { target = safeJoin(outDir, rel); }
-      catch { return; }
-
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const body = await response.body();
-      fs.writeFileSync(target, body);
-      savedCount++;
-    } catch (_) {
-      // Best-effort: skip individual response failures (data URLs, opaque, etc).
-    }
-  });
-
-  page.on('pageerror', (err) => {
-    process.stderr.write('[pageerror] ' + (err && err.message ? err.message : String(err)) + '\n');
-  });
-
-  await page.goto(url, { timeout, waitUntil: 'networkidle' });
-
-  // Save the final rendered DOM as the entry HTML at the bundle root.
-  const baseUrl = new URL(url);
-  let entryName = path.basename(baseUrl.pathname).replace(/[?#].*$/, '');
-  if (!entryName || !/\.html?$/i.test(entryName)) entryName = 'index.html';
-  const entryTarget = path.join(outDir, entryName);
-  fs.mkdirSync(path.dirname(entryTarget), { recursive: true });
-  const finalHtml = await page.content();
-  fs.writeFileSync(entryTarget, finalHtml);
-  if (!fs.existsSync(path.join(outDir, 'index.html'))) {
-    fs.copyFileSync(entryTarget, path.join(outDir, 'index.html'));
-  }
-
-  // Honor ?open_file=… by also placing a copy at that name.
-  const openFile = baseUrl.searchParams.get('open_file');
-  if (openFile) {
-    const cleanOpen = openFile.replace(/^\/+/, '').replace(/[?#].*$/, '');
-    if (cleanOpen && cleanOpen !== entryName) {
+    page.on('response', async (response) => {
       try {
-        const openTarget = safeJoin(outDir, cleanOpen);
-        fs.mkdirSync(path.dirname(openTarget), { recursive: true });
-        if (!fs.existsSync(openTarget)) fs.copyFileSync(entryTarget, openTarget);
-      } catch (_) { /* ignore */ }
-    }
-  }
+        const status = response.status();
+        if (status < 200 || status >= 400) return;
 
-  await browser.close();
+        const respUrl = new URL(response.url());
+        if (!['http:', 'https:'].includes(respUrl.protocol)) return;
+
+        const ct = (response.headers()['content-type'] || '').toLowerCase();
+        const keepByCt = KEEP_CT.test(ct);
+        const keepByExt = KEEP_EXT.test(respUrl.pathname);
+        if (!keepByCt && !keepByExt) return;
+
+        let rel = decodeURIComponent(respUrl.pathname).replace(/^\/+/, '');
+        if (!rel || rel.endsWith('/')) rel = (rel || '') + 'index.html';
+
+        let target;
+        try { target = safeJoin(outDir, rel); }
+        catch { return; }
+
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const body = await response.body();
+        fs.writeFileSync(target, body);
+        savedCount++;
+      } catch (_) {
+        // Best-effort: skip individual response failures (data URLs, opaque, etc).
+      }
+    });
+
+    page.on('pageerror', (err) => {
+      process.stderr.write('[pageerror] ' + (err && err.message ? err.message : String(err)) + '\n');
+    });
+
+    await page.goto(url, { timeout, waitUntil: 'networkidle' });
+
+    // Save the final rendered DOM as the entry HTML at the bundle root.
+    const baseUrl = new URL(url);
+    let entryName = path.basename(baseUrl.pathname).replace(/[?#].*$/, '');
+    if (!entryName || !/\.html?$/i.test(entryName)) entryName = 'index.html';
+    entryTarget = path.join(outDir, entryName);
+    fs.mkdirSync(path.dirname(entryTarget), { recursive: true });
+    const finalHtml = await page.content();
+    fs.writeFileSync(entryTarget, finalHtml);
+    if (!fs.existsSync(path.join(outDir, 'index.html'))) {
+      fs.copyFileSync(entryTarget, path.join(outDir, 'index.html'));
+    }
+
+    // Honor ?open_file=… by also placing a copy at that name.
+    const openFile = baseUrl.searchParams.get('open_file');
+    if (openFile) {
+      const cleanOpen = openFile.replace(/^\/+/, '').replace(/[?#].*$/, '');
+      if (cleanOpen && cleanOpen !== entryName) {
+        try {
+          const openTarget = safeJoin(outDir, cleanOpen);
+          fs.mkdirSync(path.dirname(openTarget), { recursive: true });
+          if (!fs.existsSync(openTarget)) fs.copyFileSync(entryTarget, openTarget);
+        } catch (_) { /* ignore */ }
+      }
+    }
+  } finally {
+    await session.close();
+  }
 
   process.stdout.write(JSON.stringify({
     ok: true,

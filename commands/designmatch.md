@@ -42,7 +42,7 @@ Optional flags after the source:
 - `--force` — overwrite existing files
 - `--no-fetch` — skip auto-fetching URL canonicals (default: auto-fetch on)
 - `--no-port-all` — skip the bulk port step (default: port-all on)
-- `--headed` — launch Chromium visibly for interactive auth when fetching
+- `--headed` — launch Chromium visibly for interactive auth when fetching (headless mode prefers `obscura` via `brew install obscura`, with `DESIGNMATCH_BROWSER=chromium` to force Chromium)
 
 ## What the orchestrator should do
 
@@ -55,7 +55,7 @@ designmatch init "<source>" --app-dir "$PWD" --port-all
 This runs the full pipeline:
 
 1. App-side: copies `visual-qa.ts` (→ `src/lib/visual-qa.ts` by default), writes `.designmatch/state.vqa.json`, updates `.gitignore`.
-2. Fetch (if URL): Playwright downloads the bundle to `.designmatch/canonical/` and flips config from `url` → `local-dir`.
+2. Fetch (if URL): Playwright (using `obscura` via `brew install obscura` when installed, or Chromium fallback) downloads the bundle to `.designmatch/canonical/` and flips config from `url` → `local-dir`.
 3. Port-all: discovers `screen-*.jsx|tsx` / `*Screen.jsx|tsx` in the bundle, emits each to `src/screens/<Name>.tsx` preceded by the TRANSLATION GUIDE.
 4. Wiring snippet: printed for `App.tsx`.
 

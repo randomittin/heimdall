@@ -1135,6 +1135,7 @@ skills/designmatch/package-lock.json
 skills/designmatch/package.json
 skills/designmatch/references/anti-patterns.md
 skills/designmatch/references/canonical-values.md
+skills/designmatch/scripts/browser.js
 skills/designmatch/scripts/emit-parity.js
 skills/designmatch/scripts/fetch-canonical.js
 skills/designmatch/scripts/iterate-screen.sh
