@@ -424,6 +424,7 @@ bin/lib/hmd_local.py
 bin/lib/hmd_local_context.py
 bin/lib/hmd_local_gateway.py
 bin/lib/hmd_local_llama.py
+bin/lib/hmd_local_server.py
 bin/lib/hmd_local_session.py
 bin/lib/hmd_local_strategy.py
 bin/lib/hmd_model_prices.py
