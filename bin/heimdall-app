@@ -520,6 +520,10 @@ case "${1:-}" in
     ;;
 esac
 
+# Started from inside a local session: what this leaves running outlives that session's gateway (bin/lib/hmd-local-launch.sh).
+# shellcheck source=lib/hmd-local-launch.sh disable=SC1091
+if [ -r "$BIN_DIR/lib/hmd-local-launch.sh" ]; then . "$BIN_DIR/lib/hmd-local-launch.sh"; hmd_local_detach_env; fi
+
 TAILSCALE_LIB="$LIB_DIR/hmd_tailscale.sh"
 if [ ! -r "$TAILSCALE_LIB" ]; then
   echo "hmd app: required library not found: $TAILSCALE_LIB" >&2

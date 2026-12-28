@@ -10,7 +10,9 @@ hmd_local_activate() {
 }
 
 # hmd_local_guard <args...> — local backend only: exits 3 for a subcommand that would start a model, or send a credential, by a route
-# of its own instead of through the gateway. Returns for everything else.
+# of its own instead of through the gateway. Returns for everything else. Phone pairing (app, ui, dash) is not one of those: its
+# traffic to the hmd relay, the GitHub token that proves the account included, is allowed; a model run the phone starts goes to the
+# local models (bin/lib/hmd_local_context.py).
 hmd_local_guard() {
   local name="${1:-}" verb="${2:-}" tool="" arg refuse=0
   case "$name" in
@@ -38,16 +40,29 @@ hmd_local_guard() {
     agy-sidecar)
       case "$verb" in ''|sweep|-h|--help) ;; *) refuse=1; name="agy-sidecar $verb" ;; esac ;;
     app)
-      case "$verb" in ''|status|disconnect|doctor|identity|help|-h|--help) ;; *) refuse=1; name="app $verb" ;; esac ;;
+      case "$verb" in
+        ''|status|disconnect|doctor|identity|help|-h|--help|connect|pair-window|pair-window-loop|add-device|controls|push-test) ;;
+        remote-launch|remote-merge|launch-allow|remote-dashboards|remote-asks|remote-alerts) ;;
+        remote-login)  # `on` lets the phone sign this laptop in to Claude's cloud: not part of pairing
+          case "${3:-}" in ''|status|off|-h|--help) ;; *) refuse=1; name="app remote-login $3" ;; esac ;;
+        *) refuse=1; name="app $verb" ;;
+      esac ;;
     dash)
-      case "$verb" in ''|pending|ls|show|decline|help|-h|--help) ;; *) refuse=1; name="dash $verb" ;; esac ;;
-    ui)
-      case "$verb" in -h|--help) ;; *) refuse=1 ;; esac ;;
+      case "$verb" in ''|pending|ls|show|decline|confirm|connector|run|help|-h|--help) ;; *) refuse=1; name="dash $verb" ;; esac ;;
   esac
   [ "$refuse" = 1 ] || return 0
   printf 'hmd: "%s" does not run on the local backend: it could reach a cloud model or send a credential. Nothing was started.\n' "$name" >&2
   printf '     Run it %sas: hmd via claude-code %s ...\n' "${HMD_LOCAL_SESSION_URL:+outside this local session, }" "$name" >&2
   exit 3
+}
+
+# hmd_local_detach_env — for a command that leaves processes running (hmd app, ui, dash). Inside a local session the gateway URL, its
+# token and the settings file die with the session: drop them, and keep only that local is the backend.
+hmd_local_detach_env() {
+  [ -n "${HMD_LOCAL_SESSION_URL:-}" ] || return 0
+  unset HMD_LOCAL_SESSION_URL HMD_LOCAL_SESSION_SETTINGS ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN \
+    HMD_HEADROOM_DISABLE HEIMDALL_WRAP_SHIM_ACTIVE CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  export HMD_BACKEND=local HMD_EXEC_BACKEND=claude-code
 }
 
 # hmd_local_team_line <plugin_dir> <work_dir> <permission_flag> [task_file] — the line a team pane types. Uses the launcher's shell_quote.
