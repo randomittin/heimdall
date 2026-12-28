@@ -3081,10 +3081,11 @@ _acct_on() {
 _acct_look() {
   local login=""
   PW_GH=error
-  PW_TOKEN=""
   PW_GRANT=none
   PW_TOKEN_SHA=""
   PW_GH_ID=""
+  unset PW_TOKEN
+  PW_TOKEN=
   {
     IFS= read -r PW_GH || PW_GH=error
     IFS= read -r PW_TOKEN

@@ -88,10 +88,10 @@ commits = [
   '''1b9994c25e794b75069dcc8a47dc1c6dc43c13a0''',
   '''db0606d79298d4d2682574eece05298501d16eea''',
   '''21edaeb769584ca2abfec1c22cd6de316f8ed78f''',
-  # f9c3d192: false positive in bin/heimdall-app:2933 (generic-api-key matched empty
-  # shell resets `PW_GH=error PW_TOKEN="" PW_GRANT=none PW_TOKEN_SHA="" PW_GH_ID=""`).
-  # Fixed forward by splitting those assignments onto separate lines.
+  # f9c3d192 + c5fd5694: false positive in bin/heimdall-app (generic-api-key matched empty
+  # shell resets `PW_TOKEN=""` adjacent to `PW_GRANT=none`). Fixed forward with `unset PW_TOKEN; PW_TOKEN=`.
   '''f9c3d1923229f1b0fea984a69243ebe87193c0ea''',
+  '''c5fd56944c1cc9175fa10808421ff11e9d3c29c2''',
 ]
 
 # Paths are matched against the file path of each finding. Each entry is a
