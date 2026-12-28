@@ -41,6 +41,18 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../bin/lib/lean_install_fixture.sh"
 BASELINE="$HERE/../evals/lean/install-baseline.json"
 uc_begin install_reset
+IR_ACTIVE_DIR=""
+ir_cleanup() {
+  local d="${UC_ROOT:-${HMD_PRIVATE_TMP:-}}"
+  if [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] && [ "$d" != "/" ]; then
+    rm -rf "$d" 2>/dev/null || true
+  fi
+  hmd_private_tmp_rm
+}
+trap ir_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 uc_need_node
 uc_need_crypto
 uc_tree
@@ -72,7 +84,11 @@ EOF
 
 # ir_copy NAME [double] -- UC_HOME, UC_WORK and CLONE are a copy of the base existing install; `double` also puts the recording Headroom stand-in in its work tree
 ir_copy() {
+  if [ -n "${IR_ACTIVE_DIR:-}" ] && [ -d "$IR_ACTIVE_DIR" ]; then
+    rm -rf "$IR_ACTIVE_DIR" 2>/dev/null || { chmod -R u+rwX "$IR_ACTIVE_DIR" 2>/dev/null; rm -rf "$IR_ACTIVE_DIR" 2>/dev/null; } || true
+  fi
   uc_sandbox "$1"
+  IR_ACTIVE_DIR="$UC_ROOT/$1"
   rmdir "$UC_HOME" && cp -Rp "$BASE_HOME" "$UC_HOME" || uc_fatal "cannot copy the base install for $1"
   # the base install wrote its own HOME into the profile (the PATH line names ~/.local/bin by absolute path, and a re-run greps for it): the copy is the
   # same machine at another path, so the profile is re-homed, or the installer would append a second PATH line that has nothing to do with the reset
@@ -265,6 +281,7 @@ uc_run "$UC_HOME" "$UC_WORK" SHELL=/bin/zsh PATH="$UC_HOME/.local/bin:$UC_PATH" 
 uc_rc "the undo of the resumed reset runs" 0
 if cmp -s "$UC_ROOT/defer-skills-config.before" "$CLONE/skills-config.json"; then uc_ok "the undo returns the install to what it was before the FIRST run began"; else uc_bad "the undo did not return skills-config.json to its original"; fi
 ir_is_full "after the undo of the resumed reset" "$CLONE"
+rm -rf "$IR_DOUBLE" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
 # 3. a guard that cannot tell refuses: nothing changes
@@ -371,6 +388,7 @@ chmod +x "$LD_LC"
 LD_CALLS="$UC_ROOT/lc.calls"; LD_DISABLED="$UC_ROOT/lc.disabled"
 LD_ENV=(LAUNCHCTL="$LD_LC" LC_CALLS="$LD_CALLS" LC_DISABLED="$LD_DISABLED" LC_LABEL="$LD_JOB" HMD_HEADROOM_SUPERVISOR_LABEL="$LD_JOB")
 ir_copy launchd
+rm -rf "$UC_ROOT/base" 2>/dev/null || true
 mkdir -p "$CLONE/.heimdall/modules/headroom" "$UC_HOME/Library/LaunchAgents"
 printf '{}\n' > "$CLONE/.heimdall/modules/headroom/receipt.json"          # the module is added...
 printf '<plist/>\n' > "$UC_HOME/Library/LaunchAgents/$LD_JOB.plist"        # ...and supervised by launchd: the plist's existence is the opt-in
