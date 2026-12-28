@@ -68,6 +68,7 @@ def _write_settings(directory, url, token, base, context):
     path = os.path.join(directory, "settings.json")
     values = dict(REMOVED)
     values.update(routing(url, token, base, context))
+    values["HMD_LOCAL_SESSION_SETTINGS"] = path
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(handle, "w") as stream:
         json.dump({"env": values}, stream)
@@ -88,7 +89,9 @@ def run(engine, command, context=None):
     try:
         base = dict(os.environ)
         settings = _write_settings(directory, gateway.url, gateway.token, base, context)
-        child = subprocess.Popen(with_settings(command, settings), env=child_env(gateway.url, gateway.token, base, context))
+        env = child_env(gateway.url, gateway.token, base, context)
+        env["HMD_LOCAL_SESSION_SETTINGS"] = settings  # a nested launch hands claude the same file
+        child = subprocess.Popen(with_settings(command, settings), env=env)
 
         def forward(signum, frame):
             child.send_signal(signum)

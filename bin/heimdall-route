@@ -72,6 +72,9 @@ usage() {
     claude() { command hmd route claude "$@"; }      # zsh/bash, in your rc file
 
   Failure always degrades to launching the tool unproxied, and always says why.
+
+  Local backend (`hmd via local`): claude is launched only behind the session's gateway and with the session's
+  --settings file, or not at all.
 EOF
 }
 
@@ -154,7 +157,25 @@ if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then
     *) printf 'hmd route: HMD_LOCAL_SESSION_URL is not a loopback address — refusing to launch from a local session\n' >&2; exit 3 ;;
   esac
   export ANTHROPIC_BASE_URL="$HMD_LOCAL_SESSION_URL"
+  # claude also needs the session's --settings, last (before any `--`): an `env` block in settings.json overrides the environment.
+  if [ "${TOOL##*/}" = "claude" ]; then
+    if [ ! -f "${HMD_LOCAL_SESSION_SETTINGS:-}" ]; then
+      printf 'hmd route: the settings file of this local session is missing — refusing to launch claude without it\n' >&2; exit 3
+    fi
+    _args=(); _added=0
+    for _arg in "$@"; do
+      if [ "$_arg" = "--" ] && [ "$_added" = 0 ]; then _args+=(--settings "$HMD_LOCAL_SESSION_SETTINGS"); _added=1; fi
+      _args+=("$_arg")
+    done
+    [ "$_added" = 1 ] || _args+=(--settings "$HMD_LOCAL_SESSION_SETTINGS")
+    exec "$REAL" "${_args[@]}"
+  fi
   exec "$REAL" "$@"
+fi
+
+# The local backend without a session has no gateway to send claude to.
+if [ "${HMD_BACKEND:-}" = "local" ] && [ "${TOOL##*/}" = "claude" ]; then
+  printf 'hmd route: the backend is local and this is not a local session — refusing to launch claude\n' >&2; exit 3
 fi
 
 # ── FALLBACK PRECEDENCE ──────────────────────────────────────────────────────────────

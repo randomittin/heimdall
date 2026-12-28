@@ -301,6 +301,7 @@ settings = sys.argv[sys.argv.index("--settings") + 1]
 values = json.load(open(settings))["env"]
 check("settings: override the routing variables", values["ANTHROPIC_BASE_URL"] == base and values["ANTHROPIC_AUTH_TOKEN"] == token
       and values["ANTHROPIC_API_KEY"] == "" and values["CLAUDE_CODE_USE_BEDROCK"] == "0", values)
+check("session: nested launches are handed the same settings file", os.environ.get("HMD_LOCAL_SESSION_SETTINGS") == settings == values.get("HMD_LOCAL_SESSION_SETTINGS"), values)
 check("settings: other providers switched off, other endpoints blank", [values.get(n) for n in SWITCHES + ENDPOINTS] == ["0"] * 5 + [""] * 2, values)
 check("settings: readable by the owner only", stat.S_IMODE(os.stat(settings).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(settings)).st_mode) == 0o700)
 open(os.path.join(work, "settings-path"), "w").write(settings)
@@ -471,10 +472,28 @@ expect "hmd route --url agrees" "$(HMD_LOCAL_SESSION_URL=$MARK "$BIN/heimdall-ro
 OUT="$(cd "$WORK/repo" && PATH="$WORK/stubbin:$PATH" HMD_LOCAL_SESSION_URL=http://192.0.2.1 "$BIN/heimdall-route" route-probe 2>&1)"
 expect "hmd route: a non-loopback marker launches nothing" "$?/$(grep -c '^base=' <<<"$OUT")" "3/0"
 
+# A claude that only records its arguments: no gateway to call, nothing to send.
+mkdir -p "$WORK/argbin"; printf '#!/usr/bin/env bash\necho "argv: $*" >> "%s"\n' "$WORK/stub.log" > "$WORK/argbin/claude"; chmod +x "$WORK/argbin/claude"
+SETTINGS="$WORK/session-settings.json"; echo '{}' > "$SETTINGS"
+route_claude() { : > "$WORK/stub.log"; (cd "$WORK/repo" && PATH="$WORK/argbin:$PATH" "${ROUTE_BIN:-$BIN/heimdall-route}" claude "$@" >/dev/null 2>"$WORK/err"); RRC=$?; RLOG="$(cat "$WORK/stub.log")"; }
+HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SESSION_SETTINGS="$SETTINGS" route_claude -p x -- tail
+expect "hmd route: claude in a local session gets the session's settings, before --" "$RLOG" "argv: -p x --settings $SETTINGS -- tail"
+HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SESSION_SETTINGS="$SETTINGS" route_claude -p x
+expect "hmd route: and last without --" "$RLOG" "argv: -p x --settings $SETTINGS"
+HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SESSION_SETTINGS="$WORK/gone.json" route_claude -p x
+expect "hmd route: a missing settings file launches nothing" "$RRC/$RLOG" "3/"
+HMD_BACKEND=local route_claude -p x
+expect "hmd route: on the local backend claude starts only inside a session" "$RRC/$RLOG" "3/"
+
 judge() { : > "$WORK/stub.log"; HMD_JUDGMENT=1 PATH="$WORK/stubbin:$PATH" "${ROUTE_SHIM:-$BIN/lib/hmd-route-claude}" -p "review" >/dev/null 2>"$WORK/err"; JRC=$?; }
 HMD_LOCAL_SESSION_URL=$MARK judge
 expect "judgment in a local session: refused, claude not run" "$JRC/$(wc -c < "$WORK/stub.log" | tr -d ' ')" "3/0"
 has "and says why" "$(cat "$WORK/err")" "never to local models"
+HMD_BACKEND=local judge
+expect "judgment on the local backend: refused outside a session too" "$JRC/$(wc -c < "$WORK/stub.log" | tr -d ' ')" "3/0"
+mkdir -p "$WORK/nobin/lib"; cp "$BIN/lib/hmd-route-claude" "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-endpoint.sh" "$WORK/nobin/lib/"
+: > "$WORK/stub.log"; HMD_LOCAL_SESSION_URL=$MARK PATH="$WORK/argbin:/usr/bin:/bin" "$WORK/nobin/lib/hmd-route-claude" -p x >/dev/null 2>&1
+expect "no routing binary in a local session: claude is not launched unrouted" "$?/$(wc -c < "$WORK/stub.log" | tr -d ' ')" "3/0"
 printf '#!/usr/bin/env bash\necho "base=${ANTHROPIC_BASE_URL:-}" >> "%s"\n' "$WORK/stub.log" > "$WORK/pin-claude"; mkdir -p "$WORK/pinbin"; mv "$WORK/pin-claude" "$WORK/pinbin/claude"; chmod +x "$WORK/pinbin/claude"
 : > "$WORK/stub.log"; HMD_JUDGMENT=1 PATH="$WORK/pinbin:$PATH" "$BIN/lib/hmd-route-claude" -p x >/dev/null 2>&1
 expect "judgment elsewhere is pinned to Anthropic as before" "$(cat "$WORK/stub.log")" "base=https://api.anthropic.com"
@@ -600,6 +619,10 @@ expect "gate exec in a local session: a gate without a model still runs" "$(HMD_
 expect "gate exec elsewhere is pinned to Anthropic as before" "$(gate_url "$BIN/lib/hmd-gate-endpoint.sh")" "https://api.anthropic.com"
 sed 's/endpoint="$HMD_NO_ENDPOINT"/:/' "$BIN/lib/hmd-gate-endpoint.sh" > "$WORK/shim/gate-endpoint.sh"
 expect "gate exec: goes red without the check" "$(HMD_LOCAL_SESSION_URL=$MARK gate_url "$WORK/shim/gate-endpoint.sh")" "https://api.anthropic.com"
+mkdir -p "$WORK/mutbin/lib"; cp "$BIN/heimdall-route" "$WORK/mutbin/"; cp "$BIN/lib/hmd-headroom-chain.sh" "$WORK/mutbin/lib/"
+sed 's/_args+=(--settings "$HMD_LOCAL_SESSION_SETTINGS")/true/g' "$BIN/heimdall-route" > "$WORK/mutbin/heimdall-route"
+ROUTE_BIN="$WORK/mutbin/heimdall-route" HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SESSION_SETTINGS="$SETTINGS" route_claude -p x
+expect "route settings: goes red without the fix" "$RLOG" "argv: -p x"
 sed 's/ || \[ -n "${HMD_LOCAL_SESSION_URL:-}" \]; then keep_route=1; fi/; then keep_route=1; fi/' "$BIN/lib/hmd-harness-guards.sh" > "$WORK/shim/guards.sh"
 expect "skip-creds in a session: goes red without the check" "$(LIBGUARD="$WORK/shim/guards.sh" creds claude-code 1 http://127.0.0.1:1)" "gone"
 
