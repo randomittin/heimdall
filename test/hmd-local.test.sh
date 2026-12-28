@@ -1109,6 +1109,26 @@ SBIN="$WORK/pm/mark/bin"; session_in "$WORK/repo"; unset SBIN
 phone run; expect "session mark: goes red without it" "$(went)" "cloud"
 session_end
 unset PLIB
+# The repo's saved choice is read whole; a file that cannot be read or parsed may say local, so it counts as that.
+# settings BACKEND [PADDING] — a .planning/settings.json of more than PADDING bytes selecting BACKEND
+settings() {
+  python3 -I -c 'import json,sys; json.dump({"notes": "x" * int(sys.argv[3]), "ai_backend": {"selected": sys.argv[2]}}, open(sys.argv[1], "w"))' \
+    "$WORK/repo/.planning/settings.json" "$1" "${2:-8192}"
+}
+settings local; phone run; expect "a settings file over 4 KB saying local: local" "$(went)" "local"
+echo local > "$HEIMDALL_HOME/ai-backend"
+settings claude-code; phone run; expect "and one over 4 KB saying claude-code is read to its end too" "$(went)" "cloud"
+rm "$HEIMDALL_HOME/ai-backend"
+settings claude-code 1100000; phone run; expect "a settings file too large to read: local" "$(went)" "local"
+echo '{"ai_backend":' > "$WORK/repo/.planning/settings.json"
+phone run; expect "a settings file that is not JSON: local" "$(went)" "local"
+has "and the log says why" "$POUT" "cannot be read or parsed"
+pmutant closed hmd_local_context.py 'return UNREADABLE  # it may say local' 'return ""'
+phone run; expect "unreadable settings: goes red without failing closed" "$(went)" "cloud"
+unset PLIB
+rm "$WORK/repo/.planning/settings.json"; mkdir "$WORK/repo/.planning/settings.json"
+phone run; expect "a settings file that cannot be opened: local" "$(went)" "local"
+rmdir "$WORK/repo/.planning/settings.json"
 
 echo "── phone pairing: messages reach a local session ──"
 python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import companion_ui_inbox; companion_ui_inbox.append(sys.argv[2], "from the phone: run the tests")' \

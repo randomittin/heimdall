@@ -421,6 +421,7 @@ bin/lib/hmd_fix_chain.sh
 bin/lib/hmd_guardrail_enabled.sh
 bin/lib/hmd_kill_guard.py
 bin/lib/hmd_local.py
+bin/lib/hmd_local_context.py
 bin/lib/hmd_local_gateway.py
 bin/lib/hmd_local_llama.py
 bin/lib/hmd_local_session.py

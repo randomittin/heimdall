@@ -9,6 +9,8 @@ import json
 import os
 
 MARKS = "local-sessions"
+SETTINGS_MAX_BYTES = 1024 * 1024
+UNREADABLE = "?"  # a repo's settings file that is there but says nothing that can be read
 
 
 def _home(home=None):
@@ -66,15 +68,33 @@ def live_session(root, home=None):
     return False
 
 
-def saved_backend(root, home=None):
-    """The backend saved for `root`, else for this machine, as bin/heimdall's _hmd_saved_backend reads them; "" when none is."""
+def _repo_choice(root):
+    """What `root`'s .planning/settings.json selects: "" when it selects nothing or is not there, UNREADABLE when it is there but
+    cannot be read or parsed (or is larger than SETTINGS_MAX_BYTES)."""
     try:
-        picked = json.loads(_read(os.path.join(root, ".planning", "settings.json")))["ai_backend"]["selected"]
-    except (ValueError, KeyError, TypeError):
-        picked = ""
+        with open(os.path.join(root, ".planning", "settings.json"), "rb") as stream:
+            data = stream.read(SETTINGS_MAX_BYTES + 1)
+        if len(data) > SETTINGS_MAX_BYTES:
+            return UNREADABLE
+        settings = json.loads(data.decode("utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
+    except (OSError, ValueError, RecursionError):
+        return UNREADABLE  # it may say local
+    try:
+        picked = settings["ai_backend"]["selected"]
+    except (KeyError, TypeError):
+        return ""
+    return picked if isinstance(picked, str) else ""
+
+
+def saved_backend(root, home=None):
+    """The backend saved for `root`, else for this machine, as bin/heimdall's _hmd_saved_backend reads them; "" when none is, UNREADABLE
+    when the repo's file cannot say."""
+    picked = _repo_choice(root)
     if not picked or picked == "none":
         picked = _read(os.path.join(_home(home), "ai-backend"))
-    return picked if isinstance(picked, str) else ""
+    return picked
 
 
 def why_local(root, home=None, env=None):
@@ -82,8 +102,11 @@ def why_local(root, home=None, env=None):
     env = os.environ if env is None else env
     if env.get("HMD_LOCAL_SESSION_URL"):
         return "asked from inside a local session"
-    if (env.get("HMD_BACKEND") or saved_backend(root, home)) == "local":
+    backend = env.get("HMD_BACKEND") or saved_backend(root, home)
+    if backend == "local":
         return "local is the backend"
+    if backend == UNREADABLE:
+        return ".planning/settings.json cannot be read or parsed: taken as local"
     if live_session(root, home):
         return "a local session is running in this repo"
     return None
