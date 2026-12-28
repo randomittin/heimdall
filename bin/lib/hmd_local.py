@@ -13,6 +13,16 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
    "threshold": 0.5, "strategy": "ensemble"}
   base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
   disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
+  A request too long for the strong model goes to the fast one.
+
+LOCAL SESSION (hmd via local, or local as the backend)
+  claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
+  endpoint, no prompt is logged. This covers model calls only: tools that use the network, and other plugins that call a model on
+  their own (claude-mem), are not covered.
+  Judgment is never rerouted and never runs on local models, so in a local session: reviewer, verifier, security-auditor and
+  incident-responder subagents are refused by hmd's spawn guard, headless judgment (hmd-route-claude) refuses, goal mode stays off and
+  the issue-loop fix child is not started. Run reviews from a session that is not local. Gates run through hmd_gate_exec still pin
+  api.anthropic.com as always: a claude started there from a local session is sent to Anthropic with the local token and rejected.
 
 EXIT  0 ok | 1 the server or its models cannot answer | 2 bad usage or config | run: CMD's own status
 """

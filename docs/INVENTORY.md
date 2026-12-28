@@ -442,6 +442,7 @@ Derived with: `for f in bin/*; do [ -f "$f" ] && printf '%s\t%s\n' "$(basename $
 | `heimdall-429-mark` / `heimdall-529-scan` / `heimdall-pressure` | reactive exhaustion recorder; read-only transcript overload scan (`hmd 529-scan [scan\|where]`, never feeds the pressure controller); 529 control bit |
 | `heimdall-modules` | module system core: install, wire, verify, remove |
 | `heimdall-omniroute-install` | pinned, patched, fail-closed OmniRoute installer |
+| `heimdall-local` | `hmd local` (ask, status) and `hmd via local`: models served on this machine by llama-server. Plain questions go to a judged ensemble, tool sessions to one sticky model, claude through a loopback gateway with a per-session token; `bin/lib/hmd_local*.py`, `bin/lib/hmd-local-launch.sh`; `test/hmd-local.test.sh` |
 | `heimdall-headroom-ab` / `heimdall-ponytail-ab` | one-week Headroom A/B receipts; Ponytail lazy-ladder delta |
 
 ### Team, presence, control plane, cloud

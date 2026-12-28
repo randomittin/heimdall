@@ -119,11 +119,12 @@ HMD_BACKEND="$(_hmd_normalize_backend "${HMD_BACKEND:-claude-code}")"
 _HMD_SKIP_CREDS="${HMD_SKIP_CREDS:-0}"
 _hmd_is_claude_backend() { [ "${HMD_BACKEND:-claude-code}" = "claude-code" ]; }
 _hmd_is_agy_backend() { [ "${HMD_BACKEND:-claude-code}" = "agy" ]; }
-# local runs claude itself (against a loopback gateway of hmd's), so it is not an external CLI backend.
-_hmd_is_local_backend() { [ "${HMD_BACKEND:-claude-code}" = "local" ]; }
 _hmd_is_external_backend() { case "${HMD_BACKEND:-claude-code}" in claude-code|local) return 1 ;; esac; return 0; }
-# How capture_and_emit_usage starts claude; the local backend replaces it, and the supervised launch, once the backend is known.
+# local is claude itself behind a loopback gateway (not an external CLI): bin/lib/hmd-local-launch.sh.
 _HMD_CLAUDE_RUN=(claude)
+# shellcheck source=lib/hmd-local-launch.sh disable=SC1091
+[ -r "$PLUGIN_DIR/bin/lib/hmd-local-launch.sh" ] && . "$PLUGIN_DIR/bin/lib/hmd-local-launch.sh"
+declare -F _hmd_is_local_backend >/dev/null 2>&1 || _hmd_is_local_backend() { return 1; }
 _hmd_agy_bin() { printf '%s' "${HMD_AGY_BIN:-agy}"; }
 _hmd_backend_bin() {
   case "${1:-$HMD_BACKEND}" in
@@ -515,7 +516,8 @@ resolve_model() {
 # does not touch that guard and must not: it is surfaced in the banner below
 # so the operator is not surprised mid-task by a denied reviewer spawn.
 apply_switch_fallback_env() {
-  if _hmd_is_external_backend || _hmd_is_local_backend; then
+  if _hmd_is_local_backend; then return 0; fi
+  if _hmd_is_external_backend; then
     return 0
   fi
   command -v heimdall-fallback >/dev/null 2>&1 || return 0
@@ -1488,7 +1490,8 @@ except Exception:
 # Always returns 0. Emits auth telemetry: succeeded when authed, a NON-FATAL
 # auth-deferred datum when sign-in is still pending (never a token/secret value).
 ensure_auth() {
-  if _hmd_is_external_backend || _hmd_is_local_backend; then
+  if _hmd_is_local_backend; then return 0; fi
+  if _hmd_is_external_backend; then
     return 0
   fi
   local _auth_t0; _auth_t0="$(_tele_now_ms)"
@@ -2209,7 +2212,8 @@ _hmd_resolve_backend_runtime() {
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui|local)
+        local) ;;
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -2334,11 +2338,7 @@ done
 if [ "${HMD_LIB_ONLY:-0}" -eq 0 ]; then
   _hmd_resolve_backend_runtime "${1:-}"
 fi
-# For the local backend every claude this launcher starts runs behind hmd's loopback gateway (bin/heimdall-local run).
-if _hmd_is_local_backend; then
-  _HMD_CLAUDE_RUN=("$PLUGIN_DIR/bin/heimdall-local" run -- claude)
-  hmd_supervised_claude() { hmd_supervised_launch claude-code "$PLUGIN_DIR/bin/heimdall-local" run -- "${HMD_CLAUDE_BIN:-claude}" "$@"; }
-fi
+if _hmd_is_local_backend; then hmd_local_activate "$PLUGIN_DIR"; fi
 
 hmd_bump_run_count || true
 hmd_skills_consent_init
@@ -2362,6 +2362,11 @@ case "${1:-}" in
     fi
     exit 0
     ;;
+  local)
+    # Ask the local models, or show their status: bin/heimdall-local.
+    shift
+    exec "$PLUGIN_DIR/bin/heimdall-local" "$@"
+    ;;
   backend|select-backend)
     shift
     _hmd_cmd_backend "$@"
@@ -2370,11 +2375,6 @@ case "${1:-}" in
   help)
     # Route the bare `help` subcommand into the existing --help handler below.
     set -- --help
-    ;;
-  local)
-    # Ask the local models, or show their status: bin/heimdall-local.
-    shift
-    exec "$PLUGIN_DIR/bin/heimdall-local" "$@"
     ;;
   demo)
     # Real subcommand on both entry points. Delegate to the demo runner,
@@ -4196,10 +4196,12 @@ EOF
     # 127 and kills the whole launcher — so the guard is `[ -x ]`, never a bare call.
     if [ "${HEIMDALL_WRAP_LAUNCHED:-0}" = "1" ]; then
       unset HEIMDALL_WRAP_LAUNCHED
-    elif [ "${_HMD_BACKEND_EXPLICIT:-0}" -eq 1 ] || _hmd_is_external_backend || _hmd_is_local_backend; then
+    elif [ "${_HMD_BACKEND_EXPLICIT:-0}" -eq 1 ] || _hmd_is_external_backend; then
       # User explicitly selected a backend (-b / via / --backend / saved non-Claude
       # backend): continue straight to interactive launch below for that backend.
       :
+    elif _hmd_is_local_backend; then
+      :  # local: no wrap (it would put headroom in front of the gateway); launch below
     else
       WRAP_BIN="$PLUGIN_DIR/bin/heimdall-wrap"
       if [ -x "$WRAP_BIN" ]; then
@@ -4691,7 +4693,8 @@ _heimdall_skills_activate() {
 # attach it exits with attach's status. It RETURNS 0 having attached nothing when none is running, nothing matches, or this
 # claude cannot list sessions (said in one line, with the manual command), so the caller goes on with `claude --continue`.
 _heimdall_resume_attach_bg() {
-  if _hmd_is_external_backend || _hmd_is_local_backend; then return 0; fi
+  if _hmd_is_local_backend; then return 0; fi
+  if _hmd_is_external_backend; then return 0; fi
   local sel="${1:-}" tool="$PLUGIN_DIR/bin/heimdall-bg-sessions" rows="" rc=0
   [ -x "$tool" ] || return 0
   if [ -n "$sel" ]; then
@@ -5103,11 +5106,12 @@ if [[ "${1:-}" == "--team" ]]; then
         printf ' -p "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
       fi
       return 0
+    elif _hmd_is_local_backend; then
+      hmd_local_team_line "$PLUGIN_DIR" "$WORK_DIR" "$PERMISSION_FLAG" "${1:-}"
+      return 0
     fi
-    local _claude="claude"
-    if _hmd_is_local_backend; then _claude="$(shell_quote "$PLUGIN_DIR/bin/heimdall-local") run -- claude"; fi
-    printf 'cd %s && %s --agent heimdall %s --plugin-dir %s' \
-      "$(shell_quote "$WORK_DIR")" "$_claude" "$PERMISSION_FLAG" "$(shell_quote "$PLUGIN_DIR")"
+    printf 'cd %s && claude --agent heimdall %s --plugin-dir %s' \
+      "$(shell_quote "$WORK_DIR")" "$PERMISSION_FLAG" "$(shell_quote "$PLUGIN_DIR")"
     if [ -n "${1:-}" ]; then
       # shellcheck disable=SC2016  # the $( ) is typed into the pane's shell, not expanded here
       printf ' -- "$(cat %s; rm -f %s)"' "$(shell_quote "$1")" "$(shell_quote "$1")"
@@ -5160,10 +5164,10 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
   echo "  hmd via agy --resume <id>       Resume an agy conversation, or load a claude:<id> / cursor:<id> session into agy"
   echo "  heimdall --auto           Use auto-mode (safer alternative to skip-permissions)"
-  echo "  heimdall -b|--backend <claude-code|agy|cursor-cli|codex|grok|local> [...]  Choose CLI backend (default: claude-code)"
-  echo "  heimdall local \"<prompt>\" | local status                              Ask models served on this machine; via local runs Claude Code on them"
-  echo "  heimdall via <agy|cursor|codex|grok|claude|local> [...]              Run via selected CLI backend"
+  echo "  heimdall -b|--backend <claude-code|agy|cursor-cli|codex|grok> [...]  Choose CLI backend (default: claude-code)"
+  echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
   echo "  heimdall backend [list|show|select <id>]                             Choose/persist default AI CLI backend"
+  echo "  heimdall local \"<prompt>\" | local status                              Ask models on this machine; via local (-b local) runs Claude Code on them"
   echo "  heimdall --skip-creds [...]                                          Scrub cross-provider & repo tokens from child env"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
@@ -6928,10 +6932,7 @@ if [ $# -gt 0 ]; then
   if command -v hmd_skip_creds_env >/dev/null 2>&1; then
     hmd_skip_creds_env "$HMD_BACKEND" "$_HMD_SKIP_CREDS"
   fi
-  if [ "$USE_GOAL" = true ] && _hmd_is_local_backend; then
-    USE_GOAL=false
-    printf "  \033[38;2;255;200;80m▸ Goal mode is off on the local backend: its completion check is a judgment, and judgment never runs on local models\033[0m\n"
-  fi
+  if _hmd_is_local_backend && [ "$USE_GOAL" = true ]; then USE_GOAL=false; hmd_local_goal_note; fi
   if [ "$USE_GOAL" = true ]; then
     GOAL_PROMPT="/goal ${USER_TASK} — fully implemented, all tests pass, lint clean, build succeeds, no TODO/stub/placeholder code in changed files
 
