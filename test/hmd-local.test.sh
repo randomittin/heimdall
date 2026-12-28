@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # hmd-local.test.sh — `hmd local` and `hmd via local` against a fake llama-server (the only fake: the model server).
-# budget: 60 — real bin/heimdall launches, a session driven through the gateway, a model server started and stopped, and mutant copies
-# for the safety checks.
+# budget: 110 — real bin/heimdall launches, sessions and phone model runs through the gateway, a model server started and stopped, and
+# mutant copies for the safety checks.
 #
 # Proves: easy / hard-agree / hard-disagree; missing judge, fast or strong; server down; loopback-only base URL; tool routing, stickiness
 # and the long-request fallback; streaming; token / Origin / Host refusals; the session environment; how other backends and hmd's
-# judgment guards behave; starting a server that is down ("serve"), loading its models, the progress shown, and stopping it. Every safety
-# check is also run against a copy with the check removed, and has to fail there.
+# judgment guards behave; starting a server that is down ("serve"), loading its models, the progress shown, and stopping it; phone
+# pairing on the local backend (verbs, what it leaves running, the model runs the phone starts, its messages). Every safety check is
+# also run against a copy with the check removed, and has to fail there.
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -550,13 +551,17 @@ for tool in heimdall-drain heimdall-queue rr heimdall-connect heimdall-caveman-e
   printf '#!/usr/bin/env bash\necho "ran %s $*" >> "%s"\n' "$tool" "$WORK/ran.log" > "$GBIN/$tool"; chmod +x "$GBIN/$tool"
 done
 guarded() { : > "$WORK/ran.log"; GOUT="$(cd "$WORK/repo" && PATH="$WORK/stubbin:$PATH" "${GHMD:-$GBIN/heimdall}" "$@" 2>&1 </dev/null)"; GRC=$?; RAN="$(cat "$WORK/ran.log")"; }
-for args in "queue drain" "rr fix-it" "rr connect" "connect" "caveman-eval refresh" "route claude" "wrap codex" "agy-sidecar daemon" "app connect" "dash run" "ui"; do
+for args in "queue drain" "rr fix-it" "rr connect" "connect" "caveman-eval refresh" "route claude" "wrap codex" "agy-sidecar daemon" \
+  "app remote-login on" "app frobnicate" "dash frobnicate"; do
   # shellcheck disable=SC2086  # split on purpose
   guarded via local $args
   expect "local backend refuses: hmd $args" "$GRC/${RAN:-nothing}" "3/nothing"
   has "and names it, with the way to run it: hmd $args" "$GOUT" "hmd via claude-code ${args%% *}"
 done
-for args in "queue list" "queue drain --help" "rr status" "connect --status" "caveman-eval report" "route --url" "wrap claude" "app status" "dash ls"; do
+# Phone pairing works on the local backend: the verbs pairing and phone use need.
+PAIRING=("app connect" "app pair-window" "app add-device" "app disconnect" "app controls on" "app push-test" "app remote-asks on"
+  "app remote-dashboards on" "app remote-login status" "app remote-login off" "dash run" "dash confirm t-00000000" "dash connector ls" "ui")
+for args in "${PAIRING[@]}" "queue list" "queue drain --help" "rr status" "connect --status" "caveman-eval report" "route --url" "wrap claude" "app status" "dash ls"; do
   # shellcheck disable=SC2086  # split on purpose
   guarded via local $args
   has "local backend still runs: hmd $args" "$RAN" "ran "
@@ -567,6 +572,13 @@ guarded backend select claude-code
 HMD_LOCAL_SESSION_URL=$MARK guarded via claude-code queue drain
 expect "inside a local session another backend does not open the door" "$GRC/${RAN:-nothing}" "3/nothing"
 has "and it says to run it outside the session" "$GOUT" "outside this local session"
+for args in "app connect" "app pair-window" "app disconnect" "ui" "dash run"; do
+  # shellcheck disable=SC2086  # split on purpose
+  HMD_LOCAL_SESSION_URL=$MARK guarded $args
+  has "inside a local session too: hmd $args" "$RAN" "ran "
+done
+HMD_LOCAL_SESSION_URL=$MARK guarded app remote-login on
+expect "inside a local session the phone is given no cloud sign-in" "$GRC/${RAN:-nothing}" "3/nothing"
 HMD_LOCAL_SESSION_URL=$MARK guarded route claude
 has "inside a local session hmd route claude still runs (it gets the session settings)" "$RAN" "ran heimdall-route claude"
 HMD_LOCAL_SESSION_URL=$MARK launch via claude-code --no-goal "do the task"
@@ -959,6 +971,151 @@ ROUTE_BIN="$WORK/mutbin/heimdall-route" HMD_LOCAL_SESSION_URL=$MARK HMD_LOCAL_SE
 expect "route settings: goes red without the fix" "$RLOG" "argv: -p x"
 sed 's/ || \[ -n "${HMD_LOCAL_SESSION_URL:-}" \]; then keep_route=1; fi/; then keep_route=1; fi/' "$BIN/lib/hmd-harness-guards.sh" > "$WORK/shim/guards.sh"
 expect "skip-creds in a session: goes red without the check" "$(LIBGUARD="$WORK/shim/guards.sh" creds claude-code 1 http://127.0.0.1:1)" "gone"
+
+echo "── phone pairing: what it leaves running ──"
+# A copy of bin whose ui server, producer loop and one app helper only say which session variables they were started with
+# (set or empty, never a value).
+cat > "$WORK/envmarks.py" <<'PY'
+import os
+for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "HMD_LOCAL_SESSION_URL", "HMD_LOCAL_SESSION_SETTINGS",
+             "CLAUDE_CODE_AUTO_COMPACT_WINDOW"):
+    print("%s:%s;" % (name, "set" if os.environ.get(name) else "none"), end="")
+print("backend:%s;" % os.environ.get("HMD_BACKEND", ""), end="")
+PY
+DTREE="$WORK/dtree"
+mkdir -p "$DTREE/sentinels"; cp -R "$BIN" "$DTREE/bin"; : > "$DTREE/sentinels/hmd-ui.html"
+for probe in sentinels/hmd-ui.py bin/lib/companion_remote_switches.py bin/lib/dashboard_producers.py; do cp "$WORK/envmarks.py" "$DTREE/$probe"; done
+# left_running SESSION_URL CMD... — what CMD hands on when started with routing variables: a local session's, or a user's own
+left_running() {
+  local session="$1"; shift
+  (cd "$WORK/repo" && ANTHROPIC_BASE_URL=http://127.0.0.1:1 ANTHROPIC_AUTH_TOKEN=fake HMD_LOCAL_SESSION_URL="$session" \
+    HMD_LOCAL_SESSION_SETTINGS="${session:+$WORK/settings.json}" CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 HMD_UI_NO_SUPERSEDE=1 "$@" 2>&1)
+}
+CLEAN="ANTHROPIC_BASE_URL:none;ANTHROPIC_AUTH_TOKEN:none;HMD_LOCAL_SESSION_URL:none;HMD_LOCAL_SESSION_SETTINGS:none;CLAUDE_CODE_AUTO_COMPACT_WINDOW:none;backend:local;"
+KEPT="ANTHROPIC_BASE_URL:set;ANTHROPIC_AUTH_TOKEN:set;HMD_LOCAL_SESSION_URL:none;HMD_LOCAL_SESSION_SETTINGS:none;CLAUDE_CODE_AUTO_COMPACT_WINDOW:set;backend:;"
+for start in "heimdall-ui" "heimdall-app remote-asks status" "heimdall-dash run --once"; do
+  # shellcheck disable=SC2086  # split on purpose
+  expect "from a local session ${start%% *} hands on no gateway, token or settings" "$(left_running "$MARK" "$DTREE/bin/"$start)" "$CLEAN"
+  # shellcheck disable=SC2086  # split on purpose
+  expect "elsewhere ${start%% *} hands on the environment as it was" "$(left_running "" "$DTREE/bin/"$start)" "$KEPT"
+  script="$DTREE/bin/${start%% *}"; cp "$script" "$WORK/whole"
+  sed 's/hmd_local_detach_env; fi$/:; fi/' "$WORK/whole" > "$script"
+  # shellcheck disable=SC2086  # split on purpose
+  has "${start%% *}: goes red without the scrub" "$(left_running "$MARK" "$DTREE/bin/"$start)" "ANTHROPIC_AUTH_TOKEN:set;"
+  cp "$WORK/whole" "$script"
+done
+
+echo "── phone pairing: model runs the phone starts ──"
+config; reset_log
+cat > "$WORK/cloudrunner" <<STUB
+#!/usr/bin/env bash
+echo "cloud \$*" >> "$WORK/cloud.log"
+printf 'cloud answer\n'
+STUB
+chmod +x "$WORK/cloudrunner"
+# One model run as the companion makes it: `run` the shared runner, `ask` a quick ask, `dash` a queued dashboard request.
+cat > "$WORK/phone.py" <<'PY'
+import os, sqlite3, sys
+lib, how, root, work = sys.argv[1:5]
+sys.path.insert(0, lib)
+import companion_quick_ask as qa
+import dashboard_producers as dp
+
+
+class Store:
+    def claim_generation(self, root):
+        return {"tile_id": "t-00000000", "rid": "r1", "text": "orders today"}
+
+    def fail_generation(self, root, tile_id, rid, detail):
+        print("failed", detail)
+
+
+if how == "run":
+    try:
+        print(dp.run_model("what is up", timeout_s=60, root=root))
+    except dp.GenerationError as e:
+        print("refused", e.detail)
+elif how == "ask":
+    qa.candidates = lambda r: [{"id": "t-00000000", "title": "orders", "intent": "orders", "data": {"value": 1}, "updated_at": None,
+                                "refresh_s": None}]
+    try:
+        qa.answer(root, "how many orders")
+    except qa.Failed as e:
+        print("failed", e)
+else:
+    path = os.path.join(work, "orders.db")
+    sqlite3.connect(path).execute("create table if not exists orders (id integer)").close()
+    dp.add_connector({"name": "shop", "kind": "sql", "engine": "sqlite", "path": path})
+    dp.generate_next(root, store=Store())
+PY
+# phone HOW [VAR=value...] — from outside the repo, as a detached process may be. PLOG is what claude saw, CLOG the cloud runner.
+phone() {
+  local how="$1"; shift; : > "$WORK/stub.log"; : > "$WORK/cloud.log"
+  POUT="$(cd "$HOME" && env PATH="$WORK/stubbin:$PATH" HMD_DASH_MODEL_BIN="$WORK/cloudrunner" "$@" \
+    python3 -I "$WORK/phone.py" "${PLIB:-$BIN/lib}" "$how" "$WORK/repo" "$WORK" 2>&1)"
+  PLOG="$(cat "$WORK/stub.log")"; CLOG="$(cat "$WORK/cloud.log")"
+}
+went() { if [ -n "$CLOG" ]; then echo cloud; elif [[ "$PLOG" == *"base=http://127.0.0.1:"* ]]; then echo local; else echo nowhere; fi; }
+phone run HMD_BACKEND=claude-code; expect "another backend: the phone's model run goes where it did" "$(went)" "cloud"
+for how in run ask dash; do
+  phone "$how" HMD_BACKEND=local
+  expect "local backend: $how is answered locally, never by the cloud runner" "$(went)" "local"
+  has "local backend: $how runs claude behind a gateway, with its settings" "$PLOG" "--settings"
+  has "local backend: $how says so in the log" "$POUT" "model-run-local"
+done
+rm -f "$WORK/repo/.planning/settings.json"; echo local > "$HEIMDALL_HOME/ai-backend"
+phone run; expect "local saved for the machine: local" "$(went)" "local"
+rm "$HEIMDALL_HOME/ai-backend"; mkdir -p "$WORK/repo/.planning"
+echo '{"ai_backend":{"selected":"local"}}' > "$WORK/repo/.planning/settings.json"
+phone run; expect "local saved for the repo: local" "$(went)" "local"
+rm "$WORK/repo/.planning/settings.json"
+phone run; expect "nothing saved, no session: unchanged" "$(went)" "cloud"
+# session_in DIR / session_end — a local session at work in DIR
+session_in() {
+  rm -f "$WORK/live"
+  (cd "$1" && exec "${SBIN:-$BIN}/heimdall-local" run -- sh -c 'echo ready > "$0"; exec sleep 30' "$WORK/live") >/dev/null 2>&1 & LIVE=$!
+  for _ in $(seq 1 100); do [ -s "$WORK/live" ] && break; sleep 0.05; done
+}
+session_end() { kill -TERM "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null; }
+mkdir -p "$WORK/repo/sub" "$WORK/other"
+session_in "$WORK/repo/sub"
+phone ask HMD_BACKEND=claude-code
+expect "a local session in the repo: a pairing started outside it stays local" "$(went)" "local"
+session_end
+phone ask HMD_BACKEND=claude-code; expect "once it has ended: unchanged again" "$(went)" "cloud"
+session_in "$WORK/other"
+phone run; expect "a local session in another repo changes nothing here" "$(went)" "cloud"
+session_end
+echo "$WORK/repo" > "$HEIMDALL_HOME/local-sessions/999999"
+phone run; expect "a mark left by a dead session is ignored" "$(went)" "cloud"
+config "http://127.0.0.1:$DEAD"
+phone run HMD_BACKEND=local
+expect "local models down: refused, nothing sent to the cloud" "$(went)/$(grep -c '^refused generation-failed' <<<"$POUT")" "nowhere/1"
+has "and the log says why" "$POUT" "nothing sent to the cloud"
+config
+# pmutant NAME FILE OLD NEW — a copy of bin with OLD replaced by NEW in lib/FILE, for the check that follows
+pmutant() {
+  mkdir -p "$WORK/pm/$1"; cp -R "$BIN" "$WORK/pm/$1/bin"; PLIB="$WORK/pm/$1/bin/lib"
+  python3 -I -c 'import sys; p, old, new = sys.argv[1:4]; t = open(p).read(); assert t.count(old) == 1, old; open(p, "w").write(t.replace(old, new))' "$PLIB/$2" "$3" "$4" || bad "mutant $1 applies"
+}
+pmutant route dashboard_producers.py 'local = where.why_local(root or os.getcwd(), home=home)' 'local = None'
+phone run HMD_BACKEND=local; expect "local routing: goes red without it" "$(went)" "cloud"
+pmutant root companion_quick_ask.py '_run_model(p, root)' '_run_model(p)'
+session_in "$WORK/repo"
+phone ask HMD_BACKEND=claude-code; expect "quick ask's repo: goes red when it is not passed on" "$(went)" "cloud"
+session_end
+pmutant mark hmd_local_session.py 'mark = hmd_local_context.mark()' 'mark = None'
+SBIN="$WORK/pm/mark/bin"; session_in "$WORK/repo"; unset SBIN
+phone run; expect "session mark: goes red without it" "$(went)" "cloud"
+session_end
+unset PLIB
+
+echo "── phone pairing: messages reach a local session ──"
+python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import companion_ui_inbox; companion_ui_inbox.append(sys.argv[2], "from the phone: run the tests")' \
+  "$BIN/lib" "$WORK/repo"
+# shellcheck disable=SC2016  # expanded by the child
+GOT="$("$BIN/heimdall-local" run -- sh -c 'printf "{\"session_id\":\"s1\"}" | "$0" prompt --repo "$1"' "$BIN/heimdall-inbox-deliver" "$WORK/repo" 2>/dev/null)"
+has "a message from the phone reaches a local session through its hook" "$GOT" "run the tests"
 
 echo ""
 echo "  $PASS passed, $FAIL failed"

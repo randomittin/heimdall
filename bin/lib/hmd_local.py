@@ -37,8 +37,15 @@ LOCAL SESSION (hmd via local, or local as the backend)
   their own (claude-mem), are not covered.
   hmd subcommands that would start a model past the gateway, or send a credential, are refused on the local backend and inside a
   local session: queue drain, rr, connect, caveman-eval refresh, route (except claude inside a session), wrap (except claude),
-  agy-sidecar daemon, ui, and all but the read-only verbs of app and dash. Run them with hmd via claude-code, outside the session.
+  agy-sidecar daemon and app remote-login on. Run them with hmd via claude-code, outside the session.
   Inside a session every other hmd launch stays local, and hmd route claude passes the session's --settings file on.
+  Phone pairing works (hmd app, ui, dash and the pairing window a session opens), and messages from the phone reach the session.
+  Pairing does use the network. What passes between this laptop and the phone goes through the hmd relay end-to-end encrypted (or
+  over Tailscale); the relay itself is given your GitHub token (gh auth token) to prove the account, when a pairing code is
+  registered and on hmd app identity revoke. No model call goes there: a quick ask
+  or a dashboard request from the phone is answered by the local models behind a gateway of its own, or fails and says so in the
+  log -- while local is the backend or a local session runs in that repo. Pairing started inside a local session stays that way
+  until hmd app connect is run again outside one. Remote launch from the phone is not built: it starts nothing.
   Judgment is never rerouted and never runs on local models, so in a local session: reviewer, verifier, security-auditor and
   incident-responder subagents are refused by hmd's spawn guard, headless judgment (hmd-route-claude) refuses, goal mode stays off and
   the issue-loop fix child is not started. Run reviews from a session that is not local. A model call made

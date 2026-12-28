@@ -845,7 +845,7 @@ def run_model(prompt, timeout_s=None, home=None, root=None):
         shutil.rmtree(scratch, ignore_errors=True)
     if proc.returncode != 0:
         if local:
-            _log("model-run-refused", why="the local models did not answer (check: hmd local status); nothing was sent to the cloud")
+            _log("model-run-refused", why="local models did not answer (see: hmd local status); nothing sent to the cloud")
         raise GenerationError("generation-failed")
     return out.decode("utf-8", "replace")
 
