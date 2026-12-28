@@ -73,21 +73,20 @@ import sys
 
 MIN_CASES = 150
 OFFICIAL = "@claude-plugins-official"
-CODE_ORDER = [name + OFFICIAL for name in ("frontend-design", "devops-toolkit", "database-toolkit", "seo",
-                                            "security-scanner", "api-design", "slack", "mcp-server-dev")]
+CODE_ORDER = [name + OFFICIAL for name in ("frontend-design", "slack", "mcp-server-dev")]
 FD = CODE_ORDER[0]
 PERMANENT = ["caveman@caveman", "superpowers@claude-plugins-official"]
 # (category, case id, field or None, expected, what it proves): exact answers the plan itself states
 KNOWN = [
     ("preinstall", "pre-quirk-build", None, [FD], "the substring ui fires on build"),
     ("preinstall", "pre-dup-react-pkg", None, [FD, FD], "a prompt rule and a file rule both fire: frontend-design twice"),
-    ("preinstall", "pre-multi-all8", None, CODE_ORDER, "eight rules fire in code order"),
+    ("preinstall", "pre-multi-all8", None, CODE_ORDER, "three rules fire in code order"),
     ("preinstall", "pre-multi-all8-reversed", None, CODE_ORDER, "code order, not prompt order"),
-    ("preinstall", "pre-dup-file-after-prompt", None, [CODE_ORDER[5], CODE_ORDER[1]], "file rules come after every prompt rule"),
+    ("preinstall", "pre-dup-slack-pkg-react", None, [CODE_ORDER[1], CODE_ORDER[0]], "file rules come after every prompt rule"),
     ("preinstall", "pre-neg-hello", None, [], "a plain prompt selects nothing"),
-    ("preinstall", "pre-file-dockerfile", None, [CODE_ORDER[1]], "A || B && C is (A || B) && C: a Dockerfile alone selects devops-toolkit"),
+    ("preinstall", "pre-file-pkg-react", None, [FD], "package.json with react selects frontend-design"),
     ("preinstall_installed", "pre-inst-substring-slack", None, [], "the installed check is an unanchored substring"),
-    ("preinstall_installed", "pre-inst-substring-miss", None, [CODE_ORDER[5]], "...but only of the whole plugin name"),
+    ("preinstall_installed", "pre-inst-substring-miss", None, [CODE_ORDER[2]], "...but only of the whole plugin name"),
     ("keyword_match", "kw-edge-tokenizer", None, [], "the keyword matcher is word-bounded: tokenizer is not token"),
     ("keyword_match", "kw-edge-build-guide", None, [], "...unlike the prompt rules: build and guide select nothing here"),
     ("keyword_match", "kw-edge-registry-order", None,
@@ -149,8 +148,8 @@ def legacy_problems(repo, inputs):
     pre = cases.get("preinstall", [])
     launcher = function_text(read(repo + "/bin/heimdall"), "preinstall_plugins")
     rules = re.findall(r"grep -qE '([^']+)' && _try_install \"([^\"]+)\"", launcher)
-    if len(rules) != 8:
-        problems.append("preinstall_plugins: expected 8 prompt rules, found %d" % len(rules))
+    if len(rules) != 3:
+        problems.append("preinstall_plugins: expected 3 prompt rules, found %d" % len(rules))
     for ere, plugin in rules:
         for token in ere.split("|"):
             if not any(re.fullmatch(token, row["prompt"].lower()) for row in pre):

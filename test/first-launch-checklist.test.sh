@@ -170,7 +170,7 @@ uc_run "$UC_HOME" "$PROJ" -- bash "$UC_TREE/bin/heimdall-skills" suggest
 uc_rc "G: hmd skills suggest after the pick" 0
 uc_has "G: suggest lists a bundled skill the lean install left out" "$UC_OUT" '^  mac-deep-clean  \[on demand\]  '
 uc_lacks "G: …but not the one that was put back" "$UC_OUT" '^  stacks  '
-uc_has "G: …and the recommended ones that were not picked" "$UC_OUT" '^  devops-toolkit  \[recommended\]  '
+uc_has "G: …and the recommended ones that were not picked" "$UC_OUT" '^  slack  \[recommended\]  '
 uc_lacks "G: suggest never names the coding agent in the bundled lines" "$UC_OUT" '^  (designmatch|stacks|self-improve|system-health|mac-deep-clean)  .*[Cc]laude'
 uc_has "G: the first line still counts the project's suggestions (what the session nudge reads)" "$UC_OUT" '^[0-9]+ skill\(s\) suggested for this project'
 

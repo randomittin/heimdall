@@ -173,7 +173,7 @@ enable() {    # enable REF...: this case's ~/.claude/settings.json knows those p
   python3 -I -c 'import json, sys; json.dump({"enabledPlugins": {ref: False for ref in sys.argv[2:]}}, open(sys.argv[1], "w"))' \
     "$HOME_DIR/.claude/settings.json" "$@"
 }
-RECOMMENDED="api-design database-toolkit devops-toolkit frontend-design mcp-server-dev security-scanner seo slack superpowers"
+RECOMMENDED="frontend-design mcp-server-dev slack superpowers"
 MKT=anthropics/claude-plugins-official
 
 # ╔═ A. usage ══════════════════════════════════════════════════════════════════════════════════════════════════════╗
@@ -215,27 +215,27 @@ eq "B: ... and wrote no lock" "absent" "$([ -e "$PROJ/.planning/skills.lock" ] &
 newcase
 cli suggest
 eq "B: a project with none of the files: detected entries are not listed" "no|no|no" "$(listed playwright)|$(listed code-review)|$(listed claude-md-management)"
-eq "B: ... the recommended ones still are" "yes|yes" "$(listed superpowers)|$(listed devops-toolkit)"
+eq "B: ... the recommended ones still are" "yes|yes" "$(listed superpowers)|$(listed slack)"
 
 newcase
 enable superpowers@claude-plugins-official
 python3 -I "$LOCKPY" record --scope project --project-dir "$PROJ" --id frontend-design --state installed --kind plugin \
   --ref frontend-design@claude-plugins-official --via test >/dev/null 2>&1
-python3 -I "$LOCKPY" record --scope project --project-dir "$PROJ" --id seo --state declined --kind plugin \
-  --ref seo@claude-plugins-official --via prompt-preinstall >/dev/null 2>&1
+python3 -I "$LOCKPY" record --scope project --project-dir "$PROJ" --id mcp-server-dev --state declined --kind plugin \
+  --ref mcp-server-dev@claude-plugins-official --via prompt-preinstall >/dev/null 2>&1
 cli suggest
 eq "B: a plugin the settings know (even paused) is not listed" "no" "$(listed superpowers)"
 eq "B: a lock row installed is not listed" "no" "$(listed frontend-design)"
-eq "B: a declined entry is not listed" "no" "$(listed seo)"
+eq "B: a declined entry is not listed" "no" "$(listed mcp-server-dev)"
 has "B: ... and the output counts the declined ones and names the way back" "$OUT" "1 declined (hmd skills suggest --reset"
-eq "B: the others are" "yes|yes" "$(listed devops-toolkit)|$(listed slack)"
+eq "B: the others are" "yes" "$(listed slack)"
 cli suggest --reset
 eq "B: --reset exit 0" "0" "$RC"
 has "B: ... says what it reset" "$OUT" "reset 1 declined"
-eq "B: ... the entry is listed again" "yes" "$(listed seo)"
-eq "B: ... its row moved to suggested" "suggested" "$(state_of seo)"
+eq "B: ... the entry is listed again" "yes" "$(listed mcp-server-dev)"
+eq "B: ... its row moved to suggested" "suggested" "$(state_of mcp-server-dev)"
 cli suggest
-eq "B: ... and it stays listed" "yes" "$(listed seo)"
+eq "B: ... and it stays listed" "yes" "$(listed mcp-server-dev)"
 
 newcase
 HEIMDALL_HOME="$HH" python3 -I "$LOCKPY" record --scope machine --id superpowers --state declined --kind plugin \
@@ -249,7 +249,7 @@ newcase
 CLIPATH="$SBX/bin/lib/skills_cli_install.py"
 cli suggest
 eq "B/INV-S9: a community entry is never suggested" "no" "$(listed zz-community)"
-eq "B/INV-S9: ... though it is not installed and the manifest lists it" "yes" "$(listed devops-toolkit)"
+eq "B/INV-S9: ... though it is not installed and the manifest lists it" "yes" "$(listed slack)"
 
 # ╔═ C. install ════════════════════════════════════════════════════════════════════════════════════════════════════╗
 echo "C. install"
@@ -274,8 +274,8 @@ eq "C: installing it again: exit 0, already installed" "0|yes" "$RC|$(grep -q 'a
 eq "C: ... and no second install" "1" "$(n_installs)"
 
 newcase
-cli install seo --yes
-eq "C: --yes with no row yet: a row with rule explicit and consent yes-flag" "installed|yes-flag|hmd-skills-install|plugin|$MKT|seo@claude-plugins-official|5.0.7|none|explicit" "$(rowinfo seo)"
+cli install slack --yes
+eq "C: --yes with no row yet: a row with rule explicit and consent yes-flag" "installed|yes-flag|hmd-skills-install|plugin|$MKT|slack@claude-plugins-official|5.0.7|none|explicit" "$(rowinfo slack)"
 
 newcase
 cli install design-for-ai --yes
@@ -296,16 +296,16 @@ eq "C: none of those reached claude or git" "0" "$(wc -c < "$CALLS" | tr -d ' ')
 
 newcase
 cli consent auto
-cli install seo
-eq "C: consent auto: install without --yes works, basis explicit (the operator chose auto)" "0|installed|explicit" "$RC|$(state_of seo)|$(jf "$(prow seo)" 'r["consent"]')"
+cli install slack
+eq "C: consent auto: install without --yes works, basis explicit (the operator chose auto)" "0|installed|explicit" "$RC|$(state_of slack)|$(jf "$(prow slack)" 'r["consent"]')"
 
 newcase
 cli consent allowlist
 cli allow frontend-design
 cli install frontend-design
 eq "C: allowlist, id on the list: installs without --yes, consent allowlist" "0|installed|allowlist" "$RC|$(state_of frontend-design)|$(jf "$(prow frontend-design)" 'r["consent"]')"
-cli install seo
-eq "C: allowlist, id not on the list: exit 3 and a suggested row" "3|suggested" "$RC|$(state_of seo)"
+cli install slack
+eq "C: allowlist, id not on the list: exit 3 and a suggested row" "3|suggested" "$RC|$(state_of slack)"
 eq "C: ... only the listed one was installed" "frontend-design@claude-plugins-official " "$(plugin_installs)"
 
 newcase; XENV="HMD_SKILLS_ASSUME=tty"; keys 'k\n'
@@ -346,22 +346,22 @@ eq "C/github skill: again: already installed, no second clone" "0|1" "$RC|$(grep
 newcase
 cli install --recommended --yes
 eq "C/--recommended --yes: exit 0" "0" "$RC"
-has "C/--recommended: ... and a summary" "$OUT" "9 installed, 0 already installed, 0 need consent, 0 declined, 0 failed"
+has "C/--recommended: ... and a summary" "$OUT" "4 installed, 0 already installed, 0 need consent, 0 declined, 0 failed"
 eq "C/--recommended: exactly the recommended set was installed" "$(printf '%s@claude-plugins-official ' $RECOMMENDED)" "$(plugin_installs)"
 eq "C/--recommended: the marketplace was registered once" "1" "$(grep -c '^claude plugins marketplace add ' "$CALLS" || true)"
 eq "C/--recommended: no github skill, no git call" "0" "$(grep -c '^git ' "$CALLS" || true)"
-eq "C/INV-S6: receipt ok lines == lock installed rows" "9|9" "$(rcpt 'sum(1 for r in rs if r["result"] == "ok" and r["kind"] == "plugin")')|$(count_rows installed)"
+eq "C/INV-S6: receipt ok lines == lock installed rows" "4|4" "$(rcpt 'sum(1 for r in rs if r["result"] == "ok" and r["kind"] == "plugin")')|$(count_rows installed)"
 cli suggest
 eq "C/--recommended: suggest then lists none of them" "no|no" "$(listed superpowers)|$(listed mcp-server-dev)"
 cli install --recommended --yes
-eq "C/--recommended: again installs nothing" "0|9" "$RC|$(n_installs)"
+eq "C/--recommended: again installs nothing" "0|4" "$RC|$(n_installs)"
 
 newcase
 enable superpowers@claude-plugins-official
 cli install --recommended
 eq "C/--recommended, no tty, no --yes: exit 3" "3" "$RC"
 eq "C/--recommended: nothing was installed" "0" "$(n_installs)"
-eq "C/--recommended: the 8 that are not installed are suggested rows, the installed one has none" "8|no-row" "$(count_rows suggested)|$(rowinfo superpowers)"
+eq "C/--recommended: the 3 that are not installed are suggested rows, the installed one has none" "3|no-row" "$(count_rows suggested)|$(rowinfo superpowers)"
 
 newcase
 CLIPATH="$SBX/bin/lib/skills_cli_install.py"
@@ -377,20 +377,20 @@ eq "C/explicit_consent: --yes installs it, consent yes-flag" "0|zz-community@cla
 
 newcase
 : > "$PROJ/.planning"   # a file where the lock's directory should be
-cli install seo --yes
+cli install slack --yes
 eq "C: a lock that cannot be written: the install result stands (exit 0, one install)" "0|1" "$RC|$(n_installs)"
-has "C: ... and the lock failure is said on stderr" "$ERR" "lock row for seo"
+has "C: ... and the lock failure is said on stderr" "$ERR" "lock row for slack"
 
 newcase
 rm -rf "$TMP/nogate"; cp -R "$SBX" "$TMP/nogate"; rm -f "$TMP/nogate/bin/lib/skills_consent.sh"
 CLIPATH="$TMP/nogate/bin/lib/skills_cli_install.py"
-cli install seo --yes
+cli install slack --yes
 eq "C: no consent gate on disk: nothing is installed (fail closed), exit 1" "1|0" "$RC|$(n_installs)"
 has "C: ... and it says why" "$ERR" "consent gate"
 
-newcase; XENV="HMD_INSTALL_WHY_RULE=files HMD_INSTALL_WHY_EVIDENCE=Dockerfile"
-cli install devops-toolkit --yes
-eq "C: the caller's trigger (HMD_INSTALL_WHY_RULE and _EVIDENCE) is the row's why" "installed|files|Dockerfile" "$(state_of devops-toolkit)|$(jf "$(prow devops-toolkit)" 'r["why"]["rule"]')|$(jf "$(prow devops-toolkit)" 'r["why"]["evidence"]')"
+newcase; XENV="HMD_INSTALL_WHY_RULE=files HMD_INSTALL_WHY_EVIDENCE=slack.json"
+cli install slack --yes
+eq "C: the caller's trigger (HMD_INSTALL_WHY_RULE and _EVIDENCE) is the row's why" "installed|files|slack.json" "$(state_of slack)|$(jf "$(prow slack)" 'r["why"]["rule"]')|$(jf "$(prow slack)" 'r["why"]["evidence"]')"
 
 # ╔═ D. consent and allow ══════════════════════════════════════════════════════════════════════════════════════════╗
 echo "D. consent and allow"
@@ -418,16 +418,16 @@ eq "D: ... the allowlist holds it" "frontend-design" "$(cfg allowlist)"
 has "D: ... and a hint that the list applies in allowlist mode (the mode is ask)" "$ERR" "allowlist mode"
 cli allow frontend-design
 eq "D: allowing it again changes nothing" "0|frontend-design" "$RC|$(cfg allowlist)"
-cli allow seo
-eq "D: a second id is added after the first" "frontend-design seo" "$(cfg allowlist | tr '\n' ' ' | sed 's/ $//')"
+cli allow mcp-server-dev
+eq "D: a second id is added after the first" "frontend-design mcp-server-dev" "$(cfg allowlist | tr '\n' ' ' | sed 's/ $//')"
 cli allow no-such-skill
-eq "D: an id the manifest does not list is exit 2, the list is unchanged" "2|frontend-design seo" "$RC|$(cfg allowlist | tr '\n' ' ' | sed 's/ $//')"
+eq "D: an id the manifest does not list is exit 2, the list is unchanged" "2|frontend-design mcp-server-dev" "$RC|$(cfg allowlist | tr '\n' ' ' | sed 's/ $//')"
 cli consent allowlist
 cli allow slack
 eq "D: in allowlist mode there is no hint" "0|no" "$RC|$(grep -q 'allowlist mode' <<<"$ERR" && echo yes || echo no)"
 cli consent
 eq "D: consent shows the mode and the allowlist" "consent: allowlist
-allowlist: frontend-design seo slack" "$OUT"
+allowlist: frontend-design mcp-server-dev slack" "$OUT"
 
 # ╔═ E. a real pty ═════════════════════════════════════════════════════════════════════════════════════════════════╗
 echo "E. a real pty (script -q), no seam"

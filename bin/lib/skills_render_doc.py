@@ -61,25 +61,15 @@ END_MARKER = "<!-- END GENERATED skills.manifest -->"
 
 DOMAIN = {
     "frontend-design": "Frontend / UI / React / CSS",
-    "seo": "SEO / meta tags / sitemap",
     "mcp-server-dev": "MCP / tool server",
-    "api-design": "API design / OpenAPI",
-    "database-toolkit": "Database / SQL / schema",
-    "devops-toolkit": "Docker / K8s / deploy",
-    "security-scanner": "Security / auth / OWASP",
     "slack": "Slack / notifications",
 }
 SIGNALS = {  # one text per mid-task row an entry has, in row order
     "frontend-design": ("Reading a `package.json` with React/Vue/Angular", "Touching `.css`/`.scss`/`tailwind.config`"),
-    "devops-toolkit": ("Reading `Dockerfile`/`docker-compose`/`k8s` manifests",),
-    "database-toolkit": ("Seeing SQL files / Prisma / Sequelize / TypeORM",),
-    "api-design": ("Reading OpenAPI/Swagger specs",),
-    "security-scanner": ("Finding auth/JWT/OAuth code",),
-    "seo": ("Touching SEO meta tags / robots.txt / sitemap",),
     "mcp-server-dev": ("Finding `.mcp.json` or MCP server code",),
     "slack": ("User mentions Slack / notifications mid-conversation",),
 }
-PROMPT_READS = {"frontend-design": "React/Vue/CSS", "devops-toolkit": "Dockerfile/k8s", "database-toolkit": "SQL/ORM"}
+PROMPT_READS = {"frontend-design": "React/Vue/CSS"}
 PROMPT_LINE = {  # %s is the three `Read X → `command`.` clauses
     "auto": ("ALSO install plugins, only from the listed marketplace: %s If an install fails say \"install failed, continuing without <name>\" "
              "and go on — never retry through another marketplace, never pass --yes."),

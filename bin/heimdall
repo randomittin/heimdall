@@ -5591,19 +5591,12 @@ preinstall_plugins() {
 
   # From prompt keywords
   echo "$prompt_lower" | grep -qE 'react|vue|angular|css|responsive|ui|frontend|component' && _try_install "frontend-design"
-  echo "$prompt_lower" | grep -qE 'docker|k8s|kubernetes|deploy|ci.?cd|pipeline' && _try_install "devops-toolkit"
-  echo "$prompt_lower" | grep -qE 'sql|database|schema|migration|prisma|typeorm' && _try_install "database-toolkit"
-  echo "$prompt_lower" | grep -qE 'seo|meta.?tag|sitemap|robots.?txt' && _try_install "seo"
-  echo "$prompt_lower" | grep -qE 'auth|jwt|oauth|security|owasp|vulnerability' && _try_install "security-scanner"
-  echo "$prompt_lower" | grep -qE 'api|openapi|swagger|rest|graphql' && _try_install "api-design"
   echo "$prompt_lower" | grep -qE 'slack|notification|webhook' && _try_install "slack"
   echo "$prompt_lower" | grep -qE 'mcp|tool.?server|model.?context' && _try_install "mcp-server-dev"
 
   # From project files (if they exist)
   HMD_INSTALL_WHY_RULE=project-file
   [ -f "$WORK_DIR/package.json" ] && grep -q "react\|vue\|angular\|svelte" "$WORK_DIR/package.json" 2>/dev/null && _try_install "frontend-design"
-  [ -f "$WORK_DIR/Dockerfile" ] || [ -f "$WORK_DIR/docker-compose.yml" ] && _try_install "devops-toolkit"
-  [ -f "$WORK_DIR/prisma/schema.prisma" ] || [ -f "$WORK_DIR/ormconfig.json" ] && _try_install "database-toolkit"
 
   # No third-party marketplace is added here any more (it was unlisted and left no receipt): only the
   # marketplaces named in bin/lib/install-receipt.sh's hmd_marketplace_source() are ever registered.
@@ -6482,7 +6475,7 @@ DURING work: when you encounter ANY of these signals, STOP and check for missing
 - Building diagrams/architecture docs → need mermaid skill?
 - Task quality would benefit from a specialized skill you don't have → search for it
 HOW TO CHECK: Run \`ls ~/.claude/skills/\` to see installed skills. Run \`$PLUGIN_DIR/bin/discover-skills search \"<domain>\"\` to find new ones. Run \`$PLUGIN_DIR/bin/discover-skills install <name-or-repo>\` to install.
-ALSO install plugins through hmd, never with a raw \`claude plugins install\`: Read React/Vue/CSS → \`hmd skills install frontend-design\`. Read Dockerfile/k8s → \`hmd skills install devops-toolkit\`. Read SQL/ORM → \`hmd skills install database-toolkit\`. Exit code 3 (\"consent required\") means the user has not agreed to that install: ask them, and run it again with \`--yes\` only after they say yes. If an install fails say \"install failed, continuing without <name>\" and go on — never retry through another marketplace.
+ALSO install plugins through hmd, never with a raw \`claude plugins install\`: Read React/Vue/CSS → \`hmd skills install frontend-design\`. Exit code 3 (\"consent required\") means the user has not agreed to that install: ask them, and run it again with \`--yes\` only after they say yes. If an install fails say \"install failed, continuing without <name>\" and go on — never retry through another marketplace.
 NEVER proceed with suboptimal output when a skill exists that could improve quality. Finding and installing the right skill mid-session is ALWAYS worth the 10-second cost.
 INVOKING SKILLS: Git-installed skills (in ~/.claude/skills/) appear in the Skill tool list by their name (NOT namespaced). Use \`Skill(ui-ux-pro-max)\` not \`Skill(superpowers:ui-ux-pro-max)\`. If a skill isn't in the list, check if it has SKILL.md — if not, read its CLAUDE.md directly via Read tool.
 

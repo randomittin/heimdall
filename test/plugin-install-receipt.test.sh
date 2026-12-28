@@ -173,7 +173,7 @@ grep -q 'install failed, continuing without superpowers@claude-plugins-official'
 [ "$(summ "$R" 2>&1 | wc -l | tr -d ' ')" = "3" ] && ok "B: the marketplace add after it was still attempted and receipted (3 lines)" \
   || bad "B: expected 3 receipt lines"
 
-# ╔═ C. prompt-driven preinstall: same 8 plugins, listed marketplace only ═══════════════╗
+# ╔═ C. prompt-driven preinstall: remaining 3 plugins, listed marketplace only ═══════════════╗
 # Run under errexit like the launcher (set -e): a failed install must never abort the launch.
 run_fn() {  # $1 run id, $2 function name, $3 prompt ; extra env via FAKE_* in caller
   local rid="$1" fn="$2" prompt="$3"; shift 3
@@ -187,22 +187,20 @@ run_fn() {  # $1 run id, $2 function name, $3 prompt ; extra env via FAKE_* in c
   ' _ "$prompt" </dev/null >"$WORK/fn.out" 2>"$WORK/fn.err"
 }
 reset_fake; RID="run-c"
-run_fn "$RID" preinstall_plugins "react dashboard, docker deploy, sql database, seo, oauth security, rest api, slack bot, mcp server" \
-  FAKE_FAIL_RE='^(devops-toolkit|database-toolkit|seo|security-scanner|api-design)$'; RC=$?
+run_fn "$RID" preinstall_plugins "react dashboard, slack bot, mcp server" \
+  FAKE_FAIL_RE='^slack$'; RC=$?
 R="$HH/receipts/installs-$RID.ndjson"
-[ "$RC" -eq 0 ] && ok "C: preinstall survives five failed installs under errexit (fail-open)" || bad "C: preinstall aborted rc=$RC: $(tail -2 "$WORK/fn.err" | tr '\n' ' ')"
+[ "$RC" -eq 0 ] && ok "C: preinstall survives a failed install under errexit (fail-open)" || bad "C: preinstall aborted rc=$RC: $(tail -2 "$WORK/fn.err" | tr '\n' ' ')"
 ATTEMPTED="$(sed -n 's/^claude plugins install \([^ ]*\).*/\1/p' "$CALLS" | tr '\n' ' ')"
-WANT_SET="frontend-design@claude-plugins-official devops-toolkit@claude-plugins-official database-toolkit@claude-plugins-official seo@claude-plugins-official security-scanner@claude-plugins-official api-design@claude-plugins-official slack@claude-plugins-official mcp-server-dev@claude-plugins-official "
-[ "$ATTEMPTED" = "$WANT_SET" ] && ok "C: the same 8 plugins are attempted as before — each from the listed marketplace" \
+WANT_SET="frontend-design@claude-plugins-official slack@claude-plugins-official mcp-server-dev@claude-plugins-official "
+[ "$ATTEMPTED" = "$WANT_SET" ] && ok "C: the 3 plugins are attempted — each from the listed marketplace" \
   || bad "C: attempted set changed: $ATTEMPTED"
-WANT="$(printf 'marketplace|claude-plugins-official|ok|n/a|%s\nplugin|frontend-design@claude-plugins-official|ok|5.0.7|%s\nplugin|devops-toolkit@claude-plugins-official|failed|unknown|%s\nplugin|database-toolkit@claude-plugins-official|failed|unknown|%s\nplugin|seo@claude-plugins-official|failed|unknown|%s\nplugin|security-scanner@claude-plugins-official|failed|unknown|%s\nplugin|api-design@claude-plugins-official|failed|unknown|%s\nplugin|slack@claude-plugins-official|ok|5.0.7|%s\nplugin|mcp-server-dev@claude-plugins-official|ok|5.0.7|%s' "$OFF" "$OFF" "$OFF" "$OFF" "$OFF" "$OFF" "$OFF" "$OFF" "$OFF")"
+WANT="$(printf 'marketplace|claude-plugins-official|ok|n/a|%s\nplugin|frontend-design@claude-plugins-official|ok|5.0.7|%s\nplugin|slack@claude-plugins-official|failed|unknown|%s\nplugin|mcp-server-dev@claude-plugins-official|ok|5.0.7|%s' "$OFF" "$OFF" "$OFF" "$OFF")"
 GOT="$(summ "$R" 2>&1)"
-[ "$GOT" = "$WANT" ] && ok "C: the receipt lists every install of the run (3 ok, 5 failed) plus the one marketplace add" \
+[ "$GOT" = "$WANT" ] && ok "C: the receipt lists every install of the run (2 ok, 1 failed) plus the one marketplace add" \
   || bad "C: receipt mismatch. got:\n$GOT"
-for n in devops-toolkit database-toolkit seo security-scanner api-design; do
-  grep -q "install failed, continuing without $n@claude-plugins-official" "$WORK/fn.err" \
-    && ok "C: stderr: install failed, continuing without $n" || bad "C: no stderr line for failed $n"
-done
+grep -q "install failed, continuing without slack@claude-plugins-official" "$WORK/fn.err" \
+  && ok "C: stderr: install failed, continuing without slack" || bad "C: no stderr line for failed slack"
 [ "$(grep -c 'marketplace add' "$CALLS")" = "1" ] && grep -q "marketplace add $OFF" "$CALLS" \
   && ok "C: exactly one marketplace is ever added — the listed official one; wshobson/agents fallback is gone" \
   || bad "C: unexpected marketplace adds: $(grep 'marketplace add' "$CALLS" | tr '\n' ';')"
@@ -222,12 +220,10 @@ card() {  # $1 = run id ("" = unset)
 CARD_OUT="$(card run-c)"
 echo "$CARD_OUT" | grep -q 'HEIMDALL RUN RECEIPT' && ok "D: the Run Receipt still renders" || bad "D: no receipt box"
 MISSING=""
-for n in frontend-design slack mcp-server-dev; do
+for n in frontend-design mcp-server-dev; do
   echo "$CARD_OUT" | grep -qE "$n@claude-plugins-official +5\.0\.7 · $OFF" || MISSING="$MISSING $n"
 done
-for n in devops-toolkit database-toolkit seo security-scanner api-design; do
-  echo "$CARD_OUT" | grep -q "install failed, continuing without $n@claude-plugins-official · $OFF" || MISSING="$MISSING $n(failed)"
-done
+echo "$CARD_OUT" | grep -q "install failed, continuing without slack@claude-plugins-official · $OFF" || MISSING="$MISSING slack(failed)"
 echo "$CARD_OUT" | grep -qE "marketplace claude-plugins-official · $OFF" || MISSING="$MISSING marketplace"
 [ -z "$MISSING" ] && ok "D: the receipt lists every install — name, version, source marketplace; failures as 'install failed, continuing without <name>'" \
   || bad "D: receipt is missing:$MISSING"
