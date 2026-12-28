@@ -1570,6 +1570,7 @@ class RelayClient:
     # (test/heimdall-app-relay.test.sh scenario J) has no phone bound -- nothing to refresh, not an AttributeError.
     _device_id = None
     _device_written_at = 0.0
+    _device_failing = False  # the last device-record write failed: one `error` event per outage, not one per refresh
     _last_delivered_at = None
     _account_asked = False
     _account_listed = False
@@ -1590,7 +1591,7 @@ class RelayClient:
         self._keep_login()
 
     def _write_device_record(self):
-        """Write (or refresh) this phone's record. Bookkeeping: a failure is reported, never a reason to drop a pairing."""
+        """Write (or refresh) this phone's record. Bookkeeping: a failure is reported (once per outage), never a reason to drop a pairing."""
         if DEVICES is None or self._device_id is None:
             return
         self._device_written_at = time.monotonic()
@@ -1601,7 +1602,11 @@ class RelayClient:
         try:
             DEVICES.write_record(self.root, rec)
         except OSError as e:
-            emit({"event": "error", "detail": "device record not written: %s" % e})
+            if not self._device_failing:
+                self._device_failing = True
+                emit({"event": "error", "detail": "device record not written: %s" % e})
+        else:
+            self._device_failing = False
 
     def _touch_device(self):
         """Refresh `last_seen` (at most every DEVICE_TOUCH_S): called wherever the status file is, i.e. whenever the phone was just answered."""
