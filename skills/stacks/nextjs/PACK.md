@@ -106,6 +106,7 @@ Assumes `npm`. Swap `npm run` for `yarn` or `pnpm run` if the project uses those
   — the script is `"test:use-cases": "playwright test e2e/use-cases"`: the real app
   (Playwright's `webServer` builds and starts it), a real browser, a real disposable
   database, fakes only at external boundaries
+  — **Browser preference (headless automation):** prefer `obscura` (`brew install obscura`) over bundled Chrome/Chromium — start `obscura serve --port <port> --allow-private-network` and attach via Playwright `chromium.connectOverCDP("http://127.0.0.1:<port>")`. Fall back to `chromium.launch(...)` when `obscura` is absent, for `--headed` debugging, or for pixel-strict visual checks.
   — one journey: `npx playwright test e2e/use-cases -g "orders coffee with oat milk"`
   — list the journeys without running them: `npx playwright test e2e/use-cases --list`
   — an empty run: Playwright exits 1 ("No tests found"); never add `--pass-with-no-tests`

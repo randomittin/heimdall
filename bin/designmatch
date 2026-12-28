@@ -115,6 +115,9 @@ Quick start — URL in, ready-to-translate out:
 
 Auth: if the canonical URL is behind login, add --headed to launch a
 visible Chromium for interactive auth (fetch picks up after sign-in).
+Headless Playwright prefers `obscura` (`brew install obscura`) when on
+PATH and falls back to Chromium (`DESIGNMATCH_BROWSER=chromium` forces
+Chromium when strict CSS/compositor SSIM parity is needed).
 EOF
 }
 
@@ -1156,6 +1159,23 @@ cmd_regen_all() {
 # is stamped as a drop-in receipt. Every number is real; a run that cannot compute
 # a real parity SKIPS honestly and writes nothing (never a fabricated pass).
 
+# Detect preferred headless browser engine (`obscura` first, Chromium fallback).
+detect_browser_engine() {
+  if [ "${DESIGNMATCH_BROWSER:-}" = "chromium" ]; then
+    echo "chromium"
+    return 0
+  fi
+  if [ -n "${OBSCURA_BIN:-}" ] && [ -x "$OBSCURA_BIN" ]; then
+    echo "obscura"
+    return 0
+  fi
+  if command -v obscura >/dev/null 2>&1; then
+    echo "obscura"
+    return 0
+  fi
+  echo "chromium"
+}
+
 # Do the visual-diff harness deps (pixelmatch/pngjs/ssim.js/sharp) resolve from
 # the scripts dir? They are only needed to COMPUTE parity — absence → honest skip.
 web_visual_deps_ok() {
@@ -1209,7 +1229,12 @@ cmd_web() {
       state_file="$out_dir/state.web.json"
       default_state_json > "$state_file"
     fi
-    info "rendering canonical (Playwright, device-free)"
+    local engine; engine=$(detect_browser_engine)
+    if [ "$engine" = "obscura" ]; then
+      info "rendering canonical (Playwright via obscura, device-free)"
+    else
+      info "rendering canonical (Playwright via Chromium, device-free; install obscura: brew install obscura — or keep DESIGNMATCH_BROWSER=chromium for strict SSIM parity)"
+    fi
     if ! node "$SCRIPT_RENDER" --html "$canonical" --state "$state_file" --screen "$screen" --out "$canonical_png_final" >/dev/null 2>&1; then
       echo "$(red "!") canonical render SKIPPED — Playwright unavailable or render failed."
       info "install-hint: npm i playwright   (then re-run) — no parity fabricated"
@@ -1232,7 +1257,12 @@ cmd_web() {
     else
       rw_args+=(--html "$candidate_html")
     fi
-    info "rendering candidate (Playwright, no adb/xcrun)"
+    local cand_engine; cand_engine=$(detect_browser_engine)
+    if [ "$cand_engine" = "obscura" ]; then
+      info "rendering candidate (Playwright via obscura, no adb/xcrun)"
+    else
+      info "rendering candidate (Playwright via Chromium, no adb/xcrun; install obscura: brew install obscura)"
+    fi
     if ! node "$SCRIPT_RENDER_WEB" "${rw_args[@]}" >/dev/null 2>&1; then
       echo "$(red "!") candidate render SKIPPED — Playwright unavailable or render failed."
       info "install-hint: npm i playwright   (then re-run) — no parity fabricated"

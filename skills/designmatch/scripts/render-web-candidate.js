@@ -32,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const net = require('net');
+const { launchBrowser, requirePlaywright } = require('./browser');
 
 const DEFAULT_WIDTH = 1080;
 const DEFAULT_HEIGHT = 2444;
@@ -210,11 +211,10 @@ async function main() {
   }
 
   // Lazy require so usage errors don't require Playwright to be installed.
-  let chromium;
   try {
-    ({ chromium } = require('playwright'));
+    requirePlaywright();
   } catch (e) {
-    fail('playwright not installed. Run: npm i playwright', e);
+    fail(e.message, e);
   }
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -233,14 +233,18 @@ async function main() {
     targetUrl = String(args.url);
   }
 
-  let browser = null;
+  let session = null;
   const cleanup = async () => {
     try {
-      if (browser) await browser.close();
-    } catch (_) {}
+      if (session) await session.close();
+    } catch (_) {
+      session = null;
+    }
     try {
       if (server) server.close();
-    } catch (_) {}
+    } catch (_) {
+      return;
+    }
   };
 
   const onSigint = () => {
@@ -250,7 +254,8 @@ async function main() {
   process.on('SIGTERM', onSigint);
 
   try {
-    browser = await chromium.launch({ headless: true });
+    session = await launchBrowser({ headless: true });
+    const browser = session.browser;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       deviceScaleFactor: 1,

@@ -39,7 +39,7 @@ This single command does the full bootstrap:
 
 Slash command equivalent (inside a Heimdall session): `/hmd:designmatch <url-or-path>`.
 
-Auth: if the canonical URL is behind login, add `--headed` so Chromium launches visibly for interactive auth — the fetch picks up after sign-in.
+Auth: if the canonical URL is behind login, add `--headed` so Chromium launches visibly for interactive auth — the fetch picks up after sign-in (`--headed` always uses Chromium; headless prefers `obscura` when installed).
 
 Granular subcommands (when you want pieces, not the one-shot):
 
@@ -52,7 +52,7 @@ designmatch action-types                           # print ACTION_TYPES starter
 designmatch iterate Home --platform android --device emulator-5554
 ```
 
-Peer deps the app must have: `@react-native-async-storage/async-storage`, `react-native-restart`. Dev deps for the harness: `playwright pixelmatch pngjs ssim.js sharp`.
+Peer deps the app must have: `@react-native-async-storage/async-storage`, `react-native-restart`. Dev deps for the harness: `playwright pixelmatch pngjs ssim.js sharp`. Recommended headless browser: `obscura` (`brew install obscura`, `h4ckf0r0day/obscura`), falling back to Playwright's Chromium when absent.
 
 ## Build Path (port-first, mandatory)
 
@@ -123,7 +123,9 @@ Optional injected dep: `react-native-restart` (passed to `toggleVqaAndRestart`).
 
 ## Renderer (scripts/render-canonical.js)
 
-Node + Playwright (chromium). Viewport `{ width: 1080, height: 2444, deviceScaleFactor: 1 }`.
+Node + Playwright via `scripts/browser.js`. Prefers `obscura` (`brew install obscura`, `obscura serve --port <port> --allow-private-network` + `connectOverCDP`) when on `PATH`; falls back to Chromium when `obscura` is absent, `--headed` is passed, or `DESIGNMATCH_BROWSER=chromium` is set. Viewport `{ width: 1080, height: 2444, deviceScaleFactor: 1 }`.
+
+**SSIM parity caveat:** `obscura` uses its own compositor/font-rasterization path, which can shift CSS/subpixel SSIM slightly vs Chromium. If a parity check sits near the 0.95 / 5% bar, re-run with `DESIGNMATCH_BROWSER=chromium` to verify under Chromium.
 
 Inject `window.__VQA_STATE__` via `page.addInitScript()` **BEFORE** bundle eval → redux seeds from it. Optional `window.__VQA_SCREEN__` for routing.
 
