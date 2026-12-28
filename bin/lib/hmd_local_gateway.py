@@ -5,6 +5,7 @@ It binds 127.0.0.1 only, wants a token made for this session, refuses a browser 
 is not its own address, and logs nothing (a request line or body could carry prompt text). Python 3.7+, stdlib only.
 """
 import hmac
+import http.client
 import json
 import queue
 import secrets
@@ -193,7 +194,11 @@ class _Handler(BaseHTTPRequestHandler):
             if not started:
                 self._start_stream()
             while True:
-                chunk = response.read1(65536)
+                try:
+                    chunk = response.read1(65536)
+                except (OSError, http.client.HTTPException):
+                    self._write(event("error", error_body(LocalError("the local server stopped mid-answer"))[1]))
+                    break
                 if not chunk:
                     break
                 self._write(chunk)
@@ -202,11 +207,18 @@ class _Handler(BaseHTTPRequestHandler):
             connection.close()
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """A traceback on the terminal would garble claude's screen; the client already sees its connection end."""
+        return None
+
+
 class Gateway(object):
     def __init__(self, engine, ping_after=PING_AFTER, ping_every=PING_EVERY):
         self.token = secrets.token_urlsafe(32)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.server.daemon_threads = True
+        self.server = _Server(("127.0.0.1", 0), _Handler)
         port = self.server.server_address[1]
         self.server.engine = engine
         self.server.token = self.token

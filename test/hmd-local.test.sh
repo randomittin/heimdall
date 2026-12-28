@@ -104,6 +104,14 @@ class Handler(BaseHTTPRequestHandler):
         else:
             text = "%s answer=%d" % (model, (2 if model == "muse" else 1) if "DISAGREE" in everything else 7)
         slow = "SLOW" in everything
+        if body.get("stream") and "CUT_STREAM" in everything:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"5\r\nevent\r\n400\r\ncut")
+            self.close_connection = True
+            return None
         message = {"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": [{"type": "text", "text": text}],
                    "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 3}}
         if not body.get("stream"):
@@ -334,6 +342,9 @@ while True:
 total = time.time() - started
 check("streaming: the first words arrive before the model has finished", first is not None and total - first > 0.5, (first, total))
 check("streaming: the whole event stream is passed through", b"message_stop" in received and response.getheader("Content-Type") == "text/event-stream", received)
+
+status, raw = call(chat("CUT_STREAM", stream=True))
+check("streaming: a model server that dies mid-answer is reported in the stream", status == 200 and "event: error" in raw and "stopped mid-answer" in raw, (status, raw))
 
 status, raw = call({"model": "x", "messages": [{"role": "user", "content": "x"}]}, path="/v1/messages/count_tokens")
 check("count_tokens is answered", (status, json.loads(raw).get("input_tokens")) == (200, 12), (status, raw))

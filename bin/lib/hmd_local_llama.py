@@ -184,16 +184,19 @@ class Llama(object):
     def _json(self, method, path, payload, timeout):
         response, connection = self._open(method, path, payload, timeout)
         try:
-            return json.loads(response.read().decode("utf-8"))
+            answer = json.loads(response.read().decode("utf-8"))
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise LocalError("unreadable answer from %s%s: %s" % (self.base_url, path, exc))
         finally:
             connection.close()
+        if not isinstance(answer, dict):
+            raise LocalError("unreadable answer from %s%s: not a JSON object" % (self.base_url, path))
+        return answer
 
     def models(self):
         """{model id: its context size or None} for every model the server offers. Loads nothing."""
         listing = self._json("GET", "/v1/models", None, LIST_TIMEOUT)
-        entries = listing.get("data") if isinstance(listing, dict) else None
+        entries = listing.get("data")
         if not isinstance(entries, list):
             raise LocalError("%s/v1/models did not list models: is it llama-server in router mode?" % self.base_url)
         served = {}
