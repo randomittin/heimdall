@@ -547,6 +547,12 @@ mkdir -p "$WORK/shim"; cp "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-
 sed 's/^\( *\)_hrc_refuse_local_judgment$/\1true/' "$BIN/lib/hmd-route-claude" > "$WORK/shim/hmd-route-claude"; chmod +x "$WORK/shim/hmd-route-claude"
 ROUTE_SHIM="$WORK/shim/hmd-route-claude" HMD_LOCAL_SESSION_URL=$MARK judge
 expect "judgment refusal: goes red without the check" "$JRC/$([ -s "$WORK/stub.log" ] && echo ran || echo not)" "0/ran"
+gate_url() { bash -c '. "$1"; hmd_gate_exec sh -c "printf %s \"\$ANTHROPIC_BASE_URL\""' _ "$1"; }
+expect "gate exec in a local session: a model call has nowhere to go" "$(HMD_LOCAL_SESSION_URL=$MARK gate_url "$BIN/lib/hmd-gate-endpoint.sh")" "http://127.0.0.1:9"
+expect "gate exec in a local session: a gate without a model still runs" "$(HMD_LOCAL_SESSION_URL=$MARK bash -c '. "$1"; hmd_gate_exec sh -c "echo ran; exit 7"; echo $?' _ "$BIN/lib/hmd-gate-endpoint.sh" | tr '\n' ' ')" "ran 7 "
+expect "gate exec elsewhere is pinned to Anthropic as before" "$(gate_url "$BIN/lib/hmd-gate-endpoint.sh")" "https://api.anthropic.com"
+sed 's/endpoint="$HMD_NO_ENDPOINT"/:/' "$BIN/lib/hmd-gate-endpoint.sh" > "$WORK/shim/gate-endpoint.sh"
+expect "gate exec: goes red without the check" "$(HMD_LOCAL_SESSION_URL=$MARK gate_url "$WORK/shim/gate-endpoint.sh")" "https://api.anthropic.com"
 sed 's/ || \[ -n "${HMD_LOCAL_SESSION_URL:-}" \]; then keep_route=1; fi/; then keep_route=1; fi/' "$BIN/lib/hmd-harness-guards.sh" > "$WORK/shim/guards.sh"
 expect "skip-creds in a session: goes red without the check" "$(LIBGUARD="$WORK/shim/guards.sh" creds claude-code 1 http://127.0.0.1:1)" "gone"
 

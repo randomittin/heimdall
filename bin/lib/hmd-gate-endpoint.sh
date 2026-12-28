@@ -45,6 +45,8 @@ _HMD_GATE_ENDPOINT_SH=1
 # that no environment variable can move a judge onto a proxy. Changing where judgment reads
 # from is a deliberate source edit, reviewed like any other, never an ambient export.
 HMD_PROVIDER_BASE_URL="https://api.anthropic.com"
+# Loopback discard port: nothing listens there, so a connection is refused.
+HMD_NO_ENDPOINT="http://127.0.0.1:9"
 
 # The routing vars a proxy exports to hijack traffic. Scrubbed from every gate child.
 # Covers: the Anthropic/Claude-Code base-URL overrides, the generic HTTP proxy protocol
@@ -74,13 +76,16 @@ HEADROOM_PROXY_URL
 # verbatim (callers read the gate's exit code as the verdict — we never mask it).
 hmd_gate_exec() {
   [ "$#" -gt 0 ] || { echo "hmd_gate_exec: no command given" >&2; return 2; }
-  local unset_args=() var
+  local unset_args=() var endpoint="$HMD_PROVIDER_BASE_URL"
   for var in $_HMD_GATE_ROUTING_VARS; do
     unset_args+=(-u "$var")
   done
+  # Inside `hmd via local` nothing may leave this machine, and judgment may not run on local models. Neither endpoint is
+  # allowed, so a model call gets a dead one and fails; gates that call no model run as usual.
+  if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then endpoint="$HMD_NO_ENDPOINT"; fi
   # `env -u …` drops the inherited routing vars; the explicit assignment then pins the
   # endpoint. Order matters: the assignment is applied after the unsets, so the pin wins.
-  env "${unset_args[@]}" ANTHROPIC_BASE_URL="$HMD_PROVIDER_BASE_URL" "$@"
+  env "${unset_args[@]}" ANTHROPIC_BASE_URL="$endpoint" "$@"
 }
 
 # ═════════════════════════════════════════════════════════════════════════════
