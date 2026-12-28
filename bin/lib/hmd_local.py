@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""heimdall-local -- answer with models served on this machine (llama.cpp llama-server, router mode). Nothing goes anywhere else.
+
+Usage:
+  heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
+  heimdall-local status               the server, its models, the strategy
+  heimdall-local check                preflight for a session: fails when nothing could answer, warns about a missing model
+  heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does
+  heimdall-local -h | --help
+
+CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
+  {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
+   "threshold": 0.5, "strategy": "ensemble"}
+  base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
+  disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
+
+EXIT  0 ok | 1 the server or its models cannot answer | 2 bad usage or config | run: CMD's own status
+"""
+import os
+import stat
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import hmd_local_session
+from hmd_local_llama import Llama, LocalError, config_path, load_config
+from hmd_local_strategy import Engine, answer_text
+
+CLI_MAX_TOKENS = 8192
+
+
+def _say(line):
+    sys.stderr.write("hmd local: %s\n" % line)
+
+
+def _build():
+    config = load_config()
+    return config, Engine(config, Llama(config["base_url"]))
+
+
+def _stdin_extra(have_prompt):
+    """Standard input when it is meant for us: all of a non-terminal when there is no prompt, else only a real pipe or file."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return ""
+    if have_prompt:
+        mode = os.fstat(sys.stdin.fileno()).st_mode
+        if not (stat.S_ISFIFO(mode) or stat.S_ISREG(mode)):
+            return ""
+    return sys.stdin.read()
+
+
+def ask(words):
+    prompt = " ".join(words)
+    extra = _stdin_extra(bool(prompt))
+    if extra.strip():
+        prompt = "%s\n\n%s" % (prompt, extra) if prompt else extra
+    if not prompt.strip():
+        _say("nothing to ask: give a prompt as an argument or on standard input")
+        return 2
+    _, engine = _build()
+    notes = []
+    body = {"max_tokens": CLI_MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
+    try:
+        _, message = engine.handle(body, False, notes)
+    finally:
+        for note in notes:
+            _say(note)
+    text = answer_text(message)
+    if not text:
+        _say("the model gave no answer text (stop reason %r)" % message.get("stop_reason"))
+        return 1
+    sys.stdout.write(text + "\n")
+    return 0
+
+
+def _role_problems(config, served):
+    """(role, model, what follows from its absence) for every configured model the server does not serve."""
+    effects = {"fast": "the strong model answers instead", "strong": "the fast model answers instead",
+               "judge": "requests are not judged: the fast model answers"}
+    return [(role, model, effects[role]) for role, model in sorted(config["roles"].items()) if model not in served]
+
+
+def _usable(config, served):
+    return any(config["roles"][role] in served for role in ("fast", "strong"))
+
+
+def status(words):
+    config = load_config()
+    path = config_path()
+    out = sys.stdout.write
+    out("strategy  %s (threshold %s)\n" % (config["strategy"], config["threshold"]))
+    out("config    %s%s\n" % (path, "" if os.path.isfile(path) else " (not present: defaults)"))
+    try:
+        served = Llama(config["base_url"]).models()
+    except LocalError as exc:
+        out("server    %s  DOWN\n" % config["base_url"])
+        _say(exc.message)
+        return 1
+    out("server    %s  up\n" % config["base_url"])
+    for role in ("fast", "strong", "judge"):
+        model = config["roles"][role]
+        if model in served:
+            out("%-9s %s  served%s\n" % (role, model, ", context %d" % served[model] if served[model] else ""))
+        else:
+            out("%-9s %s  MISSING\n" % (role, model))
+    for role, model, effect in _role_problems(config, served):
+        _say("the %s model %r is not served: %s" % (role, model, effect))
+    return 0 if _usable(config, served) else 1
+
+
+def check(words):
+    config = load_config()
+    served = Llama(config["base_url"]).models()
+    if not _usable(config, served):
+        _say("%s serves neither %r nor %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
+        return 1
+    for role, model, effect in _role_problems(config, served):
+        _say("the %s model %r is not served: %s" % (role, model, effect))
+    return 0
+
+
+def run(words):
+    command = words[1:] if words[:1] == ["--"] else words
+    if not command:
+        _say("run: give the command after --")
+        return 2
+    _, engine = _build()
+    try:
+        return hmd_local_session.run(engine, command)
+    except FileNotFoundError as exc:
+        _say("cannot start %s: %s" % (command[0], exc))
+        return 127
+
+
+def main(argv):
+    verbs = {"ask": ask, "status": status, "check": check, "run": run}
+    if argv[:1] in (["-h"], ["--help"], ["help"]):
+        sys.stdout.write(__doc__)
+        return 0
+    verb, rest = (argv[0], argv[1:]) if argv and argv[0] in verbs else ("ask", argv)
+    try:
+        return verbs[verb](rest)
+    except LocalError as exc:
+        _say(exc.message)
+        return 2 if exc.status == 500 else 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
