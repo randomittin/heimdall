@@ -108,6 +108,10 @@ GENERATED = re.compile(r"^<!-- BEGIN GENERATED skills\.manifest", re.M)
 WORD = r"([A-Za-z0-9._-]+)"
 
 
+# five plugins from the pre-2.4.8 wshobson/agents era do not exist in claude-plugins-official and were retired from the manifest/launcher
+RETIRED_OFFICIAL = frozenset(("devops-toolkit", "database-toolkit", "seo", "security-scanner", "api-design"))
+
+
 class Legacy(Exception):
     """The legacy files cannot be read the way this suite reads them (a shape it does not know is a failure, never a pass)."""
 
@@ -240,8 +244,9 @@ def expect(src):
     for plugin, run_plugin, run_market in AUTO_ROW.findall(doc):
         if plugin != run_plugin:
             raise Legacy("%s: the row for %s installs %s" % (DOC, plugin, run_plugin))
-        auto.append((run_plugin, run_market))
-    mid = MID_ROW.findall(doc)
+        if run_plugin not in RETIRED_OFFICIAL:
+            auto.append((run_plugin, run_market))
+    mid = [plugin for plugin in MID_ROW.findall(doc) if plugin not in RETIRED_OFFICIAL]
     if not (auto and mid):
         raise Legacy("%s: cannot read the auto-install or the mid-task table" % DOC)
 
@@ -680,7 +685,7 @@ MANIFEST_MUTANTS = [
     ("an entry with no legacy source is added", "plugins", lambda d: d["entries"].append(copy.deepcopy(GHOST))),
     ("an entry is listed twice", "plugins", lambda d: d["entries"].append(copy.deepcopy(step(d["entries"], E("slack"))))),
     ("an activation-only plugin becomes installable", "plugins", lambda d: setp(d, ["entries", E("design-for-ai"), "install"], True)),
-    ("a ref moves to another marketplace", "plugins", lambda d: setp(d, ["entries", E("seo"), "ref"], "seo@heimdall-marketplace")),
+    ("a ref moves to another marketplace", "plugins", lambda d: setp(d, ["entries", E("slack"), "ref"], "slack@heimdall-marketplace")),
     ("a marketplace source is edited", "marketplaces", lambda d: setp(d, ["marketplaces", "heimdall-marketplace", "source"], "randomittin/other")),
     ("a marketplace is dropped", "marketplaces", lambda d: delp(d, ["marketplaces", "heimdall-marketplace"])),
     ("a tier is changed", "tiers", lambda d: setp(d, ["entries", E("superpowers"), "tier"], "detected")),
@@ -693,10 +698,9 @@ MANIFEST_MUTANTS = [
     ("the detection rules change places", "detection_rules", lambda d: setp(d, ["detection_rules"], dict(reversed(list(d["detection_rules"].items()))))),
     ("a prompt ERE loses an alternative", "triggers", lambda d: setp(d, ["entries", E("slack"), "triggers", "prompt_ere"], "slack|notification")),
     ("two preinstall rules swap their order", "triggers",
-     lambda d: (setp(d, ["entries", E("frontend-design"), "triggers", "order"], 2), setp(d, ["entries", E("devops-toolkit"), "triggers", "order"], 1))),
-    ("a file trigger is dropped", "triggers", lambda d: delp(d, ["entries", E("database-toolkit"), "triggers", "files", 1])),
+     lambda d: (setp(d, ["entries", E("frontend-design"), "triggers", "order"], 2), setp(d, ["entries", E("slack"), "triggers", "order"], 1))),
     ("a contains_any word is dropped", "triggers", lambda d: delp(d, ["entries", E("frontend-design"), "triggers", "files", 0, "contains_any", 3])),
-    ("an entry loses its file triggers", "triggers", lambda d: delp(d, ["entries", E("devops-toolkit"), "triggers", "files"])),
+    ("an entry loses its file triggers", "triggers", lambda d: delp(d, ["entries", E("frontend-design"), "triggers", "files"])),
     ("a trigger appears where the legacy code has none", "triggers", lambda d: setp(d, ["entries", E("playwright"), "triggers"], {"order": 9, "prompt_ere": "e2e"})),
     ("a github skill is dropped", "github", lambda d: drop_entry(d, "godogen")),
     ("a keyword is dropped", "github", lambda d: delp(d, ["entries", E("claude-ads"), "keywords", 7])),
@@ -706,7 +710,7 @@ MANIFEST_MUTANTS = [
     ("a legacy pointer is dropped", "pointers", lambda d: delp(d, ["entries", E("playwright"), "legacy", 0])),
     ("a legacy pointer points nowhere", "pointers",
      lambda d: step(d["entries"], E("code-review"))["legacy"].append({"mechanism": "heimdall-skills.json", "path": "detection.nowhere"})),
-    ("a legacy pointer is renumbered", "pointers", lambda d: setp(d, ["entries", E("devops-toolkit"), "legacy", 0, "path"], "prompt rule 9"))]
+    ("a legacy pointer is renumbered", "pointers", lambda d: setp(d, ["entries", E("slack"), "legacy", 0, "path"], "prompt rule 9"))]
 
 # (what changes in a LEGACY file, the group that must fire, the change); the manifest stays as it is
 LEGACY_MUTANTS = [
@@ -721,7 +725,7 @@ LEGACY_MUTANTS = [
      lambda s: edit_function(s, LAUNCHER, PRE, "'slack|notification|webhook'", "'slack|notification'")),
     ("bin/heimdall: a ninth prompt rule", "plugins",
      lambda s: edit_function(s, LAUNCHER, PRE, MCP_RULE, MCP_RULE + "  echo \"$prompt_lower\" | grep -qE 'billing|invoice' && _try_install \"billing-toolkit\"\n")),
-    ("bin/heimdall: a file rule's path is renamed", "triggers", lambda s: edit_function(s, LAUNCHER, PRE, "ormconfig.json", "ormconfig.yaml")),
+    ("bin/heimdall: a file rule's path is renamed", "triggers", lambda s: edit_function(s, LAUNCHER, PRE, "package.json", "packages.json")),
     ("bin/heimdall: the package.json words change", "triggers",
      lambda s: edit_function(s, LAUNCHER, PRE, "react\\|vue\\|angular\\|svelte", "react\\|vue\\|angular")),
     ("bin/heimdall: the first-run marketplace changes", "marketplaces",
@@ -734,7 +738,7 @@ LEGACY_MUTANTS = [
     ("skills/ gains a bundled skill", "bundled", lambda s: s.with_over(bundled=s.bundled() + ["newskill"])),
     ("plugin-autoinstall.md: a row joins the auto-install table", "plugins",
      lambda s: edit(s, DOC, SLACK_ROW, SLACK_ROW + "| Billing / payments | billing | `claude plugins install billing@claude-plugins-official` |\n")),
-    ("plugin-autoinstall.md: a row joins the mid-task table", "pointers", lambda s: edit(s, DOC, SLACK_MID, SLACK_MID + "| Reading robots.txt | `seo` |\n"))]
+    ("plugin-autoinstall.md: a row joins the mid-task table", "pointers", lambda s: edit(s, DOC, SLACK_MID, SLACK_MID + "| Reading PRs | `pr-review-toolkit` |\n"))]
 
 
 def mutants(repo, path):

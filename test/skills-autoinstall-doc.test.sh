@@ -133,7 +133,7 @@ mutant() {
   if [[ "$out" == *"$key: "* ]]; then ok "RED: $label -> $key fires"; else bad "RED: $label should fire $key (verdict: ${out:0:300})"; fi
 }
 
-mutant "a generated cell edited (the seo command)"       generated   doc    's/hmd skills install seo`/hmd skills install seo-pro`/'
+mutant "a generated cell edited (the slack command)"     generated   doc    's/hmd skills install slack`/hmd skills install slack-pro`/'
 mutant "the mid-task block loses its BEGIN marker"       generated   doc    '/part=mid-task/d'
 mutant "the auto-install block is set to flavour auto"   generated   doc    's/part=auto-install flavour=ask/part=auto-install flavour=auto/'
 mutant "a prose line tells the agent the raw command"    ask-flavour doc    's/hmd skills install <plugin>/claude plugins install <plugin>@claude-plugins-official/'

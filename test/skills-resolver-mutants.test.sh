@@ -152,15 +152,15 @@ def drop_keyword(doc):
 
 
 def swap_plugin(doc):
-    api, slack = entry(doc, "api-design"), entry(doc, "slack")
-    need(api["ref"] != slack["ref"], "api-design and slack name the same plugin")
-    api["ref"], slack["ref"] = slack["ref"], api["ref"]
+    mcp, slack = entry(doc, "mcp-server-dev"), entry(doc, "slack")
+    need(mcp["ref"] != slack["ref"], "mcp-server-dev and slack name the same plugin")
+    mcp["ref"], slack["ref"] = slack["ref"], mcp["ref"]
 
 
 def change_alternation(doc):
-    trigger = entry(doc, "api-design")["triggers"]
-    need("|rest|" in trigger["prompt_ere"], "the ERE of api-design has no |rest| token")
-    trigger["prompt_ere"] = trigger["prompt_ere"].replace("|rest|", "|restful|")
+    trigger = entry(doc, "slack")["triggers"]
+    need("|notification|" in trigger["prompt_ere"], "the ERE of slack has no |notification| token")
+    trigger["prompt_ere"] = trigger["prompt_ere"].replace("|notification|", "|notify|")
 
 
 def drop_glob(doc):
@@ -170,9 +170,9 @@ def drop_glob(doc):
 
 
 def reorder_rules(doc):
-    devops, database = entry(doc, "devops-toolkit")["triggers"], entry(doc, "database-toolkit")["triggers"]
-    need(devops["order"] != database["order"], "devops-toolkit and database-toolkit share a rule order")
-    devops["order"], database["order"] = database["order"], devops["order"]
+    slack, mcp = entry(doc, "slack")["triggers"], entry(doc, "mcp-server-dev")["triggers"]
+    need(slack["order"] != mcp["order"], "slack and mcp-server-dev share a rule order")
+    slack["order"], mcp["order"] = mcp["order"], slack["order"]
 
 
 def drop_src_glob(doc):
@@ -220,13 +220,13 @@ def mutant(name, what, mutate, flips, ids=()):
 MUTANTS = (
     mutant("drop-keyword", 'ui-ux-pro-max loses the keyword "landing page"', drop_keyword,
            ("keyword_match",), ("kw-ui-ux-pro-max-landing-space-page",)),
-    mutant("swap-plugin", "api-design and slack trade plugin refs", swap_plugin,
+    mutant("swap-plugin", "mcp-server-dev and slack trade plugin refs", swap_plugin,
            ("preinstall", "activate")),
-    mutant("change-alternation", "the ERE token rest of api-design becomes restful", change_alternation,
-           ("preinstall",), ("pre-tok-api-rest",)),
+    mutant("change-alternation", "the ERE token notification of slack becomes notify", change_alternation,
+           ("preinstall",), ("pre-tok-slack-notification",)),
     mutant("drop-glob", "the playwright rule loses the glob cypress.config.*", drop_glob,
            ("activate",), ("act-top-cypress-dot-config-dot-cjs",)),
-    mutant("reorder-rules", "devops-toolkit and database-toolkit trade rule order", reorder_rules,
+    mutant("reorder-rules", "slack and mcp-server-dev trade rule order", reorder_rules,
            ("preinstall",)),
     mutant("drop-src-glob", "the security rule loses *.go, which its src/** placements rely on", drop_src_glob,
            ("activate",), ("act-place-security-src", "act-place-security-src-deep")),

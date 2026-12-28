@@ -2,7 +2,7 @@
 
 **Read this when a domain you detected has no installed skill covering it, or when a
 file you just opened signals a stack no plugin is loaded for** (a `package.json` with
-React, a `Dockerfile`, a Prisma schema, an OpenAPI spec, `.mcp.json`). The inline rule
+React, `.mcp.json`, or a Slack config). The inline rule
 in `agents/heimdall.md` §2 is the ordering constraint — install BEFORE spawning
 agents; this file is the domain → plugin → command lookup, and the consent rule every
 install goes through.
@@ -18,12 +18,7 @@ When a domain need isn't covered by any installed skill, install the plugin **th
 | Domain detected | Plugin needed | Install command |
 |---|---|---|
 | Frontend / UI / React / CSS | frontend-design | `hmd skills install frontend-design` |
-| SEO / meta tags / sitemap | seo | `hmd skills install seo` |
 | MCP / tool server | mcp-server-dev | `hmd skills install mcp-server-dev` |
-| API design / OpenAPI | api-design | `hmd skills install api-design` |
-| Database / SQL / schema | database-toolkit | `hmd skills install database-toolkit` |
-| Docker / K8s / deploy | devops-toolkit | `hmd skills install devops-toolkit` |
-| Security / auth / OWASP | security-scanner | `hmd skills install security-scanner` |
 | Slack / notifications | slack | `hmd skills install slack` |
 <!-- END GENERATED skills.manifest -->
 
@@ -59,11 +54,6 @@ Plugin needs aren't always obvious from the initial prompt. During execution, if
 |---|---|
 | Reading a `package.json` with React/Vue/Angular | `frontend-design` |
 | Touching `.css`/`.scss`/`tailwind.config` | `frontend-design` |
-| Reading `Dockerfile`/`docker-compose`/`k8s` manifests | `devops-toolkit` |
-| Seeing SQL files / Prisma / Sequelize / TypeORM | `database-toolkit` |
-| Reading OpenAPI/Swagger specs | `api-design` |
-| Finding auth/JWT/OAuth code | `security-scanner` |
-| Touching SEO meta tags / robots.txt / sitemap | `seo` |
 | Finding `.mcp.json` or MCP server code | `mcp-server-dev` |
 | User mentions Slack / notifications mid-conversation | `slack` |
 <!-- END GENERATED skills.manifest -->

@@ -420,7 +420,7 @@ def drop_glob(doc):
 
 
 def reorder_rules(doc):
-    first, second = entry(doc, "frontend-design")["triggers"], entry(doc, "devops-toolkit")["triggers"]
+    first, second = entry(doc, "frontend-design")["triggers"], entry(doc, "slack")["triggers"]
     first["order"], second["order"] = second["order"], first["order"]
 
 

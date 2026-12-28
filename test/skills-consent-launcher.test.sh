@@ -387,20 +387,20 @@ def check_consent_given(golden, inputs):
     verdict(run.rc == 0 and attempts(run)[0] == want and not bad_rows,
             "consent: HMD_SKILLS_YES=1 on a new install installs exactly the legacy set (%d plugins) and the lock says yes-flag" % len(want),
             "consent: HMD_SKILLS_YES=1 did not install the legacy set with consent yes-flag (exit %d, attempts %s)" % (run.rc, short(attempts(run)[0])), bad_rows)
-    case = {"prompt": "react and docker deploy"}
+    case = {"prompt": "react and slack bot"}
     legacy = Box("d-legacy", case, marker=False).function("preinstall_plugins", case["prompt"], init=True, HMD_SKILLS_CONSENT="auto")
     listed = Box("d-allow", case, marker=False, config={"consent": "allowlist", "allowlist": ["frontend-design"], "grandfathered": False})
     run = listed.function("preinstall_plugins", case["prompt"], init=True)
     rows = run.box.rows()
     problems = []
-    if attempts(legacy)[0][:2] != ["frontend-design@claude-plugins-official", "devops-toolkit@claude-plugins-official"]:
-        problems.append("the reference run did not install frontend-design and devops-toolkit: %s" % short(attempts(legacy)[0]))
+    if attempts(legacy)[0][:2] != ["frontend-design@claude-plugins-official", "slack@claude-plugins-official"]:
+        problems.append("the reference run did not install frontend-design and slack: %s" % short(attempts(legacy)[0]))
     if attempts(run)[0] != ["frontend-design@claude-plugins-official"]:
         problems.append("allowlist [frontend-design] installed %s" % short(attempts(run)[0]))
     if rows.get("frontend-design", {}).get("state") != "installed" or rows.get("frontend-design", {}).get("consent") != "allowlist":
         problems.append("frontend-design row is %s, want installed with consent allowlist" % short(rows.get("frontend-design")))
-    if rows.get("devops-toolkit", {}).get("state") != "suggested":
-        problems.append("devops-toolkit row is %s, want suggested" % short(rows.get("devops-toolkit")))
+    if rows.get("slack", {}).get("state") != "suggested":
+        problems.append("slack row is %s, want suggested" % short(rows.get("slack")))
     verdict(run.rc == 0 and not problems, "consent: an allowlist installs the listed id (consent allowlist) and defers the other one (suggested)",
             "consent: the allowlist did not behave", problems)
 

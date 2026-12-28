@@ -69,12 +69,7 @@ cat >"$WORK/today-auto-install.md" <<'EOF'
 | Domain detected | Plugin needed | Install command |
 |---|---|---|
 | Frontend / UI / React / CSS | frontend-design | `claude plugins install frontend-design@claude-plugins-official` |
-| SEO / meta tags / sitemap | seo | `claude plugins install seo@claude-plugins-official` |
 | MCP / tool server | mcp-server-dev | `claude plugins install mcp-server-dev@claude-plugins-official` |
-| API design / OpenAPI | api-design | `claude plugins install api-design@claude-plugins-official` |
-| Database / SQL / schema | database-toolkit | `claude plugins install database-toolkit@claude-plugins-official` |
-| Docker / K8s / deploy | devops-toolkit | `claude plugins install devops-toolkit@claude-plugins-official` |
-| Security / auth / OWASP | security-scanner | `claude plugins install security-scanner@claude-plugins-official` |
 | Slack / notifications | slack | `claude plugins install slack@claude-plugins-official` |
 EOF
 cat >"$WORK/today-mid-task.md" <<'EOF'
@@ -82,41 +77,36 @@ cat >"$WORK/today-mid-task.md" <<'EOF'
 |---|---|
 | Reading a `package.json` with React/Vue/Angular | `frontend-design` |
 | Touching `.css`/`.scss`/`tailwind.config` | `frontend-design` |
-| Reading `Dockerfile`/`docker-compose`/`k8s` manifests | `devops-toolkit` |
-| Seeing SQL files / Prisma / Sequelize / TypeORM | `database-toolkit` |
-| Reading OpenAPI/Swagger specs | `api-design` |
-| Finding auth/JWT/OAuth code | `security-scanner` |
-| Touching SEO meta tags / robots.txt / sitemap | `seo` |
 | Finding `.mcp.json` or MCP server code | `mcp-server-dev` |
 | User mentions Slack / notifications mid-conversation | `slack` |
 EOF
 cat >"$WORK/today-prompt.txt" <<'EOF'
-ALSO install plugins, only from the listed marketplace: Read React/Vue/CSS → `claude plugins install frontend-design@claude-plugins-official`. Read Dockerfile/k8s → `claude plugins install devops-toolkit@claude-plugins-official`. Read SQL/ORM → `claude plugins install database-toolkit@claude-plugins-official`. If an install fails say "install failed, continuing without <name>" and go on — never retry through another marketplace, never pass --yes.
+ALSO install plugins, only from the listed marketplace: Read React/Vue/CSS → `claude plugins install frontend-design@claude-plugins-official`. If an install fails say "install failed, continuing without <name>" and go on — never retry through another marketplace, never pass --yes.
 EOF
 
 # A frozen copy that lost a line would make every parity proof below vacuous.
-if [ "$(wc -l <"$WORK/today-auto-install.md" | tr -d ' ')" = 10 ] && [ "$(grep -c 'claude plugins install' "$WORK/today-auto-install.md")" = 8 ] \
-   && [ "$(wc -l <"$WORK/today-mid-task.md" | tr -d ' ')" = 11 ] && [ "$(wc -l <"$WORK/today-prompt.txt" | tr -d ' ')" = 1 ]; then
-  ok "A: the frozen copies hold the 8 auto-install rows, the 9 mid-task rows and the one prompt line"
+if [ "$(wc -l <"$WORK/today-auto-install.md" | tr -d ' ')" = 5 ] && [ "$(grep -c 'claude plugins install' "$WORK/today-auto-install.md")" = 3 ] \
+   && [ "$(wc -l <"$WORK/today-mid-task.md" | tr -d ' ')" = 6 ] && [ "$(wc -l <"$WORK/today-prompt.txt" | tr -d ' ')" = 1 ]; then
+  ok "A: the frozen copies hold the 3 auto-install rows, the 4 mid-task rows and the one prompt line"
 else
   bad "A: a frozen copy of today's text is truncated"
 fi
 
 # ── A. parity with today ─────────────────────────────────────────────────────────────
 render --part auto-install --flavour auto
-same "A: auto-install map, flavour auto = today's 8 rows byte for byte" "$WORK/today-auto-install.md"
+same "A: auto-install map, flavour auto = today's 3 rows byte for byte" "$WORK/today-auto-install.md"
 render --part auto-install
 same "A: auto-install map, no --flavour = auto" "$WORK/today-auto-install.md"
 render --manifest "$MANIFEST" --part auto-install
 same "A: with no --manifest the repo's skills.manifest.json is the one rendered" "$WORK/today-auto-install.md"
 render --part mid-task --flavour auto
-same "A: mid-task table = today's 9 rows byte for byte" "$WORK/today-mid-task.md"
+same "A: mid-task table = today's 4 rows byte for byte" "$WORK/today-mid-task.md"
 render --part prompt --flavour auto
 same "A: injected-prompt line, flavour auto = today's bin/heimdall line byte for byte" "$WORK/today-prompt.txt"
 
 # ── B. the ask flavour ───────────────────────────────────────────────────────────────
 sed -E 's/`claude plugins install ([a-z0-9-]+)@claude-plugins-official`/`hmd skills install \1`/' "$WORK/today-auto-install.md" >"$WORK/want-ask-table.md"
-if cmp -s "$WORK/want-ask-table.md" "$WORK/today-auto-install.md" || [ "$(grep -c 'hmd skills install' "$WORK/want-ask-table.md")" != 8 ]; then
+if cmp -s "$WORK/want-ask-table.md" "$WORK/today-auto-install.md" || [ "$(grep -c 'hmd skills install' "$WORK/want-ask-table.md")" != 3 ]; then
   bad "B: the expected ask table was not derived (sed matched nothing)"
 fi
 render --part auto-install --flavour ask
@@ -127,9 +117,9 @@ render --part prompt --flavour ask
 PROMPT_ASK="$(cat "$WORK/out")"
 INSTALLS="$(grep -o 'hmd skills install [a-z-]*' "$WORK/out" | tr '\n' ',')"
 if [ "$RC" -eq 0 ] && [ -z "$ERR" ] && [ "$(wc -l <"$WORK/out" | tr -d ' ')" = 1 ] \
-   && [ "$INSTALLS" = 'hmd skills install frontend-design,hmd skills install devops-toolkit,hmd skills install database-toolkit,' ] \
+   && [ "$INSTALLS" = 'hmd skills install frontend-design,' ] \
    && [[ "$PROMPT_ASK" == "ALSO install plugins"*"consent required"* ]] && [[ "$PROMPT_ASK" != *"claude plugins install"* ]]; then
-  ok "B: ask prompt line is one line: three hmd skills install commands, consent required, no raw claude plugins install"
+  ok "B: ask prompt line is one line: hmd skills install command, consent required, no raw claude plugins install"
 else
   bad "B: ask prompt line (rc=$RC): ${PROMPT_ASK:0:400} ${ERR:0:200}"
 fi
@@ -183,8 +173,8 @@ cp "$WORK/fresh-auto.md" "$WORK/prose.md"
 render --check "$WORK/prose.md"
 if [ "$RC" -eq 0 ]; then ok "C: prose outside the blocks may change freely"; else bad "C: prose outside the blocks made --check fail (rc=$RC): ${ERR:0:300}"; fi
 
-sed 's#seo@claude-plugins-official#seo@elsewhere#' "$WORK/fresh-auto.md" >"$WORK/s-cell.md"
-stale "an edited cell (the seo row's command)" "$WORK/s-cell.md" auto-install
+sed 's#slack@claude-plugins-official#slack@elsewhere#' "$WORK/fresh-auto.md" >"$WORK/s-cell.md"
+stale "an edited cell (the slack row's command)" "$WORK/s-cell.md" auto-install
 
 grep -v -F 'User mentions Slack' "$WORK/fresh-auto.md" >"$WORK/s-lost.md"
 stale "a row lost from the mid-task table" "$WORK/s-lost.md" mid-task
@@ -238,6 +228,9 @@ elif op == "set-ref":          # ID REF MARKETPLACE
     by_id[args[0]]["ref"], by_id[args[0]]["marketplace"] = args[1], args[2]
 elif op == "drop-entry":       # ID
     doc["entries"] = [entry for entry in doc["entries"] if entry["id"] != args[0]]
+    for rule in doc.get("detection_rules", {}).values():
+        if args[0] in rule.get("entries", []):
+            rule["entries"].remove(args[0])
 elif op == "set-top":          # FIELD JSON
     doc[args[0]] = json.loads(args[1])
 else:
@@ -254,9 +247,9 @@ mutate() {  # NAME OP ARGS... — $WORK/NAME.json = the real manifest with one c
     || { bad "fixture $name is not a valid manifest, so rejecting it would prove nothing about the renderer"; return 1; }
 }
 
-if mutate swap swap-pointers frontend-design "auto-install map row 1" seo "auto-install map row 2"; then
+if mutate swap swap-pointers frontend-design "auto-install map row 1" mcp-server-dev "auto-install map row 2"; then
   render --manifest "$WORK/swap.json" --part auto-install
-  if [ "$RC" -eq 0 ] && [[ "$(sed -n 3p "$WORK/out")" == "| SEO / meta tags / sitemap | seo | "* ]] && [[ "$(sed -n 4p "$WORK/out")" == "| Frontend / UI / React / CSS | frontend-design | "* ]]; then
+  if [ "$RC" -eq 0 ] && [[ "$(sed -n 3p "$WORK/out")" == "| MCP / tool server | mcp-server-dev | "* ]] && [[ "$(sed -n 4p "$WORK/out")" == "| Frontend / UI / React / CSS | frontend-design | "* ]]; then
     ok "D: the rows follow the pointers: exchanging the row numbers of two entries exchanges their rows"
   else
     bad "D: exchanging two row numbers did not move the rows (rc=$RC): $(sed -n 3,4p "$WORK/out" | cut -c1-120)"
@@ -272,18 +265,15 @@ if mutate retag set-ref frontend-design frontend-design@heimdall-marketplace hei
   else
     bad "D: a changed ref did not reach the install command (rc=$RC): $(sed -n 3p "$WORK/out" | cut -c1-160)"
   fi
+  render --manifest "$WORK/retag.json" --part prompt --flavour auto
+  if [ "$RC" -eq 0 ] && grep -q -F '`claude plugins install frontend-design@heimdall-marketplace`' "$WORK/out" \
+     && ! grep -q -F 'frontend-design@claude-plugins-official' "$WORK/out"; then
+    ok "D: the prompt line follows the manifest's ref too"
+  else
+    bad "D: a changed ref did not reach the prompt line (rc=$RC): $(cut -c1-200 "$WORK/out")"
+  fi
   render --manifest "$WORK/retag.json" --part auto-install --flavour ask
   same "D: the ask flavour names the id, not the ref, so a ref change leaves it alone" "$WORK/r-auto-install-ask.txt"
-fi
-
-if mutate neworder swap-orders frontend-design devops-toolkit; then
-  render --manifest "$WORK/neworder.json" --part prompt --flavour auto
-  WANT='ALSO install plugins, only from the listed marketplace: Read Dockerfile/k8s → `claude plugins install devops-toolkit@claude-plugins-official`. Read React/Vue/CSS → `claude plugins install frontend-design@claude-plugins-official`. Read SQL/ORM → '
-  if [ "$RC" -eq 0 ] && [[ "$(cat "$WORK/out")" == "$WANT"* ]]; then
-    ok "D: the prompt line names its plugins in triggers.order"
-  else
-    bad "D: swapping two triggers.order values did not reorder the prompt line (rc=$RC): $(cut -c1-300 "$WORK/out")"
-  fi
 fi
 
 # ── E. --write ───────────────────────────────────────────────────────────────────────
@@ -325,24 +315,24 @@ fi
 
 # ── F. fail closed ───────────────────────────────────────────────────────────────────
 # the manifest side: every case is a VALID manifest (mutate checks), so the reason has to come from the renderer
-mutate gap set-pointer slack "auto-install map row 8" "auto-install map row 10" && { render --manifest "$WORK/gap.json" --part auto-install
+mutate gap set-pointer slack "auto-install map row 3" "auto-install map row 10" && { render --manifest "$WORK/gap.json" --part auto-install
   expect "F: a gap in the row numbers is refused" 3 "row numbers must be 1..N"; }
-mutate dup set-pointer seo "auto-install map row 2" "auto-install map row 1" && { render --manifest "$WORK/dup.json" --part auto-install
+mutate dup set-pointer slack "auto-install map row 3" "auto-install map row 1" && { render --manifest "$WORK/dup.json" --part auto-install
   expect "F: two entries on one row are refused" 3 "row numbers must be 1..N"; }
 mutate badptr set-pointer frontend-design "auto-install map row 1" "table row 1" && { render --manifest "$WORK/badptr.json" --part mid-task
   expect "F: a plugin-autoinstall.md pointer it cannot place is refused, not skipped" 3 "unknown plugin-autoinstall.md pointer"; }
-mutate off add-pointer caveman "auto-install map row 9" && { render --manifest "$WORK/off.json" --part auto-install
+mutate off add-pointer caveman "auto-install map row 4" && { render --manifest "$WORK/off.json" --part auto-install
   expect "F: a row for an install:false entry is refused" 3 "caveman is install:false"; }
-mutate kind add-pointer ui-ux-pro-max "auto-install map row 9" && { render --manifest "$WORK/kind.json" --part auto-install
+mutate kind add-pointer ui-ux-pro-max "auto-install map row 4" && { render --manifest "$WORK/kind.json" --part auto-install
   expect "F: a row for an entry that is not a plugin is refused" 3 "ui-ux-pro-max is not a plugin entry"; }
-mutate notext add-pointer playwright "auto-install map row 9" && { render --manifest "$WORK/notext.json" --part auto-install
+mutate notext add-pointer playwright "auto-install map row 4" && { render --manifest "$WORK/notext.json" --part auto-install
   expect "F: an entry with a row but no display text is refused, not guessed" 3 "no display text for playwright"; }
-mutate twice add-pointer seo "auto-install map row 9" && { render --manifest "$WORK/twice.json" --part auto-install
-  expect "F: one entry on two auto-install rows is refused" 3 "seo has more than one auto-install map row"; }
-mutate sigs add-pointer seo "mid-task signal row 10" && { render --manifest "$WORK/sigs.json" --part mid-task
-  expect "F: a mid-task row count that does not match the display texts is refused" 3 "seo has 2 mid-task signal rows"; }
-mutate nodevops drop-entry devops-toolkit && { render --manifest "$WORK/nodevops.json" --part prompt
-  expect "F: a prompt line whose plugin is not in the manifest is refused" 3 "no entry devops-toolkit"; }
+mutate twice add-pointer slack "auto-install map row 4" && { render --manifest "$WORK/twice.json" --part auto-install
+  expect "F: one entry on two auto-install rows is refused" 3 "slack has more than one auto-install map row"; }
+mutate sigs add-pointer slack "mid-task signal row 5" && { render --manifest "$WORK/sigs.json" --part mid-task
+  expect "F: a mid-task row count that does not match the display texts is refused" 3 "slack has 2 mid-task signal rows"; }
+mutate nofe drop-entry frontend-design && { render --manifest "$WORK/nofe.json" --part prompt
+  expect "F: a prompt line whose plugin is not in the manifest is refused" 3 "no entry frontend-design"; }
 
 "$PY" -I "$WORK/mutate.py" "$MANIFEST" "$WORK/schema2.json" set-top schema 2
 render --manifest "$WORK/schema2.json" --part mid-task

@@ -58,97 +58,6 @@
       ]
     },
     {
-      "id": "devops-toolkit",
-      "kind": "plugin",
-      "ref": "devops-toolkit@claude-plugins-official",
-      "marketplace": "claude-plugins-official",
-      "install": true,
-      "tier": "recommended",
-      "why": "Docker, Kubernetes and CI/CD work gets devops tooling",
-      "triggers": {
-        "prompt_ere": "docker|k8s|kubernetes|deploy|ci.?cd|pipeline",
-        "files": [
-          {"path": "Dockerfile"},
-          {"path": "docker-compose.yml"}
-        ],
-        "order": 2
-      },
-      "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 2"},
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "file rule 2"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 6"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 3"}
-      ]
-    },
-    {
-      "id": "database-toolkit",
-      "kind": "plugin",
-      "ref": "database-toolkit@claude-plugins-official",
-      "marketplace": "claude-plugins-official",
-      "install": true,
-      "tier": "recommended",
-      "why": "SQL, schema and ORM work gets database tooling",
-      "triggers": {
-        "prompt_ere": "sql|database|schema|migration|prisma|typeorm",
-        "files": [
-          {"path": "prisma/schema.prisma"},
-          {"path": "ormconfig.json"}
-        ],
-        "order": 3
-      },
-      "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 3"},
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "file rule 3"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 5"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 4"}
-      ]
-    },
-    {
-      "id": "seo",
-      "kind": "plugin",
-      "ref": "seo@claude-plugins-official",
-      "marketplace": "claude-plugins-official",
-      "install": true,
-      "tier": "recommended",
-      "why": "SEO, meta tag and sitemap work gets SEO tooling",
-      "triggers": {"prompt_ere": "seo|meta.?tag|sitemap|robots.?txt", "order": 4},
-      "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 4"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 2"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 7"}
-      ]
-    },
-    {
-      "id": "security-scanner",
-      "kind": "plugin",
-      "ref": "security-scanner@claude-plugins-official",
-      "marketplace": "claude-plugins-official",
-      "install": true,
-      "tier": "recommended",
-      "why": "Auth, JWT and security work gets security scanning",
-      "triggers": {"prompt_ere": "auth|jwt|oauth|security|owasp|vulnerability", "order": 5},
-      "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 5"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 7"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 6"}
-      ]
-    },
-    {
-      "id": "api-design",
-      "kind": "plugin",
-      "ref": "api-design@claude-plugins-official",
-      "marketplace": "claude-plugins-official",
-      "install": true,
-      "tier": "recommended",
-      "why": "API, OpenAPI and GraphQL work gets API design guidance",
-      "triggers": {"prompt_ere": "api|openapi|swagger|rest|graphql", "order": 6},
-      "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 6"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 4"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 5"}
-      ]
-    },
-    {
       "id": "slack",
       "kind": "plugin",
       "ref": "slack@claude-plugins-official",
@@ -157,11 +66,11 @@
       "tier": "recommended",
       "why": "Slack, notification and webhook work gets Slack integration; kept active in projects with Slack config files",
       "activate": {"permanent": false, "detect": ["slack"]},
-      "triggers": {"prompt_ere": "slack|notification|webhook", "order": 7},
+      "triggers": {"prompt_ere": "slack|notification|webhook", "order": 2},
       "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 7"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 8"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 9"},
+        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 2"},
+        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 3"},
+        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 4"},
         {"mechanism": "heimdall-skills.json", "path": "detection.slack"}
       ]
     },
@@ -173,11 +82,11 @@
       "install": true,
       "tier": "recommended",
       "why": "MCP and tool-server work gets MCP server development help",
-      "triggers": {"prompt_ere": "mcp|tool.?server|model.?context", "order": 8},
+      "triggers": {"prompt_ere": "mcp|tool.?server|model.?context", "order": 3},
       "legacy": [
-        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 8"},
-        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 3"},
-        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 8"}
+        {"mechanism": "bin/heimdall:preinstall_plugins", "path": "prompt rule 3"},
+        {"mechanism": "plugin-autoinstall.md", "path": "auto-install map row 2"},
+        {"mechanism": "plugin-autoinstall.md", "path": "mid-task signal row 3"}
       ]
     },
     {
