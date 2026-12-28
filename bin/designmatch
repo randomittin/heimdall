@@ -115,9 +115,13 @@ Quick start — URL in, ready-to-translate out:
 
 Auth: if the canonical URL is behind login, add --headed to launch a
 visible Chromium for interactive auth (fetch picks up after sign-in).
-Headless Playwright prefers `obscura` (`brew install obscura`) when on
-PATH and falls back to Chromium (`DESIGNMATCH_BROWSER=chromium` forces
-Chromium when strict CSS/compositor SSIM parity is needed).
+Headless Playwright defaults to Chromium. Obscura is opt-in only
+(`DESIGNMATCH_BROWSER=obscura`): Obscura 0.3.0 ships V8 15.0.245.2,
+lacking fixes for exploited CVE-2026-85046 and CVE-2026-87491, and has
+no sandbox on macOS. Opt-in runs harden Obscura (`--v8-flags=--jitless` before `serve`,
+random `OBSCURA_CDP_TOKEN` Bearer header, minimal env, macOS `sandbox-exec`,
+and `--allow-private-network` only for local URLs) and fall back to Chromium
+if unavailable.
 EOF
 }
 
@@ -427,6 +431,9 @@ cmd_fetch() {
   [ "$headed" -eq 1 ] && fetch_args+=(--headed)
 
   info "fetching canonical bundle (Playwright)"
+  if [ "$headed" -eq 0 ] && [ "$(printf '%s' "${DESIGNMATCH_BROWSER:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" = "obscura" ]; then
+    log_render_engine "canonical fetch" "headless"
+  fi
   node "$SCRIPT_FETCH" "${fetch_args[@]}" >/dev/null \
     || die "fetch failed — try \`designmatch fetch --headed\` for interactive auth, or save the bundle manually and re-init with the local path"
 
@@ -1159,21 +1166,41 @@ cmd_regen_all() {
 # is stamped as a drop-in receipt. Every number is real; a run that cannot compute
 # a real parity SKIPS honestly and writes nothing (never a fabricated pass).
 
-# Detect preferred headless browser engine (`obscura` first, Chromium fallback).
+# Detect headless browser engine (Chromium default; Obscura opt-in via DESIGNMATCH_BROWSER=obscura).
 detect_browser_engine() {
-  if [ "${DESIGNMATCH_BROWSER:-}" = "chromium" ]; then
-    echo "chromium"
-    return 0
-  fi
-  if [ -n "${OBSCURA_BIN:-}" ] && [ -x "$OBSCURA_BIN" ]; then
-    echo "obscura"
-    return 0
-  fi
-  if command -v obscura >/dev/null 2>&1; then
-    echo "obscura"
-    return 0
+  local pref
+  pref=$(printf '%s' "${DESIGNMATCH_BROWSER:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+  if [ "$pref" = "obscura" ]; then
+    if [ -n "${OBSCURA_BIN+x}" ]; then
+      local bin_trimmed
+      bin_trimmed=$(printf '%s' "$OBSCURA_BIN" | tr -d '[:space:]')
+      if [ -n "$bin_trimmed" ]; then
+        case "$bin_trimmed" in
+          */*) [ -x "$bin_trimmed" ] && [ ! -d "$bin_trimmed" ] && { echo "obscura"; return 0; } ;;
+          *)   command -v "$bin_trimmed" >/dev/null 2>&1 && { echo "obscura"; return 0; } ;;
+        esac
+      fi
+    elif command -v obscura >/dev/null 2>&1; then
+      echo "obscura"
+      return 0
+    fi
   fi
   echo "chromium"
+}
+
+# Report active headless engine; only surface Obscura status/hardening when DESIGNMATCH_BROWSER=obscura is set.
+log_render_engine() {
+  local phase="$1" detail="$2"
+  local pref engine
+  pref=$(printf '%s' "${DESIGNMATCH_BROWSER:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+  engine=$(detect_browser_engine)
+  if [ "$engine" = "obscura" ]; then
+    info "rendering $phase (Playwright via opt-in obscura, $detail; hardened: --v8-flags=--jitless before serve, random OBSCURA_CDP_TOKEN Bearer header, minimal env, macOS sandbox-exec, --allow-private-network only for local URLs — Obscura 0.3.0 ships V8 15.0.245.2, lacking fixes for exploited CVE-2026-85046 and CVE-2026-87491, and has no sandbox on macOS)"
+  elif [ "$pref" = "obscura" ]; then
+    info "rendering $phase (Playwright via Chromium default, $detail; DESIGNMATCH_BROWSER=obscura set but obscura binary not found)"
+  else
+    info "rendering $phase (Playwright via Chromium, $detail)"
+  fi
 }
 
 # Do the visual-diff harness deps (pixelmatch/pngjs/ssim.js/sharp) resolve from
@@ -1229,12 +1256,7 @@ cmd_web() {
       state_file="$out_dir/state.web.json"
       default_state_json > "$state_file"
     fi
-    local engine; engine=$(detect_browser_engine)
-    if [ "$engine" = "obscura" ]; then
-      info "rendering canonical (Playwright via obscura, device-free)"
-    else
-      info "rendering canonical (Playwright via Chromium, device-free; install obscura: brew install obscura — or keep DESIGNMATCH_BROWSER=chromium for strict SSIM parity)"
-    fi
+    log_render_engine "canonical" "device-free"
     if ! node "$SCRIPT_RENDER" --html "$canonical" --state "$state_file" --screen "$screen" --out "$canonical_png_final" >/dev/null 2>&1; then
       echo "$(red "!") canonical render SKIPPED — Playwright unavailable or render failed."
       info "install-hint: npm i playwright   (then re-run) — no parity fabricated"
@@ -1257,12 +1279,7 @@ cmd_web() {
     else
       rw_args+=(--html "$candidate_html")
     fi
-    local cand_engine; cand_engine=$(detect_browser_engine)
-    if [ "$cand_engine" = "obscura" ]; then
-      info "rendering candidate (Playwright via obscura, no adb/xcrun)"
-    else
-      info "rendering candidate (Playwright via Chromium, no adb/xcrun; install obscura: brew install obscura)"
-    fi
+    log_render_engine "candidate" "no adb/xcrun"
     if ! node "$SCRIPT_RENDER_WEB" "${rw_args[@]}" >/dev/null 2>&1; then
       echo "$(red "!") candidate render SKIPPED — Playwright unavailable or render failed."
       info "install-hint: npm i playwright   (then re-run) — no parity fabricated"

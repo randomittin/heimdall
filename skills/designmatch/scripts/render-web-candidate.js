@@ -254,7 +254,7 @@ async function main() {
   process.on('SIGTERM', onSigint);
 
   try {
-    session = await launchBrowser({ headless: true });
+    session = await launchBrowser({ headless: true, targetUrl });
     const browser = session.browser;
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },

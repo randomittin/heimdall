@@ -215,7 +215,8 @@ async function main() {
   process.on('SIGTERM', onSigint);
 
   try {
-    session = await launchBrowser({ headless: true });
+    const targetUrl = `http://127.0.0.1:${port}/${encodeURIComponent(htmlBase)}`;
+    session = await launchBrowser({ headless: true, targetUrl });
     const browser = session.browser;
     const context = await browser.newContext({
       viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
@@ -249,7 +250,6 @@ async function main() {
       }
     });
 
-    const targetUrl = `http://127.0.0.1:${port}/${encodeURIComponent(htmlBase)}`;
     await page.goto(targetUrl, { waitUntil: 'load', timeout: 60_000 });
 
     // Wait strategy.
