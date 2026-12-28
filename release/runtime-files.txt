@@ -184,6 +184,7 @@ bin/heimdall-metric-hook
 bin/heimdall-metrics
 bin/heimdall-model-resolve
 bin/heimdall-modules
+bin/heimdall-new
 bin/heimdall-omniroute-install
 bin/heimdall-pack-build
 bin/heimdall-persona
@@ -213,6 +214,7 @@ bin/heimdall-redum
 bin/heimdall-reel
 bin/heimdall-registry-hygiene
 bin/heimdall-relay-client
+bin/heimdall-rename
 bin/heimdall-render-agy
 bin/heimdall-render-version
 bin/heimdall-repo-checks
@@ -478,6 +480,7 @@ bin/lib/phone_deny_risk.py
 bin/lib/planning.sh
 bin/lib/pmr_corpus.py
 bin/lib/pressure_control.py
+bin/lib/project-dir.sh
 bin/lib/protocol.sh
 bin/lib/quota_stop.py
 bin/lib/reachability-exemptions.tsv

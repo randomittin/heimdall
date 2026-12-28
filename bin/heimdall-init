@@ -42,7 +42,7 @@
 #   heimdall-init --no-cursor-statusline  skip the Cursor CLI statusline auto-registration step
 #   -h, --help
 #
-# Exit: 0 = installed; 1 = not a git repo / IO error.
+# Exit: 0 = installed; 1 = IO error / failed to initialize repo.
 set -uo pipefail
 
 # Resolve through symlinks so the plugin bin dir we embed into the hooks is the REAL
@@ -75,10 +75,30 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+PROJ_LIB="$BIN_DIR/lib/project-dir.sh"
+if [ -r "$PROJ_LIB" ]; then
+  # shellcheck source=lib/project-dir.sh
+  . "$PROJ_LIB" 2>/dev/null || true
+fi
+
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$REPO" ]; then
-  echo "  hmd init: not inside a git repository. cd into a repo (or run: git init) and retry." >&2
-  exit 1
+  if command -v hmd_prepare_project_dir >/dev/null 2>&1 && hmd_prepare_project_dir "$PWD"; then
+    REPO="$HMD_PROJECT_DIR"
+    cd "$REPO" || { echo "  hmd init: could not cd into $REPO" >&2; exit 1; }
+    if [ "$HMD_PROJECT_ACTION" = "created-subfolder" ]; then
+      if [ "$HMD_PROJECT_FROM_ROOT" = "/" ]; then
+        printf "  ▸ cannot initialize in '/'; created project folder: %s (pending rename: hmd rename <name>)\n" "$REPO"
+      else
+        printf "  ▸ generic root (%s): created project folder %s (pending rename: hmd rename <name>)\n" "$HMD_PROJECT_FROM_ROOT" "$REPO"
+      fi
+    elif [ "$HMD_PROJECT_ACTION" = "inited-direct" ]; then
+      printf "  ▸ initialized git repository in %s\n" "$REPO"
+    fi
+  else
+    echo "  hmd init: could not initialize git repository in $PWD." >&2
+    exit 1
+  fi
 fi
 
 C='\033[38;2;0;212;255m'; G='\033[38;2;78;204;163m'; D='\033[2m'; B='\033[1m'; R='\033[0m'
@@ -490,7 +510,7 @@ GI="$REPO/.gitignore"
 if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | od -An -tx1 | tr -d '[:space:]')" != "0a" ]; then
   printf '\n' >> "$GI" 2>/dev/null || true
 fi
-for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md"; do
+for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md" ".heimdall/pending-rename"; do
   if [ -f "$GI" ] && grep -qxF "$pat" "$GI" 2>/dev/null; then continue; fi
   printf '%s\n' "$pat" >> "$GI" 2>/dev/null || true
 done

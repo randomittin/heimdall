@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# heimdall-rename — safely rename an auto-named project folder and clear pending-rename.
+#
+# Usage:
+#   hmd rename <new-name> [--dir <path>]
+#   hmd rename -h | --help
+#
+# Exit: 0 = renamed (or already named); 1 = IO/collision/safety error; 2 = usage / invalid name.
+set -euo pipefail
+
+SELF="$0"
+while [ -h "$SELF" ]; do
+  _d="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$_d/$SELF" ;; esac
+done
+BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+PROJ_LIB="$BIN_DIR/lib/project-dir.sh"
+
+usage() {
+  cat <<'EOF'
+heimdall-rename — safely rename an auto-named project folder
+
+Usage:
+  hmd rename <new-name> [--dir <path>]
+  hmd rename -h | --help
+
+Options:
+  --dir <path>   Project directory to rename (default: current repo root or cwd)
+  -h, --help     Show this help
+EOF
+}
+
+if [ ! -r "$PROJ_LIB" ]; then
+  echo "  Error: missing helper library at $PROJ_LIB" >&2
+  exit 1
+fi
+# shellcheck source=lib/project-dir.sh
+. "$PROJ_LIB"
+
+ARG_DIR=""
+NEW_NAME=""
+HAS_NAME=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    --dir)
+      [ $# -ge 2 ] || { echo "  Error: --dir requires a directory path" >&2; exit 2; }
+      ARG_DIR="$2"
+      shift 2
+      ;;
+    --dir=*)
+      ARG_DIR="${1#*=}"
+      shift
+      ;;
+    *)
+      if [ "$HAS_NAME" -eq 1 ]; then
+        echo "  Error: unexpected extra argument: $1" >&2
+        usage >&2
+        exit 2
+      fi
+      NEW_NAME="$1"
+      HAS_NAME=1
+      shift
+      ;;
+  esac
+done
+
+if [ "$HAS_NAME" -eq 0 ]; then
+  echo "  Error: missing <new-name>" >&2
+  usage >&2
+  exit 2
+fi
+
+if ! hmd_validate_project_name "$NEW_NAME"; then
+  echo "  Error: invalid project name '$NEW_NAME' (use letters, digits, '.', '_', '-'; no path separators, whitespace, '..', or leading '-' / '.')" >&2
+  exit 2
+fi
+
+if [ -n "$ARG_DIR" ]; then
+  SRC_DIR="$(hmd_phys_dir "$ARG_DIR" 2>/dev/null || true)"
+else
+  SRC_DIR="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$SRC_DIR" ] || SRC_DIR="$(hmd_phys_dir "$PWD" 2>/dev/null || true)"
+fi
+
+if [ -z "$SRC_DIR" ] || [ ! -d "$SRC_DIR" ]; then
+  echo "  Error: project directory not found" >&2
+  exit 1
+fi
+SRC_DIR="$(hmd_phys_dir "$SRC_DIR")"
+
+if hmd_is_generic_root "$SRC_DIR"; then
+  echo "  Error: refusing to rename generic root directory: $SRC_DIR" >&2
+  exit 1
+fi
+
+if git -C "$SRC_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  WT_COUNT="$(git -C "$SRC_DIR" worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)"
+  if [ "${WT_COUNT:-0}" -gt 1 ]; then
+    echo "  Error: repository has $WT_COUNT active worktrees; prune or remove linked worktrees before renaming" >&2
+    exit 1
+  fi
+fi
+
+OLD_BASE="$(basename "$SRC_DIR")"
+PARENT="$(dirname "$SRC_DIR")"
+DST_DIR="$PARENT/$NEW_NAME"
+
+if [ "$SRC_DIR" = "$DST_DIR" ]; then
+  hmd_clear_pending_rename "$SRC_DIR"
+  printf '  Project already named %s (%s); cleared pending-rename marker.\n' "$NEW_NAME" "$SRC_DIR"
+  exit 0
+fi
+
+if [ -e "$DST_DIR" ]; then
+  echo "  Error: destination already exists: $DST_DIR" >&2
+  exit 1
+fi
+
+if ! mv "$SRC_DIR" "$DST_DIR"; then
+  echo "  Error: failed to move $SRC_DIR -> $DST_DIR" >&2
+  exit 1
+fi
+
+hmd_clear_pending_rename "$DST_DIR"
+
+STATE_FILE="$DST_DIR/heimdall-state.json"
+if [ -f "$STATE_FILE" ] && command -v jq >/dev/null 2>&1; then
+  CUR_NAME="$(jq -r '.project.name // empty' "$STATE_FILE" 2>/dev/null || true)"
+  if [ -z "$CUR_NAME" ] || [ "$CUR_NAME" = "$OLD_BASE" ]; then
+    TMP_STATE="$(mktemp "${TMPDIR:-/tmp}/hmd-state.XXXXXX" 2>/dev/null || true)"
+    if [ -n "$TMP_STATE" ]; then
+      if jq --arg n "$NEW_NAME" '.project.name = $n' "$STATE_FILE" > "$TMP_STATE" 2>/dev/null; then
+        mv "$TMP_STATE" "$STATE_FILE" 2>/dev/null || rm -f "$TMP_STATE"
+      else
+        rm -f "$TMP_STATE"
+      fi
+    fi
+  fi
+fi
+
+printf '  Renamed project: %s -> %s\n' "$SRC_DIR" "$DST_DIR"
+printf '  Update your shell directory: cd "%s"\n' "$DST_DIR"
+exit 0
