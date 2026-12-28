@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # hmd-local.test.sh — `hmd local` and `hmd via local` against a fake llama-server (the only fake: the model server).
-# budget: 40 — three real bin/heimdall launches, a session driven through the gateway, and mutant copies for the safety checks.
+# budget: 60 — real bin/heimdall launches, a session driven through the gateway, a model server started and stopped, and mutant copies
+# for the safety checks.
 #
 # Proves: easy / hard-agree / hard-disagree; missing judge, fast or strong; server down; loopback-only base URL; tool routing, stickiness
 # and the long-request fallback; streaming; token / Origin / Host refusals; the session environment; how other backends and hmd's
-# judgment guards behave. Every safety check is also run against a copy with the check removed, and has to fail there.
+# judgment guards behave; starting a server that is down ("serve"), loading its models, the progress shown, and stopping it. Every safety
+# check is also run against a copy with the check removed, and has to fail there.
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +25,15 @@ lacks() { case "$2" in *"$3"*) bad "$1" "unexpected [$3] in: ${2:0:400}" ;; *) o
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hmd-local-test.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
 FAKE_PID=""
-cleanup() { [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null && wait "$FAKE_PID" 2>/dev/null; rm -rf "$WORK" 2>/dev/null || true; }
+cleanup() {
+  # Servers that "serve" started are detached: the serve script notes their pids, and only one still running from this directory is signalled.
+  local pid
+  for pid in $(cat "$WORK/pids" 2>/dev/null); do
+    if ps -o command= -p "$pid" 2>/dev/null | grep -qF "$WORK/"; then kill "$pid" 2>/dev/null; fi
+  done
+  [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null && wait "$FAKE_PID" 2>/dev/null
+  rm -rf "$WORK" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 export HOME="$WORK/home" HEIMDALL_HOME="$WORK/hmd-home"
@@ -61,6 +71,26 @@ def flags(model):
     return open(path).read().split() if model == "qwen" and os.path.exists(path) else []
 
 
+def read(name, default=""):
+    try:
+        with open(os.path.join(work, name)) as handle:
+            return handle.read()
+    except OSError:
+        return default
+
+
+def load_state(model):
+    """What a router says of a model: unloaded until POST /models/load, then loading for load-delay seconds, then loaded or failed."""
+    asked = read("loaded-" + model)
+    if not asked:
+        return {"value": "unloaded"}
+    if time.time() - float(asked) < float(read("load-delay", "0.1")):
+        return {"value": "loading"}
+    if model in read("load-fails").split():
+        return {"value": "unloaded", "failed": True, "exit_code": 1}
+    return {"value": "loaded"}
+
+
 def texts(body):
     out = []
     for message in body.get("messages", []):
@@ -88,12 +118,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.send(200, {"data": [{"id": m, "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", str(ctx(m))] + flags(m)}} for m in served()]})
+        self.send(200, {"data": [{"id": m, "status": dict(load_state(m), args=["llama-server", "--ctx-size", str(ctx(m))] + flags(m))} for m in served()]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
         with open(os.path.join(work, "requests.jsonl"), "a") as log:
             log.write(json.dumps({"path": self.path, "model": body.get("model"), "headers": dict(self.headers), "body": body}) + "\n")
+        if self.path == "/models/load":
+            if load_state(body["model"])["value"] != "unloaded":
+                return self.send(400, {"error": {"code": 400, "type": "invalid_request_error", "message": "model is already running"}})
+            with open(os.path.join(work, "mark.tmp"), "w") as handle:
+                handle.write(str(time.time()))
+            os.rename(os.path.join(work, "mark.tmp"), os.path.join(work, "loaded-" + body["model"]))
+            return self.send(200, {"success": True})
         if self.path == "/v1/systemone":
             key, state = next(iter(body["questions"])), body["state"]
             if ("NOBATCH_H" if key == "hard" else "NOBATCH_A") in state:
@@ -149,11 +186,13 @@ class Handler(BaseHTTPRequestHandler):
         emit("message_stop", {"type": "message_stop"})
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+asked = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+server = ThreadingHTTPServer(("127.0.0.1", asked), Handler)
 server.daemon_threads = True
-with open(os.path.join(work, "port.tmp"), "w") as handle:
-    handle.write(str(server.server_address[1]))
-os.rename(os.path.join(work, "port.tmp"), os.path.join(work, "port"))
+if not asked:
+    with open(os.path.join(work, "port.tmp"), "w") as handle:
+        handle.write(str(server.server_address[1]))
+    os.rename(os.path.join(work, "port.tmp"), os.path.join(work, "port"))
 server.serve_forever()
 PY
 python3 -I "$WORK/fake.py" "$WORK" & FAKE_PID=$!
@@ -164,7 +203,7 @@ PORT="$(cat "$WORK/port" 2>/dev/null)"
 DEAD="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 
 config() { printf '{"base_url": "%s"%s}\n' "${1:-http://127.0.0.1:$PORT}" "${2:+, $2}" > "$HEIMDALL_HOME/local.json"; }
-reset_log() { : > "$WORK/requests.jsonl"; rm -f "$WORK/served"; }
+reset_log() { : > "$WORK/requests.jsonl"; rm -f "$WORK/served" "$WORK"/loaded-* "$WORK/load-fails"; }
 models_called() { jq -r 'select(.path=="/v1/messages") | .model' "$WORK/requests.jsonl" | sort | tr '\n' ' '; }
 judged() { jq -r 'select(.path=="/v1/systemone") | .body.questions | keys[0]' "$WORK/requests.jsonl" | tr '\n' ' '; }
 ask() { OUT="$(cd "$WORK/repo" && "$BIN/heimdall-local" "$@" 2>"$WORK/err" </dev/null)"; RC=$?; ERR="$(cat "$WORK/err")"; }
@@ -539,12 +578,123 @@ drain() { rm -f "$WORK/drained"; (cd "$WORK/repo" && HEIMDALL_WATCH_FORK="touch 
 HMD_BACKEND=local drain; expect "the drainer itself refuses on the local backend and runs no task" "$DRC" "3/not"
 HMD_LOCAL_SESSION_URL=$MARK drain; expect "and inside a local session" "$DRC" "3/not"
 
+echo "── starting a server that is down ──"
+cat > "$WORK/serve" <<'SH'
+#!/usr/bin/env bash
+# The configured "serve" command: notes that it ran and with which environment, then becomes the fake server on port $2.
+echo "$$" >> "$1/spawned"
+echo "$$" >> "$1/pids"
+env > "$1/serve-env"
+echo "fake serve: starting"
+if [ -e "$1/serve-fails" ]; then printf 'boom-42: \033[31mno such model file\033[0m\n' >&2; exit 3; fi
+sleep "$(cat "$1/serve-delay" 2>/dev/null || echo 0.1)"
+exec python3 -I "$1/fake.py" "$1" "$2"
+SH
+chmod +x "$WORK/serve"
+P2="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+serving() { config "http://127.0.0.1:$P2" "\"serve\": [\"$WORK/serve\", \"$WORK\", \"$P2\"]"; }
+spawned() { cat "$WORK/spawned" 2>/dev/null | wc -l | tr -d ' '; }
+listening() { if curl -s -m 2 "http://127.0.0.1:$P2/v1/models" >/dev/null 2>&1; then echo up; else echo down; fi; }
+loads() { jq -r 'select(.path=="/models/load") | .body.model' "$WORK/requests.jsonl" | tr '\n' ' '; }
+local_cmd() { OUT="$(cd "$WORK/repo" && "$BIN/heimdall-local" "$@" 2>&1 </dev/null)"; RC=$?; }
+never() { rm -f "$WORK/never"; "$BIN/heimdall-local" run -- sh -c 'touch "$0"' "$WORK/never" >/dev/null 2>"$WORK/err"; NRC="$?/$([ -e "$WORK/never" ] && echo started || echo not)"; ERR="$(cat "$WORK/err")"; }
+plain() { case "$2" in *$'\x1b'*|*$'\r'*) bad "$1" "control characters in: ${2:0:400}" ;; *) ok "$1" ;; esac; }
+
+rm -f "$WORK/spawned"
+config "http://127.0.0.1:$P2"; reset_log; ask "hello"
+expect "no serve key: still fails" "$RC" "1"
+has "no serve key: with today's error" "$ERR" "is not answering"
+has "no serve key: and how to have hmd start it" "$ERR" 'add "serve": ['
+local_cmd status; has "status, down, no serve: says none is configured" "$OUT" "serve     not configured"
+serving; local_cmd status
+has "status, down: says a serve command is configured" "$OUT" "serve     configured: $WORK/serve"
+expect "neither a missing serve key nor status starts anything" "$(spawned)/$(listening)" "0/down"
+config "http://127.0.0.1:$P2" '"serve": "bin/serve"'; ask "x"
+expect "serve as a string is refused" "$RC/$(spawned)" "2/0"
+has "and it says what it wants" "$ERR" "serve must be a non-empty list of strings"
+config "" "\"serve\": [\"$WORK/serve\", \"$WORK\", \"$PORT\"]"; reset_log; ask "what is two plus two"
+expect "already up: answered, nothing started or loaded" "$RC/$OUT/$(spawned)/$(loads)" "0/qwen answer=7/0/"
+lacks "already up: no progress shown" "$ERR" "server ready"
+
+serving; reset_log
+ANTHROPIC_API_KEY=sk-real-key ANTHROPIC_AUTH_TOKEN=bearer-real CLAUDE_CODE_OAUTH_TOKEN=oauth-real ANTHROPIC_CUSTOM_HEADERS="x: real" \
+  CLAUDE_CODE_USE_BEDROCK=1 ask "what is two plus two"
+expect "down: started once, then answered" "$RC/$OUT/$(spawned)" "0/qwen answer=7/1"
+has "started: says so" "$ERR" "starting the model server…"
+has "started: and when it is ready" "$ERR" "model server ready in "
+plain "not a terminal: plain lines, no control characters" "$ERR"
+expect "a one-off question loads nothing up front" "$(loads)" ""
+expect "the server outlives the command" "$(listening)" "up"
+expect "the server gets no cloud credentials" "$(grep -cE '^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_CUSTOM_HEADERS|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_BEDROCK)=' "$WORK/serve-env")" "0"
+has "and keeps the rest of the environment" "$(cat "$WORK/serve-env")" "HEIMDALL_HOME=$HEIMDALL_HOME"
+has "its output goes to the log" "$(cat "$HEIMDALL_HOME/logs/local-server.log")" "fake serve: starting"
+expect "the log is private" "$(python3 -I -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$HEIMDALL_HOME/logs/local-server.log")" "0o600"
+
+: > "$WORK/requests.jsonl"
+"$BIN/heimdall-local" run -- true 2>"$WORK/err"; RC=$?; ERR="$(cat "$WORK/err")"
+expect "session, server up: loads the judge, fast and strong, in that order" "$RC/$(loads)" "0/decide qwen muse "
+for line in "loading decide (1/3)…" "loading qwen (2/3)…" "loading muse (3/3)…" "local models ready in "; do has "session: shows $line" "$ERR" "$line"; done
+lacks "session, server up: nothing to start" "$ERR" "starting the model server"
+plain "session: no control characters" "$ERR"
+: > "$WORK/requests.jsonl"; "$BIN/heimdall-local" run -- true 2>"$WORK/err"
+expect "loaded models are not loaded again, and nothing is said" "$(loads)/$(grep -cE 'loading|ready' "$WORK/err")/$(spawned)" "/0/1"
+
+local_cmd stop; has "stop: stops the server hmd started" "$OUT" "stopped the model server (pid "
+expect "stop: and it is gone" "$RC/$(listening)" "0/down"
+local_cmd stop; expect "stop again: nothing recorded" "$RC/$(grep -c 'nothing was stopped' <<<"$OUT")" "1/1"
+
+reset_log; local_cmd start
+expect "start: starts the server and loads the models" "$RC/$(spawned)/$(loads)" "0/2/decide qwen muse "
+has "start: shows it" "$OUT" "local models ready in "
+plain "start: no control characters" "$OUT"
+local_cmd start; has "start again: says there was nothing to do" "$OUT" "nothing needed loading"
+expect "start again: still the same server" "$RC/$(spawned)" "0/2"
+local_cmd start now; expect "start takes no arguments" "$RC" "2"
+local_cmd stop
+
+reset_log; rm -f "$WORK/spawned"; echo 1 > "$WORK/serve-delay"
+(cd "$WORK/repo" && "$BIN/heimdall-local" "one" > "$WORK/c1" 2>&1 </dev/null) & FIRST=$!
+(cd "$WORK/repo" && "$BIN/heimdall-local" "two" > "$WORK/c2" 2>&1 </dev/null) & SECOND=$!
+wait "$FIRST"; R1=$?; wait "$SECOND"; R2=$?
+expect "two commands started together: one server, both answered" "$(spawned)/$R1/$R2/$(cat "$WORK/c1" "$WORK/c2" | grep -c 'qwen answer=7')" "1/0/0/2"
+rm -f "$WORK/serve-delay"; local_cmd stop
+
+: > "$WORK/serve-fails"; reset_log; ask "hello"
+expect "serve exits early: fails" "$RC" "1"
+has "early exit: says so, with the status" "$ERR" "exited with status 3"
+has "early exit: gives the log path" "$ERR" "log: $HEIMDALL_HOME/logs/local-server.log"
+has "early exit: shows its last lines" "$ERR" "boom-42: no such model file"
+plain "early exit: without its escape codes" "$ERR"
+has "early exit: nothing went elsewhere" "$ERR" "Nothing was sent anywhere else"
+never; expect "early exit: claude is not started" "$NRC" "1/not"
+rm -f "$WORK/serve-fails"
+config "http://127.0.0.1:$P2" '"serve": ["/no/such/serve"]'; ask "hello"
+expect "a serve command that is not there: fails" "$RC" "1"
+has "and is named" "$ERR" "cannot start the serve command '/no/such/serve'"
+
+serving; reset_log; echo qwen > "$WORK/load-fails"
+OUT="$(cd "$WORK/repo" && "$BIN/heimdall-local" run -- python3 -I "$WORK/stub_call.py" 2>"$WORK/err" </dev/null)"; RC=$?; ERR="$(cat "$WORK/err")"
+expect "the fast model fails to load: the session goes on, on the strong one" "$RC/$OUT" "0/answer: muse answer=7"
+has "it is named" "$ERR" "the model 'qwen' failed to load"
+has "and what follows is said" "$ERR" "fast model 'qwen' did not load: the strong model answers instead"
+local_cmd stop
+reset_log; echo "qwen muse" > "$WORK/load-fails"
+never; expect "neither fast nor strong loads: claude is not started" "$NRC" "1/not"
+has "and says so" "$ERR" "cannot answer with 'qwen' or 'muse'"
+local_cmd stop
+
+reset_log; rm -f "$WORK/spawned"
+launch via local --no-goal "do the task"
+has "via local with the server down: it is started and claude is answered locally" "$LOG" "answer: qwen answer=7"
+expect "via local: one server" "$(spawned)" "1"
+local_cmd stop; config
+
 echo "── safety checks fail when the check is removed ──"
 sed 's/^\( *\)hmd_local_guard "\$@"$/\1true/' "$BIN/heimdall" > "$GBIN/heimdall-open"; chmod +x "$GBIN/heimdall-open"
 GHMD="$GBIN/heimdall-open" guarded via local queue drain
 has "central guard: goes red without the call" "$RAN" "ran heimdall-drain"
 cat > "$WORK/checks.py" <<'PY'
-import http.client, json, os, subprocess, sys
+import fcntl, http.client, io, json, os, signal, socket, subprocess, sys, threading, time
 lib, work, port, dead, name = sys.argv[1:6]
 sys.path.insert(0, lib)
 
@@ -579,6 +729,38 @@ def gateway_status(headers_for):
 
 def good(gateway):
     return {"Authorization": "Bearer " + gateway.token}
+
+
+def serving_home(words=None, listen=None):
+    """A home whose local.json starts the fake server on a port nothing listens on yet (or uses `listen`)."""
+    home = os.path.join(work, "mut-home")
+    os.makedirs(home, exist_ok=True)
+    if listen is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            listen = probe.getsockname()[1]
+    with open(os.path.join(home, "local.json"), "w") as handle:
+        json.dump({"base_url": "http://127.0.0.1:%d" % listen, "serve": words or [os.path.join(work, "serve"), work, str(listen)]}, handle)
+    for entry in os.listdir(work):
+        if entry == "spawned" or entry.startswith("loaded-"):
+            os.remove(os.path.join(work, entry))
+    return home
+
+
+def start_cli(home, words, **options):
+    return subprocess.Popen([sys.executable, "-I", "-S", os.path.join(lib, "hmd_local.py")] + words,
+                            env=dict(os.environ, HEIMDALL_HOME=home), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, **options)
+
+
+def cli(home, words):
+    child = start_cli(home, words)
+    said = child.communicate(timeout=90)[1]
+    return child.returncode, said
+
+
+def spawned():
+    return os.path.exists(os.path.join(work, "spawned"))
 
 
 if name == "loopback":
@@ -624,11 +806,117 @@ elif name == "pings":
              and differ.count("event: message_start") == 1 and '"arbi"' in differ and "event: message_stop" in differ)
     if not holds:
         print(seen)
+elif name == "serve-env":
+    home = serving_home()
+    os.environ["ANTHROPIC_API_KEY"] = "real"
+    cli(home, ["hello"])
+    with open(os.path.join(work, "serve-env")) as handle:
+        holds = spawned() and "ANTHROPIC_API_KEY=" not in handle.read()
+    cli(home, ["stop"])
+elif name == "lock":
+    home = serving_home()
+    lock = os.open(os.path.join(home, "local-server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    child = start_cli(home, ["start"])
+    first = child.stderr.readline()
+    time.sleep(0.5)
+    holds = b"waiting for another hmd" in first and not spawned()
+    os.close(lock)
+    child.communicate(timeout=90)
+    cli(home, ["stop"])
+elif name == "stoppid":
+    home = serving_home()
+    bystander = subprocess.Popen(["sleep", "30"])  # whatever holds the recorded pid by now
+    with open(os.path.join(home, "local-server.json"), "w") as handle:
+        json.dump({"pid": bystander.pid, "started": "Thu Jan 1 00:00:00 1970"}, handle)
+    code, said = cli(home, ["stop"])
+    time.sleep(0.3)
+    holds = bystander.poll() is None and code == 1 and b"nothing was signalled" in said
+    bystander.terminate()
+    bystander.wait()
+elif name == "interrupt":
+    home = serving_home()
+    with open(os.path.join(work, "load-delay"), "w") as handle:
+        handle.write("60")
+    marker = os.path.join(work, "mut-started")
+    if os.path.exists(marker):
+        os.remove(marker)
+    child = start_cli(home, ["run", "--", "sh", "-c", 'touch "$0"', marker], start_new_session=True,
+                      preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    said = b""
+    while b"loading" not in said:
+        line = child.stderr.readline()
+        if not line:
+            break
+        said += line
+    os.killpg(child.pid, signal.SIGINT)  # as Ctrl-C at a terminal does: the whole foreground group
+    said += child.communicate(timeout=30)[1]
+    os.remove(os.path.join(work, "load-delay"))
+    time.sleep(0.3)
+    up = cli(home, ["status"])[0] == 0
+    holds = child.returncode == 130 and b"Traceback" not in said and not os.path.exists(marker) and up
+    if not holds:
+        print(child.returncode, up, said)
+    cli(home, ["stop"])
+elif name == "timeout":
+    import hmd_local_llama, hmd_local_server
+    pidfile = os.path.join(work, "slow-pid")
+    os.environ["HEIMDALL_HOME"] = serving_home(["sh", "-c", 'echo $$ > "$0"; exec sleep 31', pidfile])
+    hmd_local_server.SERVER_TIMEOUT = 1
+    config, message, alive = hmd_local_llama.load_config(), "", True
+    try:
+        hmd_local_server.connect(config, hmd_local_llama.Llama(config["base_url"]), hmd_local_server.Progress(io.StringIO()))
+    except hmd_local_llama.LocalError as exc:
+        message = exc.message
+    with open(pidfile) as handle:
+        slow = int(handle.read())
+    try:
+        os.getpgid(slow)
+    except ProcessLookupError:
+        alive = False
+    holds = "within 1 seconds" in message and "local-server.log" in message and not alive
+    if not holds:
+        print(message, alive)
+elif name == "hangup":
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def hang_up():
+        while True:
+            listener.accept()[0].close()
+
+    threading.Thread(target=hang_up, daemon=True).start()
+    code, said = cli(serving_home(listen=listener.getsockname()[1]), ["hello"])
+    holds = code == 1 and b"stopped answering" in said and not spawned()
+elif name == "terminal":
+    import hmd_local_server
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    shown = Terminal()
+    progress = hmd_local_server.Progress(shown)
+    progress.step("loading qwen (1/3)")
+    progress.tick()
+    progress.say("a warning")
+    progress.tick()
+    progress.done("local models ready")
+    text = shown.getvalue()
+    holds = (text.startswith("\r") and "loading qwen (1/3)… 0s" in text and "\r\x1b[Khmd local: a warning\n" in text
+             and text.endswith("\r\x1b[Klocal models ready in 0s\n") and text.count("\n") == 2
+             and any(mark in text for mark in hmd_local_server.SPINNER))
+    if not holds:
+        print(repr(text))
 sys.exit(0 if holds else 1)
 PY
 check() { python3 -I "$WORK/checks.py" "$1" "$WORK" "$PORT" "$DEAD" "$2" > "$WORK/check.out" 2>&1; }
 check "$BIN/lib" pings; expect "ensemble streaming: pings while it works, then one event stream (agreeing and arbitrated)" "$?" "0"
 [ "$FAIL" = 0 ] || tail -5 "$WORK/check.out"
+check "$BIN/lib" terminal; expect "on a terminal: one line redrawn with a spinner and the seconds, then the last one" "$?" "0"
+check "$BIN/lib" timeout; expect "a server that never answers: a bounded wait, the log named, the process stopped" "$?" "0"
+check "$BIN/lib" hangup; expect "a server that is there but hangs up is not started again" "$?" "0"
 # mutant NAME CHECK FILE OLD NEW — the check holds on the real code and fails on a copy with OLD replaced by NEW.
 mutant() {
   local dir="$WORK/mutants/$1"
@@ -646,6 +934,10 @@ mutant env-scrub env hmd_local_session.py 'env = {name: value for name, value in
 mutant provider-switches switches hmd_local_session.py '"CLAUDE_CODE_USE_MANTLE": "0",' ''
 mutant parallel-slots slots hmd_local_llama.py 'return total // (_number(args, ("--parallel", "-np")) or 1)' 'return total'
 mutant preflight preflight hmd_local.py '    failed, context = _preflight(config, engine.client)' '    failed, context = 0, None'
+mutant serve-env serve-env hmd_local_server.py 'if name not in REMOVED and name != "ANTHROPIC_AUTH_TOKEN"}' '}'
+mutant one-server lock hmd_local_server.py 'fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)' 'None'
+mutant stop-verifies stoppid hmd_local_server.py 'if started != record.get("started"):' 'if False:'
+mutant survives-ctrl-c interrupt hmd_local_server.py 'start_new_session=True)' 'start_new_session=False)'
 
 cp -R "$BIN" "$WORK/mutbin"
 mkdir -p "$WORK/shim"; cp "$BIN/lib/hmd-adjudication-set.sh" "$BIN/lib/hmd-gate-endpoint.sh" "$WORK/shim/"

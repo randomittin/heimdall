@@ -33,8 +33,9 @@ What it genuinely does change:
      Report its exit message verbatim, success or rejection — don't re-word it.
 
 2. The backend `local` is not another CLI: it is Claude Code with every model call answered by models on this machine (`hmd local`,
-   `hmd via local`). When the user picks it, say that `heimdall-local --help` describes the config and what stays local, and that
-   reviewer, verifier, security-auditor and incident-responder agents are refused in such a session.
+   `hmd via local`). When the user picks it, say that `heimdall-local --help` describes the config and what stays local (its `serve`
+   key lets hmd start a model server that is down), and that reviewer, verifier, security-auditor and incident-responder agents are
+   refused in such a session.
 
 3. After a successful switch, restate the honesty split above in one line: the preference is saved now for delegated spawns and the next session; running THIS session under the new CLI still needs a restart with that CLI's own launcher.
 

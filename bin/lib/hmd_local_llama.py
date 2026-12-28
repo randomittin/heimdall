@@ -37,6 +37,14 @@ class LocalError(Exception):
         self.kind = kind
 
 
+class ServerDown(LocalError):
+    """Nothing could be connected to. `refused`: every address refused the connection, so nothing is listening there."""
+
+    def __init__(self, message, refused):
+        LocalError.__init__(self, message)
+        self.refused = refused
+
+
 class ContextOverflow(LocalError):
     """The request does not fit the model's context window."""
 
@@ -54,7 +62,8 @@ def config_path():
 def load_config(path=None):
     """local.json merged over the documented defaults. A file that cannot be understood is an error, never silently ignored."""
     path = path or config_path()
-    config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY}
+    config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY,
+              "serve": None}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -88,6 +97,9 @@ def _config_problem(data, config):
         return "threshold must be a number from 0 to 1"
     if data.get("strategy", DEFAULT_STRATEGY) not in STRATEGIES:
         return "strategy must be one of %s" % ", ".join(STRATEGIES)
+    serve = data.get("serve")
+    if "serve" in data and not (isinstance(serve, list) and serve and all(isinstance(item, str) for item in serve) and serve[0]):
+        return "serve must be a non-empty list of strings: a command and its arguments, run without a shell"
     return None
 
 
@@ -165,17 +177,19 @@ class Llama(object):
     def __init__(self, base_url):
         self.base_url = base_url
         self.target = loopback_target(base_url)
+        self.broken = set()  # models that failed to load: models() leaves them out
 
     def _open(self, method, path, payload, timeout):
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         headers = {"Host": self.target.netloc, "Content-Type": "application/json"}
-        failure = None
+        failure, refused = None, True
         for address in self.target.addresses:
             connection = http.client.HTTPConnection(address, self.target.port, timeout=timeout)
             try:
                 connection.connect()
             except OSError as exc:
                 failure = exc
+                refused = refused and isinstance(exc, ConnectionRefusedError)
                 connection.close()
                 continue
             try:
@@ -189,8 +203,8 @@ class Llama(object):
             except (OSError, http.client.HTTPException) as exc:
                 connection.close()
                 raise LocalError("local server %s stopped answering: %s" % (self.base_url, exc))
-        raise LocalError("local server %s is not answering (%s); start llama-server, or set base_url in %s. Nothing was sent anywhere else."
-                         % (self.base_url, failure, config_path()))
+        raise ServerDown("local server %s is not answering (%s); start llama-server, or set base_url in %s. Nothing was sent anywhere else."
+                         % (self.base_url, failure, config_path()), refused)
 
     def _json(self, method, path, payload, timeout):
         response, connection = self._open(method, path, payload, timeout)
@@ -204,18 +218,22 @@ class Llama(object):
             raise LocalError("unreadable answer from %s%s: not a JSON object" % (self.base_url, path))
         return answer
 
-    def models(self):
-        """{model id: its context size or None} for every model the server offers. Loads nothing."""
+    def states(self):
+        """{model id: its status object ({} when the server gives none)} for every model the server offers. Loads nothing."""
         listing = self._json("GET", "/v1/models", None, LIST_TIMEOUT)
         entries = listing.get("data")
         if not isinstance(entries, list):
             raise LocalError("%s/v1/models did not list models: is it llama-server in router mode?" % self.base_url)
-        served = {}
-        for entry in entries:
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                status = entry.get("status") if isinstance(entry.get("status"), dict) else {}
-                served[entry["id"]] = _context_size(status.get("args"))
-        return served
+        return {entry["id"]: entry["status"] if isinstance(entry.get("status"), dict) else {}
+                for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+    def models(self):
+        """{model id: its context size or None} for every model the server offers, those that failed to load left out. Loads nothing."""
+        return {model: _context_size(status.get("args")) for model, status in self.states().items() if model not in self.broken}
+
+    def load(self, model):
+        """Ask a router-mode server to load `model`. It answers at once and loads in the background: states() tells how it went."""
+        self._json("POST", "/models/load", {"model": model}, LIST_TIMEOUT)
 
     def message(self, payload, path="/v1/messages"):
         return self._json("POST", path, payload, GENERATE_TIMEOUT)

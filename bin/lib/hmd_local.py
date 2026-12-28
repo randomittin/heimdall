@@ -3,9 +3,11 @@
 
 Usage:
   heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
-  heimdall-local status               the server, its models, the strategy
+  heimdall-local status               the server, its models, the strategy; starts nothing
   heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
                                       start it when nothing could answer
+  heimdall-local start                start the model server if it is down (config "serve") and load its models
+  heimdall-local stop                 stop the server hmd started; refuses when the pid is no longer that process
   heimdall-local -h | --help
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
@@ -14,6 +16,14 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
   base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
   disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
   A request too long for the strong model goes to the fast one.
+
+STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
+  e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it
+  from $HEIMDALL_HOME, detached, so it outlives the session and Ctrl-C in it, without the cloud credentials of the environment, its
+  output appended to $HEIMDALL_HOME/logs/local-server.log. Commands started together start one server. If it exits, or does not answer
+  within 2 minutes, the command fails and shows the log. run and start then load the judge, fast and strong models (POST /models/load,
+  router mode), also into a server that was already up; one that fails is named and the session goes on if fast or strong loaded. A
+  one-off question only needs the server to answer. Progress goes to stderr.
 
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
   512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
@@ -34,14 +44,16 @@ LOCAL SESSION (hmd via local, or local as the backend)
   the issue-loop fix child is not started. Run reviews from a session that is not local. A model call made
   through hmd_gate_exec gets a dead loopback address and fails; gates that call no model run as usual.
 
-EXIT  0 ok | 1 the server or its models cannot answer | 2 bad usage or config | run: CMD's own status
+EXIT  0 ok | 1 the server or its models cannot answer | 2 bad usage or config | 130 Ctrl-C | run: CMD's own status
 """
 import os
+import shlex
 import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import hmd_local_server
 import hmd_local_session
 from hmd_local_llama import Llama, LocalError, config_path, load_config
 from hmd_local_strategy import Engine, answer_text
@@ -77,7 +89,8 @@ def ask(words):
     if not prompt.strip():
         _say("nothing to ask: give a prompt as an argument or on standard input")
         return 2
-    _, engine = _build()
+    config, engine = _build()
+    hmd_local_server.ready(config, engine.client)  # starts the server when it is down
     notes = []
     body = {"max_tokens": CLI_MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
     try:
@@ -104,6 +117,11 @@ def _usable(config, served):
     return any(config["roles"][role] in served for role in ("fast", "strong"))
 
 
+def _name_problems(config, served, client):
+    for role, model, effect in _role_problems(config, served):
+        _say("the %s model %r %s: %s" % (role, model, "did not load" if model in client.broken else "is not served", effect))
+
+
 def status(words):
     config = load_config()
     path = config_path()
@@ -114,6 +132,8 @@ def status(words):
         served = Llama(config["base_url"]).models()
     except LocalError as exc:
         out("server    %s  DOWN\n" % config["base_url"])
+        command = " ".join(shlex.quote(word) for word in config["serve"] or [])
+        out("serve     %s\n" % ("configured: %s (hmd local start runs it)" % command if command else "not configured"))
         _say(exc.message)
         return 1
     out("server    %s  up\n" % config["base_url"])
@@ -128,15 +148,38 @@ def status(words):
     return 0 if _usable(config, served) else 1
 
 
-def _preflight(config, client):
-    """(1, None), said, when nothing could answer a session; else 0 and the context of the model long requests go to (None: unknown). A
-    missing model, or a context too small for Claude Code to compact in time, is named."""
-    served = client.models()
+def start(words):
+    if words:
+        _say("start takes no arguments (a question that begins with the word goes after ask: hmd local ask start ...)")
+        return 2
+    config, engine = _build()
+    progress = hmd_local_server.Progress()
+    served = hmd_local_server.ready(config, engine.client, load=True, progress=progress)
     if not _usable(config, served):
-        _say("%s serves neither %r nor %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
+        _say("%s cannot answer with %r or %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
+        return 1
+    _name_problems(config, served, engine.client)
+    if not progress.said:
+        _say("the model server is up and nothing needed loading")
+    return 0
+
+
+def stop(words):
+    if words:
+        _say("stop takes no arguments (a question that begins with the word goes after ask: hmd local ask stop ...)")
+        return 2
+    return hmd_local_server.stop(_say)
+
+
+def _preflight(config, client):
+    """(1, None), said, when nothing could answer a session; else 0 and the context of the model long requests go to (None: unknown). The
+    server is started if it is down and its models are loaded first. A missing or failed model, or a context too small for Claude Code
+    to compact in time, is named."""
+    served = hmd_local_server.ready(config, client, load=True)
+    if not _usable(config, served):
+        _say("%s cannot answer with %r or %r" % (config["base_url"], config["roles"]["fast"], config["roles"]["strong"]))
         return 1, None
-    for role, model, effect in _role_problems(config, served):
-        _say("the %s model %r is not served: %s" % (role, model, effect))
+    _name_problems(config, served, client)
     model = next(config["roles"][role] for role in ("fast", "strong") if config["roles"][role] in served)
     context = served[model]
     if not context:
@@ -168,7 +211,7 @@ def run(words):
 
 
 def main(argv):
-    verbs = {"ask": ask, "status": status, "run": run}
+    verbs = {"ask": ask, "status": status, "run": run, "start": start, "stop": stop}
     if argv[:1] in (["-h"], ["--help"], ["help"]):
         sys.stdout.write(__doc__)
         return 0
