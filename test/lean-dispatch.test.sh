@@ -61,6 +61,7 @@ RM_LOG="$TMP/rm.log"; CURL_LOG="$TMP/curl.log"; CLAUDE_LOG="$TMP/claude.log"; TR
 # The user data the launcher's home holds, and the setup marker (a word that fell through to the launcher would then skip first-run setup).
 for d in ledger receipts memory team pairing data; do mkdir -p "$HH/$d"; printf 'canary %s\n' "$d" >"$HH/$d/keep.txt"; done
 touch "$HH/setup-done"
+mkdir "$HH/.git"  # an installed home is a clone: without one the installer is refused (test/reinstall-keeps-state.test.sh R7)
 canary_sum() { ( cd "$HH" && for d in ledger receipts memory team pairing data; do cat "$d/keep.txt" 2>/dev/null || echo "MISSING $d"; done | cksum ); }
 CANARY="$(canary_sum)"
 

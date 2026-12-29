@@ -2350,6 +2350,14 @@ fi
 hmd_bump_run_count || true
 hmd_skills_consent_init
 
+# install.sh clones into a ~/.heimdall that has no clone of its own and REMOVES it when that fails, the person's records with it: never run it over one.
+_hmd_refuse_installer_without_clone() {
+  if [ ! -d "$HOME/.heimdall/.git" ] && [ -n "$(ls -A "$HOME/.heimdall" 2>/dev/null)" ]; then
+    printf '  %s has no git clone, so the installer cannot run over it safely. Nothing was changed. Run: hmd --reinstall\n' "$HOME/.heimdall" >&2
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   version|--version|-v|-V)
     # Resolve via the SAME dynamic resolver the banner + install card use, so all
@@ -2719,8 +2727,8 @@ case "${1:-}" in
     # `hmd reinstall --reset [--yes]`: switch THIS install to the lean profile in place (3.x lean-core, task T4.2 of
     # docs/superpowers/plans/2026-11-12-3x-lean-core.md). A thin wrapper over the installed install.sh, which owns the whole
     # sequence (backup first, user data untouched, the restore command printed): the wrapper reuses it and implements none of it.
-    # It is deliberately NOT the wipe-and-reclone flag block lower down: that one deletes all of ~/.heimdall, which is the plugin
-    # clone AND the home of the ledger, receipts, memory, team and pairing, so nothing in this arm deletes a file or reaches that
+    # It is deliberately NOT the `--reinstall` flag block lower down, which rewrites the program files of ~/.heimdall (the plugin
+    # clone AND the home of the ledger, receipts, memory, team and pairing): nothing in this arm deletes a file or reaches that
     # block (test/lean-dispatch.test.sh holds both). Only the word `reinstall` is consumed: --reset goes first, exactly once, and
     # every other argument (--yes) after it, in the order typed.
     #   no --reset   usage on stderr, exit 2: a bare `hmd reinstall` has no meaning and is never read as a wipe
@@ -2752,6 +2760,7 @@ case "${1:-}" in
     fi
     _ri_installer="$PLUGIN_DIR/install.sh"
     if [ -f "$_ri_installer" ] && grep -q -- '--reset' "$_ri_installer" 2>/dev/null; then
+      _hmd_refuse_installer_without_clone
       exec bash "$_ri_installer" --reset "$@"
     fi
     _ri_tail=" --reset"
@@ -4269,7 +4278,7 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
       printf "\n  %bAuto-update is disabled here%b to avoid discarding your work.\n" "$B" "$R"
       printf "  Update manually:\n\n"
       printf "    ${C}cd %s && git pull --ff-only${R}\n" "$PLUGIN_DIR"
-      printf "  %bor, to replace it with the released build (your edits to hmd's files are dropped; your records and settings are kept):%b\n" "$D" "$R"
+      printf "  %bor, to replace it with the released build (files you changed are saved beside it; your records and settings are not touched):%b\n" "$D" "$R"
       printf "    %bhmd --reinstall%b\n\n" "$C" "$R"
       # THE NIGHTLY /dream PERMISSION STILL GETS ASKED HERE — this branch exits without
       # ever reaching bin/heimdall-autoupdate, where the ask normally lives, and a dev
@@ -4284,6 +4293,8 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
       exit 0
     fi
   fi
+
+  _hmd_refuse_installer_without_clone  # neither path below may run over such a home
 
   # SIGNED UPDATE (the teammate / released-install path). Delegate to the verifying updater:
   # it resolves installed vs latest, fetches the release, VERIFIES its minisign signature
@@ -4304,13 +4315,13 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   exec bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/randomittin/heimdall/main/install.sh | bash'
 fi
 
-# --reinstall: a fresh copy of the program in ~/.heimdall (fixes zombie states). ~/.heimdall is the person's state too, so bin/lib/hmd_reinstall.py
-# keeps it: the old install is renamed aside, the published installer builds a new one, the state is copied across, and only then is the old one removed.
+# --reinstall: the program in ~/.heimdall brought to the pinned release (fixes zombie states). ~/.heimdall is the person's state too, so
+# bin/lib/hmd_reinstall.py refreshes it IN PLACE: the home is never moved or removed, and only tracked files change.
 if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
   apply_heimdall_theme 2>/dev/null || true
   printf "\n  \033[38;2;224;86;160m\033[1m░▒▓█ REINSTALLING █▓▒░\033[0m\n\n"
-  printf "  This replaces hmd's program files in ~/.heimdall with a fresh copy from GitHub.\n"
-  printf "  Your records, settings and keys stay; your projects are not affected.\n\n"
+  printf "  This brings hmd's program files in ~/.heimdall back to the released ones from GitHub.\n"
+  printf "  Your records, settings and keys are not touched; files you changed are saved beside it.\n\n"
   # Zero-stdin contract (same as --uninstall): this replaces ~/.heimdall, so it must
   # never block on a confirm prompt when piped or in a non-interactive shell.
   # Parse --yes/-y; if stdin is NOT a TTY and --yes was not given, refuse rather
@@ -4341,7 +4352,7 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
     echo "heimdall --reinstall: it needs python3 and $_ri_tool to keep your records; nothing was changed." >&2
     exit 1
   fi
-  # exec: this script is inside the directory being replaced, and nothing more of it has to be read.
+  # exec: this script is one of the files being replaced, and nothing more of it has to be read.
   exec python3 -I "$_ri_tool"
 fi
 
