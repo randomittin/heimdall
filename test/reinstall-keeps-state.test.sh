@@ -19,7 +19,8 @@
 #       install.sh with nothing changed, and are named
 #   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
 #       not write whole (which git calls done). It never says it finished, no state is touched, and the same command run again finishes, a newer release included. A file of
-#       theirs written in between stops it and stays. While another installer runs, nothing is touched. `hmd update` and `hmd --reinstall` finish such a home too
+#       theirs written in between stops it and stays. While another installer runs, nothing is touched. A home that appears during the first fetch stops it, and gets nothing put
+#       inside. `hmd update` and `hmd --reinstall` finish such a home too
 #   R10 `hmd --reinstall` over a commit of theirs, also when they tagged or pushed it or cut the history off there, or git cannot tell which commits are theirs or show them in a patch: the files it changed are copied beside the home, the ones
 #       it added (records among them) stay, and it keeps a name. install.sh stops when the clone has lost a file of that commit: the one on disk is the last copy
 #   R11 a directory, link or file of theirs where the release dropped a file, or the directory it was in, stays and does not stop `hmd --reinstall`. One where the release has a
@@ -397,6 +398,14 @@ H="$T/empty"; D="$H/.heimdall"; mkdir -p "$H"
 stopped kill v2; fails "R9 kill, empty HOME"
 installer v2
 is "R9 kill, empty HOME, run again" "0 v2 v2 upgrading=0 " "$RC $(program) $(head_is v2) ${OUT##*$'\n'} $(left)"
+
+H="$T/appears"; D="$H/.heimdall"; mkdir -p "$H"   # a session, say, makes the home and writes a record while the first clone is being fetched
+printf 'mkdir -p "$HOME/.heimdall/app" && echo a record >"$HOME/.heimdall/app/record"\n' >"$T/appear"
+installer v1 DURING="$T/appear" FAKE_SRC="file://$SRC"; fails "R9 a home that appears during the first fetch"
+says "R9 a home that appears: it says so" "$D appeared"
+is "R9 a home that appears: nothing is put in it, and nothing is taken out" "app a record" "$(ls -A "$D" | tr '\n' ' ' | sed 's/ $//') $(cat "$D/app/record")"
+installer v1
+is "R9 a home that appears, run again: the release goes in around what is there" "0 v1 v1 a record " "$RC $(program) $(head_is v1) $(cat "$D/app/record") $(left)"
 
 no_clone fetching; installer v2 KILL_AT_FETCH=1
 fails "R9 killed while fetching"; intact "R9 killed while fetching"

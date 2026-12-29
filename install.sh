@@ -1830,13 +1830,13 @@ main() {
     step_begin "Fetching Heimdall ($REF)"
     rmdir "$PLUGIN_DIR" 2>/dev/null || true   # an empty one is as good as none
   fi
+  # A first install is cloned beside and moved into place whole, so a run that is stopped leaves no half of an install there. What such a run left beside is cleared.
+  local NEW="$PLUGIN_DIR.installing.$$" OLD
+  rm -rf "$NEW"
+  for OLD in "$PLUGIN_DIR.installing."*; do
+    case "${OLD##*.}" in ''|*[!0-9]*) ;; *) kill -0 "${OLD##*.}" 2>/dev/null || rm -rf "$OLD" ;; esac
+  done
   if [ ! -e "$PLUGIN_DIR" ] && [ ! -L "$PLUGIN_DIR" ]; then
-    # Cloned beside and moved into place whole, so a run that is stopped leaves no half of an install there. What such a run left beside is cleared.
-    local NEW="$PLUGIN_DIR.installing.$$" OLD
-    rm -rf "$NEW"
-    for OLD in "$PLUGIN_DIR.installing."*; do
-      case "${OLD##*.}" in ''|*[!0-9]*) ;; *) kill -0 "${OLD##*.}" 2>/dev/null || rm -rf "$OLD" ;; esac
-    done
     if ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$NEW" 2>/dev/null; then
       # --branch fails on commit SHAs / some local repos; fall back to full clone.
       rm -rf "$NEW"
@@ -1848,6 +1848,11 @@ main() {
       git -C "$NEW" checkout --quiet "$REF" 2>/dev/null || true
     fi
     mv "$NEW" "$PLUGIN_DIR" || fail "could not move the clone to $PLUGIN_DIR" "see what mv says above, then re-run"
+    if [ -e "$PLUGIN_DIR/${NEW##*/}" ]; then   # the home was made meanwhile, by a session say, and mv has put the clone inside it
+      mv "$PLUGIN_DIR/${NEW##*/}" "$NEW" || true
+      fail "$PLUGIN_DIR appeared while the release was being fetched, so the release was not put there" "run the same command again: it installs around what is there now" \
+        "nothing installed, and nothing that is in $PLUGIN_DIR was changed or removed"
+    fi
   else
     # In place: the person's records are in this directory, so nothing in it is ever removed. What is theirs is never replaced unsaid either: a file in the release's way, one git
     # ignores included, stops the checkout and is named, and commits of theirs are kept under a ref.
