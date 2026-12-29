@@ -14,12 +14,12 @@
 #   R6  a disconnect made while it runs survives
 #   R7  nothing runs the installer over a home with no clone: the installer clones into it, and removes it when that fails
 #   R8  commits of the person's own on an installer install (a shallow clone at a tag, with no origin/main to count from): `hmd update` and the background update stop,
-#       also when git cannot tell; install.sh keeps them under a ref and says which. An install with no change of theirs is never stopped. Files of theirs in the way stop
+#       also when they tagged or pushed them, and when git cannot tell; install.sh keeps them under a ref and says which. An install with no change of theirs is never stopped. Files of theirs in the way stop
 #       install.sh with nothing changed, and are named
 #   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
 #       not write whole (which git calls done). It never says it finished, no state is touched, and the same command run again finishes, a newer release included. A file of
 #       theirs written in between stops it and stays. While another installer runs, nothing is touched. `hmd update` and `hmd --reinstall` finish such a home too
-#   R10 `hmd --reinstall` over a commit of theirs, also when git cannot tell which commits are theirs or show them in a patch: the files it changed are copied beside the home, the ones
+#   R10 `hmd --reinstall` over a commit of theirs, also when they tagged or pushed it, or git cannot tell which commits are theirs or show them in a patch: the files it changed are copied beside the home, the ones
 #       it added (records among them) stay, and it keeps a name. install.sh stops when the clone has lost a file of that commit: the one on disk is the last copy
 #   R11 a directory, link or file of theirs where the release dropped a file, or the directory it was in, stays and does not stop `hmd --reinstall`. One where the release has a
 #       file does, with nothing changed
@@ -166,6 +166,14 @@ new_install() {  # new_install NAME [REF] -> H, D: what install.sh makes, a shal
   H="$T/$1"; D="$H/.heimdall"; mkdir -p "$H"; installer "${2:-v1}"; seed_state "$D"; choice off; BEFORE="$(sums)"; INODE="$(inode)"
 }
 own_commit() { printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine; MINE="$("$REALGIT" -C "$D" rev-parse HEAD)"; }
+tagged() { "$REALGIT" -C "$D" tag v1-mine || bad "(setup) their commit has no tag"; }   # tagged, pushed, forked, proposed: the person names their commit, sends it to a repository of their own, or to hmd's as a pull request. That makes it no release
+pushed() {
+  "$REALGIT" clone -q --bare "$SRC" "$H/fork.git" && "$REALGIT" -C "$D" remote add "${1:-fork}" "$H/fork.git" && "$REALGIT" -C "$D" push -q "${1:-fork}" HEAD:refs/heads/mine \
+    && "$REALGIT" -C "$D" fetch -q "${1:-fork}" mine || bad "(setup) their commit is not pushed, and fetched back"
+}
+proposed() { "$REALGIT" -C "$D" push -q origin "HEAD:refs/pull/${H##*/}/head" || bad "(setup) their commit is in no pull request"; }
+forked() { "$REALGIT" -C "$D" remote remove origin; pushed origin; }
+pruned() { printf '%040d\n' 7 >>"$D/.git/shallow"; }   # the history was cut off at one more commit, which git has pruned since
 update() { run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall" update; }
 downloaded() { [ -s "$T/curl.log" ] && echo yes || echo no; }
 where() { echo "$(program) $([ "$("$REALGIT" -C "$D" rev-parse HEAD)" = "$MINE" ] && echo theirs || echo moved)"; }   # the program and HEAD, "committed theirs" while their commit is checked out
@@ -289,19 +297,23 @@ new_install ordinary
 is "R8 control: an installer install is a shallow clone at a tag, with no origin/main" "0 true v1 none" "$RC $("$REALGIT" -C "$D" rev-parse --is-shallow-repository) $(head_is v1) $("$REALGIT" -C "$D" rev-parse -q --verify origin/main || echo none)"
 update
 is "R8 with no change of theirs, hmd update goes on to the download" yes "$(downloaded)"
+"$REALGIT" -C "$D" remote set-url origin "$T/nowhere"; pruned
+update
+is "R8 also when the repository cannot be asked: no commit made here is where a shallow history is cut off" yes "$(downloaded)"
 installer v2
 is "R8 with no change of theirs, install.sh updates it, and keeps no ref" "0 v2 v2 " "$RC $(program) $(head_is v2) $("$REALGIT" -C "$D" for-each-ref --format='%(refname)' refs/hmd)"
 update
-is "R8 so does hmd update once it has been updated: only FETCH_HEAD names what is checked out" yes "$(downloaded)"
-"$REALGIT" -C "$D" fetch -q "$T/nowhere" v2 2>/dev/null
-is "R8 control: a fetch that failed emptied FETCH_HEAD" 0 "$(wc -c <"$D/.git/FETCH_HEAD" | tr -d ' ')"
-update
-is "R8 and hmd update still goes on: the repository lists the commit" yes "$(downloaded)"
+is "R8 so does hmd update once it has been updated, past that cut: the repository lists the commit" "1 yes" "$("$REALGIT" -C "$D" rev-list --count v1..HEAD) $(downloaded)"
 "$REALGIT" -C "$D" remote set-url origin "$T/nowhere"
 update
 fails "R8 when git cannot tell whose the commits are, hmd update stops"; intact "R8 cannot tell"
 is "R8 cannot tell: nothing was downloaded" no "$(downloaded)"
 says "R8 cannot tell: it says what to do" "hmd --reinstall"
+own_commit; "$REALGIT" -C "$D" update-ref refs/remotes/origin/gone HEAD
+update
+is "R8 it can tell by a branch of origin's that holds them" yes "$(downloaded)"
+installer v2
+is "R8 where install.sh keeps no ref either" "0 v2 " "$RC $(head_is v2) $("$REALGIT" -C "$D" for-each-ref --format='%(refname)' refs/hmd)"
 
 new_install mine; own_commit
 update
@@ -316,11 +328,21 @@ is "R8 install.sh updates over it" "0 v2 v2" "$RC $(program) $(head_is v2)"; int
 ref="$("$REALGIT" -C "$D" for-each-ref --format='%(refname)' --points-at "$MINE" refs/hmd)"
 is "R8 and the commit is kept under a ref" yes "$([ -n "$ref" ] && echo yes || echo no)"
 says "R8 which it names" "${ref:-refs/hmd/}"
+for how in tagged pushed proposed; do
+  new_install "$how"; own_commit; "$how"
+  update; is "R8 a commit they have $how is theirs all the same: hmd update leaves it" "committed theirs no" "$(where) $(downloaded)"
+  run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall-autoupdate" --force
+  is "R8 $how: so does the background update" "committed theirs no" "$(where) $(downloaded)"
+  pruned; installer v2; ref="$("$REALGIT" -C "$D" for-each-ref --format='%(refname)' --points-at "$MINE" refs/hmd)"
+  is "R8 $how: install.sh updates over it" "0 v2 v2" "$RC $(program) $(head_is v2)"; says "R8 $how: and says where it is kept" "${ref:-refs/hmd/}"
+done
 
 new_install unkept; own_commit; "$REALGIT" -C "$D" update-ref refs/hmd v1   # a ref of this name leaves no room for one below it
 installer v2
 fails "R8 when the ref cannot be written, install.sh stops"
 is "R8 with nothing changed" "committed theirs" "$(where)"
+rm -f "$D/.git/objects/${MINE:0:2}/${MINE:2}"; run env HEIMDALL_HOME="$D" bash "$D/bin/heimdall-autoupdate" own-commits "$D"
+is "R8 a commit of theirs that git has lost is not counted as none: there is no number" "1 " "$RC $OUT"
 
 new_install way; printf 'their edit\n' >"$D/bin/program"; printf 'their file\n' >"$D/bin/added-in-v2"; echo bin/added-in-v2 >>"$D/.git/info/exclude"
 installer v2
@@ -404,6 +426,7 @@ older() { case "$OUT" in *"hmd --reinstall"*) bad "$1" "$OUT" ;; *) says "$1" "$
 new_home unlisted; their_work
 is "R10 control: their commit tracks a file they added, and records" "bin/theirs signing/key" "$("$REALGIT" -C "$D" ls-files bin/theirs signing/key | tr '\n' ' ' | sed 's/ $//')"
 FAIL_GIT=ls-remote reinstall; had "R10 the repository's list cannot be had" kept; named "R10 the repository's list cannot be had"
+for how in tagged pushed forked proposed; do new_home "own-$how"; their_work; "$how"; reinstall; had "R10 they have $how it"; named "R10 they have $how it"; done
 new_home merged; "$REALGIT" -C "$D" checkout -q -b side; "$REALGIT" -C "$D" commit -q --allow-empty -m side; "$REALGIT" -C "$D" checkout -q v1
 "$REALGIT" -C "$D" merge -q --no-ff --no-commit side; their_work
 is "R10 control: the commit is a merge" 2 "$("$REALGIT" -C "$D" rev-list --parents -n 1 HEAD | awk '{print NF - 1}')"

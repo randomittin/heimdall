@@ -89,19 +89,20 @@ resolved_version() {
   printf '%s' "$ver"
 }
 
-# keep_own_commits DIR: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When DIR has commits checked out that
-# neither the release just fetched, nor a tag, nor a remote branch has, and that the repository it came from does not list (or when git cannot tell), HEAD is kept under a ref, and the ref
-# is printed. Status 1: they could not be kept, so HEAD must not move, and what git said is printed. A clone that has lost a file of theirs is such a case: the file on disk is the last
-# copy, and no ref brings it back.
+# keep_own_commits DIR: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When DIR has commits checked out that no
+# release holds, or git cannot tell, HEAD is kept under a ref, and the ref is printed. What a release is, is for origin to say: the one just fetched, what its branches and tags hold, and
+# where a shallow history is cut off (no commit made here is). A tag in the clone, another remote's branch or a pull request can be the person's own. Status 1: they could not be kept,
+# so HEAD must not move, and what git said is printed. A clone that has lost a file of theirs is such a case: the file on disk is the last copy, and no ref brings it back.
 keep_own_commits() {
-  local dir="$1" head own listed ref said
+  local dir="$1" head own listed ref said releases
   if ! head="$(git -C "$dir" rev-parse --verify 'HEAD^{commit}' 2>&1)"; then printf '%s' "$head"; return 1; fi
-  own="$(git -C "$dir" rev-list --count HEAD --not FETCH_HEAD --tags --remotes 2>/dev/null)" || own="unknown"
+  releases="$(sed 's/^/^/' "$dir/.git/shallow" 2>/dev/null || true)"
+  own="$(printf '%s\n' "$releases" | git -C "$dir" rev-list --count --ignore-missing --stdin HEAD --not FETCH_HEAD --remotes=origin 2>/dev/null)" || own="unknown"
   if [ "$own" = 0 ]; then return 0; fi
-  listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin 2>/dev/null)" || listed=""
+  listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote --heads --tags origin 2>/dev/null)" || listed=""
   case "$listed" in *"$head"*) return 0 ;; esac
   ref="refs/hmd/before-update/$(printf '%.12s' "$head")"
-  if ! said="$(git -C "$dir" rev-list --objects "$head" --not FETCH_HEAD --tags --remotes 2>&1 >/dev/null)" || ! said="$(git -C "$dir" update-ref "$ref" "$head" 2>&1)"; then
+  if ! said="$(printf '%s\n' "$releases" | git -C "$dir" rev-list --objects --ignore-missing --stdin "$head" --not FETCH_HEAD --remotes=origin 2>&1 >/dev/null)" || ! said="$(git -C "$dir" update-ref "$ref" "$head" 2>&1)"; then
     printf '%s' "$said"
     return 1
   fi

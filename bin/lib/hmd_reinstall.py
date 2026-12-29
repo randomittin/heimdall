@@ -156,21 +156,23 @@ def fetch(home, stage, repo, ref):
 
 
 def release_below(own, repo, release):
-    """The commit of a release that the commits of the person's own are made on, or HEAD when none is checked out in the clone `own`. Stop when git cannot tell."""
+    """The commit of a release that the commits of the person's own are made on, or HEAD when none is checked out in the clone `own`. What a release is, is
+    for `repo` to say, by its branches and tags: a tag in the clone, a remote branch or a pull request can be the person's own, and a file that a release dropped is removed. Stop when
+    git cannot tell."""
     known = [release]
     with contextlib.suppress(FileNotFoundError):
         with open(os.path.join(own, "shallow"), encoding="ascii") as cut:  # where a shallow history was cut off, which looks like a first commit, is a release
             known += cut.read().split()
 
     def others():
-        """[commit, its parents...] for each commit checked out that is in no tag, no remote branch and not in `known`, the newest first"""
-        said = git(["--git-dir=" + own, "rev-list", "--parents", "--ignore-missing", "--stdin", "HEAD", "--not", "--remotes", "--tags"],
+        """[commit, its parents...] for each commit checked out that is not in `known`, the newest first"""
+        said = git(["--git-dir=" + own, "rev-list", "--parents", "--ignore-missing", "--stdin", "HEAD"],
                    feed="".join("^%s\n" % commit for commit in known).encode("ascii"))
         return [line.split() for line in said.decode("ascii").splitlines()]
 
     found = others()
     if found:
-        known += re.findall(r"^[0-9a-f]+", git(["ls-remote", repo]).decode("utf-8", "replace"), re.M)
+        known += re.findall(r"^[0-9a-f]+", git(["ls-remote", "--heads", "--tags", repo]).decode("utf-8", "replace"), re.M)
         found = others()
     if not found:
         return commit_at(own, "HEAD")
