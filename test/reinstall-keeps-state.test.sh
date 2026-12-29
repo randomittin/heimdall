@@ -400,6 +400,7 @@ named() {  # named LABEL: and the commit itself has a name
   is "$1: the commit keeps a name in the clone" "$MINE" "$("$REALGIT" -C "$D" for-each-ref --format='%(objectname)' refs/hmd/before-reinstall)"
   says "$1: which the run says" refs/hmd/before-reinstall/
 }
+older() { case "$OUT" in *"hmd --reinstall"*) bad "$1" "$OUT" ;; *) says "$1" "$2" ;; esac; }   # older LABEL ADVICE: the --reinstall such a home has removes it, records and all
 new_home unlisted; their_work
 is "R10 control: their commit tracks a file they added, and records" "bin/theirs signing/key" "$("$REALGIT" -C "$D" ls-files bin/theirs signing/key | tr '\n' ' ' | sed 's/ $//')"
 FAIL_GIT=ls-remote reinstall; had "R10 the repository's list cannot be had" kept; named "R10 the repository's list cannot be had"
@@ -412,11 +413,19 @@ reinstall; had "R10 the whole history is theirs" kept; named "R10 the whole hist
 new_home noref; their_work; "$REALGIT" -C "$D" update-ref refs/hmd v1
 reinstall; had "R10 no ref can be written"
 is "R10 no ref can be written: the patch holds the commit" 1 "$(grep -c '^+committed' "$box/commits.patch" 2>/dev/null)"
+new_install older; printf 'their edit\n' >"$D/bin/program"; rm "$D/bin/lib/hmd_reinstall.py"; installer v2; fails "R10 an edit in the way, in a home from before hmd_reinstall.py"
+older "R10 it says what to do there" "move the files named above out of $D"
+new_home neither; their_work; "$REALGIT" -C "$D" update-ref refs/hmd v1
+FAIL_GIT=format-patch reinstall; fails "R10 neither a ref nor a patch"; intact "R10 neither a ref nor a patch"
+is "R10 neither a ref nor a patch: it stops with nothing changed" "committed theirs" "$(where)"
+says "R10 neither a ref nor a patch: it says why" "'refs/hmd' exists"
 new_install lost; their_work; blob="$("$REALGIT" -C "$D" rev-parse HEAD:bin/program)"; rm -f "$D/.git/objects/${blob:0:2}/${blob:2}"
 installer v2; fails "R10 the file on disk is the last copy: install.sh stops"
 is "R10 with nothing changed" "committed theirs" "$(where)"
 says "R10 it names what is lost" "$blob"
 says "R10 and says what to do" "hmd --reinstall"
+mv "$D/bin/lib/hmd_reinstall.py" "$T/helper.py"; installer v2; mv "$T/helper.py" "$D/bin/lib/hmd_reinstall.py"
+older "R10 in a home from before hmd_reinstall.py it says something else" "copy the files you changed out of $D"
 reinstall; had "R10 which does it"; named "R10 which does it"
 
 # R11: something of theirs where the release dropped a file
