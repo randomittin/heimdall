@@ -31,3 +31,10 @@
 12_sessions_follow_your_github	bin/heimdall-app	s/^    0|off|false|no) echo "hmd app: pair window off (HMD_PAIR_WINDOW=\${HMD_PAIR_WINDOW})"; return 0 ;;$/    x) ;;/	M12a-the-pair-window-off-switch-is-ignored
 12_sessions_follow_your_github	bin/heimdall-app	s/^  _acct deny "\$repo" "\$fp"$/  true/	M12b-a-removed-phone-is-not-remembered
 12_sessions_follow_your_github	bin/heimdall-app	s/then detached=true; break; fi  # this phone/then :; fi  # this phone/	M12c-no-next-session-after-a-phone-binds
+
+# 13: the phone switches the model or the AI of a running session (the proof, --resume, confirm, rollback, the choice across an update restart)
+13_phone_switches_model_and_ai	bin/lib/hmd_supervise_switch.sh	s/^  if \[ "$(_hmd_sw_field "$out" ok)" != 1 \]; then$/  if false; then/	M13a-a-failed-preflight-is-ignored
+13_phone_switches_model_and_ai	bin/lib/hmd_session_switch.py	s/^        args += \["--resume", session]$/        args += []/	M13b-the-swap-drops-resume
+13_phone_switches_model_and_ai	bin/lib/hmd_session_switch.py	s/^    if entry\["confirm"] and confirm is not True:$/    if False:/	M13c-cloud-accepted-without-confirm
+13_phone_switches_model_and_ai	bin/lib/hmd_supervise_switch.sh	s/^  _hmd_sw_use old$/  _hmd_sw_use new/	M13d-a-rollback-starts-the-new-command
+13_phone_switches_model_and_ai	bin/lib/hmd_supervise_switch.sh	s/^  export HMD_SWITCH_CHOICE="$_HMD_SV_CHOICE"$/  export HMD_SWITCH_CHOICE=claude:default/	M13e-an-update-restart-forgets-the-choice

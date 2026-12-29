@@ -1,0 +1,2 @@
+# Spec 3: a plain `claude` session has no launcher, so nothing can swap it: one child, never signalled.
+START ai=cloud model=none resume=none restarts=0

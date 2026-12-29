@@ -51,6 +51,8 @@ bad() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAIL=$((FAIL + 1)); }
 unset HEIMDALL_HOME CLAUDE_PROJECT_DIR
 TMPROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPROOT"' EXIT
+# Every `heimdall-checkpoint write` records a session handoff under $HOME/.heimdall (_record_handoff): this suite has a home of its own, so nothing reaches the operator's.
+export HOME="$TMPROOT/suite-home"; mkdir -p "$HOME"; unset HEIMDALL_HOME
 cd "$TMPROOT" || exit 1
 
 LIVE=$$                                    # this script: alive for the whole run, as a sweep is

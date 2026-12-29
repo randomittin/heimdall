@@ -657,7 +657,7 @@ POST /session/:id/code      Authorization: Bearer <relay session token>
   variable says. `hmd app connect --relay URL` (pairing by code, so not with `--no-code`) is the approval: it records the
   relay's scheme, host and port in `$HEIMDALL_HOME/app/relay-approved/` (one 0600 file per relay in a 0700 directory, outside
   every repo and every git work tree: a store inside either is never read and none is made there, so keep `HEIMDALL_HOME` outside
-  them if `~` is a work tree; `python3 bin/lib/hmd_relay_approval.py list` shows them and `forget --relay=URL` takes one back), and a session
+  them if `~` is a work tree (the installer's own clone at `~/.heimdall` is the one exception); `python3 bin/lib/hmd_relay_approval.py list` shows them and `forget --relay=URL` takes one back), and a session
   start, `hmd app add-device` and `hmd app identity revoke` may then send the token there too. Matching is exact:
   `https://x.example` is `https://X.EXAMPLE:443/` and nothing else — not `http://x.example`, not `https://x.example:8443`, and
   no URL with a path, credentials or an unusual character. `--relay URL` on `add-device` or `identity revoke` names the relay
@@ -679,7 +679,10 @@ POST /session/:id/code      Authorization: Bearer <relay session token>
   and inode): any other `HEIMDALL_HOME`, however empty and well-formed, reads as off for a repo that holds no `on` record in it. A
   `HEIMDALL_HOME` that is missing, relative, unreadable or inside a git work tree reads as off too — the test the relay-approval store
   applies, one definition for both: an absolute path to a directory of yours that exists and can be searched, reached through no link, and
-  not inside the repo or inside any git work tree. A repository can therefore point `HEIMDALL_HOME` (or `HOME`) away to switch pairing off
+  not inside the repo or inside any git work tree. The one exception is the install itself: the installer clones the plugin into
+  `~/.heimdall`, so your own home is a git clone, and that clone's `.git` does not count. It still counts when the repo asked about
+  is that clone, when the clone sits inside another work tree (a dotfiles `~`), or when your own home is a link to it.
+  A repository can therefore point `HEIMDALL_HOME` (or `HOME`) away to switch pairing off
   for its own sessions, never to switch it on or to make you lose your `hmd app disconnect`. `hmd app disconnect` and `hmd app connect`
   record in `HEIMDALL_HOME` and in your own home alike, so an off survives a change of environment and `connect` can turn pairing back on;
   one that cannot be recorded in your own home exits non-zero with one line on stderr. They keep no record in a home that cannot be

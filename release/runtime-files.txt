@@ -12,7 +12,6 @@ AGENTS.md
 BLOAT-REPORT.md
 CHANGELOG.md
 CLAUDE.md
-Dockerfile
 README.md
 VERSION
 _redirects
@@ -256,6 +255,7 @@ bin/heimdall-statusline-register-cursor
 bin/heimdall-stop-lint
 bin/heimdall-subagent-report-gate
 bin/heimdall-suite-closure
+bin/heimdall-switch-notice
 bin/heimdall-sysmon
 bin/heimdall-task
 bin/heimdall-task-result
@@ -308,6 +308,7 @@ bin/lib/companion_push_cli.py
 bin/lib/companion_push_store.py
 bin/lib/companion_quick_ask.py
 bin/lib/companion_remote_switches.py
+bin/lib/companion_session_switch.py
 bin/lib/companion_ui_attention.py
 bin/lib/companion_ui_controls.py
 bin/lib/companion_ui_decisions.py
@@ -429,6 +430,7 @@ bin/lib/hmd_local_session.py
 bin/lib/hmd_local_strategy.py
 bin/lib/hmd_model_prices.py
 bin/lib/hmd_nofollow_write.py
+bin/lib/hmd_own_commits.sh
 bin/lib/hmd_pair_optin.py
 bin/lib/hmd_plan_slice.py
 bin/lib/hmd_plan_verify.py
@@ -437,6 +439,7 @@ bin/lib/hmd_profile.py
 bin/lib/hmd_push_target.py
 bin/lib/hmd_qr.py
 bin/lib/hmd_read_dedup.py
+bin/lib/hmd_reinstall.py
 bin/lib/hmd_relay_approval.py
 bin/lib/hmd_relay_e2e.py
 bin/lib/hmd_relay_ws.py
@@ -448,7 +451,9 @@ bin/lib/hmd_session_code.py
 bin/lib/hmd_session_handoff.py
 bin/lib/hmd_session_login.py
 bin/lib/hmd_session_resolve.py
+bin/lib/hmd_session_switch.py
 bin/lib/hmd_supervise.sh
+bin/lib/hmd_supervise_switch.sh
 bin/lib/hmd_sweep_advice.py
 bin/lib/hmd_sweep_guard.py
 bin/lib/hmd_sweep_live.sh

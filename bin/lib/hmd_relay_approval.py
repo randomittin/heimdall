@@ -25,6 +25,15 @@ work tree or a submodule has, a link, a dangling one too -- without following a 
 /Users/rj/x as one place and a comparison of path strings reads them as two. That also means a repo that contains the store -- a dotfiles repository at $HOME -- gets the
 default relay only, and so does every repo on a machine whose HEIMDALL_HOME is inside a work tree (set HEIMDALL_HOME outside it).
 
+THE INSTALL IS THE ONE EXCEPTION. install.sh clones the plugin into ~/.heimdall, so on a standard install the account's own home is itself a git work tree, and nothing
+could be recorded in it. Its own `.git` is not counted when HEIMDALL_HOME is that very directory -- <pw_dir>/.heimdall, pw_dir from the account database (account_home) and
+never from $HOME or a spelling of HEIMDALL_HOME, compared by device and inode -- and it is a real directory of this user's (one reached through a link there is not
+excepted), and the repo asked about is not a part of that tree (the install itself, or a directory of it with no `.git` of its own). Everything else stands: an install
+inside another work tree (a dotfiles repository at $HOME), a directory of the install named as HEIMDALL_HOME, another clone, a `.git` between the home and the store,
+links, other owners, loose permissions. A repository cannot write into the account's home, which is not in its tree, so nothing it controls is read because of this; what
+the install ships in its own tree is code that already runs as this user, and a record it shipped would add nothing to that. /app/, /continue/ and /handoff/ are
+gitignored there, so what is recorded is not committed by accident and does not read as a local change to `hmd update`.
+
 MATCHING IS EXACT. A relay is compared as `scheme://host[:port]`, lower-cased, the scheme's own port left out, an IPv6 address compressed: https://x.example is
 https://X.EXAMPLE:443/ and nothing else -- not http://x.example, not https://x.example:8443, not a name that merely starts or ends like it. Anything that is
 not a plain http(s) origin (a path, a query, a fragment, credentials, a space, a control or non-ASCII character, an empty or hyphen-edged label, a trailing
@@ -33,8 +42,8 @@ Anything that cannot be read -- a record that is loose, not ours, malformed or a
 no token goes out on a doubt.
 
 CLI (exit 0 done / yes, 1 no or refused -- the reason on stderr for a refusal, 2 usage):
-    python3 hmd_relay_approval.py trusted --relay=URL --default=URL [--repo=DIR]   # yes: URL is the default relay or approved (a store inside DIR or any git work tree is not read)
-    python3 hmd_relay_approval.py approve --relay=URL [--repo=DIR]                 # what `hmd app connect --relay URL` records (no store is made inside DIR or a git work tree)
+    python3 hmd_relay_approval.py trusted --relay=URL --default=URL [--repo=DIR]   # yes: URL is the default relay or approved (a store inside DIR or any git work tree but the install's is not read)
+    python3 hmd_relay_approval.py approve --relay=URL [--repo=DIR]                 # what `hmd app connect --relay URL` records (no store is made inside DIR or such a git work tree)
     python3 hmd_relay_approval.py forget  --relay=URL                              # take the approval back (exit 0 whether or not there was one)
     python3 hmd_relay_approval.py list                                             # one approved relay per line
 """
@@ -48,6 +57,11 @@ import stat
 import sys
 import time
 from importlib.util import module_from_spec, spec_from_file_location
+
+try:
+    import pwd
+except ImportError:  # no account database here: no directory can be told to be the operator's own home
+    pwd = None
 
 REL = "app/relay-approved"
 VERSION = 1
@@ -78,6 +92,16 @@ def home():
         return explicit if os.path.isabs(explicit) else None
     user_home = os.environ.get("HOME")
     return os.path.join(user_home, ".heimdall") if user_home and os.path.isabs(user_home) else None
+
+
+def account_home():
+    """The account's OWN heimdall home: <pw_dir>/.heimdall, with pw_dir from the account database (pwd.getpwuid(os.getuid())) and never from $HOME, which a session's
+    environment sets as it sets HEIMDALL_HOME. None when the database has no entry, or none that is an absolute path. It is where install.sh clones the plugin."""
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+    except (AttributeError, KeyError, OSError):
+        return None
+    return os.path.join(pw_dir, ".heimdall") if os.path.isabs(pw_dir) else None
 
 
 def normalize(url):
@@ -120,28 +144,79 @@ def _has_dot_git(dirfd):
     return True
 
 
-def in_a_repo(dirfd, repo=None):
-    """True when the open directory `dirfd` is `repo` or below it, or is a git work tree or below one -- ANY git work tree, whichever repo the question names. It is
-    judged on the directory that was opened, by file identity, never by the spelling of a path: each ancestor is reached through `..` from the descriptor and
-    identified by its (device, inode), the repo's compared with each, and each is asked for a `.git` entry (_has_dot_git). So another letter case (a case-insensitive
-    volume such as APFS reads /Users/RJ/x and /Users/rj/x as one place), a link on the way to the directory or a `..` does not get a store that is in a repo past it:
-    the answer is about the directory the caller then reads, not about a path it is spelled by. Anything that cannot be examined -- a `repo` that cannot be stat'ed, a
-    directory that cannot be searched -- answers True: no store is read on a doubt."""
+def _identity(seen):
+    return (seen.st_dev, seen.st_ino)
+
+
+def _in_tree_of(repo, root):
+    """True when the directory `repo` is the one `root` (device, inode) names, or below it with no `.git` of its own on the way up -- a part of that work tree -- and on any
+    doubt."""
+    try:
+        here = os.open(repo, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return True
+    try:
+        while True:
+            seen = os.fstat(here)
+            if _identity(seen) == root:
+                return True
+            try:
+                os.stat(".git", dir_fd=here, follow_symlinks=False)
+                return False  # a `.git` of its own: another repository, wherever it is kept
+            except FileNotFoundError:
+                pass
+            above = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=here)
+            os.close(here)
+            here = above
+            if _identity(os.fstat(here)) == _identity(seen):
+                return False
+    except OSError:
+        return True
+    finally:
+        os.close(here)
+
+
+def _install_root(base, repo):
+    """(device, inode) of the one directory whose own `.git` is no reason to refuse a store, or None (module docstring: THE INSTALL IS THE ONE EXCEPTION). It is the account's
+    own home, and only when `base`, the HEIMDALL_HOME the store is opened under, IS that directory -- by device and inode, never by how either path is spelled -- when it
+    is a real directory of this user's, not a link to one, and when `repo` is not a part of that tree."""
+    own = account_home()
+    if base is None or own is None:
+        return None
+    try:
+        mine, named = os.lstat(own), os.stat(base)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(mine.st_mode) or mine.st_uid != os.geteuid() or _identity(mine) != _identity(named):
+        return None
+    if repo and _in_tree_of(repo, _identity(mine)):
+        return None
+    return _identity(mine)
+
+
+def in_a_repo(dirfd, repo=None, base=None):
+    """True when the open directory `dirfd` is `repo` or below it, or is a git work tree or below one -- ANY git work tree, whichever repo the question names, but for the one
+    `.git` of the install: `base` is the HEIMDALL_HOME the directory was opened under, and when it is the account's own home (_install_root) that home's own `.git` is not
+    counted. Without `base` nothing is excepted. It is judged on the directory that was opened, by file identity, never by the spelling of a path: each ancestor is reached
+    through `..` from the descriptor and identified by its (device, inode), the repo's compared with each, and each is asked for a `.git` entry (_has_dot_git). So another
+    letter case (a case-insensitive volume such as APFS reads /Users/RJ/x and /Users/rj/x as one place), a link on the way to the directory or a `..` does not get a store
+    that is in a repo past it: the answer is about the directory the caller then reads, not about a path it is spelled by. Anything that cannot be examined -- a `repo`
+    that cannot be stat'ed, a directory that cannot be searched -- answers True: no store is read on a doubt."""
     try:
         root = os.stat(repo) if repo else None
         here = os.dup(dirfd)
     except OSError:
         return True
     try:
+        install = _install_root(base, repo)
         while True:
             seen = os.fstat(here)
-            if (root is not None and (seen.st_dev, seen.st_ino) == (root.st_dev, root.st_ino)) or _has_dot_git(here):
+            if (root is not None and _identity(seen) == _identity(root)) or (_identity(seen) != install and _has_dot_git(here)):
                 return True
             above = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=here)
             os.close(here)
             here = above
-            parent = os.fstat(here)
-            if (parent.st_dev, parent.st_ino) == (seen.st_dev, seen.st_ino):  # the root is its own parent: every ancestor has been looked at
+            if _identity(os.fstat(here)) == _identity(seen):  # the root is its own parent: every ancestor has been looked at
                 return False
     except OSError:
         return True
@@ -164,7 +239,7 @@ def _deepest_dir(path):
 
 def _open_store(repo=None):
     """The descriptor of the store directory, <HEIMDALL_HOME>/app/relay-approved, which the caller closes -- or None: there is no store, the way to it is not plain
-    directories of this user's (hmd_private_state.open_dir follows no link), or the directory that was OPENED is inside `repo` or inside any git work tree
+    directories of this user's (hmd_private_state.open_dir follows no link), or the directory that was OPENED is inside `repo` or inside any git work tree but the install's
     (in_a_repo). Nothing is read from a place a repository could have written, and the caller reads through the very descriptor that was judged."""
     base = home()
     if base is None:
@@ -173,7 +248,7 @@ def _open_store(repo=None):
         store = PRIVATE.open_dir(base, REL, False)
     except OSError:
         return None
-    if in_a_repo(store, repo):
+    if in_a_repo(store, repo, base):
         os.close(store)
         return None
     return store
@@ -206,8 +281,8 @@ def _record(store, name):
 
 
 def approved(origin, repo=None):
-    """True when the operator approved `origin` (already normalised): its record is in the store directory, and that directory is neither inside `repo` nor inside any git
-    work tree -- the repository could have written a record there."""
+    """True when the operator approved `origin` (already normalised): its record is in the store directory, and that directory is neither inside `repo` nor inside a git
+    work tree other than the install's -- the repository could have written a record there."""
     store = _open_store(repo) if origin is not None else None
     if store is None:
         return False
@@ -227,7 +302,7 @@ def trusted(url, default, repo=None):
 
 def approve(url, repo=None):
     """Record `url` as approved and return its normalised form. ValueError for a URL that has none, OSError when nothing can be written -- or when the store would be
-    where it is not read, inside `repo` or inside any git work tree: nothing is created there."""
+    where it is not read, inside `repo` or inside any git work tree but the install's: nothing is created there."""
     origin = normalize(url)
     if origin is None:
         raise ValueError("only a plain http(s) scheme://host[:port] can be approved (no path, query, credentials or unusual characters)")
@@ -236,7 +311,7 @@ def approve(url, repo=None):
         raise OSError("no absolute HEIMDALL_HOME or HOME to keep the approval under")
     probe = _deepest_dir(os.path.join(base, REL))  # the directory the store is in, or will be made in, judged before anything is created
     try:
-        refused = in_a_repo(probe, repo)
+        refused = in_a_repo(probe, repo, base)
     finally:
         os.close(probe)
     if refused:
@@ -248,7 +323,7 @@ def approve(url, repo=None):
 
 
 def forget(url):
-    """Take the approval of `url` back. True when there was one. A store inside a git work tree is left as it is (_open_store)."""
+    """Take the approval of `url` back. True when there was one. A store that is not read is left as it is (_open_store)."""
     origin = normalize(url)
     store = _open_store() if origin is not None else None
     if store is None:
@@ -263,7 +338,7 @@ def forget(url):
 
 
 def approved_origins():
-    """The relays approved, believed ones only, sorted -- none from a store inside a git work tree (_open_store)."""
+    """The relays approved, believed ones only, sorted -- none from a store that is not read (_open_store)."""
     store = _open_store()
     if store is None:
         return []

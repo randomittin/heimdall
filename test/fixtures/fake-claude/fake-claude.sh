@@ -20,6 +20,11 @@
 # Modes
 #   fake-claude.sh [--exit-now] [claude args...]   act as claude (-p/--print and --exit-now: log, exit 0)
 #   fake-claude.sh --version                       print a version line, no log, exit 0
+#   fake-claude.sh -p ... --no-session-persistence the one-off probe of a model (docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md 4.1 step 2):
+#                                                  logs one `probe` event (model, gateway, argv), no start / exit and no sessions file, prints OK,
+#                                                  exits FAKE_CLAUDE_PROBE_RC (default 0)
+# Every `start` and `probe` event carries `model` (the value of --model, else none) and `gateway` (true when ANTHROPIC_BASE_URL or
+# HMD_LOCAL_SESSION_URL is set: the call would go to hmd's local gateway, not to the cloud).
 #   fake-claude.sh --extract script|env TRACE      print the `#script ` / `#env ` lines of an expected trace
 #   fake-claude.sh --trace-diff TRACE LOG [OUT]    render LOG (+ the `[heimdall] ` lines of the launcher's
 #                                                  stdout file OUT) as a trace; diff against TRACE; rc 0 same, 1 differ
@@ -167,13 +172,25 @@ log_event() { printf '{"ts":%s,"event":"%s","pid":%s%s}\n' "$(now_ms)" "$1" "$$"
 
 N=$(grep -c '"event":"start"' "$LOG" 2>/dev/null)
 [ -n "$N" ] || N=0
-RESUME=none; prev=""; ARGJ=""
+RESUME=none; MODEL=none; PROBE=0; prev=""; ARGJ=""
 for a in "$@"; do
-  case "$a" in --resume=*) RESUME=${a#--resume=} ;; esac
+  case "$a" in
+    --resume=*) RESUME=${a#--resume=} ;;
+    --model=*) MODEL=${a#--model=} ;;
+    --no-session-persistence) PROBE=1 ;;
+  esac
   [ "$prev" = "--resume" ] && RESUME=$a
+  [ "$prev" = "--model" ] && MODEL=$a
   prev=$a
   ARGJ="$ARGJ${ARGJ:+,}$(json_str "$a")"
 done
+GATEWAY=false
+if [ -n "${ANTHROPIC_BASE_URL:-}${HMD_LOCAL_SESSION_URL:-}" ]; then GATEWAY=true; fi
+if [ "$PROBE" = 1 ] && [ "$EXIT_NOW" = 1 ]; then
+  log_event probe "\"model\":$(json_str "$MODEL"),\"gateway\":$GATEWAY,\"argv\":[$ARGJ]"
+  echo "OK"
+  exit "${FAKE_CLAUDE_PROBE_RC:-0}"
+fi
 ENVJ="\"PATH0\":$(json_str "${PATH%%:*}")"
 for name in $(compgen -e | grep '^HMD_' | sort); do ENVJ="$ENVJ,$(json_str "$name"):$(json_str "${!name}")"; done
 TTY_NAME=none; STTY=""
@@ -184,7 +201,7 @@ S_SID=${FAKE_CLAUDE_SESSION_ID:-}
 S_VER=${FAKE_CLAUDE_VERSION:-2.1.323}; S_STATUS=""; S_STATUS_TS=0; S_WAITING=""; STARTED_MS=$(now_ms)
 SESS_FILE=""; CHILD=""; IDLE=""; READER=""; SLP=""
 
-log_event start "\"n\":$N,\"argv\":[$ARGJ],\"resume\":$(json_str "$RESUME"),\"env\":{$ENVJ},\"tty\":$(json_str "$TTY_NAME"),\"stty\":$(json_str "$STTY")"
+log_event start "\"n\":$N,\"argv\":[$ARGJ],\"resume\":$(json_str "$RESUME"),\"model\":$(json_str "$MODEL"),\"gateway\":$GATEWAY,\"env\":{$ENVJ},\"tty\":$(json_str "$TTY_NAME"),\"stty\":$(json_str "$STTY")"
 
 on_exit() {
   local rc=$?

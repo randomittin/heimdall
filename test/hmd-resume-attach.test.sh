@@ -18,6 +18,8 @@
 #   3. the real launcher          `--resume` attaches without starting claude and exits with attach's status; no session ->
 #                                 `claude --continue` as before; `--resume --foreground` never asks for the list; `-r ID`
 #                                 selects; `hmd agents` lists with the attach hint.
+#   4. `--resume <conversation id>` a UUID that is no running background session is THAT conversation (`claude --resume <id>`),
+#                                 on claude-code and on local, whatever backend is saved; a name that matches nothing is not an id.
 # EXIT: 0 = all assertions pass; 1 = any FAIL.
 
 set -uo pipefail
@@ -57,7 +59,14 @@ mkdir -p "$FAKE/bin/lib" "$FAKE/.claude-plugin" "$STUBS" "$HOME_DIR/.heimdall" "
 cp "$HEIMDALL" "$FAKE/bin/heimdall"
 cp "$BG" "$FAKE/bin/heimdall-bg-sessions"
 cp "$SELECT_LIB" "$FAKE/bin/lib/select.sh"
-chmod +x "$FAKE/bin/heimdall" "$FAKE/bin/heimdall-bg-sessions"
+cp "$REPO/bin/lib/hmd-local-launch.sh" "$FAKE/bin/lib/hmd-local-launch.sh"
+# the local backend's door, recording what it was asked to run (`hmd via local` goes through it)
+cat > "$FAKE/bin/heimdall-local" <<'EOF'
+#!/bin/sh
+{ printf 'LOCAL:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "${CLAUDE_LOG:-/dev/null}"
+exit 0
+EOF
+chmod +x "$FAKE/bin/heimdall" "$FAKE/bin/heimdall-bg-sessions" "$FAKE/bin/heimdall-local"
 touch "$HOME_DIR/.heimdall/setup-done"       # first_run_setup becomes a no-op: no installs, no network
 # A PATH with python3 and no claude. The REAL interpreter is linked: python3 on PATH is often a version-manager shim (a bash
 # script) that cannot run without the rest of the PATH.
@@ -111,6 +120,7 @@ check_not() { if "${@:2}"; then bad "$1  $(detail)"; else ok "$1"; fi; }
 
 attached_ids() { sed -n 's/^ARGV: \[attach\] \[\([^]]*\)\]$/\1/p' "$CLAUDE_LOG" | tr '\n' ' ' | sed 's/ $//'; }
 launched()     { grep -q '^ARGV: \[--continue\] \[--agent\] \[heimdall\]' "$CLAUDE_LOG"; }
+resumed()      { grep -qF "ARGV: [--resume] [$1] [--agent] [heimdall]" "$CLAUDE_LOG"; }
 agents_calls() { grep -c '^ARGV: \[agents\]' "$CLAUDE_LOG"; }
 out_has()      { grep -qF -- "$1" "$OUT"; }
 err_has()      { grep -qF -- "$1" "$ERR"; }
@@ -122,6 +132,7 @@ NOW_MS=$(( $(date +%s) * 1000 ))
 SID_A=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa; SID_B=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb; SID_C=cccccccc-cccc-4ccc-8ccc-cccccccccccc
 SID_D=dddddddd-dddd-4ddd-8ddd-dddddddddddd; SID_E=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee; SID_F=ffffffff-ffff-4fff-8fff-ffffffffffff
 SID_G=99999999-9999-4999-8999-999999999999; SID_H=88888888-8888-4888-8888-888888888888; SID_I=77777777-7777-4777-8777-777777777777
+SID_X=12345678-90ab-4cde-8f01-234567890abc   # the id of a conversation no background session holds
 
 # rec ID SESSION_ID KIND CWD AGO_SECONDS NAME_JSON [PID] [STATUS] [STATE] -- one `claude agents --json` entry (NAME_JSON is a
 # JSON string literal, quotes included, so a case can plant escapes).
@@ -239,6 +250,9 @@ STDIN_SRC=/dev/null
 
 FULL; fn bbbb
 check "selector: an id prefix attaches that session although another is more recent" [ "$(attached_ids)" = bbbb2222 ]
+FULL; fn "$SID_X"
+check "a conversation id that is not running: nothing is attached and nothing is said, the caller resumes it" [ -z "$(attached_ids)" -a "$(cat "$OUT")" = CONTINUE ]
+
 FULL; fn nomatch
 check "selector that matches nothing: nothing is attached" [ -z "$(attached_ids)" ]
 check "selector that matches nothing: said, with the way to list them, and the --continue path goes on" grep -q 'no running background session matches "nomatch".*hmd agents' "$OUT"
@@ -281,7 +295,31 @@ FAKE_AGENTS_RC=1 run "$FAKE/bin/heimdall" agents
 check "hmd agents: claude cannot list -> exit 3" [ "$RC" -eq 3 ]
 
 # ══════════════════════════════════════════════════════════════════════════════
-echo "4. syntax"
+echo "4. --resume <conversation id>"
+# ══════════════════════════════════════════════════════════════════════════════
+agents
+run "$FAKE/bin/heimdall" --resume "$SID_X"
+check "--resume <id> with nothing running: claude resumes THAT conversation" resumed "$SID_X"
+check_not "--resume <id>: ...not the last one (--continue)" launched
+ONE; run "$FAKE/bin/heimdall" -r "$SID_B"
+check "-r <id> while another conversation runs in the background: the named one is resumed" resumed "$SID_B"
+check "-r <id>: ...and nothing is attached" [ -z "$(attached_ids)" ]
+ONE; run "$FAKE/bin/heimdall" --resume "$SID_A"
+check "--resume <id> of the conversation that is running in the background: it is re-attached, as before" [ "$(attached_ids)" = aaaa1111 ]
+agents
+run "$FAKE/bin/heimdall" --resume nomatch
+check "--resume <word> that is no id: the last conversation, as before" launched
+printf 'local\n' > "$HOME_DIR/.heimdall/ai-backend"
+run "$FAKE/bin/heimdall" via claude-code --resume "$SID_X"
+check "hmd via claude-code --resume <id> with local saved as the default: claude resumes it" resumed "$SID_X"
+check_not "...and the local backend is not used" grep -q '^LOCAL:' "$CLAUDE_LOG"
+rm -f "$HOME_DIR/.heimdall/ai-backend"
+run "$FAKE/bin/heimdall" via local --resume "$SID_X"
+check "hmd via local --resume <id>: the local backend resumes that conversation" \
+  grep -qF "LOCAL: [run] [--] [claude] [--resume] [$SID_X] [--agent] [heimdall]" "$CLAUDE_LOG"
+
+# ══════════════════════════════════════════════════════════════════════════════
+echo "5. syntax"
 # ══════════════════════════════════════════════════════════════════════════════
 bash -n "$HEIMDALL" 2>/dev/null && ok "bin/heimdall passes bash -n" || bad "bin/heimdall has a syntax error"
 "$PY3" -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$BG" 2>/dev/null \

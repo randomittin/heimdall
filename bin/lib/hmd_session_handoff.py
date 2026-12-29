@@ -4,7 +4,8 @@
 Tracks which backend (claude-code, agy, cursor-cli, codex, grok) last wrote a
 save / checkpoint / session for a repository under $HEIMDALL_HOME/handoff/<hash>.json
 using hmd_private_state (0600 in 0700 dir, no symlink traversal, never inside a
-git repository or worktree).
+git repository or worktree -- but the install's own clone, which the account's home
+is on a standard install: hmd_relay_approval.in_a_repo).
 
 Used by bin/heimdall (`--resume` and backend switches), bin/heimdall-continue,
 bin/heimdall-checkpoint, and bin/heimdall-agy-hook so resuming via `hmd --resume`
@@ -105,7 +106,7 @@ def _read_store(root):
     except OSError:
         return None
     try:
-        if approval.in_a_repo(store, real_root):
+        if approval.in_a_repo(store, real_root, base):
             return None
         rec = approval._record(store, _record_name(real_root))
     finally:
@@ -129,7 +130,7 @@ def record(root, backend="", session_id="", kind="auto-checkpoint", branch="", e
     try:
         probe = approval._deepest_dir(os.path.join(base, HOME_REL))
         try:
-            inside = approval.in_a_repo(probe, real_root)
+            inside = approval.in_a_repo(probe, real_root, base)
         finally:
             os.close(probe)
         if inside:

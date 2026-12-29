@@ -62,7 +62,8 @@ it says would enter the session as context the model acts on. `inject` therefore
      {"v":1,"repo":<realpath>,"id":<id>,"written_ts":<epoch>}, 0600 in a 0700 directory, written and read through bin/lib/hmd_private_state.py (no link
      followed; a file of this user's with no group or other permission bits, or it is not believed). HEIMDALL_HOME is resolved as the relay-approval and
      pair-optin stores resolve it (bin/lib/hmd_relay_approval.py, one definition): an absolute path, else ~/.heimdall -- a relative one would mean the
-     repository -- and a store inside the repository or inside ANY git work tree is neither read nor made, because a record planted there would vouch for itself.
+     repository -- and a store inside the repository or inside ANY git work tree is neither read nor made, because a record planted there would vouch for itself
+     (but for the one the install makes of the account's own home: hmd_relay_approval.in_a_repo).
 Anything else injects nothing, says why on stderr and leaves the file alone. `write` checks the same two things when it is done and says so -- stderr,
 exit 3, the line still printed -- when the handoff will NOT come back. The record binds the handoff's identity and time, not its body: it keeps a clone
 from supplying a handoff, not a process that can already write your working tree.
@@ -361,14 +362,14 @@ def record_name(root):
 
 def keep_record(root, hid, written):
     """Keep what `inject` will ask for: this handoff's id and time, for this repository, in the operator's home. None when it is kept, else the reason it is not --
-    nothing is created, in the repository or in any git work tree, when the home cannot be believed."""
+    nothing is created, in the repository or in a git work tree other than the install's, when the home cannot be believed."""
     base = approval.home()
     if base is None:
         return "there is no absolute HEIMDALL_HOME or HOME to keep a record under"
     try:
         probe = approval._deepest_dir(os.path.join(base, HOME_REL))  # the directory the record is in, or will be made in, judged before anything is created
         try:
-            inside = approval.in_a_repo(probe, root)
+            inside = approval.in_a_repo(probe, root, base)
         finally:
             os.close(probe)
         if inside:
@@ -383,7 +384,7 @@ def keep_record(root, hid, written):
 
 def look_up(root):
     """(record, "") -- the record `write` kept for `root`, a dict -- or (None, why there is none that is believed). Nothing is made. The directory that is OPENED is judged
-    (inside the repository or any git work tree: not read) and the record is read through that descriptor, so the check and the read cannot disagree."""
+    (inside the repository or a git work tree other than the install's: not read) and the record is read through that descriptor, so the check and the read cannot disagree."""
     base = approval.home()
     if base is None:
         return None, "there is no absolute HEIMDALL_HOME or HOME to look under"
@@ -392,7 +393,7 @@ def look_up(root):
     except OSError:
         return None, "no believable record for this repository: there is no store at %s/%s" % (base, HOME_REL)
     try:
-        if approval.in_a_repo(store, root):
+        if approval.in_a_repo(store, root, base):
             return None, "%s is inside a git work tree or this repository, where a repository could plant a record" % base
         rec = approval._record(store, record_name(root))
     finally:

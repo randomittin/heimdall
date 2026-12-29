@@ -5,14 +5,18 @@ A request with tools goes to ONE model (tool calls are never merged), and the ch
 makes the new one read the whole prompt again. A request without tools is judged easy or hard: easy goes to the fast model, hard to
 both, and when the judge says they disagree the strong model, at high effort, reads both and writes the answer. A request too long for
 the strong model stays on the fast one.
+
+The strategy is local.json's, or the one a phone chose for this session: the file HMD_LOCAL_STRATEGY_FILE names (one word, written by the
+launcher) is read for every request, and a change also forgets which model each conversation sticks to.
 """
 import collections
 import hashlib
 import json
+import os
 import re
 import threading
 
-from hmd_local_llama import ContextOverflow, LocalError
+from hmd_local_llama import STRATEGIES, ContextOverflow, LocalError
 
 HARD_QUESTION = ("Does answering this request correctly need careful multi-step reasoning or calculation, "
                  "rather than simple recall or a one-step answer?")
@@ -50,6 +54,16 @@ def request_text(message):
     """What the person asked: the message's text without the harness's system-reminder blocks, unless that leaves nothing."""
     raw = message_text(message)
     return _REMINDER.sub("", raw).strip() or raw.strip()
+
+
+def chosen_strategy():
+    """The strategy in the file HMD_LOCAL_STRATEGY_FILE names; None when there is none, or when it holds anything but one of STRATEGIES."""
+    try:
+        with open(os.environ.get("HMD_LOCAL_STRATEGY_FILE") or os.devnull, "rb") as handle:
+            word = handle.read(64).decode("ascii", "replace").strip()
+    except OSError:
+        return None
+    return word if word in STRATEGIES else None
 
 
 def _user_messages(body):
@@ -125,6 +139,7 @@ class Engine(object):
         self.client = client
         self._lock = threading.Lock()
         self._pins = collections.OrderedDict()
+        self._chosen = None
         self._learned_ctx = {}
         self.hints = {}  # setup problems met on the way, once each, in order
 
@@ -184,23 +199,29 @@ class Engine(object):
 
     # -- stickiness -----------------------------------------------------------
 
-    def pinned(self, key):
+    def _current(self, key):
+        """(strategy, pins, the model conversation `key` sticks to) for one request. A new strategy starts a new table of pins, so an answer
+        still being written under the old one cannot pin its conversation to the old model again."""
+        chosen = chosen_strategy()
         with self._lock:
-            return self._pins.get(key)
+            if chosen and chosen != (self._chosen or self.config["strategy"]):
+                self._pins = collections.OrderedDict()
+            self._chosen = chosen or self._chosen
+            return self._chosen or self.config["strategy"], self._pins, self._pins.get(key)
 
-    def _pin(self, key, model):
+    def _pin(self, pins, key, model):
         if key is None:
             return
         with self._lock:
-            self._pins[key] = model
-            self._pins.move_to_end(key)
-            while len(self._pins) > PIN_LIMIT:
-                self._pins.popitem(last=False)
+            pins[key] = model
+            pins.move_to_end(key)
+            while len(pins) > PIN_LIMIT:
+                pins.popitem(last=False)
 
     # -- answering ------------------------------------------------------------
 
-    def _send(self, model, body, stream, served, notes, key=None):
-        """One model answers. A context overflow moves the request (and the conversation) to the fast model."""
+    def _send(self, model, body, stream, served, notes, pins=None):
+        """One model answers. A context overflow moves the request to the fast model. With `pins` the conversation sticks to the one that answered."""
         try:
             reply = self._call(model, body, stream)
         except ContextOverflow as exc:
@@ -212,8 +233,8 @@ class Engine(object):
             notes.append("too long for %r; using %r" % (model, fast))
             model = fast
             reply = self._call(model, body, stream)
-        if key is not None:
-            self._pin(key, model)
+        if pins is not None:
+            self._pin(pins, conversation_key(body), model)
         notes.append("answered by %s" % model)
         return reply
 
@@ -225,20 +246,18 @@ class Engine(object):
     def handle(self, body, stream, notes):
         """("message", dict) or ("stream", (response, connection)). `notes` collects what happened, for the person at a terminal."""
         served = self.client.models()
-        key = conversation_key(body)
+        strategy, pins, pin = self._current(conversation_key(body))
         tools = is_tool_request(body)
-        pin = self.pinned(key)
         if pin in served and (tools or has_history(body)):
-            return self._send(self._fit(pin, served, body, notes), body, stream, served, notes, key)
-        strategy = self.config["strategy"]
+            return self._send(self._fit(pin, served, body, notes), body, stream, served, notes, pins)
         if strategy in ("fast", "strong"):
             model = self._fit(self._model_for(strategy, served, notes), served, body, notes)
-            return self._send(model, body, stream, served, notes, key if tools else None)
+            return self._send(model, body, stream, served, notes, pins if tools else None)
         if tools:
             users = _user_messages(body)
             role = self._hard_role(served, request_text(users[0]) if users else "", notes)
             model = self._fit(self._model_for(role, served, notes), served, body, notes)
-            return self._send(model, body, stream, served, notes, key)
+            return self._send(model, body, stream, served, notes, pins)
         users = _user_messages(body)
         role = self._hard_role(served, request_text(users[-1]) if users else "", notes)
         if role == "fast" or strategy == "route":
@@ -298,6 +317,6 @@ class Engine(object):
 
     def count_tokens(self, body, notes):
         served = self.client.models()
-        pin = self.pinned(conversation_key(body))
+        pin = self._current(conversation_key(body))[2]
         model = pin if pin in served else self._model_for("fast", served, notes)
         return self.client.message(dict(prepared(body, model, False)), "/v1/messages/count_tokens")

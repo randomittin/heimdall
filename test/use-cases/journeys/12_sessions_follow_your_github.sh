@@ -17,7 +17,9 @@
 # The relay and the phones are one python process this journey starts and stops by pid (test/lib/fake_relay_code.py and pair_code_harness.py). `gh` is a
 # double whose login is a file this journey rewrites. Account sync keeps its grant in the ACCOUNT's own home, which the account database names and no
 # variable moves, so every python process of this journey reads a stand-in entry from it (a sitecustomize on PYTHONPATH) -- proved in effect before
-# anything runs, and the real home is checked to hold nothing of this journey's afterwards.
+# anything runs, and the real home is checked to hold nothing of this journey's afterwards. That stand-in home is laid out as install.sh lays it out: a
+# git clone of the plugin with the .gitignore it ships. A work tree, so every store of this journey (approvals, grants, choices) is kept in one, and what
+# hmd keeps there must not read as a local change to the clone, which `hmd update` would take for a developer's edit.
 # Waits read state files and the fake relay's own log, not `hmd app status` (seconds a call under load); each wait is bounded.
 # Mutants (test/use-cases/mutants.list): HMD_PAIR_WINDOW=0 ignored, a disconnected phone not remembered, no next session after a bind. The checks that
 # catch them end the journey at once (`must`), so a mutant costs no more than the path up to it.
@@ -115,6 +117,11 @@ trap 'exit 143' TERM
 
 # ── the world: repos, a signed-in `gh`, the account-database stand-in, the relay and the phones ─────────────────────────────────────────────────────
 mkdir -p "$HH" "$CTL" "$SHIM"
+cp "$UC_TREE/.gitignore" "$HH/.gitignore"
+uc_run "$UC_HOME" "$UC_WORK" -- git init -q "$HH"
+uc_run "$UC_HOME" "$HH" -- git add .gitignore
+uc_run "$UC_HOME" "$HH" -- git -c user.email=dev@example.com -c user.name=Dev -c commit.gpgsign=false commit -q -m "the installed plugin"
+uc_rc "(setup) hmd's home is a git clone, as install.sh leaves it" 0
 : > "$HH/setup-done"
 cat > "$SHIM/sitecustomize.py" <<'PY'
 # this journey's account database: the entry of the account running it says its home is the sandbox HOME
@@ -277,6 +284,7 @@ else
 fi
 for r in $REPOS; do
   uc_run "$UC_HOME" "$(repo_dir "$r")" "${HMD_ENV[@]}" -- "$UC_PY" "$UC_TREE/bin/lib/hmd_relay_approval.py" approve --relay="$RELAY" --repo="$(repo_dir "$r")"
+  [ "$UC_RC" -eq 0 ] || must "(setup) hmd cannot keep a relay approval in an installed (git clone) home" "$(head -c 300 "$UC_ERR" | LC_ALL=C tr '\n' ' ')"
 done
 # before anything can write: the whole product chain (hmd -> heimdall-app -> python) reads the sandbox as this account's home, or nothing runs
 status_of shop
@@ -395,6 +403,12 @@ hmd_in shop app disconnect --repo "$(repo_dir shop)" --forget-local
 ps -axww -o command= > "$UC_ROOT/ps.out" 2>/dev/null
 if [ -s "$UC_ROOT/ps.out" ] && ! grep -qF -e "$TOKEN1" -e "$TOKEN2" "$UC_ROOT/ps.out"; then uc_ok "no gh token is on any command line"; else uc_bad "a gh token is on a command line (or ps listed nothing)"; fi
 if wait_until 30 none_of_mine_running; then uc_ok "no supervisor or relay client of this journey is left running"; else uc_bad "a process is left running" "$(ps -axww -o command= | grep -F "$UC_TREE/bin/heimdall-" | head -3 | cut -c1-200)"; fi
+uc_run "$UC_HOME" "$HH" -- git status --porcelain --untracked-files=all -- app continue handoff
+if [ "$UC_RC" -eq 0 ] && [ ! -s "$UC_OUT" ] && [ -n "$(find "$HH/app" -type f 2>/dev/null | head -n 1)" ]; then
+  uc_ok "what hmd kept in its installed clone is not a local change to it: hmd update is not blocked by these records"
+else
+  uc_bad "records in the installed clone read as local changes (or none were kept)" "$(head -c 300 "$UC_OUT" | LC_ALL=C tr '\n' ' ')"
+fi
 LEAKS="$(grep -rlF -e "$TOKEN1" -e "$TOKEN2" "$UC_HOME" "$HH" "$UC_WORK" "$UC_TMP" 2>/dev/null | head -3 | LC_ALL=C tr '\n' ' ')"
 if [ -z "$LEAKS" ]; then uc_ok "no gh token is in any file under HOME, hmd's home, the repos or the temp dir"; else uc_bad "a gh token was written to a file" "$LEAKS"; fi
 if ! grep -lq FIXTUREgrant "$REAL_HOME/.heimdall/app/account"/* 2>/dev/null; then uc_ok "the real ~/.heimdall holds no grant of this journey"; else uc_bad "a grant of this journey reached the real ~/.heimdall"; fi

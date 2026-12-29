@@ -82,6 +82,16 @@
       "remote_toggle": false
     },
     {
+      "event": "UserPromptSubmit",
+      "index": 8,
+      "id": "switch-notice-prompt",
+      "description": "switch-notice-start at the next prompt, for a session that did not restart (a switch between local models, a switch that failed); it also gives the model the line the person already saw at a Stop.",
+      "matcher": "",
+      "fingerprint": "1599a66b73865ab74c32465ef05b4bc1e5199ac9dc503bc0c7c01fb8146089cf",
+      "locked": true,
+      "remote_toggle": false
+    },
+    {
       "event": "PreToolUse",
       "index": 0,
       "id": "bash-gate-chain",
@@ -435,7 +445,7 @@
       "event": "SessionStart",
       "index": 15,
       "id": "continue-inject",
-      "description": "Re-injects the /hmd:save handoff once after a compaction: a SessionStart hook of its own (matcher compact, so it fires only when the restart is a compaction) running heimdall-continue inject, which prints ONE line of hookSpecificOutput.additionalContext JSON holding the whole handoff (.planning/CONTINUE.md) when it was written within HMD_CONTINUE_WINDOW_MIN minutes (default 30, 0 = off), is not yet consumed (marked so the moment it is injected), git does NOT track it, and its id and written_ts match the record /hmd:save kept for this repository under $HEIMDALL_HOME/continue/ (an absolute path, in no git work tree, 0600 in a 0700 directory, no link followed). A tracked, unrecorded, stale, future-dated, marker-less, consumed or symlinked handoff, and any restart that is not a compaction, injects nothing: a cloned repository can ship a CONTINUE.md but not a record in your home. Independent of resume-probe: disabling that hook leaves this one working, disabling this one (heimdall-hooks disable continue-inject) stops the injection and nothing else, and the probe no longer injects, so a handoff is never injected twice. Fail-open (stderr discarded, always exit 0), timeout 10s.",
+      "description": "Re-injects the /hmd:save handoff once after a compaction: a SessionStart hook of its own (matcher compact, so it fires only when the restart is a compaction) running heimdall-continue inject, which prints ONE line of hookSpecificOutput.additionalContext JSON holding the whole handoff (.planning/CONTINUE.md) when it was written within HMD_CONTINUE_WINDOW_MIN minutes (default 30, 0 = off), is not yet consumed (marked so the moment it is injected), git does NOT track it, and its id and written_ts match the record /hmd:save kept for this repository under $HEIMDALL_HOME/continue/ (an absolute path, in no git work tree but the install's own clone, 0600 in a 0700 directory, no link followed). A tracked, unrecorded, stale, future-dated, marker-less, consumed or symlinked handoff, and any restart that is not a compaction, injects nothing: a cloned repository can ship a CONTINUE.md but not a record in your home. Independent of resume-probe: disabling that hook leaves this one working, disabling this one (heimdall-hooks disable continue-inject) stops the injection and nothing else, and the probe no longer injects, so a handoff is never injected twice. Fail-open (stderr discarded, always exit 0), timeout 10s.",
       "matcher": "compact",
       "fingerprint": "00516e6986903221415757c98220cf6b73fdb14f60191af9d475cb2bff71949f",
       "locked": false,
@@ -469,6 +479,16 @@
       "matcher": "",
       "fingerprint": "f32b8dd1caa258b2db6feb7d72b908346bccf79733f05220979cf56d6f8f8d9a",
       "locked": false,
+      "remote_toggle": false
+    },
+    {
+      "event": "SessionStart",
+      "index": 19,
+      "id": "switch-notice-start",
+      "description": "Tells the session, once, that its model or AI was switched from the phone or that a switch failed: a systemMessage for the person and additionalContext for the model (heimdall-switch-notice; the launcher leaves the notice in $HEIMDALL_HOME/restart/<launcher pid>/). A file test runs first, so nothing waiting costs no process. Only the launcher's own claude is told, never a nested or headless one. Fail-open. Locked: a session must not change its model or AI without saying so.",
+      "matcher": "",
+      "fingerprint": "42061edc97e13f68e6133e0e38137ff1b8aa17dfa6e8a8f63d0a164e16ef1643",
+      "locked": true,
       "remote_toggle": false
     },
     {
@@ -589,6 +609,16 @@
       "matcher": "",
       "fingerprint": "eecd3d0c09d1fa4e6362ee3424240c57d05b599a849059bda81cbca852f04544",
       "locked": false,
+      "remote_toggle": false
+    },
+    {
+      "event": "Stop",
+      "index": 8,
+      "id": "switch-notice-stop",
+      "description": "switch-notice-start at the end of a turn, for the person only (systemMessage): context returned at Stop would start another turn, so the model is told by switch-notice-prompt.",
+      "matcher": "",
+      "fingerprint": "cff9e6c1f3efeea08299bbdba5523fa98e042a0eb587a9709fc5684ef0439729",
+      "locked": true,
       "remote_toggle": false
     },
     {

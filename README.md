@@ -199,6 +199,15 @@ Full data contract and every field collected: [DATA.md](DATA.md).
 
 `heimdall --auto "<task>"` runs Claude Code's auto permission mode (a background safety classifier). With no flag, `heimdall` launches Claude Code with `--dangerously-skip-permissions` (full autonomy): pass `--auto` first for the safer opt-in. More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#running-on-your-own-work).
 
+## Switch the model or AI from your phone
+
+With the companion app paired (`hmd app connect`), the **AI and model** card on its Status tab moves the conversation running on your laptop to another Claude model, to the models on your own machine, or back. hmd ends the session at a safe moment and starts it again with `--resume`, so it is the same conversation; a change between the local strategies restarts nothing. A switch asked for during a turn waits for it to end, and a target that does not start leaves you on what you had.
+
+- **Choices:** your Claude default, Opus, Sonnet, Haiku (Fable where the repo's policy allows it), or local models, `auto`, `fast` or `strong` (`hmd local status` shows them). One that is down, or too small for the conversation, is shown with the reason.
+- **Claude always asks:** a switch to it needs a confirm on the phone, because it sends the whole conversation to Anthropic and can cost money. A session you started with `hmd via local` also needs `hmd app remote-cloud on`, typed once at the laptop (`hmd via claude-code app remote-cloud on` if local is your saved default).
+- **Which sessions:** one started with `hmd` in a terminal. Not a plain `claude`, `-p`, a pipe, `--team`, `HMD_AUTO_RESTART=off`, the agy, Cursor, Codex or Grok backends, or a repo with several hmd sessions running; the phone says which.
+- **Nothing is saved:** the choice lasts as long as that `hmd` does (an update restart keeps it) and changes no setting. `hmd app controls off` turns phone controls off, this one too.
+
 ## Docs
 
 [Install and its disclosure](docs/INSTALL.md) · [Architecture and capabilities](docs/ARCHITECTURE.md) · [Naming](NAMING.md) · [Parked](PARKED.md) · [Receipts](docs/RECEIPTS.md) · [Data contract](DATA.md) · [Security](SECURITY.md) · [Signing](SIGNING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt) · [Cite this project](CITATION.cff)

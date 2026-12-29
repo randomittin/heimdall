@@ -1,0 +1,2 @@
+# Spec 4.1 step 1, I4: the local server exits on start, so the cloud child is never touched.
+START ai=cloud model=none resume=none restarts=0

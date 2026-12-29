@@ -212,6 +212,7 @@ WATCH_SOURCES = (
     ".heimdall/ui/controls-audit.jsonl",   # a control ran -> controls.last (appended in place)
     ".heimdall/app/controls-disabled",     # the kill switch -> controls.enabled
     ".heimdall/fallback.json",             # controls.fallback.mode (only its one `state` word is ever read)
+    ".heimdall/ui/switch.rev",             # a switch request or its status moved -> state.ai_switch
     ".planning/CHECKPOINT.md",
     ".heimdall/receipts/last-sweep.json",
 )
@@ -910,6 +911,18 @@ def collect_controls(root, state=None):
     return CONTROLS.snapshot(root, hooks=state.get("hooks"))
 
 
+_ai_switch_side = None if CONTROLS is None else CONTROLS._sibling("companion_session_switch")
+
+
+def collect_ai_switch(root):
+    """The `ai_switch` addendum (switching the model or AI of the running session from the phone), via
+    companion_session_switch.state -- a partial pass takes its last answer until switch.rev moves. None when the module cannot
+    load: the key is then absent, which is how an hmd without switching reads to the phone."""
+    if _ai_switch_side is None:
+        return None
+    return _ai_switch_side.state(root, cached=getattr(_subprocess_reuse, "any_age", False))
+
+
 def collect_remote_actions(root):
     """The `remote_actions` addendum (CP2): the laptop's two expand switches and the last expand attempts, read back from the
     controls audit log -- via companion_ui_controls.remote_actions. None when the module cannot load: the key is then
@@ -1203,7 +1216,7 @@ def _transport_redaction(transport, root):
 # StateCache's warmer thread re-runs these every POLL_INTERVAL_S, and a partial pass reuses what they
 # last answered. Everything else collect_state calls is a file read.
 SLOW_COLLECTORS = (collect_identity, collect_ledger, collect_quality_gate, collect_hooks, collect_fallback,
-                   collect_edits)
+                   collect_edits, collect_ai_switch)
 
 
 def collect_state(root, transport=None):
@@ -1251,6 +1264,9 @@ def collect_state(root, transport=None):
     session = safe(collect_session)
     if session is not None:
         state["session"] = session
+    ai_switch = safe(collect_ai_switch)   # before controls: `session-switch` is usable only while this block says supported
+    if ai_switch is not None:
+        state["ai_switch"] = ai_switch
     controls = safe(lambda r: collect_controls(r, state))
     if controls is not None:
         state["controls"] = controls
@@ -1800,6 +1816,8 @@ class UIHandler(BaseHTTPRequestHandler):
         "not-allowed": 403, "controls-off": 403, "caps-missing": 403, "dashboards-off": 403,
         "bad-params": 422, "confirm-required": 422,
         "not-running": 409, "unknown-id": 409, "already-decided": 409, "expired": 409, "already-requested": 409,
+        "unsupervised": 409, "multiple-sessions": 409, "backend-unsupported": 409, "choice-unavailable": 409,
+        "switch-in-progress": 409,
         "rate-limited": 429,
     }
 

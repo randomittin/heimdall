@@ -248,13 +248,14 @@ fi
 
 # ── T6b: hmd's own runtime state at an installed clone's root is NOT "local changes" ──
 # ~/.heimdall is BOTH the plugin clone and the runtime home ($HEIMDALL_HOME), so what hmd
-# writes at the home root lands in the clone's work tree. The guard above asks
-# `git status --porcelain`, which counts UNTRACKED files: every runtime file the repo's
-# .gitignore does not name makes an untouched install read as a contributor's checkout, and
-# `hmd update` then refuses to update it. The files come from the REAL writers (a renamed
-# file cannot hide behind a hand-picked list) and the verdict is the guard's OWN dirty_tree
-# line, lifted from the launcher. packs/ ($HEIMDALL_HOME/packs) is only READ by
-# bin/lib/skills_packs.py and written by nothing yet, so it is not part of this case.
+# writes at the home root lands in the clone's work tree. The guard must therefore count only
+# what a contributor can lose: edits to tracked files (and local commits). Untracked files are
+# never touched by the update (`git checkout`), dozens of writers put them there, and install.sh
+# itself runs `chmod +x bin/*`, which changes the mode of two tracked C sources on every
+# install. Counting any of those made `hmd update` refuse every used install. The files come
+# from the REAL writers and the verdict is the guard's OWN dirty_tree line, lifted from the
+# launcher. packs/ ($HEIMDALL_HOME/packs) is only READ by bin/lib/skills_packs.py and written
+# by nothing yet, so it is not part of this case.
 INST="$SCRATCH/instclone"
 mkdir -p "$INST/bin" "$SCRATCH/t6b-claude"
 git -C "$INST" init -q
@@ -262,6 +263,7 @@ git -C "$INST" config user.email t@t.t; git -C "$INST" config user.name t
 git -C "$INST" config core.excludesFile /dev/null     # only the repo's own .gitignore decides
 cp "$REPO/.gitignore" "$INST/.gitignore"              # the ignore rules an installed clone carries
 cp "$HMD" "$INST/bin/heimdall"
+printf 'int main(void) { return 0; }\n' > "$INST/bin/probe.c"; chmod 644 "$INST/bin/probe.c"   # tracked non-executable, like bin/edit-tracker.c
 git -C "$INST" add -A; git -C "$INST" commit -qm "installed tree"
 GUARD_LINE="$(grep -m1 'status --porcelain' "$HMD" || true)"
 guard_dirty() {   # the guard's own dirty_tree computation on tree $1: prints 1 (dirty) or 0 (clean)
@@ -275,19 +277,40 @@ if [ -n "$GUARD_LINE" ] && [ "$(guard_dirty "$INST")" = "0" ]; then
 else
   bad "T6b control: no 'status --porcelain' line in the launcher, or an untouched installed clone reads dirty"
 fi
-# anchoring: the same names BELOW the root stay visible to git, so the guard keeps its teeth
+# anchoring: the same names BELOW the root stay visible to git
 mkdir -p "$INST/sub/backups"
 HIDDEN=""
-for n in profile.json setup-done skills-config.json skills.lock backups/x; do
+for n in profile.json setup-done skills-config.json skills.lock backups/x .python3-path; do
   : > "$INST/sub/$n"
   git -C "$INST" check-ignore -q "sub/$n" && HIDDEN="$HIDDEN sub/$n"
 done
-if [ -z "$HIDDEN" ] && [ "$(guard_dirty "$INST")" = "1" ]; then
-  ok "T6b anchoring: the same names below the root are not ignored, and the guard still calls that dirty"
+if [ -z "$HIDDEN" ]; then
+  ok "T6b anchoring: the same names below the root are not ignored"
 else
-  bad "T6b anchoring: an unanchored rule hides a nested file (hidden:${HIDDEN:- none}) or the guard went blind"
+  bad "T6b anchoring: an unanchored rule hides a nested file (hidden:$HIDDEN)"
 fi
 rm -rf "$INST/sub"
+# teeth: a contributor's edit to a tracked file is still a local change, staged or not
+printf '/* a developer edit */\n' >> "$INST/bin/probe.c"
+EDITED="$(guard_dirty "$INST")"
+git -C "$INST" add bin/probe.c
+STAGED="$(guard_dirty "$INST")"
+git -C "$INST" reset -q HEAD bin/probe.c; git -C "$INST" checkout -q -- bin/probe.c
+if [ "$EDITED" = "1" ] && [ "$STAGED" = "1" ]; then
+  ok "T6b teeth: an edit to a tracked file, staged or not, is still a local change"
+else
+  bad "T6b teeth: the guard went blind to a tracked edit (unstaged=$EDITED staged=$STAGED)"
+fi
+# what an install does to itself: install.sh's chmod, and a runtime file no list names
+chmod +x "$INST/bin/"*
+: > "$INST/a-runtime-file-nobody-listed"
+if [ "$(guard_dirty "$INST")" = "0" ]; then
+  ok "T6b hmd update: the installer's chmod and a runtime file no list names are not local changes"
+else
+  bad "T6b hmd update: an install's own doing reads as local changes: $(git -C "$INST" status --porcelain | tr '\n' ' ')"
+fi
+rm -f "$INST/a-runtime-file-nobody-listed"
+git -C "$INST" checkout -q -- bin
 # the real writers, each into the clone's root ($HEIMDALL_HOME = the clone, as for a real install)
 printf '{}\n' > "$SCRATCH/t6b-claude/settings.json"   # lean_backup copies the hmd slice of the user-level settings: an empty one, never the operator's
 T6B_ENV=(HEIMDALL_HOME="$INST" CLAUDE_CONFIG_DIR="$SCRATCH/t6b-claude" HMD_MODULES_STATE="$SCRATCH/t6b-modules")
@@ -298,16 +321,18 @@ T6B_ENV=(HEIMDALL_HOME="$INST" CLAUDE_CONFIG_DIR="$SCRATCH/t6b-claude" HMD_MODUL
   env "${T6B_ENV[@]}" python3 -I "$REPO/bin/lib/lean_backup.py" backup
   # shellcheck disable=SC2016  # the $0 is the inner bash's: the launcher path it was started with, so PLUGIN_DIR resolves to the clone
   env "${T6B_ENV[@]}" HEIMDALL_LIB_ONLY=1 bash -c 'source "$0"; _write_setup_marker' "$INST/bin/heimdall"
+  # shellcheck disable=SC2016
+  env -u HMD_PYTHON "${T6B_ENV[@]}" bash -c '. "$0"; hmd_python >/dev/null' "$REPO/bin/lib/hmd-python.sh"
 } >"$SCRATCH/t6b-writers.log" 2>&1
 MISSING=""
-for f in profile.json skills-config.json skills.lock setup-done backups; do [ -e "$INST/$f" ] || MISSING="$MISSING $f"; done
+for f in profile.json skills-config.json skills.lock setup-done backups .python3-path; do [ -e "$INST/$f" ] || MISSING="$MISSING $f"; done
 if [ -z "$MISSING" ]; then
-  ok "T6b writers: the real writers put profile.json, skills-config.json, skills.lock, setup-done and backups/ at the clone's root"
+  ok "T6b writers: the real writers put profile.json, skills-config.json, skills.lock, setup-done, backups/ and .python3-path at the clone's root"
 else
   bad "T6b writers: not written at the clone's root:$MISSING ($(tail -n 3 "$SCRATCH/t6b-writers.log" | tr '\n' ' '))"
 fi
-if [ "$(guard_dirty "$INST")" = "0" ]; then
-  ok "T6b hmd update: an installed clone holding only hmd's runtime state is not a dev checkout (dirty_tree stays 0)"
+if [ "$(guard_dirty "$INST")" = "0" ] && [ -z "$(git -C "$INST" status --porcelain)" ]; then
+  ok "T6b hmd update: an installed clone holding hmd's runtime state is not a dev checkout, and git status stays empty (the named files are ignored)"
 else
   bad "T6b hmd update: hmd's runtime state reads as local changes: $(git -C "$INST" status --porcelain | tr '\n' ' ')"
 fi

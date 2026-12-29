@@ -1,0 +1,8 @@
+# Spec 4.1 step 7: the new child dies on start, the PREVIOUS command comes back once on the same conversation, with no --continue fallback.
+# `model=previous` is the previous child's model: it had none, and `--model default` says the same thing.
+START ai=cloud model=none resume=none restarts=0
+SIGNAL TERM
+EXIT rc=143
+START ai=local model=set resume=sid-13d restarts=0
+EXIT rc=1
+START ai=cloud model=previous resume=sid-13d restarts=0

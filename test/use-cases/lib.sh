@@ -85,6 +85,8 @@ uc_snapshot() {
   rm -f "$list"
   ver="$(cat "$dest/VERSION" 2>/dev/null || echo 0.0.0)"
   git -c core.hooksPath=/dev/null -C "$dest" init -q || return 1
+  # No background cleanup in the snapshot: the commit below leaves enough loose objects to start one, and it deletes them under the runner's first clones.
+  git -C "$dest" config gc.auto 0 && git -C "$dest" config maintenance.auto false || return 1
   git -C "$dest" add -A -f || return 1   # -f: a file the checkout tracks although .gitignore names it is still part of the tree
   git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=use-case@example.invalid -c user.name=use-case \
     -C "$dest" commit -q --no-verify -m "use-case snapshot of the checkout" || return 1

@@ -51,7 +51,7 @@ hmd skills suggest               lists the skills a lean install left out, under
 hmd skills install <id>          puts a left-out skill back, offline (stacks, designmatch, ...)
 ```
 
-A session reads skills and commands when it starts, so every change reaches it after a restart. `hmd reinstall` without `--reset` prints usage and exits 2: it is never read as a wipe, and it is not `hmd --reinstall`, which deletes `~/.heimdall` and is untouched.
+A session reads skills and commands when it starts, so every change reaches it after a restart. `hmd reinstall` without `--reset` prints usage and exits 2: it is never read as a wipe, and it is not `hmd --reinstall`, which restores the released program files in `~/.heimdall` in place, leaving your records, settings and keys where they are.
 
 `install.sh --reset` runs these steps, in order:
 

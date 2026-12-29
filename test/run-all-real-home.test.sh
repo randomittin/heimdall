@@ -69,7 +69,7 @@ sys.path.insert(0, lib)
 import hmd_pair_optin as m
 
 fake = os.environ.get("FAKE_PW_DIR", "")
-m.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=fake))
+m.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=fake))
 home = os.environ.get("HMD_TEST_CANONICAL_HOME", "")
 tmpdir = os.environ.get("TMPDIR", "").rstrip("/")
 
@@ -174,7 +174,7 @@ scn_lib() { # name [run-all-copy] -- L: the real layout, every leftover in a sui
   mkdir -p "$f"; mkfix "$d" "${2:-$RUN_ALL}" guards; mkseam "$d" seam1 0; commit "$d"
   ACCT="$d.acct" FACTS="$f" HMD_TEST_STRICT_TMP=1 HMD_TEST_TMP_WATCH="$d.watch" runit "$d"; sweep_done "$d" "$f"
 }
-scn_leak() { # name [run-all-copy] -- G: five suites reach the fake account home
+scn_leak() { # name [run-all-copy] -- G: nine suites reach the fake account home
   local d="$WORK/$1" f="$FACTS_ROOT/$1" a="$WORK/$1.acct"
   mkdir -p "$f"; seed_acct "$a"; mkfix "$d" "${2:-$RUN_ALL}"
   mkleak "$d" l-new     'echo leaked > "$ACCT/.heimdall/app/pair-optin/new-rec.json"'
@@ -182,6 +182,10 @@ scn_leak() { # name [run-all-copy] -- G: five suites reach the fake account home
   mkleak "$d" l-rm      'rm -f "$ACCT/.heimdall/app/pair-optin/keep-rm.json"'
   mkleak "$d" l-relay   'echo approved > "$ACCT/.heimdall/app/relay-approved/r.json"'
   mkleak "$d" l-outside 'echo x > "$ACCT/.heimdall/elsewhere.txt"'
+  mkleak "$d" l-handoff  'mkdir -p "$ACCT/.heimdall/handoff" && echo "{\"repo\":\"/tmp/sweep-sandbox/repo\",\"v\":1}" > "$ACCT/.heimdall/handoff/sandbox.json"'
+  mkleak "$d" l-continue 'mkdir -p "$ACCT/.heimdall/continue" && echo "{\"repo\":\"/private/var/folders/zz/T/repo\",\"v\":1}" > "$ACCT/.heimdall/continue/sandbox.json"'
+  mkleak "$d" l-account  'mkdir -p "$ACCT/.heimdall/app/account" && echo "{\"relay\":\"http://127.0.0.1:9\",\"v\":1}" > "$ACCT/.heimdall/app/account/sandbox.json"'
+  mkleak "$d" l-live     'mkdir -p "$ACCT/.heimdall/handoff" "$ACCT/.heimdall/app/account" && echo "{\"repo\":\"/Users/somebody/project\",\"v\":1}" > "$ACCT/.heimdall/handoff/live.json" && echo "{\"relay\":\"https://relay.example\",\"v\":1}" > "$ACCT/.heimdall/app/account/live.json"'
   commit "$d"
   ACCT="$a" FACTS="$f" runit "$d"; sweep_done "$d" "$f"
 }
@@ -230,14 +234,16 @@ check_leak() { # name label
   local f="$FACTS_ROOT/$1" l="$2" a="$WORK/$1.acct" out p="$WORK/$1.acct/.heimdall/app"
   out="$(cat "$f/out" 2>/dev/null)"
   eq "$l-1 the run is RED (exit 1) although every suite passed" "$(cat "$f/rc" 2>/dev/null)" "1"
-  has "$l-2 it says REAL HOME WRITTEN, with the number of entries" "$out" "REAL HOME WRITTEN (4)"
+  has "$l-2 it says REAL HOME WRITTEN, with the number of entries" "$out" "REAL HOME WRITTEN (7)"
   eq "$l-3 a new pair record is named as new" "$(finding "$out" new "$p/pair-optin/new-rec.json" && echo named)" "named"
   eq "$l-4 a record that changed is named as changed" "$(finding "$out" changed "$p/pair-optin/keep-chg.json" && echo named)" "named"
   eq "$l-5 a record that is gone is named as removed" "$(finding "$out" removed "$p/pair-optin/keep-rm.json" && echo named)" "named"
   eq "$l-6 a new relay approval is named too: the second store is watched" "$(finding "$out" new "$p/relay-approved/r.json" && echo named)" "named"
   eq "$l-7 each new or changed entry names a suite that was running when it was written" "$(printf '%s\n' "$out" | grep -F "$p/pair-optin/new-rec.json" | grep -F 'running then:' | grep -cF 'l-new.test.sh')" "1"
   lacks "$l-8 a file outside the two stores is out of scope" "$out" "elsewhere.txt"
-  has "$l-9 the summary line says it" "$out" "real-home: WRITTEN (4"
+  has "$l-9 the summary line says it" "$out" "real-home: WRITTEN (7"
+  eq "$l-12 a sandbox's records in the handoff, continue and account stores are named" "$(finding "$out" new "$WORK/$1.acct/.heimdall/handoff/sandbox.json" && finding "$out" new "$WORK/$1.acct/.heimdall/continue/sandbox.json" && finding "$out" new "$p/account/sandbox.json" && echo named)" "named"
+  lacks "$l-13 a live session's own records there (a real repository, a hosted relay) are not held against the sweep" "$out" "live.json"
   eq "$l-10 the receipt is red and nothing is anchored" "$(jq -r .exit_code "$f/last.json" 2>/dev/null):$([ -e "$f/anchored" ] && echo anchored || echo none)" "1:none"
   eq "$l-11 nothing was removed or restored: the leaked record is still there and the removed one is still gone" "$([ -e "$p/pair-optin/new-rec.json" ] && [ ! -e "$p/pair-optin/keep-rm.json" ] && echo as-left || echo touched)" "as-left"
 }
@@ -245,7 +251,7 @@ check_ctl() { # name label
   local f="$FACTS_ROOT/$1" l="$2" out
   out="$(cat "$f/out" 2>/dev/null)"
   eq "$l-1 a sweep that touches nothing is green" "$(cat "$f/rc" 2>/dev/null):$(grep -c 'RUN GREEN' "$f/out" 2>/dev/null)" "0:1"
-  has "$l-2 it says the real home is untouched, and that it saw the five entries that were there (two stores, three records)" "$out" "real-home: untouched ($WORK/$1.acct/.heimdall/app/{pair-optin,relay-approved}: 5 entries"
+  has "$l-2 it says the real home is untouched, and that it saw the five entries that were there (two stores, three records)" "$out" "real-home: untouched ($WORK/$1.acct/.heimdall/app/{pair-optin,relay-approved} and sandbox records in app/account, continue/, handoff/: 5 entries"
   eq "$l-3 and the fake account home is byte for byte what it was" "$(cmp -s "$f/before.txt" "$f/after.txt" && [ -s "$f/before.txt" ] && echo same || echo changed)" "same"
 }
 check_noacct() { # name label
@@ -287,6 +293,8 @@ mutant shared     's/canonical-home\.\$idx/canonical-home/' seam
 mutant kept       's/^  \[ -z "\$shome" \] || rm -rf "\$shome" 2>\/dev\/null$/  :/' lib
 mutant guard-off  's/^  n_realhome=\$(.*$/  n_realhome=0/' leak
 mutant one-store  's# "\$ACCOUNT_HOME/.heimdall/app/relay-approved"##' leak
+mutant no-handoff 's# "busy:\$ACCOUNT_HOME/.heimdall/handoff"##' leak
+mutant all-busy   's/return if \$busy && .*;$/return if $busy \&\& S_ISDIR($s[2]);/' leak
 wait
 
 echo "-- S. every suite gets a stand-in the real module believes -----------------------------------------------------------"
@@ -318,6 +326,8 @@ verdict shared    "every suite gets the same stand-in directory (the path no lon
 verdict kept      "the stand-in is left behind after its suite, and counted as that suite's leftover"
 verdict guard-off "the change count is forced to zero: a write to the account's own home no longer turns the run red"
 verdict one-store "the relay-approved store is no longer watched"
+verdict no-handoff "the handoff store is no longer watched: a sandbox's session record goes unseen"
+verdict all-busy   "the sandbox filter is gone: a live session's own records turn the sweep red"
 
 echo
 printf 'falsifiability: %d/%d\n' "$KILLED" "$TOTAL"
