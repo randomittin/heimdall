@@ -29,6 +29,10 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
+# Every `heimdall-checkpoint write` records a session handoff under $HOME/.heimdall (_record_handoff): this suite has a home of its own, so nothing reaches the operator's.
+SUITE_HOME="$(mktemp -d)" || exit 1
+export HOME="$SUITE_HOME"; unset HEIMDALL_HOME
+trap 'rm -rf "$SUITE_HOME"' EXIT
 CKPT="$REPO/bin/heimdall-checkpoint"
 
 PASS=0; FAIL=0

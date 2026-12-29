@@ -70,7 +70,8 @@
 #      marker file (.hmd-test-canonical-home). About twenty suites run connect/disconnect with HOME and HEIMDALL_HOME sandboxed and no seam of their own, and one sweep wrote ten records into
 #      the operator's real ~/.heimdall (2.4.9). So (a) every suite is launched with its OWN stand-in: a fresh 0700 directory under its TMPDIR (beside the run's scratch files when it has none),
 #      the marker made as the module requires, exported as HMD_TEST_CANONICAL_HOME and removed after the suite -- a suite that sets its own seam keeps its own; and (b) the sweep snapshots
-#      <pw_dir>/.heimdall/app/pair-optin and .../relay-approved (path, inode, size, mtime) before the first suite and after the last: an entry that is new, changed or gone makes the run RED
+#      <pw_dir>/.heimdall/app/pair-optin and .../relay-approved (path, inode, size, mtime) before the first suite and after the last, and, in .../app/account, .../continue and .../handoff, the
+#      records a sandbox made (a repository under a temporary directory, or a relay on loopback; a live session writes real ones there while the sweep runs): an entry that is new, changed or gone makes the run RED
 #      (REAL HOME WRITTEN), naming the entries and the suites that were running when each was written. The runner never writes, removes or restores anything in that home.
 #      HMD_TEST_ACCOUNT_HOME=DIR names the directory the guard takes for pw_dir (the tests of the guard point it at a fake one). Proof: test/run-all-real-home.test.sh.
 #
@@ -1136,7 +1137,8 @@ git -C "$REPO" stash list > "$WORK/stash-before.txt" 2>/dev/null
 # ── THE ACCOUNT'S OWN HOME, BEFORE SIDE (guarantee #10 above) ───────────────────────────────
 # ACCOUNT_HOME is what bin/lib/hmd_pair_optin.py calls the account's own home: pw_dir from the account database for this uid (perl's getpwuid: the module asks the same database), never $HOME,
 # which a session's environment sets. HMD_TEST_ACCOUNT_HOME names another directory for the tests of this guard; anything that is not an absolute path means there is no home to watch.
-# The guard watches the two stores a suite could leave a record in: <ACCOUNT_HOME>/.heimdall/app/pair-optin and .../relay-approved. _account_home_snapshot prints one sorted line per entry --
+# The guard watches the five per-user stores a suite could leave a record in, under <ACCOUNT_HOME>/.heimdall: app/pair-optin and app/relay-approved whole, and app/account, continue/ and handoff/
+# for the records a sandbox made (`busy:` below -- a live session writes its own there during a sweep, for a real repository or the hosted relay). _account_home_snapshot prints one sorted line per entry --
 # path, inode, size, mtime to the microsecond for a file, "(dir)" for a directory -- so an entry that appears, goes, or is written again (the store replaces a file on every write: a new inode)
 # shows as a different line. It only reads: nothing in that home is ever written, removed or restored by this runner.
 ACCOUNT_HOME="${HMD_TEST_ACCOUNT_HOME:-}"
@@ -1145,14 +1147,26 @@ case "$ACCOUNT_HOME" in /*) ;; *) ACCOUNT_HOME="" ;; esac
 _account_home_snapshot() {
   [ -n "$ACCOUNT_HOME" ] || return 0
   perl -MFile::Find -MFcntl=:mode -MTime::HiRes=lstat -e '
-    for my $top (@ARGV) {
+    my @tmp = map { (my $d = $_) =~ s{/+$}{}; "$d/" } grep { defined && m{^/.} } "/tmp", "/private/tmp", "/var/folders", "/private/var/folders", $ENV{TMPDIR};
+    sub sandbox_record {
+      open(my $h, "<", $_[0]) or return 1;
+      local $/; my $body = <$h>; close $h;
+      return 1 if $body =~ m{"relay"\s*:\s*"https?://(?:127\.0\.0\.1|localhost|\[::1\])[:/"]};
+      return 0 unless $body =~ m{"repo"\s*:\s*"([^"]*)"};
+      my $repo = $1;
+      return scalar grep { index($repo, $_) == 0 } @tmp;
+    }
+    for my $arg (@ARGV) {
+      my ($busy, $top) = $arg =~ /^busy:(.*)$/s ? (1, $1) : (0, $arg);
       my @t = lstat($top) or next;
       find({ no_chdir => 1, wanted => sub {
         my @s = lstat($_) or return;
+        return if $busy && !(S_ISREG($s[2]) && sandbox_record($_));
         print S_ISDIR($s[2]) ? "$File::Find::name\t(dir)\n" : join("\t", $File::Find::name, $s[1], $s[7], $s[9]) . "\n";
       } }, $top);
     }
-  ' -- "$ACCOUNT_HOME/.heimdall/app/pair-optin" "$ACCOUNT_HOME/.heimdall/app/relay-approved" 2>/dev/null | LC_ALL=C sort
+  ' -- "$ACCOUNT_HOME/.heimdall/app/pair-optin" "$ACCOUNT_HOME/.heimdall/app/relay-approved" \
+    "busy:$ACCOUNT_HOME/.heimdall/app/account" "busy:$ACCOUNT_HOME/.heimdall/continue" "busy:$ACCOUNT_HOME/.heimdall/handoff" 2>/dev/null | LC_ALL=C sort
 }
 _account_home_snapshot > "$WORK/real-home-before.txt"
 n_realhome=0
@@ -1858,7 +1872,7 @@ if [ "$n_treeviol" -gt 0 ]; then
   echo ""
 fi
 if [ "$n_realhome" -gt 0 ]; then
-  echo "${RED}${BLD}REAL HOME WRITTEN (${n_realhome})${OFF} — the account's own heimdall home (${ACCOUNT_HOME}/.heimdall: app/pair-optin and app/relay-approved) was NOT the same after the run as before it. Every suite is handed a stand-in for it (HMD_TEST_CANONICAL_HOME), so a write here went around that (a child started with env -i, a suite that unset it, a HOME it did not sandbox) or came from something beside the sweep. Nothing was removed or restored:"
+  echo "${RED}${BLD}REAL HOME WRITTEN (${n_realhome})${OFF} — the account's own heimdall home (${ACCOUNT_HOME}/.heimdall: app/pair-optin, app/relay-approved, or a sandbox's record in app/account, continue/ or handoff/) was NOT the same after the run as before it. Every suite is handed a stand-in for it (HMD_TEST_CANONICAL_HOME), so a write here went around that (a child started with env -i, a suite that unset it, a HOME it did not sandbox) or came from something beside the sweep. Nothing was removed or restored:"
   cat "$WORK/real-home-report.txt"
   echo ""
 fi
@@ -1897,9 +1911,9 @@ fi
 if [ -z "$ACCOUNT_HOME" ]; then
   echo "real-home: not checked (no absolute account home: the account database names none, or HMD_TEST_ACCOUNT_HOME is not an absolute path)"
 elif [ "$n_realhome" -eq 0 ]; then
-  echo "real-home: untouched (${ACCOUNT_HOME}/.heimdall/app/{pair-optin,relay-approved}: ${n_account_entries} entr$([ "$n_account_entries" = 1 ] && echo y || echo ies), none new, changed or gone)"
+  echo "real-home: untouched (${ACCOUNT_HOME}/.heimdall/app/{pair-optin,relay-approved} and sandbox records in app/account, continue/, handoff/: ${n_account_entries} entr$([ "$n_account_entries" = 1 ] && echo y || echo ies), none new, changed or gone)"
 else
-  echo "${RED}real-home: WRITTEN (${n_realhome} change(s) under ${ACCOUNT_HOME}/.heimdall/app -- see REAL HOME WRITTEN above)${OFF}"
+  echo "${RED}real-home: WRITTEN (${n_realhome} change(s) under ${ACCOUNT_HOME}/.heimdall -- see REAL HOME WRITTEN above)${OFF}"
 fi
 if [ "$DISK_HIT" -eq 1 ]; then
   echo "${RED}disk floor: TRIPPED before ${DISK_HIT_BEFORE} (${DISK_HIT_PHASE}) -- ${n_refused} suite(s) REFUSED, ${DISK_RETRIES_SKIPPED} re-run(s) skipped (see DISK FLOOR above)${OFF}"
