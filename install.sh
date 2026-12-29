@@ -91,26 +91,30 @@ resolved_version() {
 
 # keep_own_commits DIR: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When DIR has commits checked out that
 # neither the release just fetched, nor a tag, nor a remote branch has, and that the repository it came from does not list (or when git cannot tell), HEAD is kept under a ref, and the ref
-# is printed. Status 1: it could not be kept, so HEAD must not move.
+# is printed. Status 1: they could not be kept, so HEAD must not move, and what git said is printed. A clone that has lost a file of theirs is such a case: the file on disk is the last
+# copy, and no ref brings it back.
 keep_own_commits() {
-  local dir="$1" head own listed ref
-  head="$(git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || return 1
+  local dir="$1" head own listed ref said
+  if ! head="$(git -C "$dir" rev-parse --verify 'HEAD^{commit}' 2>&1)"; then printf '%s' "$head"; return 1; fi
   own="$(git -C "$dir" rev-list --count HEAD --not FETCH_HEAD --tags --remotes 2>/dev/null)" || own="unknown"
   if [ "$own" = 0 ]; then return 0; fi
   listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin 2>/dev/null)" || listed=""
   case "$listed" in *"$head"*) return 0 ;; esac
   ref="refs/hmd/before-update/$(printf '%.12s' "$head")"
-  git -C "$dir" update-ref "$ref" "$head" 2>/dev/null || return 1
+  if ! said="$(git -C "$dir" rev-list --objects "$head" --not FETCH_HEAD --tags --remotes 2>&1 >/dev/null)" || ! said="$(git -C "$dir" update-ref "$ref" "$head" 2>&1)"; then
+    printf '%s' "$said"
+    return 1
+  fi
   printf '%s' "$ref"
 }
 
-# in_the_way_fix DIR: what a person whose own files stop an update of DIR can do. The `hmd --reinstall` that comes with hmd_reinstall.py saves such files beside DIR and goes on; the one
-# before it removes DIR, records and all, so it is never suggested.
+# in_the_way_fix DIR FILES ELSE: what a person whose own FILES stop an update of DIR can do. The `hmd --reinstall` that comes with hmd_reinstall.py saves such files beside DIR and goes
+# on; the one before it removes DIR, records and all, so it is never suggested, and ELSE is what to do.
 in_the_way_fix() {
   if [ -f "$1/bin/lib/hmd_reinstall.py" ]; then
-    printf 'run: hmd --reinstall (it saves the files named above beside %s, then updates)' "$1"
+    printf 'run: hmd --reinstall (it saves %s beside %s, then updates)' "$2" "$1"
   else
-    printf 'move the files named above out of %s, then re-run the installer' "$1"
+    printf '%s, then re-run the installer' "$3"
   fi
 }
 
@@ -1879,8 +1883,10 @@ main() {
       if [ "$UPGRADING" -eq 1 ]; then
         if ! KEPT="$(keep_own_commits "$PLUGIN_DIR")"; then
           rm -f "$PLUGIN_DIR/.git/hmd-install"
+          printf '\n%s\n' "$KEPT"
           fail "could not keep the commits that are checked out in $PLUGIN_DIR" \
-            "see what git says there (git -C $PLUGIN_DIR status), then re-run the installer" "nothing was changed: previous install intact at $PLUGIN_DIR"
+            "$(in_the_way_fix "$PLUGIN_DIR" "the files you changed" "copy the files you changed out of $PLUGIN_DIR, run: git -C $PLUGIN_DIR checkout FETCH_HEAD")" \
+            "nothing was changed: previous install intact at $PLUGIN_DIR"
         fi
       fi
       if [ -n "$KEPT" ]; then
@@ -1895,7 +1901,8 @@ main() {
       fail "files that are not the release's are in its way in $PLUGIN_DIR" "move the files named above out of it, then run the same command again: it goes on from there" \
         "the program is half installed until then; those files are as they were"
     elif [ "$RC" -ne 0 ] && [ "$UPGRADING" -eq 1 ]; then
-      fail "files of yours in $PLUGIN_DIR are in the way of $REF" "$(in_the_way_fix "$PLUGIN_DIR")" "nothing was changed: previous install intact at $PLUGIN_DIR"
+      fail "files of yours in $PLUGIN_DIR are in the way of $REF" \
+        "$(in_the_way_fix "$PLUGIN_DIR" "the files named above" "move the files named above out of $PLUGIN_DIR")" "nothing was changed: previous install intact at $PLUGIN_DIR"
     elif [ "$RC" -ne 0 ]; then
       if [ "$BEGUN" -eq 1 ]; then undo_clone "$PLUGIN_DIR"; fi
       fail "$PLUGIN_DIR holds files and could not be turned into a Heimdall clone" \

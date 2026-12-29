@@ -4,7 +4,8 @@
 ~/.heimdall is the plugin clone AND the person's state: consent records (app/, where a recorded `hmd app disconnect` lives), continue/ and handoff/ records, keys,
 settings, ledgers. So the home is never moved, renamed or removed, and nothing in it that git does not track is touched:
   1. the installer is downloaded, and the release it pins is fetched into the clone (into a fresh clone beside the home when there is none that can be read);
-  2. tracked files the person changed, and files of theirs where the release has one, are copied with a patch to ~/.heimdall.edits-<time>/;
+  2. files of the release that the person changed, in a commit or not, and files of theirs where the release has one, are copied with a patch to ~/.heimdall.edits-<time>/, and
+     their commits keep a name in the clone. When git cannot tell what is theirs, every file that differs from the release is copied, and none is removed;
   3. each program file that differs is replaced in one step, files the release dropped are removed, and only then do HEAD and the index move;
   4. the installer runs over the refreshed clone for its setup steps. It is only ever run over a home that has a clone (or over no home at all): over one without,
      it clones into it, and removes it when that fails.
@@ -46,12 +47,12 @@ def interrupted(signum, _frame):
     raise Interrupted("interrupted by signal %d" % signum)
 
 
-def git(args, index=None, cwd=None):
-    """What `git ARGS` printed, as bytes. Stop, with git's own last line, when it fails."""
+def git(args, index=None, cwd=None, feed=b""):
+    """What `git ARGS` printed, as bytes, with `feed` on its stdin. Stop, with git's own last line, when it fails."""
     env = {name: value for name, value in os.environ.items() if name not in REDIRECTS}
     if index:
         env["GIT_INDEX_FILE"] = index
-    done = subprocess.run(["git"] + args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True)
+    done = subprocess.run(["git"] + args, env=env, cwd=cwd, input=feed, capture_output=True)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
         raise Stop("git %s failed: %s" % (next(word for word in args if not word.startswith("-")), said[-1] if said else "exit %d" % done.returncode))
@@ -154,16 +155,28 @@ def fetch(home, stage, repo, ref):
     return tree, commit_at(os.path.join(tree, ".git"), "HEAD"), os.path.join(tree, ".git"), old
 
 
-def own_commits(own, repo):
-    """A patch of the commits checked out in the home that no release holds; b"" when HEAD is a commit the repository itself lists, or they cannot be read."""
-    span = ["HEAD", "--min-parents=1", "--not", "--remotes", "--tags"]
-    try:
-        if not git(["--git-dir=" + own, "rev-list"] + span) or commit_at(own, "HEAD").encode("ascii") in git(["ls-remote", repo]):
-            return b""
-        return git(["--git-dir=" + own, "format-patch", "--stdout", "--no-ext-diff", "--no-textconv"] + span)
-    except Stop as error:
-        print("hmd --reinstall: could not tell whether the clone holds commits of your own (%s); it stays as it is." % error, flush=True)
-        return b""
+def release_below(own, repo, release):
+    """The commit of a release that the commits of the person's own are made on, or HEAD when none is checked out in the clone `own`. Stop when git cannot tell."""
+    known = [release]
+    with contextlib.suppress(FileNotFoundError):
+        with open(os.path.join(own, "shallow"), encoding="ascii") as cut:  # where a shallow history was cut off, which looks like a first commit, is a release
+            known += cut.read().split()
+
+    def others():
+        """[commit, its parents...] for each commit checked out that is in no tag, no remote branch and not in `known`, the newest first"""
+        said = git(["--git-dir=" + own, "rev-list", "--parents", "--ignore-missing", "--stdin", "HEAD", "--not", "--remotes", "--tags"],
+                   feed="".join("^%s\n" % commit for commit in known).encode("ascii"))
+        return [line.split() for line in said.decode("ascii").splitlines()]
+
+    found = others()
+    if found:
+        known += re.findall(r"^[0-9a-f]+", git(["ls-remote", repo]).decode("utf-8", "replace"), re.M)
+        found = others()
+    if not found:
+        return commit_at(own, "HEAD")
+    if any(len(line) != 2 for line in found):
+        raise Stop("a merge of yours, or a first commit, is checked out")
+    return found[-1][1]
 
 
 def check_room(home, wanted, old):
@@ -191,30 +204,48 @@ def changed(home, wanted, old):
     return found
 
 
-def save(home, paths, git_dir, old, commits):
-    """Copy `paths` to a new directory beside the home, with a patch of the tracked ones and of the person's `commits`, and say where."""
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    box = tempfile.mkdtemp(prefix=".heimdall.edits-%s." % stamp, dir=os.path.dirname(home))
-    for path in paths:
-        copy = os.path.join(box, "files", path)
-        os.makedirs(os.path.dirname(copy), exist_ok=True)
-        shutil.copy2(os.path.join(home, path), copy, follow_symlinks=False)
-    tracked = [path for path in paths if path in old]
-    if tracked:
+def attempt(args, cwd=None):
+    """What `git ARGS` printed, or b"" when it fails, which is said: the copies are the backup, and a damaged clone must not stop the run for want of a patch."""
+    try:
+        return git(args, cwd=cwd)
+    except Stop as error:
+        print("hmd --reinstall: no patch could be made (%s)." % error, flush=True)
+        return b""
+
+
+def save(home, paths, old, below, doubt, moves):
+    """Keep what is the person's, before anything changes, and say where: `paths` as copies in a new directory beside the home, with a patch of those of the `old` release, and the
+    commits made on the commit `below` (None: there are none) as a patch and, when the clone's HEAD is about to move (`moves`), under a ref. `doubt`: why git cannot tell what is
+    theirs, or None when it can."""
+    stamp, own = time.strftime("%Y%m%d-%H%M%S"), "--git-dir=" + os.path.join(home, ".git")
+    ref, tracked, kept = "refs/hmd/before-reinstall/" + stamp, [path for path in paths if path in old], []
+    changes = attempt([own, "--work-tree=" + home, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked, cwd=home) if tracked else b""
+    commits = attempt([own, "format-patch", "--stdout", "--no-ext-diff", "--no-textconv", below + "..HEAD"]) if below else b""
+    if moves and (below or doubt):
         try:
-            patch = git(["--git-dir=" + git_dir, "--work-tree=" + home, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked, cwd=home)
-        except Stop as error:  # the copies above are the backup; a damaged clone must not stop the run for want of a patch
-            print("hmd --reinstall: no patch could be made (%s)." % error, flush=True)
-        else:
-            with open(os.path.join(box, "changes.patch"), "wb") as out:
-                out.write(patch)
+            git([own, "update-ref", ref, "HEAD"])
+            kept.append("stay in the clone as " + ref)
+        except Stop as error:
+            if not commits:
+                raise Stop("the commits checked out in %s could not be kept (%s)" % (home, error))
+    if paths or commits:
+        box = tempfile.mkdtemp(prefix=".heimdall.edits-%s." % stamp, dir=os.path.dirname(home))
+        for path in paths:
+            copy = os.path.join(box, "files", path)
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            shutil.copy2(os.path.join(home, path), copy, follow_symlinks=False)
+        for name, patch in (("changes.patch", changes), ("commits.patch", commits)):
+            if patch:
+                with open(os.path.join(box, name), "wb") as out:
+                    out.write(patch)
+    if doubt:
+        print("hmd --reinstall: git cannot tell what is yours in the clone (%s), so every file that differs from the release counts as yours." % doubt, flush=True)
     if paths:
         print("hmd --reinstall: %d file(s) of yours differ from the release. They are saved in %s" % (len(paths), box), flush=True)
     if commits:
-        git(["--git-dir=" + os.path.join(home, ".git"), "update-ref", "refs/hmd/before-reinstall/" + stamp, "HEAD"])
-        with open(os.path.join(box, "commits.patch"), "wb") as out:
-            out.write(commits)
-        print("hmd --reinstall: your own commits are saved as a patch in %s, and stay in the clone as refs/hmd/before-reinstall/%s" % (box, stamp), flush=True)
+        kept.insert(0, "are saved as a patch in " + box)
+    if kept:
+        print("hmd --reinstall: %s %s" % ("the commits you made" if below else "the commits that were checked out", ", and ".join(kept)), flush=True)
 
 
 def replace(home, tree, path):
@@ -269,11 +300,17 @@ def refresh(home, stage):
         if "bin/heimdall" not in wanted or ".claude-plugin/plugin.json" not in wanted:
             raise Stop("%s at %s is not a heimdall release" % (repo, ref))
         check_room(home, wanted, old or {})
+        own, below, doubt = os.path.join(home, ".git"), None, None
+        if old is not None:
+            try:
+                base = release_below(own, repo, commit)
+                if base != commit_at(own, "HEAD"):  # what their commits changed is theirs, and what they added is not for a release to remove
+                    old, below = files_of(own, base), base
+            except Stop as error:
+                old, doubt = None, error
         mine = changed(home, wanted, old or {})
-        own = os.path.join(home, ".git")
-        commits = own_commits(own, repo) if os.path.isdir(own) else b""
-        if mine or commits:
-            save(home, mine, git_dir, old or {}, commits)
+        if mine or below or doubt:
+            save(home, mine, old or {}, below, doubt, git_dir == own)
         for path in sorted(wanted, key=lambda name: (name in LAST, name)):
             replace(home, tree, path)
         spelled = {name.casefold(): name for name in wanted}

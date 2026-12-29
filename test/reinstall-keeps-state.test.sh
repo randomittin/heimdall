@@ -19,11 +19,13 @@
 #   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
 #       not write whole (which git calls done). It never says it finished, no state is touched, and the same command run again finishes, a newer release included. A file of
 #       theirs written in between stops it and stays. While another installer runs, nothing is touched. `hmd update` and `hmd --reinstall` finish such a home too
+#   R10 `hmd --reinstall` over a commit of theirs, also when git cannot tell which commits are theirs or show them in a patch: the files it changed are copied beside the home, the ones
+#       it added (records among them) stay, and it keeps a name. install.sh stops when the clone has lost a file of that commit: the one on disk is the last copy
 #
 # HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
 # else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 and R9 run the real install.sh, ended where its
 # fetch step ends: the rest of it is test/use-cases/journeys/01.
-# budget: about 90 s solo: some fifty small local clones.
+# budget: about 90 s solo: some sixty small local clones.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,9 +69,10 @@ out=""
 while [ $# -gt 0 ]; do [ "$1" != "-o" ] || { out="$2"; shift; }; shift; done
 if [ -n "$out" ]; then cat "$FAKE_INSTALLER" >"$out"; else cat "$FAKE_INSTALLER"; fi
 SH
-# git, with a hook: the first fetch or clone OF THE RELEASE runs the script $DURING names (TOOL_PID: the process that started git)
+# git, with a hook: the first fetch or clone OF THE RELEASE runs the script $DURING names (TOOL_PID: the process that started git). The command $FAIL_GIT names fails
 cat >"$FAKEBIN/git" <<'SH'
 #!/bin/sh
+case "${FAIL_GIT:+ $* }" in *" ${FAIL_GIT:-} "*) echo "fatal: $FAIL_GIT was told to fail" >&2; exit 128 ;; esac
 case " $* " in
   *" fetch "*" $FAKE_SRC "*|*" clone "*" $FAKE_SRC "*)
     if [ -n "${DURING:-}" ] && [ ! -e "$DURING.done" ]; then : >"$DURING.done"; TOOL_PID=$PPID sh "$DURING"; [ ! -e "$DURING.stop" ] || exit 1; fi ;;
@@ -86,7 +89,7 @@ DEFAULT_REF="v2"
 h="$HOME/.heimdall"; ref="${HEIMDALL_REF:-$DEFAULT_REF}"
 : >"$INSTALLER_RAN"
 if [ -d "$h/.git" ]; then
-  git -C "$h" remote set-url origin "$HEIMDALL_REPO"
+  git -C "$h" remote set-url origin "$HEIMDALL_REPO" 2>/dev/null || git -C "$h" remote add origin "$HEIMDALL_REPO"
   git -C "$h" fetch -q origin "$ref" && git -C "$h" checkout -q FETCH_HEAD
 else
   git clone -q "$HEIMDALL_REPO" "$h" || { rm -rf "$h"; exit 1; }
@@ -222,7 +225,7 @@ blob="$("$REALGIT" -C "$D" rev-parse HEAD:bin/heimdall)"; rm -f "$D/.git/objects
 is "control: the clone is missing an object" no "$("$REALGIT" -C "$D" cat-file -e "$blob" 2>/dev/null && echo yes || echo no)"
 reinstall; finished "R3 a clone missing an object"
 is "R3 a clone missing an object is kept, not deleted" 1 "$(ls -d "$D"/.git.broken-* 2>/dev/null | wc -l | tr -d ' ')"
-is "R3 a clone missing an object: their commit is saved all the same, and no file is taken for an edit" "1 " "$(cat "$H"/.heimdall.edits-*/commits.patch 2>/dev/null | grep -c '^+committed') $(ls "$H"/.heimdall.edits-*/files 2>/dev/null)"
+is "R3 a clone missing an object: their commit is saved all the same, and no other file is taken for an edit" "1 ./bin/program" "$(cat "$H"/.heimdall.edits-*/commits.patch 2>/dev/null | grep -c '^+committed') $(cd "$H"/.heimdall.edits-*/files 2>/dev/null && find . -type f)"
 new_home shallow; rm -rf "$D/.git"; "$REALGIT" clone -q --depth 1 --branch v1 "file://$SRC" "$T/shallow.git" && mv "$T/shallow.git/.git" "$D/.git"
 "$REALGIT" -C "$D" checkout -qf v1 && "$REALGIT" -C "$D" sparse-checkout set --no-cone '/bin/' '/.claude-plugin/'
 is "control: a shallow clone with a sparse tree, as a lean install is" "yes no" "$("$REALGIT" -C "$D" rev-parse --is-shallow-repository | sed s/true/yes/) $([ -e "$D/install.sh" ] && echo yes || echo no)"
@@ -381,6 +384,37 @@ run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=1.0.0 bash "$D/bin/heimdall-
 is "R9 nor does the updater call it up to date" yes "$(downloaded)"
 reinstall; finished "R9 hmd --reinstall over it"
 is "R9 hmd --reinstall leaves no mark of the stopped run" "" "$(marks)"
+
+# R10: a commit of theirs is checked out, and git cannot tell it from a release's, cannot show it whole in a patch, or has lost part of it
+their_work() { printf 'added\n' >"$D/bin/theirs"; "$REALGIT" -C "$D" add -A; own_commit; }   # it changes a file of the release and adds one, and tracks the records git does not ignore
+had() {  # had LABEL [kept]: the release is in place, and nothing of that commit is lost (`kept`: git could not tell which files were a release's, so none is removed)
+  finished "$1" "${2:-}"
+  box="$(ls -d "$H"/.heimdall.edits-* 2>/dev/null | head -n 1)"
+  is "$1: what they changed is copied beside the home, what they added is where it was" "committed added" "$(cat "$box/files/bin/program" 2>/dev/null) $(cat "$D/bin/theirs" 2>/dev/null)"
+  says "$1: the run says where the copy is" "${box:-a copy beside the home}"
+}
+named() {  # named LABEL: and the commit itself has a name
+  is "$1: the commit keeps a name in the clone" "$MINE" "$("$REALGIT" -C "$D" for-each-ref --format='%(objectname)' refs/hmd/before-reinstall)"
+  says "$1: which the run says" refs/hmd/before-reinstall/
+}
+new_home unlisted; their_work
+is "R10 control: their commit tracks a file they added, and records" "bin/theirs signing/key" "$("$REALGIT" -C "$D" ls-files bin/theirs signing/key | tr '\n' ' ' | sed 's/ $//')"
+FAIL_GIT=ls-remote reinstall; had "R10 the repository's list cannot be had" kept; named "R10 the repository's list cannot be had"
+new_home merged; "$REALGIT" -C "$D" checkout -q -b side; "$REALGIT" -C "$D" commit -q --allow-empty -m side; "$REALGIT" -C "$D" checkout -q v1
+"$REALGIT" -C "$D" merge -q --no-ff --no-commit side; their_work
+is "R10 control: the commit is a merge" 2 "$("$REALGIT" -C "$D" rev-list --parents -n 1 HEAD | awk '{print NF - 1}')"
+reinstall; had "R10 their change is part of a merge" kept; named "R10 their change is part of a merge"
+new_home first; rm -rf "$D/.git"; "$REALGIT" -C "$D" init -q; their_work
+reinstall; had "R10 the whole history is theirs" kept; named "R10 the whole history is theirs"
+new_home noref; their_work; "$REALGIT" -C "$D" update-ref refs/hmd v1
+reinstall; had "R10 no ref can be written"
+is "R10 no ref can be written: the patch holds the commit" 1 "$(grep -c '^+committed' "$box/commits.patch" 2>/dev/null)"
+new_install lost; their_work; blob="$("$REALGIT" -C "$D" rev-parse HEAD:bin/program)"; rm -f "$D/.git/objects/${blob:0:2}/${blob:2}"
+installer v2; fails "R10 the file on disk is the last copy: install.sh stops"
+is "R10 with nothing changed" "committed theirs" "$(where)"
+says "R10 it names what is lost" "$blob"
+says "R10 and says what to do" "hmd --reinstall"
+reinstall; had "R10 which does it"; named "R10 which does it"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
