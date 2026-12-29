@@ -258,13 +258,14 @@ LLAMA = "http://127.0.0.1:%s" % get(llama_port).strip()
 
 
 class Odd(BaseHTTPRequestHandler):
-    """A local server answering /v1/models with a shape that cannot be read: the laptop cannot tell what it can do."""
+    """A local server answering /v1/models with something nested too deep to read: the laptop cannot tell what it can do. (A listing
+    that only has the wrong parts is not that: it reads as no local server.)"""
 
     def log_message(self, *_):
         return
 
     def do_GET(self):
-        body = json.dumps({"data": [{"id": "qwen", "status": {"args": 5}}]}).encode("utf-8")
+        body = b"[" * 500000
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
