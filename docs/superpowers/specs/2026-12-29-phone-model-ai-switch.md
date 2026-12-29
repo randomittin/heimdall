@@ -134,7 +134,7 @@ Additive key on `/api/state` and every state frame. Absent = the laptop is too o
 }
 ```
 
-- `ai`: `claude` | `local` | `third-party` (launched under `hmd fallback` switch routing). `model` is the transcript's last model, matched against `[A-Za-z0-9._\[\]-]{1,64}`, else null.
+- `ai`: `claude` | `local` | `third-party` (launched under `hmd fallback` switch routing). `model` signed the conversation's last answer, matched against `[A-Za-z0-9._\[\]-]{1,64}`, else null; null too from a switch to the first answer after it, when the last one is still the previous model's (the app shows only the AI's name then).
 - `status`: `queued` | `preparing` | `switching`. `outcome`: `done` | `rolled-back` | `failed` | `expired` | `cancelled`.
 - Choice `reason`: `session-too-large`, `session-size-unknown`, `context-too-small`, `local-down`, `not-signed-in`, `fallback-switch-on`, `laptop-consent-needed`.
 - `last.reason`: `local-start-failed`, `local-model-missing`, `cloud-probe-failed`, `session-too-large`, `start-failed`, `ready-timeout`, `term-ignored`.

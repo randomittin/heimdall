@@ -308,6 +308,32 @@ def scenarios():
     transcript(ran.sid, turn(4300, model="qwen"))
     check("...which is never named", way_back(ran), (["--resume", ran.sid], [""]))
 
+    # -- the model the phone shows: that of the last answer, and none while what runs now has not answered ----------------------
+    seen = World("seen")
+
+    def shown():
+        state = seen.state()
+        return state["current"]["choice"], state["current"]["model"], state["session_tokens"]
+
+    check("a claude that was given no model goes on with the conversation's", shown(), ("claude:default", "claude-opus-5-6", 5000))
+    child = spawn(["sleep", "90"]).pid
+    publish(seen, child, "--ai", "local", "--choice", "local:auto", "--model", "default")
+    check("after a switch there is none: the last answer is the previous model's", shown(), ("local:auto", None, 5000))
+    transcript(seen.sid, json.dumps({"type": "user", "message": {"content": "go on"}}), turn(9000, model="claude-haiku-4-5", isSidechain=True))
+    publish(seen, child, "--ai", "local", "--choice", "local:auto", "--model", "default")
+    check("...also when the record is written again after a prompt", shown(), ("local:auto", None, 5000))
+    transcript(seen.sid, turn(5100, model="qwen", requestedModel="claude-opus-5-6"))
+    check("until the new claude has answered", shown(), ("local:auto", "qwen", 5100))
+    publish(seen, child, "--ai", "local", "--choice", "local:strong")
+    check("the same when another local model takes over in the running claude", shown(), ("local:strong", None, 5100))
+    check("(which has a model of its own to come back on)", way_back(seen), (["--resume", seen.sid], ["claude-opus-5-6"]))
+    transcript(seen.sid, turn(5200, model="muse", requestedModel="claude-opus-5-6"))
+    check("...until that one has", shown(), ("local:strong", "muse", 5200))
+    publish(seen, spawn(["sleep", "90"]).pid, "--ai", "claude", "--choice", "claude:haiku", "--model", "haiku")
+    check("and back on the cloud", shown(), ("claude:haiku", None, 5200))
+    session_file(S.discover(seen.repo)[0]["child"], str(uuid.uuid4()))
+    check("/clear: a conversation without an answer has none either", shown(), ("claude:haiku", None, 0))
+
     # -- the state block of section 5.3 --------------------------------------------------------------------------------
     check("state keys", sorted(state), ["choices", "current", "last", "origin", "pending", "reason", "session_tokens",
                                         "supported", "v"])

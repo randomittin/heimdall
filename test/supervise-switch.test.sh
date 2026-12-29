@@ -448,6 +448,9 @@ def roundtrip(s):
     if not s.outcome("cloud -> local: done", "done"):
         return
     s.check("the record says local, origin still cloud, nothing pending", s.current() == ("claude", "local", "local:auto") and s.pending() is None, s.state())
+    shown = [s.state()["current"]["model"]]
+    s.answer("qwen", requestedModel="claude-opus-5-6")
+    s.check("the phone is shown no model until the new claude has answered, then its own", shown + [s.state()["current"]["model"]] == [None, "qwen"], s.state())
     local = s.starts()[1]
     env, record = local["env"], s.record()
     s.check("the local child has the launcher's environment for local, and no restart was counted (I9)",
@@ -469,7 +472,7 @@ def roundtrip(s):
     s.log_mark("phone-picks-opus")
     s.phone("claude:opus", confirm=True)
     if s.outcome("local -> cloud, confirmed: done", "done"):
-        s.check("the record says claude:opus", s.current() == ("claude", "claude", "claude:opus"), s.state())
+        s.check("the record says claude:opus, and does not call it qwen", s.current() == ("claude", "claude", "claude:opus") and s.state()["current"]["model"] is None, s.state())
         env = s.starts()[2]["env"]
         s.check("the cloud child has the environment of the first one again", env["HMD_BACKEND"] == "claude-code" and env["HMD_EXEC_BACKEND"] == "agy"
                 and "HMD_LOCAL_STRATEGY_FILE" not in env, env)
@@ -633,6 +636,7 @@ def own_model(s):
     s.phone("local:auto")
     s.outcome("(setup) the new claude dies", "rolled-back", "start-failed")
     s.check("the way back names no model, so claude goes on with the one that was running", (s.starts()[-1]["resume"], s.starts()[-1]["model"]) == (s.sid, "none"), s.trace())
+    s.check("...which is the one the phone shows", s.wait(lambda: s.record()["child"] == s.starts()[-1]["pid"], 15) and s.state()["current"]["model"] == SONNET, s.state())
     s.phone("local:auto")
     s.outcome("(setup) on local", "done")
     s.phone("claude:default", confirm=True)

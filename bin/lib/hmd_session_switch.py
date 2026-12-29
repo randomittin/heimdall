@@ -25,7 +25,7 @@ and closed to group and others -- hmd_private_state). <id> is "w-" + 8 hex; time
          "cloud_ready": bool,"routed": bool (fallback routing would send a claude child to a third party),
          "model": the --model the child was given|null,"session": the conversation it was given|null,
          "mark": bytes of that conversation's transcript then|null without a --model: the child is on the model the last turn asked
-         for, which is what a resume without --model goes on with}
+         for, which is what a resume without --model goes on with. All three anew when a running child gets another choice}
     switch.json         the one request, written by the phone side (submit); a newer one replaces it:
         {"v":1,"id","choice","from": current choice,"cancel": bool,"confirm": bool,"requested_at","expires_at": +900,
          "launcher_started"}
@@ -43,6 +43,7 @@ Also: <repo>/.heimdall/ui/switch.rev (REV_REL) is rewritten on every change; $HE
 PHONE SIDE (import)
     build_state(repo) -> the `ai_switch` block of 5.3. Not switchable: "supported" false, "reason" unsupervised |
         multiple-sessions | backend-unsupported, "choices" []. The current choice is always available, with "confirm" false.
+        current.model signed the last answer; null when that came before the current choice (see "mark").
     submit(repo, choice, confirm=False, request_id=None) -> {"id","choice","effective": at-idle|next-request,
         "detail": None|"unchanged"|"cancelled"}; writes switch.json, sends SIGUSR1. Raises Refused(.code), in this order:
         bad-params (request id), unsupervised|multiple-sessions|backend-unsupported, unknown-id, choice-unavailable,
@@ -369,11 +370,15 @@ def initial_choice(ai, home):
     return {"fast": "local:fast", "strong": "local:strong"}.get(strategy, "local:auto")
 
 
-def _given(previous, child, model, session, env):
-    """The record's "model", "session" and "mark": taken when `child` is a new one, kept for as long as it runs."""
-    if child is not None and previous.get("child") == child:
+def _given(previous, child, choice, model, session, env):
+    """The record's "model", "session" and "mark": taken when `child` is a new one and kept while it runs on the same choice."""
+    if child is None or previous.get("child") != child:
+        return {"model": model, "session": session, "mark": transcript_info(session, env)["size"] if model else None}
+    if previous.get("choice") == choice:
         return {name: previous.get(name) for name in ("model", "session", "mark")}
-    return {"model": model, "session": session, "mark": transcript_info(session, env)["size"] if model else None}
+    # between the local models, in the claude that runs: its next answer is the first of the new one
+    talk = _conversation(previous, None, env)
+    return {"model": None if _tells_model(previous, talk) else previous.get("model"), "session": talk["session"], "mark": talk["size"]}
 
 
 def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, routed=False, claude="claude", model=None, session=None,
@@ -395,7 +400,7 @@ def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, rou
         ready = ai == "claude" or (ai not in OTHER_BACKENDS and cloud_ready(claude, env))
     record = {"v": 1, "pid": pid, "started": started, "repo": repo_root(repo), "child": child, "ai": ai,
               "choice": None if ai in OTHER_BACKENDS else choice, "origin": origin, "cloud_ready": ready, "routed": bool(routed)}
-    record.update(_given(previous, child, model, session, env))
+    record.update(_given(previous, child, record["choice"], model, session, env))
     if not _valid_record(record, pid):
         raise ValueError("not a record of the protocol: ai %r, choice %r, origin %r, child %r, model %r, session %r"
                          % (ai, choice, origin, child, model, session))
@@ -573,7 +578,7 @@ def _conversation(record, session, env):
 
 def _tells_model(record, talk):
     """Whether the last turn of the conversation `talk` says which model the launcher's child is on: not while the child was
-    given one and has not answered since."""
+    given one, or another choice, and has not answered since."""
     mark = record.get("mark")
     return mark is None or (talk["at"] is not None and (talk["session"] != record.get("session") or talk["at"] >= mark))
 
@@ -867,7 +872,7 @@ def _describe(record, home, env, now):
         pending = {"id": asked["id"], "choice": asked["choice"], "status": "queued", "blocked": None,
                    "requested_at": asked["requested_at"], "expires_at": asked["expires_at"]}
     return {"v": 1, "supported": True, "reason": None, "origin": record["origin"],
-            "current": {"ai": record["ai"], "choice": record["choice"], "model": talk["model"]},
+            "current": {"ai": record["ai"], "choice": record["choice"], "model": talk["model"] if _tells_model(record, talk) else None},
             "session_tokens": talk["tokens"], "choices": choices, "pending": pending, "last": status["last"]}
 
 
