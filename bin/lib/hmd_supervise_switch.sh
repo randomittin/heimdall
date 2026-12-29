@@ -18,8 +18,9 @@
 # What must hold (I1-I9 of the spec) and where it does. A cloud child is only ever started from _hmd_sw_ended after a proof, which the module gives for a
 # confirmed request alone, or as the previous command it came from. A session moved to local is never started as anything else: _hmd_sv_allowed, in front of every
 # start. The old child is signalled only after everything that can fail has not, so a failure before that leaves it as it was. Both commands are composed before
-# the TERM: going back asks nothing of a machine on which something has just failed. A TERM that was ignored is still delivered: an exit 143 of that child later
-# brings the previous command back, as in hmd_supervise.sh (F8). A swap is not an update restart: HMD_RESTART_COUNT does not move.
+# the TERM, and what they need is looked for: going back asks nothing of a machine on which something has just failed. A TERM that was ignored is still
+# delivered: an exit 143 of that child later brings the previous command back, as in hmd_supervise.sh (F8). A swap is not an update restart: HMD_RESTART_COUNT
+# does not move.
 
 # one verb of the protocol module; its messages for a person go nowhere, because claude is on the screen
 _hmd_sw() { HEIMDALL_HOME="$_HMD_SV_HOME" python3 -I -B "$_HMD_SW_PY" "$@" 2>/dev/null </dev/null; }
@@ -36,7 +37,7 @@ _hmd_sw_field() {
 # everything a launcher leaves in its directory
 _hmd_sw_clear() {
   local name
-  for name in launcher.json switch.json switch-status.json local-strategy notice.json notice-told switch.lock proof req.json restarting.json supervisor.log; do
+  for name in launcher.json switch.json switch-status.json local-strategy notice.json notice-told switch.lock proof req.json restarting.json supervisor.log preamble; do
     rm -f "$1/$name" "$1/$name".tmp* 2>/dev/null || true
   done
   rm -f "$1"/notice.taken-* 2>/dev/null || true
@@ -338,6 +339,22 @@ _hmd_sw_live() {
   _hmd_sw_end done
 }
 
+# is everything there that the `new` or the `old` command is started with? claude ends at once without its plugin or its preamble (2.1.358), and `--help` of the
+# local backend loads all that its `run` does. In a subshell: nothing of the command takes hold
+_hmd_sw_complete() (
+  _hmd_sw_use "$1"
+  command -v "$_HMD_SW_CLAUDE" >/dev/null 2>&1 || exit 1
+  if [ "$_HMD_SW_AI" = local ]; then "$_HMD_SV_BIN" --help >/dev/null 2>&1 </dev/null || exit 1; fi
+  set -- ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --plugin-dir) [ -d "$2" ] || exit 1 ;;
+      --append-system-prompt-file) [ -f "$2" ] && [ -r "$2" ] || exit 1 ;;
+    esac
+    shift
+  done
+)
+
 # the swap up to its TERM: two SAFE answers HMD_RESTART_RECHECK_S apart, with everything that can still fail in between. Unlike an update restart it runs no
 # `heimdall-checkpoint write`: that also writes .planning/settings.json, which a switch never changes (I8), and claude's own SessionEnd hook, which runs when our
 # TERM ends it, saves a checkpoint anyway
@@ -350,6 +367,7 @@ _hmd_sw_swap() {
   _HMD_SW_OLD=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_CHOICE" --session "$sid") || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_strategy || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_still || return 0
+  if ! _hmd_sw_complete new || ! _hmd_sw_complete old; then _hmd_sw_fail start-failed; return 0; fi
   if ! _hmd_sw_safe; then _hmd_sw_blocked; return 0; fi
   if [ "$_HMD_SW_SID" != "$sid" ]; then return 0; fi  # /clear since the first answer: another conversation, both commands anew
   _hmd_sw_wanted || return 0

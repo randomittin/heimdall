@@ -21,7 +21,8 @@
 #                             it ends in `exit`, which then only ends the subshell. The launcher's EXIT trap does not run on an exec
 # What it gives claude (all exported before the child starts; claude is a DIRECT child of HMD_LAUNCHER_PID, as the Stop hook checks)
 #   HMD_LAUNCHER_PID          this launcher's pid: the hook sends USR1 to it
-#   HMD_RESTART_DIR           a 0700 directory ($HEIMDALL_HOME/restart/<pid>, the same one across the exec: the pid is kept) where the hook writes req.json
+#   HMD_RESTART_DIR           a 0700 directory ($HEIMDALL_HOME/restart/<pid>, the same one across the exec: the pid is kept) where the hook writes req.json;
+#                             claude's --append-system-prompt-file names the copy of the launcher's preamble in it (_hmd_sv_keep_preamble)
 #   HMD_LAUNCHER_START_HMD    the hmd version in .claude-plugin/plugin.json when this launcher started (what `heimdall-update-pending` compares with)
 #   HMD_RESTART_TTY           the tty whose atime is the last keystroke (the gate's quiet window); a value already set is kept
 # The phone's switch of the model or the AI (docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md) is served from the same loop by the sibling
@@ -146,6 +147,21 @@ _hmd_sv_tty_restore() {
   if [ -n "$_HMD_SV_STTY" ]; then stty "$_HMD_SV_STTY" 2>/dev/null || true; fi
 }
 
+# the preamble is a temp file of the launcher in /tmp, where macOS removes what nobody has used for three days, and claude ends at once without the file it is
+# given. A switch starts claude again after any time: every start of this launcher is given a copy (0600) in its own directory, which goes with the launcher
+_hmd_sv_keep_preamble() {
+  local i copy="$HMD_RESTART_DIR/preamble"
+  for ((i = 1; i < ${#_HMD_SV_ARGS[@]}; i++)); do
+    if [ "${_HMD_SV_ARGS[$((i - 1))]}" != --append-system-prompt-file ]; then continue; fi
+    if ( umask 077; cat "${_HMD_SV_ARGS[$i]}" > "$copy.tmp.$$" && mv -f "$copy.tmp.$$" "$copy" ) 2>/dev/null; then
+      _HMD_SV_ARGS[$i]=$copy
+    else
+      rm -f "$copy.tmp.$$" 2>/dev/null || true
+      _hmd_sv_log "the preamble could not be copied: ${_HMD_SV_ARGS[$i]} is used, and no switch is made once it is gone"
+    fi
+  done
+}
+
 # everything the supervised path needs; 1 (so the caller launches claude bare) when any of it is missing: a supervisor that could not relaunch is only risk
 _hmd_sv_setup() {
   local lib_dir bin_dir plugin_dir
@@ -192,6 +208,7 @@ _hmd_sv_setup() {
   _HMD_SW_ON=0
   _HMD_SW_STATE=""
   _HMD_SW_TERMED=""
+  _hmd_sv_keep_preamble
   return 0
 }
 
@@ -462,7 +479,7 @@ hmd_supervised_launch() {
   trap ':' USR1
   trap - INT
   if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_over "$rc" || true; fi
-  rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" 2>/dev/null || true
+  rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" "$HMD_RESTART_DIR/preamble" 2>/dev/null || true
   rmdir "$HMD_RESTART_DIR" 2>/dev/null || true
   return "$rc"
 }

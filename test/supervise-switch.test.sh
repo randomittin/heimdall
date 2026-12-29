@@ -31,6 +31,15 @@ cat > "$T/bin/claude" <<'EOF'
 #!/bin/sh
 # claude on PATH: signed in; everything else is the recording double. In a local session it notes the gateway it was given, so the test can talk to it.
 if [ "${1:-}" = auth ]; then exit 0; fi
+# like the real one (2.1.358), which ends at once when its preamble or its plugin is not there
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --append-system-prompt-file) [ -e "$a" ] || { echo "Error: Append system prompt file not found: $a" >&2; exit 1; } ;;
+    --plugin-dir) [ -d "$a" ] || { echo "--agent 'heimdall' not found." >&2; exit 1; } ;;
+  esac
+  prev=$a
+done
 if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then printf '%s\n%s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$SC_DIR/gateway"; fi
 exec bash "$FAKE_CLAUDE_SH" "$@"
 EOF
@@ -398,6 +407,11 @@ class Scene:
         self.llama.terminate()
 
 
+def given(start, option):
+    """What the claude of this start was given for `option`."""
+    return dict(zip(start["argv"], start["argv"][1:])).get(option)
+
+
 def told(answer, event, wording):
     """Is this hook answer a message to the person and context for the model?"""
     status, said = answer
@@ -433,8 +447,8 @@ def roundtrip(s):
             and env["HMD_LOCAL_STRATEGY_FILE"] == "%s/restart/%d/local-strategy" % (s.hh, record["pid"]) and "HMD_RESTART_COUNT" not in env, env)
     s.check("the strategy file holds the choice's strategy", read(env["HMD_LOCAL_STRATEGY_FILE"]) == "ensemble\n", read(env["HMD_LOCAL_STRATEGY_FILE"]))
     s.check("the opening prompt is not said again, every other argument is kept",
-            local["argv"][:10] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:7] and first["argv"][0] == "Continue from the checkpoint."
-            and first["argv"][-1] == s.path("pre amble"), (first["argv"], local["argv"]))
+            local["argv"][:11] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:] and first["argv"][0] == "Continue from the checkpoint."
+            and first["argv"][1:7] == ["--agent", "heimdall", "--dangerously-skip-permissions", "--plugin-dir", s.env["SC_PLUGIN"], "--append-system-prompt-file"], (first["argv"], local["argv"]))
     line = "[heimdall] phone switched this session: claude:default -> local:auto - same conversation"
     s.check("the terminal says so", s.terminal().count(line) == 1, s.terminal())
     s.check("a nested or headless claude does not take the notice", s.hook("UserPromptSubmit", session="sid-other") == (0, None)
@@ -468,7 +482,47 @@ def fresh(s):
     s.check("...and the session stays local, unprobed", len(s.starts()) == 2 and not s.events("probe") and s.current()[1] == "local", s.trace())
 
 
+@scene("preamble-gone", script="@0 set status=idle\n@1 set status=idle\n@2 exit 1\n@3 set status=idle\n")
+def preamble_gone(s):
+    # bin/heimdall writes the preamble to /tmp, where macOS removes what nobody has used for three days
+    if not s.launch():
+        return
+    os.unlink(s.path("pre amble"))
+    s.phone("local:auto")
+    if not s.outcome("the launcher's temporary preamble is long gone: a switch works all the same", "done"):
+        return
+    copy = given(s.starts()[1], "--append-system-prompt-file")
+    s.check("claude was given a private copy in the launcher's own directory", copy == "%s/restart/%d/preamble" % (s.hh, s.record()["pid"]) and read(copy) == "the preamble\n"
+            and os.stat(copy).st_mode & 0o777 == 0o600 and os.stat(os.path.dirname(copy)).st_mode & 0o777 == 0o700, copy)
+    s.phone("claude:opus", confirm=True)
+    s.outcome("...and so does the way back from a switch that fails", "rolled-back", "start-failed")
+    s.check("the session goes on where it was", [event["gateway"] for event in s.starts()] == [False, True, False, True] and s.current() == ("claude", "local", "local:auto"), s.trace())
+    s.check("the end of the launcher takes the copy with it", s.type_exit() == "0" and os.listdir(s.hh + "/restart") == [], os.listdir(s.hh + "/restart"))
+
+
 # ------------------------------------------------------------------------------------------------------------------------------------ failures, before
+@scene("files-gone")
+def files_gone(s):
+    if s.env["SC_PLUGIN"] == REPO:
+        s.env["SC_PLUGIN"] = broken_plugin("files-gone")  # a tree that can lose a file
+    if not s.launch():
+        return
+    pid, preamble = s.starts()[0]["pid"], given(s.starts()[0], "--append-system-prompt-file")
+    os.rename(preamble, preamble + ".away")
+    s.phone("local:auto")
+    s.outcome("a file that the new command needs is gone: failed", "failed", "start-failed")
+    if not s.check("...before the old claude was signalled (I4)", alive(pid) and len(s.starts()) == 1 and not s.events("signal") and s.current() == ("claude", "claude", "claude:default"), s.trace()):
+        return
+    os.rename(preamble + ".away", preamble)
+    s.phone("local:auto")
+    if not s.outcome("(setup) on local", "done"):
+        return
+    s.write("after-safe", 'rm "$SC_PLUGIN/bin/heimdall-local"\n')
+    s.phone("claude:opus", confirm=True)
+    s.outcome("the way back is gone: failed too", "failed", "start-failed")
+    s.check("...and the local claude was not signalled", alive(s.starts()[1]["pid"]) and len(s.starts()) == 2 and s.current() == ("claude", "local", "local:auto"), s.trace())
+
+
 def refuse_to_start(s):
     s.write("serve", "#!/bin/sh\necho 'cannot load the model' >&2\nexit 1\n")
     os.chmod(s.path("serve"), 0o755)
@@ -712,6 +766,7 @@ def mutant(name, body, *edits, **options):
 
 
 mutant("proof-ignored", preflight_fails, (SWITCH_SH, 'if [ "$(_hmd_sw_field "$out" ok)" != 1 ]; then', "if false; then"))
+mutant("files-unchecked", files_gone, (SWITCH_SH, "if ! _hmd_sw_complete new || ! _hmd_sw_complete old; then", "if false; then"))
 mutant("rollback-to-new", new_dies, (SWITCH_SH, "  _hmd_sw_use old\n", "  _hmd_sw_use new\n"), sid="sid-13d", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n")
 mutant("choice-forgotten", update, (SWITCH_SH, 'export HMD_SWITCH_CHOICE="$_HMD_SV_CHOICE"', "export HMD_SWITCH_CHOICE="), sid="sid-13f")
 mutant("request-not-reread", late_cancel, (SWITCH_SH, '  _hmd_sw_wanted || return 0\n  _hmd_sv_log "switch', '  _hmd_sw_status switching\n  _hmd_sv_log "switch'))

@@ -34,6 +34,7 @@ and closed to group and others -- hmd_private_state). <id> is "w-" + 8 hex; time
                         names on each request
     notice.json         one shot, for the session's hook: {"v":1,"from","to","outcome": done|rolled-back|failed,"reason","at"}
     switch.lock         flock around every read-modify-write of switch.json and switch-status.json
+    preamble            hmd_supervise.sh's copy of the launcher's preamble, which every claude it starts is given
 Also: <repo>/.heimdall/ui/switch.rev (REV_REL) is rewritten on every change; $HEIMDALL_HOME/logs/session-switch.log.
 
 PHONE SIDE (import)
