@@ -44,9 +44,9 @@ for f in hmd_reinstall.py hmd_relay_approval.py hmd_pair_optin.py heimdall-verif
 done
 printf '{"name":"hmd","version":"1.0.0"}\n' >"$SRC/.claude-plugin/plugin.json"
 printf '# stand-in for the installed installer: takes --reset\n: >"$INSTALLER_RAN"\n' >"$SRC/install.sh"
-printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"
+printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"; printf 'old case\n' >"$SRC/bin/Cased"
 git -C "$SRC" init -q && git -C "$SRC" add -A && git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1
-printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2
+printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased; printf 'new case\n' >"$SRC/bin/cased"
 git -C "$SRC" add -A && git -C "$SRC" commit -qm v2 && git -C "$SRC" tag v2
 
 # ── fakes ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -151,6 +151,7 @@ finished "R1"
 is "R1 the installer ran its setup steps" yes "$([ -e "$T/installer.ran" ] && echo yes || echo no)"
 is "R1 a stale interpreter cache is cleared" gone "$([ -e "$D/.python3-path" ] && echo kept || echo gone)"
 is "R1 nothing was saved aside, nothing was left beside the home" "" "$(beside)"
+is "R1 a file the release renamed by case only is there, under its new name" "new case cased" "$(cat "$D/bin/cased" 2>/dev/null | tr '\n' ' ')$(ls "$D/bin" | grep -ix cased)"
 
 new_home edits; printf 'my edit\n' >"$D/bin/program"; printf 'my file\n' >"$D/bin/added-in-v2"
 reinstall

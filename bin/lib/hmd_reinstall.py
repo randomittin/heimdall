@@ -181,11 +181,13 @@ def check_room(home, wanted, old):
 
 def changed(home, wanted, old):
     """The files about to be overwritten or removed that hold something of the person's: neither what the old release had there nor what the new one has."""
+    folded = [{name.casefold(): blob for name, blob in tree.items()} for tree in (wanted, old)]  # a disk that ignores case shows one file under both spellings
     found = []
     for path in sorted(set(wanted) | set(old)):
         at = os.path.join(home, path)
-        if os.path.lexists(at) and (os.path.islink(at) or os.path.isfile(at)) and blob_of(at) not in (wanted.get(path), old.get(path)):
-            found.append(path)
+        if os.path.lexists(at) and (os.path.islink(at) or os.path.isfile(at)):
+            if blob_of(at) not in [wanted.get(path), old.get(path)] + [tree.get(path.casefold()) for tree in folded]:
+                found.append(path)
     return found
 
 
@@ -271,9 +273,14 @@ def refresh(home, stage):
             save(home, mine, git_dir, old or {}, commits)
         for path in sorted(wanted, key=lambda name: (name in LAST, name)):
             replace(home, tree, path)
+        spelled = {name.casefold(): name for name in wanted}
         for path in set(old or {}) - set(wanted):
+            at, twin = os.path.join(home, path), spelled.get(path.casefold())
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(os.path.join(home, path))
+                if twin and os.path.samefile(at, os.path.join(home, twin)):  # a disk that ignores case: the two names are one file, the release's new one
+                    os.rename(at, os.path.join(home, twin))
+                else:
+                    os.unlink(at)
         adopt(home, git_dir, commit)
         drop_caches(home)
         env["HEIMDALL_REF"] = ref
