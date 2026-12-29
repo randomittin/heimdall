@@ -11,6 +11,9 @@
 #     5. running it again is idempotent: exit 0, still one PATH line, same commit
 #     6. the next step the README gives works from the installed hmd: `hmd attack ~/.heimdall/fixtures/attack/buggy-webhook --yes` is DENIED
 #     7. every subcommand that hands over to a sibling tool reaches it through the installed symlink, and `bin/hmd` reached by a symlink does too
+#     8. installing over a ~/.heimdall that holds their records and no clone removes nothing and makes it a clone; a file of theirs in the release's way
+#        stops the install, untouched
+#     9. an upgrade lands although the release changes a C source an older installer had chmod'ed; a failed one never suggests removing ~/.heimdall
 #
 # Engines reused: test/install-stranger.test.sh (stranger HOME, PATH setup, statusline, idempotency), test/install-validate.test.sh (fake claude, local source).
 # Mutants (test/use-cases/mutants.list): the PATH line is never written, the entry points are copies instead of symlinks.
@@ -42,6 +45,8 @@ uc_lacks "…and never NOT READY" "$CARD" 'NOT READY'
 # 2. what was placed
 INSTALLED="$UC_HOME/.heimdall"
 if [ "$(git -C "$INSTALLED" rev-parse HEAD 2>/dev/null)" = "$UC_SHA" ]; then uc_ok "~/.heimdall is a clone at exactly the installed commit"; else uc_bad "~/.heimdall is not a clone of the tree under test at $UC_SHA"; fi
+dirt="$(git -C "$INSTALLED" status --porcelain --untracked-files=no)"
+if [ -z "$dirt" ]; then uc_ok "…and the installer left no tracked file modified"; else uc_bad "the installer modified tracked files" "$(printf '%s' "$dirt" | head -c 200)"; fi
 real_launcher="$(cd "$INSTALLED/bin" && pwd -P)/heimdall"
 for name in hmd heimdall; do
   link="$UC_HOME/.local/bin/$name"
@@ -110,5 +115,32 @@ mkdir -p "$UC_ROOT/elsewhere"
 ln -s "$(dirname "$real_launcher")/hmd" "$UC_ROOT/elsewhere/hmd"
 uc_run "$UC_HOME" "$UC_WORK" -- /bin/bash "$UC_ROOT/elsewhere/hmd" app --help
 uc_rc "a symlink to bin/hmd in another directory runs a sibling subcommand" 0
+
+# 8. a home that holds their records and no clone (a copied install, a lost .git)
+KEPT="$UC_ROOT/kept/home"; mkdir -p "$KEPT/.heimdall/app/pair-optin"
+printf 'their recorded off\n' > "$KEPT/.heimdall/app/pair-optin/record.json"; printf 'their team key\n' > "$KEPT/.heimdall/team.json"
+uc_install "$KEPT" "$UC_WORK" SHELL=/bin/zsh
+uc_rc "install.sh over a home with records and no clone finishes" 0
+kept="$(cat "$KEPT/.heimdall/app/pair-optin/record.json" "$KEPT/.heimdall/team.json" 2>/dev/null)"
+if [ "$kept" = "$(printf 'their recorded off\ntheir team key')" ]; then uc_ok "…with their records as they were"; else uc_bad "…their records are gone or changed"; fi
+if [ "$(git -C "$KEPT/.heimdall" rev-parse HEAD 2>/dev/null)" = "$UC_SHA" ]; then uc_ok "…and it is now a clone at the installed commit"; else uc_bad "…but it is not a clone at the installed commit"; fi
+WAY="$UC_ROOT/way/home"; mkdir -p "$WAY/.heimdall"; printf 'theirs\n' > "$WAY/.heimdall/VERSION"
+uc_install "$WAY" "$UC_WORK" SHELL=/bin/zsh
+uc_rc "a file of theirs where the release has one stops the install" 1
+uc_has "…which says nothing was removed" "$UC_OUT" 'nothing in it was removed'
+if [ "$(cat "$WAY/.heimdall/VERSION" 2>/dev/null)" = theirs ]; then uc_ok "…and their file is untouched"; else uc_bad "…but their file was overwritten or removed"; fi
+uc_lacks "…with no suggestion to remove the directory" "$UC_OUT" 'rm -rf'
+
+# 9. upgrades
+NEXT="$UC_ROOT/next"; cp -R "$UC_TREE" "$NEXT"
+printf '\n/* the next release */\n' >> "$NEXT/bin/edit-tracker.c"
+git -C "$NEXT" -c core.hooksPath=/dev/null -c user.name=uc -c user.email=uc@example.invalid commit -qam 'next release' && git -C "$NEXT" tag v-next
+chmod +x "$INSTALLED/bin/edit-tracker.c"   # as an older installer left it
+uc_install "$UC_HOME" "$UC_WORK" SHELL=/bin/zsh HEIMDALL_REPO="$NEXT" HEIMDALL_REF=v-next
+uc_rc "upgrading to a release that changes bin/edit-tracker.c finishes" 0
+if [ "$(git -C "$INSTALLED" rev-parse HEAD)" = "$(git -C "$NEXT" rev-parse HEAD)" ]; then uc_ok "…at the new release"; else uc_bad "…but ~/.heimdall did not move to it"; fi
+uc_install "$UC_HOME" "$UC_WORK" SHELL=/bin/zsh HEIMDALL_REF=v-none
+uc_rc "an upgrade that cannot fetch fails" 1
+uc_lacks "…without suggesting that ~/.heimdall be removed" "$UC_OUT" 'rm -rf'
 
 uc_finish
