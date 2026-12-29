@@ -82,6 +82,8 @@ real history is in git:
 - **A standard install can record pairing choices again** -- `install.sh` clones the plugin into `~/.heimdall`, and every per-user store refused a home inside a git work tree,
   so `hmd app connect` could not record the repo, relay approvals and account grants were never kept, and `/hmd:save` records were not believed. The account's own home is now
   accepted when the only work tree it is in is its own (`bin/lib/hmd_relay_approval.py`); `/app/`, `/continue/` and `/handoff/` are gitignored in the clone.
+- **A disconnect covers sessions opened in a subfolder** -- the choice was recorded and read for one exact directory, so a session started in a folder of a repository you had switched off read the
+  default (on) and read your token. It is now read from the session's folder up to the git root, and recorded at that root (`bin/lib/hmd_pair_optin.py`).
 - **`hmd update` no longer refuses an installer install, and `hmd --reinstall` keeps your state** -- every used install read as a development checkout (runtime files are untracked in the clone, and the
   installer's `chmod +x bin/*` changes two tracked C sources' mode), and the suggested `--reinstall` removed `~/.heimdall` with your recorded disconnect, keys and settings. The guard now counts tracked
   edits and local commits only; `--reinstall` renames the old install aside, copies your state into the new one and removes the old one only after that (`bin/lib/hmd_reinstall.py`).

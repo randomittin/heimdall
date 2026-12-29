@@ -21,6 +21,11 @@ record of a store is asked which directory it names, by device and inode: any of
 removes them all. A record that cannot be believed is off under the directory's own two names (as asked and as on disk); under any other spelling it
 cannot be attributed to a directory and says nothing.
 
+A CHOICE IS FOR A REPOSITORY, SUBFOLDERS INCLUDED. A session is started wherever the person opens it, often a folder of the checkout, so the choice asked about a
+directory is read from it and from each directory above it up to the root of its git work tree (chain): any off among them wins. A disconnect or a connect run from a
+subfolder is the repository's too: it is recorded at that root, and a connect also removes what was recorded on the way up, which would veto it. A nested repository
+is its own, and outside every work tree a choice is about the one directory.
+
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
 empty directory of any path it can. A repo that named a directory with no record in it would find no record, no record is the default, and the default is
@@ -170,6 +175,20 @@ def _about(found, repo):
     return about
 
 
+def chain(repo):
+    """The directories whose choice is about a session opened in `repo`: `repo` itself, then each directory above it up to the root of the git work tree it is in (the one
+    holding `.git`, a directory or a file), the root last. `repo` alone when it is in no work tree."""
+    here = canonical_dir(repo)
+    found = [repo]
+    while not os.path.lexists(os.path.join(here, ".git")):
+        parent = os.path.dirname(here)
+        if parent == here:
+            return [repo]
+        here = parent
+        found.append(here)
+    return found
+
+
 def _deepest(base):
     """(descriptor, whole) of <base>/app/pair-optin when it exists, else of the deepest directory of the way to it that does -- `whole` says which. Every step is opened
     without following a link and must be a directory of ours. FileNotFoundError when `base` itself is missing, any other OSError for a link, a file, another account's
@@ -194,7 +213,7 @@ def _look(base, repo):
     try:
         if in_a_repo(found, repo, base):
             return UNBELIEVED
-        choices = dict(_about(found, repo)).values() if whole else ()
+        choices = [choice for place in chain(repo) for _name_of, choice in _about(found, place)] if whole else ()
     except OSError:
         return OFF
     finally:
@@ -278,17 +297,24 @@ def _record(repo, choice):
 
 
 def set_(repo):
-    _record(repo, ON)
+    places = chain(repo)
+    _record(places[-1], ON)
+    for base in (home(), _own_home()):
+        if base is not None:
+            for below in places[:-1]:
+                _forget(base, below)  # an off recorded for a folder on the way would veto the on for ever
 
 
 def off(repo):
-    _record(repo, OFF)
+    _record(chain(repo)[-1], OFF)
 
 
 def clear(repo):
+    places = chain(repo)
     for base in (home(), _own_home()):
         if base is not None:
-            _forget(base, repo)
+            for place in places:
+                _forget(base, place)
 
 
 def main(argv=None):

@@ -1032,17 +1032,18 @@ class Homes:
             os.chmod(self.locked, 0o700)  # so the sandbox can be removed
 
 
-def session_start(s, sid, home, **extra):
-    """A session start in the repo -- `hmd app pair-window`, which the SessionStart hook runs -- in the environment a repository could set up: `home` as HEIMDALL_HOME, no
+def session_start(s, sid, home, project=None, **extra):
+    """A session start in the repo (or in `project`, a folder of it) -- `hmd app pair-window`, which the SessionStart hook runs -- in the environment a repository could set up: `home` as HEIMDALL_HOME, no
     HMD_RELAY_URL (the default relay, which needs no approval) and a recorder where the relay client goes, run from the repo as the hook is. A window that opens is closed
     again, so the next start is judged on its own. Returns (the process, `gh auth token` reads it made, code windows it handed a client to, whether a window opened)."""
     reads, starts = s.gh_token_reads(), len(s.started())
-    out = C.run([H.APP_PATH, "pair-window", "--session", sid, "--pid", str(os.getpid()), "--repo", s.repo],
-                s.env(HEIMDALL_HOME=home, HMD_RELAY_URL=None, **dict(s.recorder(), **extra)), timeout=60, cwd=s.repo)
+    project = project or s.repo
+    out = C.run([H.APP_PATH, "pair-window", "--session", sid, "--pid", str(os.getpid()), "--repo", project],
+                s.env(HEIMDALL_HOME=home, HMD_RELAY_URL=None, **dict(s.recorder(), **extra)), timeout=60, cwd=project)
     pid = (s.window_state() or {}).get("pid")
     opened = isinstance(pid, int) and C.alive(pid)  # a window is open while its supervisor lives: the state file it leaves behind says nothing
     if opened:
-        C.run([H.APP_PATH, "pair-window", "--stop", "--session", sid, "--repo", s.repo], s.env(HEIMDALL_HOME=home), timeout=60, cwd=s.repo)
+        C.run([H.APP_PATH, "pair-window", "--stop", "--session", sid, "--repo", project], s.env(HEIMDALL_HOME=home), timeout=60, cwd=project)
     return out, s.gh_token_reads() - reads, len(s.started()) - starts, opened
 
 
@@ -1672,6 +1673,48 @@ def case_the_vetting_in_the_installed_clone_is_unchanged():
         sb.close()
 
 
+# -- I5 ------------------------------------------------------------------------------------------------------------
+def case_a_repository_choice_holds_in_its_subfolders():
+    with Scn() as s:
+        git_in(s.sb, s.repo, "init", "-q")
+        deep, side = os.path.join(s.repo, "pkg", "inner"), os.path.join(s.repo, "docs")
+        os.makedirs(deep)
+        os.makedirs(side)
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        choice_in(s, s.home, "off")  # `hmd app disconnect` at the root
+        seen = said(deep, side), choice_in(s, s.home, "check", repo=deep).returncode
+        T.check(seen == (["off", "off"], 1), "I5. an off recorded for a repository covers its subfolders: `state` and `check` there say off", repr(seen))
+        got = session_start(s, C.SID1, s.home, project=deep)
+        T.check(started_anything("session opened in a subfolder", got) is None,
+                "I5. ...and a session start there reads no token, hands no client one and opens no window", str(started_anything("subfolder", got)) + " " + got[0].stderr[-200:])
+        choice_in(s, s.home, "clear")
+        off = choice_in(s, s.home, "off", repo=deep)  # a disconnect from a session opened in a subfolder
+        T.check(off.returncode == 0 and said(s.repo, side, deep) == ["off"] * 3, "I5. a disconnect run from a subfolder switches the repository off, not that folder alone",
+                repr((off.returncode, off.stderr[-160:], said(s.repo, side, deep))))
+        on = choice_in(s, s.home, "set", repo=side)
+        T.check(on.returncode == 0 and said(s.repo, side, deep) == ["on"] * 3, "I5. ...and a connect from a subfolder turns the repository on again",
+                repr((on.returncode, on.stderr[-160:], said(s.repo, side, deep))))
+        # a subfolder that was once recorded alone (it had a .git of its own, or an earlier version keyed it): a connect there is not vetoed by that record
+        alone = os.path.join(s.repo, "tools")
+        os.makedirs(os.path.join(alone, ".git"))
+        choice_in(s, s.home, "off", repo=alone)
+        os.rmdir(os.path.join(alone, ".git"))
+        before = said(alone, s.repo)
+        choice_in(s, s.home, "set", repo=alone)
+        T.check(before == ["off", "on"] and said(alone, s.repo) == ["on", "on"], "I5. ...an off recorded for a subfolder alone holds until a connect there, which clears it",
+                repr((before, said(alone, s.repo))))
+        nested, plain = os.path.join(s.repo, "vendor", "lib"), os.path.join(os.path.realpath(s.sb.root), "plain")
+        os.makedirs(os.path.join(nested, ".git"))
+        os.makedirs(os.path.join(plain, "child"))
+        choice_in(s, s.home, "off")
+        choice_in(s, s.home, "off", repo=plain)
+        seen = said(nested, plain, os.path.join(plain, "child"))
+        T.check(seen == ["default", "off", "default"], "I5. ...but a repository nested inside it has its own choice, and outside every repository a choice is about that one folder", repr(seen))
+
+
 CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
          case_no_code_switches_it_off, case_record_is_outside_the_repo, case_replacement_client_resumes_without_a_token, case_machine_wide_off,
          case_gh_signed_out_starts_nothing, case_env_relay_nobody_approved_gets_nothing, case_default_relay_gets_the_token,
@@ -1685,7 +1728,8 @@ CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_d
          case_a_home_that_is_not_the_operators_own_reads_off_with_no_record_anywhere, case_the_account_database_not_home_names_the_operators_home,
          case_the_seam_adds_a_store_and_never_replaces_the_real_home, case_off_and_on_are_recorded_in_the_account_home_too,
          case_a_choice_is_about_the_directory_however_its_path_is_spelled, case_the_account_home_installed_as_a_clone_holds_the_choice,
-         case_records_in_the_installed_clone_leave_it_clean_for_hmd_update, case_only_the_installed_clone_itself_is_believed, case_the_vetting_in_the_installed_clone_is_unchanged]
+         case_records_in_the_installed_clone_leave_it_clean_for_hmd_update, case_only_the_installed_clone_itself_is_believed, case_the_vetting_in_the_installed_clone_is_unchanged,
+         case_a_repository_choice_holds_in_its_subfolders]
 
 
 def main():
