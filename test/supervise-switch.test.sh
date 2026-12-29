@@ -82,7 +82,9 @@ set -euo pipefail
 ORIG_ARGV=("$@")
 HEIMDALL_SELF="$SC_LAUNCHER"
 . "$SC_PLUGIN/bin/lib/hmd_supervise.sh"
-echo "$$ argv=[$*] choice=${HMD_SWITCH_CHOICE:-} origin=${HMD_SWITCH_ORIGIN:-} count=${HMD_RESTART_COUNT:-0}" >> "$SC_DIR/launcher.log"
+published=no
+if [ -e "$HEIMDALL_HOME/restart/$$/launcher.json" ]; then published=yes; fi
+echo "$$ argv=[$*] choice=${HMD_SWITCH_CHOICE:-} origin=${HMD_SWITCH_ORIGIN:-} count=${HMD_RESTART_COUNT:-0} published=$published" >> "$SC_DIR/launcher.log"
 HMD_BACKEND="${HMD_BACKEND:-claude-code}"
 while [ $# -gt 0 ]; do
   case "$1" in --backend|via) HMD_BACKEND="$2"; shift 2 ;; *) break ;; esac
@@ -645,7 +647,7 @@ def update(s):
     s.check("the choice and the origin came through (I3)", s.wait(lambda: s.record() and s.record()["child"] not in (None, record["child"])) and s.current() == ("claude", "local", "local:auto"), s.state())
     log = read(s.path("launcher.log")).splitlines()
     s.check("the launcher itself was asked for local: a library that could not read the choice would start local too",
-            log[-1].split(" ", 1)[1] == "argv=[--backend local] choice=local:auto origin=claude count=1", log)
+            log[-1].split(" ", 1)[1] == "argv=[--backend local] choice=local:auto origin=claude count=1 published=no", log)
     s.phone("claude:sonnet", confirm=True)
     s.outcome("and it can be switched on from there", "done")
 
@@ -705,7 +707,7 @@ mutant("request-not-reread", late_cancel, (SWITCH_SH, "  _hmd_sw_wanted || retur
 @scene("sources")
 def sources(s):
     text = {name: "\n".join(line for line in read(os.path.join(LIB, name)).splitlines() if not line.lstrip().startswith("#")) for name in (SUPERVISE_SH, SWITCH_SH)}
-    signals = {call for body in text.values() for call in re.findall(r"\bkill [^;|&)\n]*", body)}
+    signals = {call.strip() for body in text.values() for call in re.findall(r"\bkill [^;|&)\n]*", body)}
     s.check("the supervisor sends TERM only, to its own child or its own preflight (I5)", signals == {
         'kill -0 "$_HMD_SV_PID" 2>/dev/null', 'kill -TERM "$_HMD_SV_PID" 2>/dev/null', 'kill -0 "$_HMD_SW_PROOF" 2>/dev/null',
         'kill -TERM "$_HMD_SW_PROOF" 2>/dev/null', 'kill -0 "$pid" 2>/dev/null'}, signals)

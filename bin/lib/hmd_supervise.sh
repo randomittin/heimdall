@@ -24,6 +24,10 @@
 #   HMD_RESTART_DIR           a 0700 directory ($HEIMDALL_HOME/restart/<pid>, the same one across the exec: the pid is kept) where the hook writes req.json
 #   HMD_LAUNCHER_START_HMD    the hmd version in .claude-plugin/plugin.json when this launcher started (what `heimdall-update-pending` compares with)
 #   HMD_RESTART_TTY           the tty whose atime is the last keystroke (the gate's quiet window); a value already set is kept
+# The phone's switch of the model or the AI (docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md) is served from the same loop by the sibling
+# hmd_supervise_switch.sh, whose functions start with _hmd_sw_. Without that file sessions run as they always did, and the phone is offered no switch.
+#   HMD_SWITCH_CHOICE, HMD_SWITCH_ORIGIN  exported for the exec of an update restart only: what the phone chose and the backend this launcher first started on.
+#                             Believed only beside this pid in HMD_LAUNCHER_PID (I3), then removed, so claude and an hmd started inside it never see them
 # Seams (env): HMD_CLAUDE_BIN (claude), HMD_RESTART_GATE_CMD, HMD_UPDATE_PENDING_CMD, HMD_CHECKPOINT_CMD, HMD_RESTART_PARKED_CMD (no default: one name per line
 # of the parked agents a restart ends; bin/heimdall-agents has no names-only listing yet), HMD_RESTART_SESSIONS_DIR (~/.claude/sessions), HMD_UPDATE_PLUGIN_DIR,
 # HEIMDALL_HOME (~/.heimdall); seconds, digits only (anything else is the default, never 0): HMD_RESTART_POLL_S (5, between two looks at a waiting request),
@@ -46,6 +50,8 @@
 #
 # Known gap, for bin/heimdall: between the exec and the new launcher's `trap`, USR1 has its default action. The Stop hook only signals a launcher whose child is
 # alive, and the child is gone by then, but `trap : USR1` near the top of bin/heimdall (when HMD_LAUNCHER_PID is set) closes it.
+
+if [ -r "${BASH_SOURCE[0]%/*}/hmd_supervise_switch.sh" ]; then . "${BASH_SOURCE[0]%/*}/hmd_supervise_switch.sh"; fi
 
 _hmd_sv_lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -181,16 +187,49 @@ _hmd_sv_setup() {
   _HMD_SV_WHY=""
   _HMD_SV_RC=0
   _HMD_SV_STARTED=0
+  _HMD_SV_LEVEL=resume
+  _HMD_SV_RESUMING=0
+  _HMD_SW_ON=0
+  _HMD_SW_STATE=""
+  _HMD_SW_TERMED=""
   return 0
 }
 
+# what the phone chose for this launcher before an update restart (see HMD_SWITCH_CHOICE above); empty when it chose nothing
+_hmd_sv_carried() {
+  _HMD_SV_CHOICE=""
+  _HMD_SV_ORIGIN=""
+  _HMD_SV_REENTRY=0
+  if [ "${HMD_LAUNCHER_PID:-}" = "$$" ]; then
+    _HMD_SV_CHOICE=${HMD_SWITCH_CHOICE:-}
+    _HMD_SV_ORIGIN=${HMD_SWITCH_ORIGIN:-}
+    _HMD_SV_REENTRY=1
+  fi
+  unset HMD_SWITCH_CHOICE HMD_SWITCH_ORIGIN HMD_LOCAL_STRATEGY_FILE
+}
+
+# is this the command of the local backend, `heimdall-local run -- <claude> ...`?
+_hmd_sv_is_local() { [ $# -ge 4 ] && [ "${1##*/} $2 $3" = "heimdall-local run --" ]; }
+
+# in front of every start: a session the phone moved to the local models runs on them or not at all (I2)
+_hmd_sv_allowed() {
+  case "$_HMD_SV_CHOICE" in local:*) ;; *) return 0 ;; esac
+  if _hmd_sv_is_local "$@"; then return 0; fi
+  printf '[heimdall] this session was moved to the local models and they could not be set up again, so nothing was started. To go on: hmd via local%s\n' \
+    "${HMD_RESUME_SESSION_ID:+ --resume $HMD_RESUME_SESSION_ID}" >&2
+  return 1
+}
+
 # claude as a background child of this shell, its stdin still the terminal: bash gives an async child /dev/null otherwise, and measured (memo Q6) the child
-# still reads the controlling tty, takes Ctrl-C and resizes either way; `<&0` keeps it the same as a foreground launch
+# still reads the controlling tty, takes Ctrl-C and resizes either way; `<&0` keeps it the same as a foreground launch. _HMD_SV_PID is empty when it was refused
 _hmd_sv_start() {
+  _HMD_SV_PID=""
+  if ! _hmd_sv_allowed "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then return 0; fi
   "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} <&0 &
   _HMD_SV_PID=$!
-  _HMD_SV_STARTED=$SECONDS
   _HMD_SV_PENDING_LINE="$(_hmd_sv_q "$_HMD_SV_PENDING") --launcher-start-hmd $(_hmd_sv_q "$_HMD_SV_START_HMD") --pid $_HMD_SV_PID"
+  if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_publish || true; fi
+  _HMD_SV_STARTED=$SECONDS  # after the publishing, which can take seconds: a resume that failed meanwhile still counts as one that failed fast
 }
 
 # resume -> continue -> fresh: the arguments of the next attempt after a resume that failed fast
@@ -269,6 +308,8 @@ _hmd_sv_decide() {
     return 0
   fi
   _hmd_sv_log "restart: claude $_HMD_SV_PID, session $sid, $_HMD_SV_DESC"
+  # the phone signals a published launcher, and after the exec USR1 has its default action until bin/heimdall sets a trap: withdraw the record well before
+  if [ "$_HMD_SW_ON" = 1 ]; then rm -f "$_HMD_SW_DIR/launcher.json" 2>/dev/null || true; fi
   if ! kill -TERM "$_HMD_SV_PID" 2>/dev/null; then
     # gone already (the user's /exit won the race): a normal exit, not ours
     rm -f "$HMD_RESTART_DIR/restarting.json" 2>/dev/null || true
@@ -276,11 +317,13 @@ _hmd_sv_decide() {
   fi
   # delivered: from here on an exit 143 of this child is ours, also after the wait below has run out (hmd_supervised_claude reads it; F8)
   _HMD_SV_TERMED=$_HMD_SV_PID
+  _HMD_SW_TERMED=""
   deadline=$((SECONDS + _HMD_SV_TERM_WAIT))
   while kill -0 "$_HMD_SV_PID" 2>/dev/null; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       rm -f "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/req.json" 2>/dev/null || true
       _hmd_sv_log "term-ignored: claude $_HMD_SV_PID still running ${_HMD_SV_TERM_WAIT}s after the TERM; the session is left alone until a new Stop, and an exit 143 of that child still resumes it"
+      if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_publish || true; fi
       return 0
     fi
     sleep 0.2 2>/dev/null || sleep 1 || true
@@ -290,6 +333,7 @@ _hmd_sv_decide() {
 
 # one look at the request: at once for a new Stop (USR1), else at most every HMD_RESTART_POLL_S; a request nobody could satisfy expires
 _hmd_sv_serve() {
+  if [ "$_HMD_SW_ON" = 1 ] && _hmd_sw_serve; then return 0; fi
   if [ ! -f "$HMD_RESTART_DIR/req.json" ]; then
     _HMD_SV_POKED=0
     _HMD_SV_SINCE=-1
@@ -309,15 +353,16 @@ _hmd_sv_serve() {
 }
 
 # block until the child is gone and leave its status in _HMD_SV_RC. `wait` ends early, above 128, when a trapped signal arrives; the child is then looked at
-# with `kill -0`, the request served, and the wait resumed. While a request waits the block is a one-second `sleep` instead, so the poll runs and the child's
-# end is still noticed within the second. (A USR1 that lands between the test for a request and the start of `wait` waits for the next Stop: bash has no
+# with `kill -0`, the request served, and the wait resumed. While a request waits, or a switch is under way, the block is a one-second `sleep` instead, so the
+# poll runs and the child's end is still noticed within the second. (A USR1 that lands between the test for a request and the start of `wait` waits for the next Stop: bash has no
 # way to close that window, and the request is not lost, only late.)
 _hmd_sv_wait() {
   local r=0 first=""
   _HMD_SV_RC=0
+  if [ -z "$_HMD_SV_PID" ]; then _HMD_SV_RC=1; return 0; fi
   while :; do
     if ! kill -0 "$_HMD_SV_PID" 2>/dev/null; then break; fi
-    if [ -f "$HMD_RESTART_DIR/req.json" ] || [ "$_HMD_SV_POKED" = 1 ]; then
+    if [ -f "$HMD_RESTART_DIR/req.json" ] || [ "$_HMD_SV_POKED" = 1 ] || [ -n "$_HMD_SW_STATE" ]; then
       sleep 1 &
       wait $! 2>/dev/null || true
       if kill -0 "$_HMD_SV_PID" 2>/dev/null; then _hmd_sv_serve; continue; fi
@@ -354,6 +399,7 @@ _hmd_sv_relaunch() {
   if ! { mkdir -p "$last" && printf '{"ts": %s, "targets": {%s}}\n' "$(date +%s)" "$_HMD_SV_TO" > "$tmp" && mv -f "$tmp" "$last/last.json"; } 2>/dev/null; then
     _hmd_sv_log "last.json could not be written: the gate's loop guard has nothing to read; the cap of $_HMD_SV_MAX restarts still holds"
   fi
+  if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_carry || true; fi
   printf '%s\n' "$(_hmd_sv_line)"
   shopt -s execfail
   # HMD_RELAUNCHED=1: the re-entered launcher prints nothing of its own (no banner, no loaded-state lines, no nudge). It believes the marker only beside this pid in
@@ -365,24 +411,28 @@ _hmd_sv_relaunch() {
 }
 
 hmd_supervised_launch() {
-  local backend=$1 bin=$2 rc=0 level=resume resume_attempt=0 count=${HMD_RESTART_COUNT:-0}
+  local backend=$1 bin=$2 rc=0 count=${HMD_RESTART_COUNT:-0}
   shift 2
   _HMD_SV_BACKEND=${backend:-claude-code}
   _HMD_SV_BIN=$bin
+  _HMD_SV_ARGS=("$@")
+  _hmd_sv_carried
   if [ "$(_hmd_sv_lc "${HMD_AUTO_RESTART:-}")" = off ] || [ "${HMD_SUPERVISED:-}" != 1 ] || ! _hmd_sv_setup; then
+    _hmd_sv_allowed "$_HMD_SV_BIN" "$@" || return 1
     "$_HMD_SV_BIN" "$@" || rc=$?
     return "$rc"
   fi
   export HMD_SUPERVISED_BACKEND="$_HMD_SV_BACKEND"
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
-  if [ "$count" -ge 1 ] && [ -n "${HMD_RESUME_SESSION_ID:-}" ]; then resume_attempt=1; fi
-  _HMD_SV_ARGS=("$@")
+  if [ "$count" -ge 1 ] && [ -n "${HMD_RESUME_SESSION_ID:-}" ]; then _HMD_SV_RESUMING=1; fi
+  if declare -F _hmd_sw_setup >/dev/null && _hmd_sw_setup; then _HMD_SW_ON=1; fi
   trap '_HMD_SV_POKED=1' USR1
   trap ':' INT
   _hmd_sv_start
   while :; do
     _hmd_sv_wait
     rc=$_HMD_SV_RC
+    if [ -z "$_HMD_SV_PID" ]; then break; fi
     # a restart is ours when the TERM went to THIS child and the child went with it: restarting.json is still there (it exited inside HMD_RESTART_TERM_WAIT_S), or it exited
     # 143, the status of a child our TERM ended, after that wait had run out (F8: a slow SessionEnd or MCP shutdown; the TERM was delivered all the same). Any other exit is the
     # user's or a crash
@@ -390,14 +440,15 @@ hmd_supervised_launch() {
       _hmd_sv_relaunch
       break
     fi
-    if [ "$resume_attempt" = 1 ] && [ "$rc" -ne 0 ] && [ "$level" != fresh ] && [ $((SECONDS - _HMD_SV_STARTED)) -le "$_HMD_SV_FAIL_S" ]; then
+    if [ "$_HMD_SW_ON" = 1 ] && _hmd_sw_ended "$rc"; then continue; fi
+    if [ "$_HMD_SV_RESUMING" = 1 ] && [ "$rc" -ne 0 ] && [ "$_HMD_SV_LEVEL" != fresh ] && [ $((SECONDS - _HMD_SV_STARTED)) -le "$_HMD_SV_FAIL_S" ]; then
       _hmd_sv_tty_restore
-      if [ "$level" = resume ]; then
-        level="continue"
+      if [ "$_HMD_SV_LEVEL" = resume ]; then
+        _HMD_SV_LEVEL="continue"
         _hmd_sv_retarget continue
         printf '[heimdall] resume failed (exit %s); continuing the last conversation\n' "$rc"
       else
-        level=fresh
+        _HMD_SV_LEVEL=fresh
         _hmd_sv_retarget fresh
         export HMD_RESTART_FALLBACK=checkpoint
         printf '[heimdall] resume failed (exit %s); restarted from checkpoint\n' "$rc"
@@ -410,6 +461,7 @@ hmd_supervised_launch() {
   # USR1 stays trapped (to nothing): a Stop hook still running when claude exited may signal a launcher that is past the loop, and the default action would end it
   trap ':' USR1
   trap - INT
+  if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_over "$rc" || true; fi
   rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" 2>/dev/null || true
   rmdir "$HMD_RESTART_DIR" 2>/dev/null || true
   return "$rc"
