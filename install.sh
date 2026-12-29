@@ -89,20 +89,19 @@ resolved_version() {
   printf '%s' "$ver"
 }
 
-# keep_own_commits DIR: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When DIR has commits checked out that no
-# release holds, or git cannot tell, HEAD is kept under a ref, and the ref is printed. What a release is, is for origin to say: the one just fetched, what its branches and tags hold, and
-# where a shallow history is cut off (no commit made here is). A tag in the clone, another remote's branch or a pull request can be the person's own. Status 1: they could not be kept,
-# so HEAD must not move, and what git said is printed. A clone that has lost a file of theirs is such a case: the file on disk is the last copy, and no ref brings it back.
+# keep_own_commits DIR REPO: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When commits of the person's own are
+# checked out in DIR, or nobody can tell, HEAD is kept under a ref, and the ref is printed. Which are theirs is for hmd_own_commits.sh to say, the one in the release just fetched, else
+# DIR's. Status 1: they could not be kept, so HEAD must not move, and what git said is printed. A clone that has lost a file of theirs is such a case: the file on disk is the last copy,
+# and no ref brings it back.
 keep_own_commits() {
-  local dir="$1" head own listed ref said releases
+  local dir="$1" repo="$2" rule="bin/lib/hmd_own_commits.sh" head own ref said
   if ! head="$(git -C "$dir" rev-parse --verify 'HEAD^{commit}' 2>&1)"; then printf '%s' "$head"; return 1; fi
-  releases="$(sed 's/^/^/' "$dir/.git/shallow" 2>/dev/null || true)"
-  own="$(printf '%s\n' "$releases" | git -C "$dir" rev-list --count --ignore-missing --stdin HEAD --not FETCH_HEAD --remotes=origin 2>/dev/null)" || own="unknown"
-  if [ "$own" = 0 ]; then return 0; fi
-  listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote --heads --tags origin 2>/dev/null)" || listed=""
-  case "$listed" in *"$head"*) return 0 ;; esac
+  if [ "$head" = "$(git -C "$dir" rev-parse -q --verify 'FETCH_HEAD^{commit}' 2>/dev/null)" ]; then return 0; fi   # HEAD stays where it is
+  own="$({ git -C "$dir" show "FETCH_HEAD:$rule" || cat "$dir/$rule"; } 2>/dev/null | bash -s -- "$dir" "$repo" 2>/dev/null)" || own=""
+  if [ "$own" = none ]; then return 0; fi
   ref="refs/hmd/before-update/$(printf '%.12s' "$head")"
-  if ! said="$(printf '%s\n' "$releases" | git -C "$dir" rev-list --objects --ignore-missing --stdin "$head" --not FETCH_HEAD --remotes=origin 2>&1 >/dev/null)" || ! said="$(git -C "$dir" update-ref "$ref" "$head" 2>&1)"; then
+  if ! said="$(printf '%s\n' "${own:-$head}" | awk '{ print $1 }' | git -C "$dir" rev-list --objects --no-walk --stdin 2>&1 >/dev/null)" \
+     || ! said="$(git -C "$dir" update-ref "$ref" "$head" 2>&1)"; then
     printf '%s' "$said"
     return 1
   fi
@@ -1882,7 +1881,7 @@ main() {
         fail "could not fetch $REPO@$REF into $PLUGIN_DIR" "nothing in it was removed: check the network and ref, then re-run"
       fi
       if [ "$UPGRADING" -eq 1 ]; then
-        if ! KEPT="$(keep_own_commits "$PLUGIN_DIR")"; then
+        if ! KEPT="$(keep_own_commits "$PLUGIN_DIR" "$REPO")"; then
           rm -f "$PLUGIN_DIR/.git/hmd-install"
           printf '\n%s\n' "$KEPT"
           fail "could not keep the commits that are checked out in $PLUGIN_DIR" \

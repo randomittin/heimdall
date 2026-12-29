@@ -47,6 +47,12 @@ def interrupted(signum, _frame):
     raise Interrupted("interrupted by signal %d" % signum)
 
 
+def complaint(done):
+    """The last line of what a command that failed said, or its status."""
+    said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+    return said[-1] if said else "exit %d" % done.returncode
+
+
 def git(args, index=None, cwd=None, feed=b""):
     """What `git ARGS` printed, as bytes, with `feed` on its stdin. Stop, with git's own last line, when it fails."""
     env = {name: value for name, value in os.environ.items() if name not in REDIRECTS}
@@ -54,8 +60,7 @@ def git(args, index=None, cwd=None, feed=b""):
         env["GIT_INDEX_FILE"] = index
     done = subprocess.run(["git"] + args, env=env, cwd=cwd, input=feed, capture_output=True)
     if done.returncode != 0:
-        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise Stop("git %s failed: %s" % (next(word for word in args if not word.startswith("-")), said[-1] if said else "exit %d" % done.returncode))
+        raise Stop("git %s failed: %s" % (next(word for word in args if not word.startswith("-")), complaint(done)))
     return done.stdout
 
 
@@ -155,30 +160,19 @@ def fetch(home, stage, repo, ref):
     return tree, commit_at(os.path.join(tree, ".git"), "HEAD"), os.path.join(tree, ".git"), old
 
 
-def release_below(own, repo, release):
-    """The commit of a release that the commits of the person's own are made on, or HEAD when none is checked out in the clone `own`. What a release is, is
-    for `repo` to say, by its branches and tags: a tag in the clone, a remote branch or a pull request can be the person's own, and a file that a release dropped is removed. Stop when
-    git cannot tell."""
-    known = [release]
-    with contextlib.suppress(FileNotFoundError):
-        with open(os.path.join(own, "shallow"), encoding="ascii") as cut:  # where a shallow history was cut off, which looks like a first commit, is a release
-            known += cut.read().split()
-
-    def others():
-        """[commit, its parents...] for each commit checked out that is not in `known`, the newest first"""
-        said = git(["--git-dir=" + own, "rev-list", "--parents", "--ignore-missing", "--stdin", "HEAD"],
-                   feed="".join("^%s\n" % commit for commit in known).encode("ascii"))
-        return [line.split() for line in said.decode("ascii").splitlines()]
-
-    found = others()
-    if found:
-        known += re.findall(r"^[0-9a-f]+", git(["ls-remote", "--heads", "--tags", repo]).decode("utf-8", "replace"), re.M)
-        found = others()
-    if not found:
-        return commit_at(own, "HEAD")
-    if any(len(line) != 2 for line in found):
-        raise Stop("a merge of yours, or a first commit, is checked out")
-    return found[-1][1]
+def release_below(home, repo):
+    """The commit of a release that the commits of the person's own are made on, or HEAD when none is checked out in the home's clone. hmd_own_commits.sh has the rule for which are
+    theirs. Stop when that cannot be told."""
+    rule = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hmd_own_commits.sh")
+    done = subprocess.run(["bash", rule, home, repo], stdin=subprocess.DEVNULL, capture_output=True)
+    theirs = [line.split() for line in done.stdout.decode("ascii", "replace").splitlines()]
+    if done.returncode != 0 or not theirs:
+        raise Stop(complaint(done))
+    if theirs == [["none"]]:
+        return commit_at(os.path.join(home, ".git"), "HEAD")
+    if any(len(line) != 2 for line in theirs):
+        raise Stop("a merge of yours, or a commit whose parent is not there, is checked out")
+    return theirs[-1][1]
 
 
 def blocked(home, path):
@@ -323,7 +317,7 @@ def refresh(home, stage):
         own, below, doubt = os.path.join(home, ".git"), None, None
         if old is not None:
             try:
-                base = release_below(own, repo, commit)
+                base = release_below(home, repo)
                 if base != commit_at(own, "HEAD"):  # what their commits changed is theirs, and what they added is not for a release to remove
                     old, below = files_of(own, base), base
             except Stop as error:

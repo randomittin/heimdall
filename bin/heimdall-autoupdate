@@ -208,27 +208,12 @@ installed_version() {
 unfinished() { case "$(sed -n 4p "$HOME/.heimdall/.git/hmd-install" 2>/dev/null)" in ''|-) return 1 ;; esac; }
 
 # ── commits of the person's own ──────────────────────────────────────────────────
-# How many commits checked out in the clone $1 no release holds. What a release is, is for the repository it came from to say, by its branches and tags: a tag in
-# the clone, another remote, the last fetch or a pull request can be the person's own. An installer install has no origin/main to count from: it is a shallow clone at
-# one tag. So: not where a shallow history is cut off (no commit made here is), not in a branch of origin's, and, when that leaves any, not in what origin lists.
-# Prints the number. Status 1, and no number, when git cannot tell: a count nobody could make is not zero.
+# How many commits checked out in the clone $1 are the person's own, and in no release (lib/hmd_own_commits.sh has the rule). Status 1, and no number, when that cannot be
+# told: a count nobody could make is not zero.
 own_commits() {
-  local dir="$1" cut count listed
-  if git -C "$dir" symbolic-ref -q HEAD >/dev/null 2>&1 && ! git -C "$dir" rev-parse -q --verify HEAD >/dev/null 2>&1; then printf 0; return 0; fi   # nothing was ever checked out
-  git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || return 1
-  cut="$(cat "$dir/.git/shallow" 2>/dev/null || true)"
-  count="$(commits_beyond "$dir" "$cut")" || return 1
-  if [ "$count" != 0 ]; then
-    listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote --heads --tags origin 2>/dev/null)" || return 1
-    count="$(commits_beyond "$dir" "$cut"$'\n'"$listed")" || return 1
-  fi
-  printf '%s' "$count"
-}
-
-# commits_beyond DIR RELEASES: how many commits checked out in DIR are in none of RELEASES (one on a line, its id first) and in no branch of origin's. A release that this
-# clone never fetched, or that git has pruned since, says nothing.
-commits_beyond() {
-  printf '%s\n' "$2" | awk 'NF { print "^" $1 }' | git -C "$1" rev-list --count --ignore-missing --stdin HEAD --not --remotes=origin 2>/dev/null
+  local own
+  own="$(bash "$SELF_DIR/lib/hmd_own_commits.sh" "$1" 2>/dev/null)" || return 1
+  case "$own" in '') return 1 ;; none) printf 0 ;; *) printf '%s\n' "$own" | awk 'END { printf "%d", NR }' ;; esac
 }
 
 # ── latest version ───────────────────────────────────────────────────────────────
