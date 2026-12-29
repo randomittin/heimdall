@@ -476,9 +476,10 @@ def gate_checks(libdir):
               "quick-ask": {"rid": "q-00000002", "project": os.path.basename(rg), "text": "how many orders today"},
               "attach-begin": {"rid": "a-00000001", "name": "shot.jpg", "mime": "image/jpeg", "bytes": 1, "w": 1, "h": 1, "n": 1, "sha256": "0" * 64},
               "attach-chunk": {"rid": "a-00000001-0", "id": "att-00000000", "idx": 0, "b64": "AA=="},
-              "attach-commit": {"rid": "a-00000001-c", "id": "att-00000000"}}
+              "attach-commit": {"rid": "a-00000001-c", "id": "att-00000000"},
+              "session-switch": {"choice": "claude:default", "confirm": True}}
     files = [os.path.join(home, "remote-launch.json"), os.path.join(home, "remote-merge.json"),
-             os.path.join(home, "remote-dashboards.json"), os.path.join(home, "remote-asks.json")]
+             os.path.join(home, "remote-dashboards.json"), os.path.join(home, "remote-asks.json"), os.path.join(home, "remote-cloud.json")]
 
     def snap():
         out = []
@@ -729,8 +730,8 @@ fi
 
 # the writers are named nowhere a remote command can reach
 LEAK=""
-for f in "$CTL_LIB" "$REPO/bin/heimdall-relay-client" "$UI_PY" "$REPO/bin/lib/companion_view.py"; do
-  grep -nE 'set_switch|_write_switch|add_repo|remove_repo|remote-launch\.json|remote-merge\.json|launch-allowlist' "$f" >/dev/null 2>&1 && LEAK="$LEAK $(basename "$f")"
+for f in "$CTL_LIB" "$REPO/bin/heimdall-relay-client" "$UI_PY" "$REPO/bin/lib/companion_view.py" "$REPO/bin/lib/companion_session_switch.py"; do
+  grep -nE 'set_switch|_write_switch|add_repo|remove_repo|remote-launch\.json|remote-merge\.json|remote-cloud\.json|launch-allowlist' "$f" >/dev/null 2>&1 && LEAK="$LEAK $(basename "$f")"
 done
 if [ -z "$LEAK" ]; then ok "4b. nothing a remote command can reach (controls module, relay client, hmd ui, view module) names a switch writer, a switch file or the allowlist file"; else bad "4b. these name a switch writer / file:$LEAK"; fi
 
