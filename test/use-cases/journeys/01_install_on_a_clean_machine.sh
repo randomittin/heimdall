@@ -116,7 +116,7 @@ ln -s "$(dirname "$real_launcher")/hmd" "$UC_ROOT/elsewhere/hmd"
 uc_run "$UC_HOME" "$UC_WORK" -- /bin/bash "$UC_ROOT/elsewhere/hmd" app --help
 uc_rc "a symlink to bin/hmd in another directory runs a sibling subcommand" 0
 
-# 8. a home that holds their records and no clone (a copied install, a lost .git)
+# 8. a home that holds their records and no clone (written there with no program installed in it)
 KEPT="$UC_ROOT/kept/home"; mkdir -p "$KEPT/.heimdall/app/pair-optin"
 printf 'their recorded off\n' > "$KEPT/.heimdall/app/pair-optin/record.json"; printf 'their team key\n' > "$KEPT/.heimdall/team.json"
 uc_install "$KEPT" "$UC_WORK" SHELL=/bin/zsh
