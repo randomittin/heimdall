@@ -1715,7 +1715,51 @@ def case_a_repository_choice_holds_in_its_subfolders():
         T.check(seen == ["default", "off", "default"], "I5. ...but a repository nested inside it has its own choice, and outside every repository a choice is about that one folder", repr(seen))
 
 
-CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
+def case_a_linked_worktree_follows_its_repository():
+    with Scn() as s:
+        git_in(s.sb, s.repo, "init", "-q")
+        with open(os.path.join(s.repo, "kept.txt"), "w") as out:
+            out.write("one file, so there is a commit to check out\n")
+        git_in(s.sb, s.repo, "add", "kept.txt")
+        git_in(s.sb, s.repo, "commit", "-qm", "one")
+        away = os.path.join(os.path.realpath(s.sb.root), "away")
+        inner = os.path.join(s.repo, ".claude", "worktrees", "inner")
+        for name, path in (("away", away), ("inner", inner)):
+            git_in(s.sb, s.repo, "worktree", "add", "-q", "-b", name, path)
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        choice_in(s, s.home, "off")  # `hmd app disconnect` in the main checkout
+        seen = said(away, inner), choice_in(s, s.home, "check", repo=away).returncode
+        T.check(seen == (["off", "off"], 1), "I6. an off recorded for a repository covers its linked worktrees, wherever they are", repr(seen))
+        got = session_start(s, C.SID1, s.home, project=away)
+        T.check(started_anything("session opened in a linked worktree", got) is None,
+                "I6. ...and a session start there reads no token, hands no client one and opens no window", str(started_anything("worktree", got)) + " " + got[0].stderr[-200:])
+        choice_in(s, s.home, "clear")
+        off = choice_in(s, s.home, "off", repo=inner)  # a disconnect from a session opened in a worktree
+        T.check(off.returncode == 0 and said(s.repo, away, inner) == ["off"] * 3, "I6. a disconnect run from a linked worktree switches the repository off",
+                repr((off.returncode, off.stderr[-160:], said(s.repo, away, inner))))
+        on = choice_in(s, s.home, "set", repo=away)
+        T.check(on.returncode == 0 and "off" not in said(s.repo, away, inner), "I6. ...and a connect from a linked worktree turns the repository on again",
+                repr((on.returncode, on.stderr[-160:], said(s.repo, away, inner))))
+        choice_in(s, s.home, "clear")
+        choice_in(s, s.home, "off")
+        # a directory that only CLAIMS to be a worktree of the repository (the tree under it wrote the `.git` file; the repository does not name it back)
+        claims = os.path.join(os.path.realpath(s.sb.root), "claims")
+        os.makedirs(claims)
+        with open(os.path.join(away, ".git")) as src, open(os.path.join(claims, ".git"), "w") as out:
+            out.write(src.read())
+        choice_in(s, s.home, "set", repo=claims)
+        seen = said(s.repo, claims)
+        T.check(seen == ["off", "off"], "I6. a directory claiming to be a worktree cannot switch the repository on: a connect there leaves the off", repr(seen))
+        other = os.path.join(os.path.realpath(s.sb.root), "other")
+        os.makedirs(other)
+        git_in(s.sb, other, "init", "-q")
+        T.check(said(other) == ["default"], "I6. control: an unrelated repository keeps the default", repr(said(other)))
+
+
+CASES = [case_a_linked_worktree_follows_its_repository, case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
          case_no_code_switches_it_off, case_record_is_outside_the_repo, case_replacement_client_resumes_without_a_token, case_machine_wide_off,
          case_gh_signed_out_starts_nothing, case_env_relay_nobody_approved_gets_nothing, case_default_relay_gets_the_token,
          case_approved_relay_gets_the_token, case_approval_planted_in_the_repo_is_not_honoured, case_home_in_the_repo_is_not_honoured_in_any_spelling,

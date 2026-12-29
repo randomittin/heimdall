@@ -24,7 +24,8 @@ cannot be attributed to a directory and says nothing.
 A CHOICE IS FOR A REPOSITORY, SUBFOLDERS INCLUDED. A session is started wherever the person opens it, often a folder of the checkout, so the choice asked about a
 directory is read from it and from each directory above it up to the root of its git work tree (chain): any off among them wins. A disconnect or a connect run from a
 subfolder is the repository's too: it is recorded at that root, and a connect also removes what was recorded on the way up, which would veto it. A nested repository
-is its own, and outside every work tree a choice is about the one directory.
+is its own, and outside every work tree a choice is about the one directory. A linked worktree is its repository's: an off recorded for the main checkout is read there, a
+disconnect run there is recorded for the main checkout, and a connect there removes that off only when the main checkout itself names the worktree (main_checkout).
 
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
@@ -66,6 +67,7 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 from importlib.util import module_from_spec, spec_from_file_location
@@ -189,6 +191,33 @@ def chain(repo):
     return found
 
 
+def main_checkout(root, confirmed=False):
+    """The main work tree that `root` is a linked worktree of (`.git` there is a file naming <main>/.git/worktrees/<name>), else None. With `confirmed`, that directory
+    must also name `root` back: only git writes it, inside the main checkout, so what is under `root` cannot claim a repository it is no part of. Unconfirmed is enough
+    to switch pairing off; anything that could switch it on asks for `confirmed`."""
+    dot = os.path.join(root, ".git")
+    try:
+        if not stat.S_ISREG(os.lstat(dot).st_mode):
+            return None
+        with open(dot, "rb") as source:
+            said = source.read(4096)
+        if not said.startswith(b"gitdir:"):
+            return None
+        admin = os.path.realpath(os.path.join(root, os.fsdecode(said[len(b"gitdir:"):].strip())))
+        worktrees = os.path.dirname(admin)
+        common = os.path.dirname(worktrees)
+        if os.path.basename(worktrees) != "worktrees" or os.path.basename(common) != ".git" or not os.path.isdir(admin):
+            return None
+        if confirmed:
+            with open(os.path.join(admin, "gitdir"), "rb") as source:
+                back = os.fsdecode(source.read(4096).strip())
+            if not os.path.samefile(os.path.join(admin, back), dot):
+                return None
+    except (OSError, ValueError):
+        return None
+    return os.path.dirname(common)
+
+
 def _deepest(base):
     """(descriptor, whole) of <base>/app/pair-optin when it exists, else of the deepest directory of the way to it that does -- `whole` says which. Every step is opened
     without following a link and must be a directory of ours. FileNotFoundError when `base` itself is missing, any other OSError for a link, a file, another account's
@@ -213,7 +242,13 @@ def _look(base, repo):
     try:
         if in_a_repo(found, repo, base):
             return UNBELIEVED
-        choices = [choice for place in chain(repo) for _name_of, choice in _about(found, place)] if whole else ()
+        choices = []
+        if whole:
+            places = chain(repo)
+            choices = [choice for place in places for _name_of, choice in _about(found, place)]
+            main = main_checkout(places[-1])
+            if main is not None:  # a disconnect of the repository covers its linked worktrees; nothing else is taken from the main checkout
+                choices += [choice for _name_of, choice in _about(found, main) if choice == OFF]
     except OSError:
         return OFF
     finally:
@@ -299,21 +334,25 @@ def _record(repo, choice):
 def set_(repo):
     places = chain(repo)
     _record(places[-1], ON)
+    main = main_checkout(places[-1], confirmed=True)
+    vetoes = places[:-1] + ([main] if main is not None else [])  # an off recorded for a folder on the way, or for the main checkout, would veto the on for ever
     for base in (home(), _own_home()):
         if base is not None:
-            for below in places[:-1]:
-                _forget(base, below)  # an off recorded for a folder on the way would veto the on for ever
+            for other in vetoes:
+                _forget(base, other)
 
 
 def off(repo):
-    _record(chain(repo)[-1], OFF)
+    root = chain(repo)[-1]
+    _record(main_checkout(root) or root, OFF)  # the choice is the repository's: from a linked worktree it is recorded for the main checkout
 
 
 def clear(repo):
     places = chain(repo)
+    main = main_checkout(places[-1], confirmed=True)
     for base in (home(), _own_home()):
         if base is not None:
-            for place in places:
+            for place in places + ([main] if main is not None else []):
                 _forget(base, place)
 
 
