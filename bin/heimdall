@@ -60,6 +60,13 @@ _heimdall_restart_sid() {
   return 0
 }
 
+# _heimdall_is_session_id WORD -- WORD is shaped like a Claude Code conversation id (a UUID), so `hmd --resume WORD` continues THAT conversation. A background
+# session's short id or name is not one, and keeps meaning: attach it, else continue the last conversation.
+_heimdall_is_session_id() {
+  local uuid='^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$'
+  [[ "${1:-}" =~ $uuid ]]
+}
+
 # _heimdall_relaunch_quiet -- sets HMD_RELAUNCH_QUIET=1 when THIS process is the launcher a seamless restart just re-exec'd, 0 otherwise. bin/lib/hmd_supervise.sh marks that
 # exec with HMD_RELAUNCHED=1, and a relaunch replaces a session that is running: the one line the supervisor printed is the whole notice, so the banner, the loaded-state lines,
 # the model line and the nudge are skipped (every functional step still runs; the update notice, the persona prompt and the wake-up animation already stand down for
@@ -4712,7 +4719,8 @@ _heimdall_resume_attach_bg() {
   case "$rc" in
     0) ;;
     1)
-      if [ -n "$sel" ]; then
+      # A conversation id that no background session holds is not a miss: the caller resumes it.
+      if [ -n "$sel" ] && ! _heimdall_is_session_id "$sel"; then
         # The word is typed by a person: shown printable, so an escape sequence in it cannot reach the terminal.
         printf '  ▸ no running background session matches "%s": resuming the last conversation here (hmd agents lists them)\n' \
           "$(printf '%s' "$sel" | LC_ALL=C tr -c ' -~' '?' | cut -c1-40)"
@@ -4889,7 +4897,8 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   _hmd_handoff_query
 
   # A conversation running in the background cannot be resumed by `claude --continue` (it refuses): re-attach it instead.
-  # `hmd --resume ID|NAME` picks the session; `hmd --resume --foreground` skips this and resumes in the foreground as before.
+  # `hmd --resume ID|NAME` picks the session (a conversation id that is not running is resumed below);
+  # `hmd --resume --foreground` skips this and resumes in the foreground as before.
   # Cross-backend resumes do not attach an older native background thread.
   if [ "${HMD_HANDOFF_USE_NATIVE:-1}" = "1" ]; then
     case "${2:-}" in
@@ -5015,6 +5024,9 @@ except: pass
   RESUME_TARGET=(--continue)
   if [ -n "$RESTART_SID" ]; then
     RESUME_TARGET=(--resume "$RESTART_SID")
+  elif _heimdall_is_session_id "${2:-}"; then
+    # The named conversation, not the last one: the phone switch prints this command when it cannot bring a session back (bin/lib/hmd_supervise_switch.sh).
+    RESUME_TARGET=(--resume "$2")
   elif [ "${HMD_HANDOFF_USE_NATIVE:-1}" != "1" ]; then
     RESUME_TARGET=("Continue from the resumed cross-backend checkpoint and handoff context in the system prompt.")
   fi
@@ -5166,7 +5178,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall                  Interactive Claude session with heimdall powers"
   echo "  heimdall new [name]       Start a new project in its own git repo"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
-  echo "  heimdall --resume [id]    Resume last session (conversation + .planning state); a background session is re-attached"
+  echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
   echo "  hmd via agy --resume <id>       Resume an agy conversation, or load a claude:<id> / cursor:<id> session into agy"

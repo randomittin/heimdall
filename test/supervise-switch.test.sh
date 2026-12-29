@@ -8,7 +8,7 @@
 # bin/heimdall does: a plain command under `set -euo pipefail`, so an unguarded failure in the library ends the launcher here as it would there.
 # The phone is the protocol module's own submit(). Expected traces 01, 02, 04 and 06 are the journey's (test/fixtures/switch-trace), written by its author.
 #
-#   I1 roundtrip unconfirmed local-origin late-route both-die   I2 refusals update   I3 update refusals   I4 preflight-fails   I5 term-* and the source check
+#   I1 roundtrip unconfirmed local-origin late-route both-die both-die-cloud   I2 refusals update   I3 update refusals   I4 preflight-fails   I5 term-* and the source check
 #   I6 requests   I7 I8 roundtrip   I9 roundtrip update         mutants: one-line breaks of the library, each caught by the scene that pins it
 #
 # Nothing outside the temp tree is read, written or signalled. Every scene runs at once, each with its own home, repo, pty and server; waits are polls with a
@@ -572,6 +572,16 @@ def both_die(s):
         "START ai=local model=default resume=none restarts=0", "EXIT rc=1"] and "--continue" in s.starts()[4]["argv"], "\n".join(s.trace()))
     s.check("when that dies too the launcher prints how to bring the conversation back", read(s.path("rc")) == "1"
             and "hmd via local --resume sid-both-die" in s.terminal(), s.terminal())
+
+
+@scene("both-die-cloud", sid="0f1e2d3c-4b5a-4697-8877-665544332211", script="@0 set status=idle\n@1 exit 1\n@2 exit 1\n@3 exit 1\n@4 exit 1\n")
+def both_die_cloud(s):
+    if not s.launch():
+        return
+    s.phone("local:auto")
+    s.wait(lambda: s.pty.poll() is not None)
+    s.check("a cloud session that cannot be brought back: the printed command names the backend, so a saved default cannot move the conversation",
+            read(s.path("rc")) == "1" and "hmd via claude-code --resume %s" % s.sid in s.terminal(), s.terminal())
 
 
 @scene("term-ignored", env={"FAKE_CLAUDE_TERM": "ignore", "HMD_RESTART_TERM_WAIT_S": "2"})

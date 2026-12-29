@@ -476,9 +476,10 @@ _hmd_sw_carry() {
   export HMD_BACKEND="$to"
 }
 
-# the launcher ends, with the last child's status $1
+# the launcher ends, with the last child's status $1. The command it prints names the backend, so a saved default (settings.json, ai-backend) cannot send the
+# conversation anywhere else; bin/heimdall resumes a conversation id as it is
 _hmd_sw_over() {
-  local via=""
+  local via="via claude-code "
   rm -f "$_HMD_SW_DIR/launcher.json" 2>/dev/null || true
   _hmd_sw_stop_proof
   if [ "$_HMD_SW_STATE" = restoring ] && [ "$1" -ne 0 ]; then
