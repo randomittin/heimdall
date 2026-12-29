@@ -179,6 +179,12 @@ is "R3 the unreadable clone is kept, not deleted" 1 "$(ls -d "$D"/.git.broken-* 
 
 new_home locks; : >"$D/.git/index.lock"; : >"$D/.git/HEAD.lock"; : >"$D/.git/shallow.lock"
 reinstall; finished "R3 a killed git's locks"
+new_home missing; printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine
+blob="$("$REALGIT" -C "$D" rev-parse HEAD:bin/heimdall)"; rm -f "$D/.git/objects/${blob:0:2}/${blob:2}"
+is "control: the clone is missing an object" no "$("$REALGIT" -C "$D" cat-file -e "$blob" 2>/dev/null && echo yes || echo no)"
+reinstall; finished "R3 a clone missing an object"
+is "R3 a clone missing an object is kept, not deleted" 1 "$(ls -d "$D"/.git.broken-* 2>/dev/null | wc -l | tr -d ' ')"
+is "R3 a clone missing an object: their commit is saved all the same, and no file is taken for an edit" "1 " "$(cat "$H"/.heimdall.edits-*/commits.patch 2>/dev/null | grep -c '^+committed') $(ls "$H"/.heimdall.edits-*/files 2>/dev/null)"
 new_home shallow; rm -rf "$D/.git"; "$REALGIT" clone -q --depth 1 --branch v1 "file://$SRC" "$T/shallow.git" && mv "$T/shallow.git/.git" "$D/.git"
 "$REALGIT" -C "$D" checkout -qf v1 && "$REALGIT" -C "$D" sparse-checkout set --no-cone '/bin/' '/.claude-plugin/'
 is "control: a shallow clone with a sparse tree, as a lean install is" "yes no" "$("$REALGIT" -C "$D" rev-parse --is-shallow-repository | sed s/true/yes/) $([ -e "$D/install.sh" ] && echo yes || echo no)"

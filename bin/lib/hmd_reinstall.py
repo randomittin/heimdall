@@ -131,16 +131,19 @@ def fetch(home, stage, repo, ref):
         raise Stop("%s is a file: this home is a linked git worktree, which hmd did not make" % own)
     old = checked_out(own)
     if old is not None:
-        for name in LOCKS:  # a run that was killed leaves one, and git then refuses for good
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(os.path.join(own, name))
-        git(["--git-dir=" + own, "fetch", "--quiet", repo, ref])
-        commit = commit_at(own, "FETCH_HEAD")
-        tree, index = os.path.join(stage, "tree"), os.path.join(stage, "index")
-        os.mkdir(tree)
-        git(["--git-dir=" + own, "read-tree", commit], index=index)
-        git(["--git-dir=" + own, "--work-tree=" + tree, "checkout-index", "--all", "--force", "--prefix=" + tree + os.sep], index=index)
-        return tree, commit, own, old
+        try:
+            for name in LOCKS:  # a run that was killed leaves one, and git then refuses for good
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(own, name))
+            git(["--git-dir=" + own, "fetch", "--quiet", repo, ref])
+            commit = commit_at(own, "FETCH_HEAD")
+            tree, index = os.path.join(stage, "tree"), os.path.join(stage, "index")
+            os.mkdir(tree)
+            git(["--git-dir=" + own, "read-tree", commit], index=index)
+            git(["--git-dir=" + own, "--work-tree=" + tree, "checkout-index", "--all", "--force", "--prefix=" + tree + os.sep], index=index)
+            return tree, commit, own, old
+        except Stop as error:  # an object is missing, say: a fresh clone does the job, and this one is kept beside it
+            print("hmd --reinstall: the clone could not be refreshed in place (%s). Fetching a fresh one." % error, flush=True)
     tree = os.path.join(stage, "release")
     try:
         git(["clone", "--quiet", "--depth", "1", "--branch", ref, repo, tree])
@@ -148,7 +151,7 @@ def fetch(home, stage, repo, ref):
         shutil.rmtree(tree, ignore_errors=True)
         git(["clone", "--quiet", "--no-checkout", repo, tree])
         git(["checkout", "--quiet", "--force", ref], cwd=tree)
-    return tree, commit_at(os.path.join(tree, ".git"), "HEAD"), os.path.join(tree, ".git"), None
+    return tree, commit_at(os.path.join(tree, ".git"), "HEAD"), os.path.join(tree, ".git"), old
 
 
 def own_commits(own, repo):
@@ -196,9 +199,13 @@ def save(home, paths, git_dir, old, commits):
         shutil.copy2(os.path.join(home, path), copy, follow_symlinks=False)
     tracked = [path for path in paths if path in old]
     if tracked:
-        patch = git(["--git-dir=" + git_dir, "--work-tree=" + home, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked, cwd=home)
-        with open(os.path.join(box, "changes.patch"), "wb") as out:
-            out.write(patch)
+        try:
+            patch = git(["--git-dir=" + git_dir, "--work-tree=" + home, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked, cwd=home)
+        except Stop as error:  # the copies above are the backup; a damaged clone must not stop the run for want of a patch
+            print("hmd --reinstall: no patch could be made (%s)." % error, flush=True)
+        else:
+            with open(os.path.join(box, "changes.patch"), "wb") as out:
+                out.write(patch)
     if paths:
         print("hmd --reinstall: %d file(s) of yours differ from the release. They are saved in %s" % (len(paths), box), flush=True)
     if commits:
