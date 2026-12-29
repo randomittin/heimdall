@@ -1008,6 +1008,36 @@ REC_HOME="$TMPROOT/rel/home" put_record "$P" "$ARM_ID" "$ARM_TS"
 HEIMDALL_HOME="rel/home" inj --source compact
 expect_refused "6q. a relative HEIMDALL_HOME (it would mean the cwd, the repository for a session start) is not believed" 'absolute'
 
+# install.sh clones the plugin INTO the account's own home, so there the records are kept although that home is a git work tree of its own -- the handoff
+# record and the session ledger alike -- and a repository that is the install itself is still refused. The account database is stood in, in-process.
+if python3 -I - "$REPO/bin/lib" "$TMPROOT/installed" "$(phys "$P")" >"$TMPROOT/inst.out" 2>&1 <<'PY'
+import os, pwd, subprocess, sys, time, types
+lib, account, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+own = os.path.join(account, ".heimdall")
+os.makedirs(own, mode=0o700)
+subprocess.run(["git", "init", "-q", own], check=True, timeout=30)
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=account)
+os.environ["HEIMDALL_HOME"] = own
+sys.path.insert(0, lib)
+import hmd_continue as continue_
+import hmd_session_handoff as handoff
+ts = int(time.time())
+kept = continue_.keep_record(repo, "0badc0de", ts)
+rec, why = continue_.look_up(repo)
+assert kept is None and rec and rec["id"] == "0badc0de" and rec["written_ts"] == ts, ("kept", kept, rec, why)
+assert handoff.record(repo, backend="claude-code", session_id="s-1") is True, "session record"
+assert handoff.query(repo, "agy")["from_backend"] == "claude-code", "session query"
+own_real = os.path.realpath(own)
+reason = continue_.keep_record(own_real, "0badc0de", ts)
+assert reason and "git work tree" in reason and continue_.look_up(own_real)[0] is None, ("the install as the repo", reason)
+assert handoff.record(own_real, backend="claude-code") is False, "the install as the repo, session record"
+PY
+then
+  ok "6s. an own home that is the install's git clone keeps and believes the handoff record and the session ledger -- and refuses both when the repository asked about is that clone itself"
+else
+  bad "6s. records in an installed (git clone) own home: $(tail -c 300 "$TMPROOT/inst.out")"
+fi
+
 # and the control again, after all that: the same handoff and record, the real home
 arm "$(( $(now_s) - 60 ))" ""
 inj --source compact

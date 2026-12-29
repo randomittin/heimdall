@@ -103,6 +103,12 @@ docs/superpowers/plans/
 /skills-config.json
 /skills.lock
 /backups/
+# The per-user stores, written only where the judge in bin/lib/hmd_relay_approval.py lets them be: app/ (relay approvals, pairing choices, account grants and
+# deny lists, session logins, the launch allowlist), continue/ (bin/lib/hmd_continue.py, the /hmd:save records) and handoff/ (bin/lib/hmd_session_handoff.py).
+# They hold one user's consent and secrets: never committed, never a "local change" to the install, and left in place by an update.
+/app/
+/continue/
+/handoff/
 # Belt-and-suspenders for a dev who creates them under an in-repo .heimdall/ (already
 # covered by `.heimdall/*`, named here so an un-ignore exception can never leak them).
 # team.json is the per-repo TEAM SECRET — a bearer capability. RECONCILIATION (settled

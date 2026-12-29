@@ -33,7 +33,8 @@ on -- the operator's `hmd app disconnect` forgotten, the token sent, nothing sai
     keeps HEIMDALL_HOME elsewhere on purpose is on for a repo once `hmd app connect` recorded it there.
   * a home is read at all only if it can be believed: an absolute path to a directory that exists and can be searched, reached through no link and no
     directory of another account's, that is not inside the repo asked about and not inside ANY git work tree (hmd_relay_approval.in_a_repo, the judge of
-    the relay-approval store: by file identity, on the directory that was opened, never by how a path is spelled). Anything else is OFF. The store itself
+    the relay-approval store: by file identity, on the directory that was opened, never by how a path is spelled). The one exception is its too: the own home
+    that is the install's own git clone, as install.sh leaves it (see that module). Anything else is OFF. The store itself
     (app/pair-optin) may be missing -- nothing was ever recorded -- and the home that would hold it is judged all the same.
   * `set` and `off` record in HEIMDALL_HOME AND in the own home: an off that only reached a home an environment named is lost the day that environment
     changes, and an on has to replace the off the own home keeps or `hmd app connect` could never turn pairing back on. Each write is judged as above (a home
@@ -64,11 +65,6 @@ import sys
 import time
 from importlib.util import module_from_spec, spec_from_file_location
 
-try:
-    import pwd
-except ImportError:  # no account database here: no directory can be told to be the operator's own home
-    pwd = None
-
 REL = "app/pair-optin"
 VERSION = 1
 ON, OFF, DEFAULT = "on", "off", "default"
@@ -90,6 +86,8 @@ APPROVAL = _sibling("hmd_relay_approval")
 PRIVATE = APPROVAL.PRIVATE
 home = APPROVAL.home
 in_a_repo = APPROVAL.in_a_repo
+# The operator's own heimdall home, <pw_dir>/.heimdall from the account database and never from $HOME: the same definition the judge excepts the install's `.git` by.
+real_home = APPROVAL.account_home
 
 
 def _name(real):
@@ -109,16 +107,6 @@ def _seam_believed(path):
         return PRIVATE.read(path, "", SEAM_MARKER) is not None and not in_a_repo(dirfd)
     finally:
         os.close(dirfd)
-
-
-def real_home():
-    """The operator's own heimdall home: <pw_dir>/.heimdall, with pw_dir from the account database (pwd.getpwuid(os.getuid())) and never from $HOME, which a session's
-    environment sets as it sets HEIMDALL_HOME. None when the database has no entry, or none that is an absolute path."""
-    try:
-        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
-    except (AttributeError, KeyError, OSError):
-        return None
-    return os.path.join(pw_dir, ".heimdall") if os.path.isabs(pw_dir) else None
 
 
 def _seam():
@@ -204,7 +192,7 @@ def _look(base, repo):
     except OSError:
         return UNBELIEVED
     try:
-        if in_a_repo(found, repo):
+        if in_a_repo(found, repo, base):
             return UNBELIEVED
         choices = dict(_about(found, repo)).values() if whole else ()
     except OSError:
@@ -236,7 +224,7 @@ def _write(repo, choice, base):
         raise OSError("no absolute HEIMDALL_HOME or HOME to keep the choice under")
     probe = APPROVAL._deepest_dir(os.path.join(base, REL))  # the directory the store is in, or will be made in, judged before anything is created
     try:
-        refused = in_a_repo(probe, repo)
+        refused = in_a_repo(probe, repo, base)
     finally:
         os.close(probe)
     if refused:

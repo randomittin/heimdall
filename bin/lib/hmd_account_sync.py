@@ -16,8 +16,8 @@ switched accounts, and a fetch that failed leaves the older grant where it was).
 WHERE. <pw_dir>/.heimdall/app/account/, 0700 with 0600 files, written and read through bin/lib/hmd_private_state.py (no link followed; a file of this user's
 with no group or other permission bits, or it is not believed). pw_dir is the account database's, never $HOME, and neither HEIMDALL_HOME nor hmd_pair_optin's
 test seam (HMD_TEST_CANONICAL_HOME) moves anything: a session's environment, which a repository sets, names all three. The seam only ADDS a denylist or block mark,
-read and cleared with the real one. Nothing is kept in, or believed from, a git work tree (a dotfiles repository at $HOME gets no grant: there is no account sync
-there). Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json,
+read and cleared with the real one. Nothing is kept in, or believed from, a git work tree but the install's own clone, which that home is on a standard install
+(hmd_relay_approval.in_a_repo); a dotfiles repository at $HOME gets no grant: there is no account sync there. Files: laptop-id.json, grant-<relay>.json, fetch-<relay>.json (how the last fetch ended, for `status`), denied-<repo>.json,
 blocked-<repo>.json (a removal the denylist could not take).
 
 A REPOSITORY IS A DIRECTORY, NOT A SPELLING. slot() and the denylist go by the directory's own path (hmd_pair_optin.canonical_dir: links resolved, every name
@@ -139,7 +139,7 @@ def _read(base, name):
             os.stat(name, dir_fd=store, follow_symlinks=False)
         except FileNotFoundError:
             return _MISSING
-        if APPROVAL.in_a_repo(store):
+        if APPROVAL.in_a_repo(store, base=base):
             return _BAD
         record = APPROVAL._record(store, name)  # read through the descriptor in_a_repo judged: the check and the read cannot disagree
     except OSError:
@@ -150,13 +150,14 @@ def _read(base, name):
 
 
 def _writable_home():
-    """The account's own heimdall home, made when missing. OSError when there is none, or when it is in a git work tree: nothing is written there."""
+    """The account's own heimdall home, made when missing. OSError when there is none, or when it is in a git work tree other than its own install clone: nothing is
+    written there."""
     base = OPTIN.real_home()
     if base is None:
         raise OSError("the account database names no home directory to keep state in")
     probe = APPROVAL._deepest_dir(os.path.join(base, REL))  # judged before anything is created
     try:
-        refused = APPROVAL.in_a_repo(probe)
+        refused = APPROVAL.in_a_repo(probe, base=base)
     finally:
         os.close(probe)
     if refused:

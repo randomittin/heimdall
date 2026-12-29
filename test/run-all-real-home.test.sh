@@ -69,7 +69,7 @@ sys.path.insert(0, lib)
 import hmd_pair_optin as m
 
 fake = os.environ.get("FAKE_PW_DIR", "")
-m.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=fake))
+m.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=fake))
 home = os.environ.get("HMD_TEST_CANONICAL_HOME", "")
 tmpdir = os.environ.get("TMPDIR", "").rstrip("/")
 
