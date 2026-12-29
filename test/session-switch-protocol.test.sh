@@ -169,6 +169,7 @@ class World(object):
 
 
 MODELS = {"qwen": 131072, "muse": 32768}
+LISTED_ARGS = {}  # model -> what the listing gives instead of an argument list
 CALLS = []
 
 
@@ -185,7 +186,7 @@ class Llama(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.reply({"data": [{"id": name, "status": {"value": "loaded", "args": ["llama-server", "--ctx-size", str(size)]}}
+        self.reply({"data": [{"id": name, "status": {"value": "loaded", "args": LISTED_ARGS.get(name, ["llama-server", "--ctx-size", str(size)])}}
                              for name, size in MODELS.items()]})
 
     def do_POST(self):
@@ -328,6 +329,15 @@ def scenarios():
     check("down with no serve", [down.reason(c) for c in locals_], ["local-down"] * 3)
     set_local(closed_port(), serve=["false"])
     check("down with serve stays available", [down.reason(c) for c in locals_], [None] * 3)
+    for odd in (5, {"--ctx-size": 1, "x": 2}, ["--ctx-size", "\u00b2"]):
+        LISTED_ARGS["qwen"] = odd
+        set_local()
+        try:
+            seen = down.reason("local:auto")
+        except Exception as exc:
+            seen = repr(exc)
+        check("a server that lists %s as arguments is no server" % ascii(odd), seen, "local-down")
+    LISTED_ARGS.clear()
     set_local()
 
     # -- cloud gates ---------------------------------------------------------------------------------------------------
@@ -446,6 +456,9 @@ def scenarios():
         return code, out, err
 
     check("local preflight, nothing on the terminal", preflight(pre, "local:fast"), (0, "ok=1\n", ""))
+    LISTED_ARGS["qwen"] = 5
+    check("a malformed listing", preflight(pre, "local:fast", "--local-bin", "/usr/bin/true"), (1, "reason=local-start-failed\n", ""))
+    LISTED_ARGS.clear()
     check("one-token probe of the fast model", [(p, b.get("model"), b.get("max_tokens")) for p, b in CALLS[-1:]],
           [("/v1/messages", "qwen", 1)])
     check("strong cannot hold it", preflight(pre, "local:strong"), (1, "reason=session-too-large\n", ""))

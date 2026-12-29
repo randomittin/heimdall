@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""heimdall-switch-notice -- tells the session that its model or AI was switched from the phone, or that a switch failed.
+
+The launcher (bin/lib/hmd_supervise_switch.sh) leaves a one-shot notice in $HEIMDALL_HOME/restart/<launcher pid>/ (bin/lib/hmd_session_switch.py writes
+the line). hooks/hooks.json runs this behind a file test, so a session nobody switched costs no process:
+
+    heimdall-switch-notice SessionStart|UserPromptSubmit   {"systemMessage": <line>, "hookSpecificOutput": {"hookEventName": .., "additionalContext": <line>}}
+    heimdall-switch-notice Stop                            {"systemMessage": <line>}
+
+Context returned at Stop makes claude go on with another turn, so there only the person is told, and the line waits in `notice-told` for the model: the
+next SessionStart or UserPromptSubmit gives it as additionalContext alone.
+
+Only the claude this launcher runs is told: a nested one inherits HMD_LAUNCHER_PID, but its session id is another, and a headless session has nobody to
+tell. Both leave the notice where it is.
+
+NEVER BLOCKS: a missing or malformed input, a broken library, any exception -> no output, exit 0 (one line on stderr for an unexpected one).
+"""
+import contextlib
+import json
+import os
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
+
+LIB_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
+TOLD = "notice-told"
+PROGRAMMATIC_ENTRYPOINTS = frozenset(("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action"))
+
+
+def attended_session(env):
+    """False for a session no human is typing into: the rule of bin/heimdall-phone-control and bin/heimdall-phone-deny."""
+    if env.get("CLAUDE_CODE_ENTRYPOINT", "").strip() in PROGRAMMATIC_ENTRYPOINTS:
+        return False
+    if env.get("HMD_AGENT_TYPE", "").strip():
+        return False
+    return env.get("HMD_JUDGMENT", "").strip().lower() in ("", "0", "false")
+
+
+def load(name):
+    spec = spec_from_file_location(name, os.path.join(LIB_DIR, name + ".py"))
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def answer(event, payload, env):
+    """The object to print for `event`, or None for nothing."""
+    pid = env.get("HMD_LAUNCHER_PID", "")
+    if event not in EVENTS or not pid.isdigit() or not attended_session(env):
+        return None
+    switch, state, pid = load("hmd_session_switch"), load("hmd_private_state"), int(pid)
+    record = switch.read_record(pid)
+    session = switch.claude_session(record["child"], env) if record else None
+    if not session or session["session"] != payload.get("session_id"):
+        return None
+    home, place = switch.heimdall_home(), "restart/%d" % pid
+    line = switch.consume_notice(pid)
+    if event == "Stop":
+        if not line:
+            return None
+        with contextlib.suppress(OSError):  # the person is told either way
+            state.write(home, place, TOLD, line.encode("utf-8"))
+        return {"systemMessage": line}
+    told = state.read(home, place, TOLD)
+    state.remove(home, place, TOLD)
+    if not line and not told:
+        return None
+    said = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line or told.decode("utf-8", "replace")}}
+    return dict(said, systemMessage=line) if line else said
+
+
+def main(argv):
+    if any(arg in ("-h", "--help") for arg in argv):
+        sys.stdout.write(__doc__)
+        return 0
+    try:
+        payload = json.loads(sys.stdin.read())
+        said = answer(argv[0] if argv else "", payload if isinstance(payload, dict) else {}, os.environ)
+        if said:
+            sys.stdout.write(json.dumps(said) + "\n")
+    except Exception as exc:  # a hook must never fail the session
+        sys.stderr.write("heimdall-switch-notice: %s\n" % exc)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

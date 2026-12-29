@@ -7,11 +7,16 @@ before it ends the session. Failing to restart costs the old behaviour (a pin no
 this cannot read is UNSAFE, never SAFE. The gate runs no model, writes nothing and never signals a process.
 
   heimdall-restart-gate [--req FILE] [--now] [--json]
+  heimdall-restart-gate --for switch --pid CLAUDE_PID [--json]
      stdout  SAFE | UNSAFE <reason-token>     exit 0 only for SAFE, 1 for UNSAFE; a bad option is exit 2 with a usage line on stderr and no verdict
      --req   the request the Stop hook wrote (default $HMD_RESTART_DIR/req.json): {session_id, claude_pid, stop_ts, pending}. claude_pid picks the
              sessions file; stop_ts is seconds since the epoch (a value from 1e11 up is read as milliseconds, as claude writes its own)
      --now   skip G6 only (`hmd restart now`), the quiet window. Every other condition still has to hold
      --json  {"verdict", "reason", "detail"} on stdout; detail says what could not be read when the reason is signal-unreadable
+     --for switch   the phone asked for another model or AI (docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md, 4.1). There is no request file:
+             --pid names the claude. Asked are G2, the idle and settling parts of G4 (HMD_SWITCH_SETTLE_S, 3), G5, and the keystroke part of G6
+             (HMD_SWITCH_QUIET_S, 30). Not asked is what only an update needs: the opt-out, a pending update, the Stop's time, a deferral, the loop guard
+             and a git operation (the same conversation goes on in the same tree)
 
   Evaluated in this order; the first that does not hold names the verdict (so an unreadable signal never hides an earlier failure):
   G1 opt-out            HMD_AUTO_RESTART is off (any case), or $HEIMDALL_HOME/no-auto-restart exists
@@ -40,7 +45,7 @@ this cannot read is UNSAFE, never SAFE. The gate runs no model, writes nothing a
 Seams (env): HMD_RESTART_NOW (epoch, the clock), HMD_RESTART_SESSIONS_DIR (~/.claude/sessions), HMD_RESTART_TTY (no default: the supervisor sets it),
 HMD_RESTART_AGENTS_CMD (heimdall-agents count), HMD_RESTART_PENDING_CMD (no default: the supervisor sets it), HMD_RESTART_PS_CMD (ps -axww, rows of
 `pid ppid command`), HMD_RESTART_QUIET_S, HMD_RESTART_SETTLE_S, HMD_RESTART_STOP_BEFORE_IDLE_S (30), HMD_RESTART_SESSION_MIN_AGE_S (60),
-HMD_RESTART_GAP_S (600), HMD_RESTART_CMD_TIMEOUT_S (10, for each helper), HEIMDALL_CC_VERSIONS (cc-selfheal's own
+HMD_RESTART_GAP_S (600), HMD_SWITCH_SETTLE_S, HMD_SWITCH_QUIET_S, HMD_RESTART_CMD_TIMEOUT_S (10, for each helper), HEIMDALL_CC_VERSIONS (cc-selfheal's own
 seam for the claude versions directory), HMD_AGENT_TASKDIR (heimdall-agents' own seam for the harness tasks directory), HEIMDALL_HOME. A number that is
 not one is the default, said on stderr, never 0.
 """
@@ -60,6 +65,8 @@ BIN = os.path.normpath(os.path.join(HERE, os.pardir))
 
 DEFAULT_QUIET_S = 300.0  # claude's prompt-cache lifetime: a restart after it re-reads the context at no extra price (plan Q2)
 DEFAULT_SETTLE_S = 15.0
+SWITCH_QUIET_S = 30.0  # the person asked for this one, from the phone: long enough not to take a prompt being typed at the laptop
+SWITCH_SETTLE_S = 3.0
 DEFAULT_CMD_TIMEOUT_S = 10.0
 SESSION_MIN_AGE_S = 60  # the default of HMD_RESTART_SESSION_MIN_AGE_S
 RESTART_GAP_S = 600  # the default of HMD_RESTART_GAP_S
@@ -91,6 +98,7 @@ GIT_OPS = ("rebase-merge", "rebase-apply", "MERGE_HEAD")
 TARGET_NAMES = ("claude", "hmd")
 SAFE_ID = re.compile(r"^[0-9A-Za-z._-]{1,128}$")
 INSTALLER = re.compile(r"heimdall.*install\.sh")
+PID_ARG = re.compile(r"[1-9][0-9]{0,9}\Z")
 PS_ROW = re.compile(r"^\s*([0-9]+)\s+([0-9]+)\s+(\S.*?)\s*$")
 GITDIR_FILE = re.compile(r"gitdir:[ \t]*(.+?)[ \t]*\r?\n?\Z")
 SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish"))
@@ -337,7 +345,7 @@ def task_is_live(ctx):
 class Ctx(object):
     """One evaluation: the inputs are read on first use (each read can raise Unreadable) and G3 leaves the pending targets for G7."""
 
-    def __init__(self, req_path, skip_quiet):
+    def __init__(self, req_path, skip_quiet, switch_pid=None):
         self.req_path = req_path
         self.skip_quiet = skip_quiet
         self.now = clock()
@@ -351,6 +359,10 @@ class Ctx(object):
         self.targets = {}
         self._req = self._session = self._table = self._own = self._git = None
         self._git_read = False
+        if switch_pid is not None:
+            self._req = {"pid": switch_pid}
+            self.settle = seconds("HMD_SWITCH_SETTLE_S", SWITCH_SETTLE_S)
+            self.quiet = seconds("HMD_SWITCH_QUIET_S", SWITCH_QUIET_S)
 
     def command(self, name, default, what):
         raw = os.environ.get(name, "").strip()
@@ -459,13 +471,20 @@ def g3_landed(ctx):
     return None
 
 
-def g4_turn_ended(ctx):
+def settled_idle(ctx):
     session = ctx.session()
     if session["status"] != "idle":
         return NOT_IDLE
     if ctx.now - session["status_at"] < ctx.settle:
         return SETTLING
-    lag = session["status_at"] - ctx.req()["stop_at"]  # how long after the recorded Stop the idle began
+    return None
+
+
+def g4_turn_ended(ctx):
+    why = settled_idle(ctx)
+    if why:
+        return why
+    lag = ctx.session()["status_at"] - ctx.req()["stop_at"]  # how long after the recorded Stop the idle began
     if lag > ctx.stop_before_idle or lag < -STOP_AFTER_IDLE_S:
         return NOT_IDLE
     return None
@@ -517,6 +536,10 @@ def g6_quiet(ctx):
     until = operator_epoch(ctx, "defer-until", "the record of `hmd restart defer`")
     if until is not None and ctx.now < until:
         return USER_ACTIVE
+    return keyboard_quiet(ctx)
+
+
+def keyboard_quiet(ctx):
     tty = os.environ.get("HMD_RESTART_TTY", "")
     if not tty:
         raise Unreadable("HMD_RESTART_TTY is not set, so the time of the last keystroke is unknown")
@@ -563,22 +586,23 @@ def g8_git(ctx):
 
 
 CONDITIONS = (g1_opt_out, g2_supervised, g3_landed, g4_turn_ended, g5_background, g6_quiet, g7_loops, g8_git)
+SWITCH_CONDITIONS = (g2_supervised, settled_idle, g5_background, keyboard_quiet)
 
 
-def evaluate(ctx):
+def evaluate(ctx, conditions=CONDITIONS):
     """The reason token of the first condition that does not hold, None when all do."""
-    for condition in CONDITIONS:
+    for condition in conditions:
         why = condition(ctx)
         if why:
             return why
     return None
 
 
-USAGE = "usage: heimdall-restart-gate [--req FILE] [--now] [--json]\n"
+USAGE = "usage: heimdall-restart-gate [--req FILE] [--now] [--json]\n       heimdall-restart-gate --for switch --pid CLAUDE_PID [--json]\n"
 
 
 def parse_args(argv):
-    req, skip_quiet, as_json, k = None, False, False, 0
+    req, skip_quiet, as_json, purpose, pid, k = None, False, False, None, None, 0
     while k < len(argv):
         arg = argv[k]
         k += 1
@@ -590,9 +614,15 @@ def parse_args(argv):
             req, k = argv[k], k + 1
         elif arg.startswith("--req=") and len(arg) > len("--req="):
             req = arg[len("--req="):]
+        elif arg == "--for" and argv[k:k + 1] == ["switch"]:
+            purpose, k = argv[k], k + 1
+        elif arg == "--pid" and k < len(argv) and PID_ARG.match(argv[k]):
+            pid, k = int(argv[k]), k + 1
         else:
             return None
-    return req, skip_quiet, as_json
+    if (purpose is None) != (pid is None) or (purpose and (req or skip_quiet)):
+        return None
+    return req, skip_quiet, as_json, pid
 
 
 def main(argv):
@@ -600,12 +630,12 @@ def main(argv):
     if parsed is None:
         sys.stderr.write(USAGE)
         return 2
-    req, skip_quiet, as_json = parsed
+    req, skip_quiet, as_json, switch_pid = parsed
     if not req and os.environ.get("HMD_RESTART_DIR"):
         req = os.path.join(os.environ["HMD_RESTART_DIR"], "req.json")
     why = detail = None
     try:
-        why = evaluate(Ctx(req, skip_quiet))
+        why = evaluate(Ctx(req, skip_quiet, switch_pid), CONDITIONS if switch_pid is None else SWITCH_CONDITIONS)
     except Unreadable as exc:
         why, detail = UNREADABLE, str(exc)
     except Exception as exc:  # a defect in the gate is a signal it could not read: never a SAFE

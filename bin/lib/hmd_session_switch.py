@@ -584,6 +584,11 @@ def _role(choice):
     return "strong" if choice.tier == "strong" else "fast"
 
 
+def _malformed(llama):
+    """What reading a local server's answers can raise: its own errors, and those of a listing whose parts are not what they should be."""
+    return (llama.LocalError, AttributeError, LookupError, TypeError, ValueError)
+
+
 def _served(base_url):
     """{model: context size or None} of a local server that answers within a second (loopback only), else None. Cached."""
     cached = _PROBES.get(base_url)
@@ -597,7 +602,7 @@ def _served(base_url):
 
     try:
         served = Quick(base_url).models()
-    except llama.LocalError:
+    except _malformed(llama):
         served = None
     _PROBES[base_url] = (time.monotonic(), served)
     return served
@@ -1000,8 +1005,8 @@ def _preflight_local(record, choice, session, local_bin, home, env, log):
             return "session-too-large"
         client._json("POST", "/v1/messages", {"model": model, "max_tokens": 1,
                                                "messages": [{"role": "user", "content": "Reply OK"}]}, LOCAL_REQUEST_TIMEOUT)
-    except llama.LocalError as exc:
-        _log(home, "preflight %s: %s" % (choice.id, exc.message))
+    except _malformed(llama) as exc:
+        _log(home, "preflight %s: %s" % (choice.id, getattr(exc, "message", None) or repr(exc)))
         return "local-start-failed"
     return None
 

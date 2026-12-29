@@ -68,6 +68,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${HMD_LAUNCHER_PID:-}\" ] || exit 0; D=\"${HEIMDALL_HOME:-$HOME/.heimdall}/restart/$HMD_LAUNCHER_PID\"; [ -f \"$D/notice.json\" ] || [ -f \"$D/notice-told\" ] || exit 0; HOOK=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-switch-notice\"; [ -x \"$HOOK\" ] && \"$HOOK\" UserPromptSubmit 2>/dev/null; exit 0",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -425,6 +434,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${HMD_LAUNCHER_PID:-}\" ] || exit 0; D=\"${HEIMDALL_HOME:-$HOME/.heimdall}/restart/$HMD_LAUNCHER_PID\"; [ -f \"$D/notice.json\" ] || [ -f \"$D/notice-told\" ] || exit 0; HOOK=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-switch-notice\"; [ -x \"$HOOK\" ] && \"$HOOK\" SessionStart 2>/dev/null; exit 0",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -528,6 +546,15 @@
           {
             "type": "command",
             "command": "HMDP=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; [ -r \"$HMDP/bin/lib/hook-enabled.sh\" ] && . \"$HMDP/bin/lib/hook-enabled.sh\" 2>/dev/null && ! hmd_hook_enabled compact-now-expiry-stop && exit 0; ls \"${HEIMDALL_HOME:-$HOME/.heimdall}\"/compact-window/*.compact-now.state.json >/dev/null 2>&1 || exit 0; HOOK=\"$HMDP/bin/heimdall-compact-window\"; if [ -x \"$HOOK\" ]; then \"$HOOK\" release-expired >/dev/null; else echo \"heimdall: compact-window not found (CLAUDE_PLUGIN_ROOT unset or stale, and no install at ~/.heimdall) - the expiry check of the compaction trigger did not run\" >&2; fi; exit 0",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${HMD_LAUNCHER_PID:-}\" ] || exit 0; D=\"${HEIMDALL_HOME:-$HOME/.heimdall}/restart/$HMD_LAUNCHER_PID\"; [ -f \"$D/notice.json\" ] || exit 0; HOOK=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-switch-notice\"; [ -x \"$HOOK\" ] && \"$HOOK\" Stop 2>/dev/null; exit 0",
             "timeout": 10
           }
         ]
