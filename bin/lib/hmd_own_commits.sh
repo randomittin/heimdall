@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# bin/lib/hmd_own_commits.sh DIR [REPO] -- which of the commits checked out in the clone DIR are the person's own, and in no release.
+# bin/lib/hmd_own_commits.sh DIR REPO -- which of the commits checked out in the clone DIR are the person's own, and in no release.
 #
 # An update puts a release in the place of the last one and removes the files it dropped. A commit of the person's that is taken for a release is lost that way, with the keys and
-# records it tracks. So a commit is a release's only when REPO, the repository releases come from (a URL or a path; DIR's origin when it is not given), says so: it is in the history
-# of REPO's main, or of a release tag there (v1.2.3). Nothing else is proof, because each of these can be the person's own: another branch or tag of REPO's, a pull request, a tag, a
-# branch or a remote in DIR, what DIR fetched last, and the commit where a shallow history is cut off.
+# records it tracks. So a commit is a release's only when REPO, the repository releases come from (a URL or a path), says so: it is in the history of REPO's main, or of a
+# release tag there (v1.2.3). Nothing else is proof, because each of these can be the person's own: another branch or tag of REPO's, a pull request, the repository DIR was cloned from, a
+# tag, a branch or a remote in DIR, what DIR fetched last, and the commit where a shallow history is cut off.
 #
 # Prints `none`, or one line for each commit of the person's, the newest first: its id, then the ids of its parents (no parent: a first commit, or one where the history is cut off).
 # Exit 1, with nothing on stdout, when REPO or git cannot say, or not within HMD_OWN_COMMITS_TIMEOUT_S seconds (300: a week of main is some 20 MB, minutes on a slow line): the caller then
@@ -61,7 +61,7 @@ offline() { GIT_ALLOW_PROTOCOL=none "$@"; }   # offline git ARGS...: git with ev
 beyond() { local dir="$1"; shift; awk 'NF { print "^" $1 }' | offline git -C "$dir" rev-list "$@" --ignore-missing --stdin HEAD; }
 
 main() {
-  local dir="${1:?the clone to look at}" repo="${2:-}" releases since clone history own
+  local dir="${1:?the clone to look at}" repo="${2:?the repository releases come from}" releases since clone history own
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE   # each sends git somewhere other than DIR
   export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
   if offline git -C "$dir" symbolic-ref -q HEAD >/dev/null; then
@@ -69,7 +69,6 @@ main() {
     if [ "$?" -eq 1 ]; then echo none; return 0; fi   # git's own "no such commit", and no other failure: nothing was ever checked out
   fi
   offline git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' >/dev/null || return 1
-  if [ -z "$repo" ]; then repo="$(offline git -C "$dir" remote get-url origin)" || return 1; fi
 
   releases="$(git -C "$dir" ls-remote -- "$repo" refs/heads/main 'refs/tags/v*')" || return 1
   releases="$(printf '%s\n' "$releases" | awk '$2 == "refs/heads/main" || $2 ~ /^refs\/tags\/v[0-9]+[.][0-9]+[.][0-9]+(\^[{][}])?$/')" || return 1

@@ -14,7 +14,7 @@
 #   R6  a disconnect made while it runs survives
 #   R7  nothing runs the installer over a home with no clone: the installer clones into it, and removes it when that fails
 #   R8  commits of the person's own on an installer install (a shallow clone at a tag, with no origin/main to count from): `hmd update` and the background update stop,
-#       also when they tagged or pushed them, a branch of the release repository's included, or cut the history off there, and when git cannot tell; install.sh keeps them under a ref and
+#       also when they tagged or pushed them, to a branch of the release repository or the main of the fork their clone comes from, or cut the history off there, and when git cannot tell; install.sh keeps them under a ref and
 #       says which. Git never answering is such a case: it is ended with all that it started. No partial clone is made for the question, and a home that is one fetches nothing.
 #       An install, of a release or of main, with no change of theirs is never stopped. Files of theirs in the way stop install.sh with nothing changed, and are named
 #   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
@@ -190,7 +190,10 @@ pushed() {
     && "$REALGIT" -C "$D" fetch -q "${1:-fork}" mine || bad "(setup) their commit is not pushed, and fetched back"
 }
 proposed() { "$REALGIT" -C "$D" push -q origin "HEAD:refs/pull/${H##*/}/head" || bad "(setup) their commit is in no pull request"; }
-forked() { "$REALGIT" -C "$D" remote remove origin; pushed origin; }
+forked() {   # and their clone comes from it: its main is that commit
+  "$REALGIT" -C "$D" remote remove origin; pushed origin
+  "$REALGIT" -C "$D" push -q -f origin HEAD:refs/heads/main && "$REALGIT" -C "$D" fetch -q origin +main:refs/remotes/origin/main || bad "(setup) their commit is not on their fork's main"
+}
 branched() { "$REALGIT" -C "$D" push -q origin "HEAD:refs/heads/${H##*/}" "HEAD:refs/tags/v1-${H##*/}" || bad "(setup) their commit is no branch of the release repository"; }
 shortened() { pushed; "$REALGIT" -C "$D" fetch -q --depth 1 fork mine && grep -q "$MINE" "$D/.git/shallow" || bad "(setup) the history is not cut off at their commit"; }
 background() { run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall-autoupdate" --force; }
@@ -332,6 +335,11 @@ update
 is "R8 so does hmd update once it has been updated" yes "$(downloaded)"
 "$REALGIT" -C "$D" remote set-url origin "$T/nowhere"
 update
+is "R8 hmd update asks the repository releases come from, not the one this clone came from" yes "$(downloaded)"
+run env -u HEIMDALL_REPO GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$SRC.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/randomittin/heimdall.git HEIMDALL_HOME="$D" \
+  HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall" update
+is "R8 which is hmd's on GitHub when HEIMDALL_REPO names no other" yes "$(downloaded)"
+USE_REPO="$T/nowhere" update
 fails "R8 when git cannot tell whose the commits are, hmd update stops"; intact "R8 cannot tell"
 is "R8 cannot tell: nothing was downloaded" no "$(downloaded)"
 says "R8 cannot tell: it says what to do" "hmd --reinstall"
@@ -349,7 +357,7 @@ USE_REPO="file://$T/worn.git" own_commits
 is "R8 main's history is asked for from the time of the commit in question on, and no further back" "0 none" "$RC $OUT"
 USE_REPO="file://$T/moving" reinstall; finished "R8 hmd --reinstall over an install of main"
 is "R8 hmd --reinstall over an install of main: nothing in it was taken for theirs" " " "$(beside) $(kept_ref)"
-H="$T/updated"; D="$H/.heimdall"; update
+H="$T/updated"; D="$H/.heimdall"; USE_REPO="file://$T/moving" update
 is "R8 hmd update goes on over an install of main" yes "$(downloaded)"
 installer v2 HEIMDALL_REPO="file://$T/moving"
 is "R8 install.sh updates an install of main, and keeps no ref" "0 v2 v2 " "$RC $(program) $(head_is v2) $(kept_ref)"
@@ -372,7 +380,7 @@ is "R8 install.sh updates over it" "0 v2 v2" "$RC $(program) $(head_is v2)"; int
 ref="$("$REALGIT" -C "$D" for-each-ref --format='%(refname)' --points-at "$MINE" refs/hmd)"
 is "R8 and the commit is kept under a ref" yes "$([ -n "$ref" ] && echo yes || echo no)"
 says "R8 which it names" "${ref:-refs/hmd/}"
-for how in tagged pushed proposed branched shortened; do
+for how in tagged pushed forked proposed branched shortened; do
   new_install "$how"; their_work; "$how"
   update; is "R8 $how: a commit of theirs all the same: hmd update leaves it" "committed theirs no" "$(where) $(downloaded)"
   background; is "R8 $how: so does the background update" "committed theirs no" "$(where) $(downloaded)"
@@ -410,6 +418,12 @@ for old in "" 1; do
   OLD_GIT=$old own_commits
   is "R8 a home that is a partial clone${old:+, with an older git}: its origin is asked for nothing" "0 $MINE no" "$RC ${OUT%% *} $([ -e "$T/asked" ] && echo asked || echo no)"
 done
+
+new_install on-main; their_work; forked; "$REALGIT" -C "$D" checkout -q -B main
+is "R8 control: on the main of a clone of their fork, nothing is ahead of its origin" 0 "$("$REALGIT" -C "$D" rev-list --count origin/main..HEAD)"
+update
+is "R8 on the main of a clone of their fork: hmd update leaves a commit of theirs" "committed theirs no" "$(where) $(downloaded)"
+says "R8 on the main of a clone of their fork: and says what to do" "hmd --reinstall"
 
 new_install channel; their_work   # their branch goes on, and its next commit leaves the key to the disk alone; install.sh is told to install that branch
 "$REALGIT" -C "$D" rm -q --cached signing/key && "$REALGIT" -C "$D" commit -qm 'not for git' && "$REALGIT" -C "$D" push -q origin HEAD:refs/heads/channel && "$REALGIT" -C "$D" reset -q "$MINE" || bad "(setup) no such branch"

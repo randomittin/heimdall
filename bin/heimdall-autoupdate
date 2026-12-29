@@ -80,6 +80,8 @@
 # ENV / OVERRIDES (all HEIMDALL_*):
 #   HEIMDALL_NO_AUTOUPDATE=1        opt out (also: ${HOME}/.heimdall/no-autoupdate file).
 #   HEIMDALL_UPDATE_INTERVAL=86400  throttle window in seconds (default 24h).
+#   HEIMDALL_REPO=URL               the repository install.sh takes releases from; also asked which commits in
+#                                   ~/.heimdall are a release's (default: hmd's own, on GitHub).
 #   HEIMDALL_LATEST_OVERRIDE=X.Y.Z  TEST seam: inject the "latest" version, skip the network.
 #   HEIMDALL_INSTALLED_OVERRIDE=X.Y.Z  TEST seam: inject the "installed" version (skip git/manifest
 #                                   resolution). Lets a test simulate a much-older install
@@ -208,11 +210,12 @@ installed_version() {
 unfinished() { case "$(sed -n 4p "$HOME/.heimdall/.git/hmd-install" 2>/dev/null)" in ''|-) return 1 ;; esac; }
 
 # ── commits of the person's own ──────────────────────────────────────────────────
-# How many commits checked out in the clone $1 are the person's own, and in no release (lib/hmd_own_commits.sh has the rule). Status 1, and no number, when that cannot be
-# told: a count nobody could make is not zero.
+# How many commits checked out in the clone $1 are the person's own, and in no release (lib/hmd_own_commits.sh has the rule). The releases are those of the repository
+# install.sh takes them from: the clone's origin can be the person's fork, with their commits on its main. Status 1, and no number, when that cannot be told: a count nobody
+# could make is not zero.
 own_commits() {
   local own
-  own="$(bash "$SELF_DIR/lib/hmd_own_commits.sh" "$1" 2>/dev/null)" || return 1
+  own="$(bash "$SELF_DIR/lib/hmd_own_commits.sh" "$1" "${HEIMDALL_REPO:-https://github.com/$REPO_SLUG.git}" 2>/dev/null)" || return 1
   case "$own" in '') return 1 ;; none) printf 0 ;; *) printf '%s\n' "$own" | awk 'END { printf "%d", NR }' ;; esac
 }
 
