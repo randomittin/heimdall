@@ -144,9 +144,10 @@ _hmd_sw_env() {
   fi
 }
 
-# make the `new` or the `old` command of the swap the one _hmd_sv_start runs. It starts no process and reads no file
+# make the `new` or the `old` command of the swap the one _hmd_sv_start runs. It starts no process and reads no file, and only a plan that says claude is one for
+# the cloud: from anything else comes the local command (I1)
 _hmd_sw_use() {
-  local plan=$_HMD_SW_NEW$'\n' line ai="" model=""
+  local plan=$_HMD_SW_NEW$'\n' line ai=""
   if [ "$1" = old ]; then plan=$_HMD_SW_OLD$'\n'; fi
   set --
   while [ -n "$plan" ]; do
@@ -158,7 +159,7 @@ _hmd_sw_use() {
       arg=*) set -- "$@" "${line#arg=}" ;;
     esac
   done
-  if [ "$ai" = local ]; then
+  if [ "$ai" != claude ]; then
     _HMD_SW_AI=local
     _HMD_SV_BIN=$_HMD_SW_LOCAL
     _HMD_SV_ARGS=(run -- "$_HMD_SW_CLAUDE" "$@" ${_HMD_SW_BASE[@]+"${_HMD_SW_BASE[@]}"})

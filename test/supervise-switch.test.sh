@@ -711,6 +711,12 @@ def sources(s):
     s.check("the supervisor sends TERM only, to its own child or its own preflight (I5)", signals == {
         'kill -0 "$_HMD_SV_PID" 2>/dev/null', 'kill -TERM "$_HMD_SV_PID" 2>/dev/null', 'kill -0 "$_HMD_SW_PROOF" 2>/dev/null',
         'kill -TERM "$_HMD_SW_PROOF" 2>/dev/null', 'kill -0 "$pid" 2>/dev/null'}, signals)
+    said = subprocess.run(["bash", "-c", """set -euo pipefail; . "$1"
+        _HMD_SW_CLOUD=claude _HMD_SW_CLAUDE=claude _HMD_SW_LOCAL=/x/heimdall-local _HMD_SW_DIR=/x _HMD_SW_EXEC= _HMD_SW_CHOICE= _HMD_SW_BASE=(--agent heimdall) _HMD_SW_OLD=
+        for _HMD_SW_NEW in $'ai=claude\\narg=--model\\narg=opus' $'ai=local\\narg=--model\\narg=default' '' 'reason=unknown-id'; do _hmd_sw_use new; echo "$_HMD_SV_BIN ${_HMD_SV_ARGS[*]}"; done""",
+                           "_", os.path.join(LIB, SUPERVISE_SH)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+    s.check("only a plan that says claude becomes a cloud command (I1)", said.splitlines() == [
+        "claude --model opus --agent heimdall", "/x/heimdall-local run -- claude --model default --agent heimdall"] + ["/x/heimdall-local run -- claude --agent heimdall"] * 2, said)
     clean = subprocess.run(["bash", "-c", 'set -euo pipefail; before=$(compgen -v); . "$1"; trap -p; diff <(echo "$before") <(compgen -v | grep -v "^before$")', "_", os.path.join(LIB, SUPERVISE_SH)],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     s.check("sourcing defines functions only", clean.stdout == b"", clean.stdout.decode())
