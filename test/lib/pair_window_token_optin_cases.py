@@ -1741,8 +1741,11 @@ def case_a_linked_worktree_follows_its_repository():
         T.check(off.returncode == 0 and said(s.repo, away, inner) == ["off"] * 3, "I6. a disconnect run from a linked worktree switches the repository off",
                 repr((off.returncode, off.stderr[-160:], said(s.repo, away, inner))))
         on = choice_in(s, s.home, "set", repo=away)
-        T.check(on.returncode == 0 and "off" not in said(s.repo, away, inner), "I6. ...and a connect from a linked worktree turns the repository on again",
+        T.check(on.returncode == 0 and "off" not in said(s.repo, away), "I6. ...and a connect from another linked worktree turns the repository on again",
                 repr((on.returncode, on.stderr[-160:], said(s.repo, away, inner))))
+        T.check(said(inner) == ["off"], "I6. ...while the worktree the disconnect was run in keeps the off recorded for it as well", repr(said(inner)))
+        there = choice_in(s, s.home, "set", repo=inner)
+        T.check(there.returncode == 0 and "off" not in said(s.repo, away, inner), "I6. ...until a connect there", repr((there.returncode, said(s.repo, away, inner))))
         choice_in(s, s.home, "clear")
         choice_in(s, s.home, "off")
         # a directory that only CLAIMS to be a worktree of the repository (the tree under it wrote the `.git` file; the repository does not name it back)

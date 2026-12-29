@@ -25,7 +25,8 @@ A CHOICE IS FOR A REPOSITORY, SUBFOLDERS INCLUDED. A session is started wherever
 directory is read from it and from each directory above it up to the root of its git work tree (chain): any off among them wins. A disconnect or a connect run from a
 subfolder is the repository's too: it is recorded at that root, and a connect also removes what was recorded on the way up, which would veto it. A nested repository
 is its own, and outside every work tree a choice is about the one directory. A linked worktree is its repository's: an off recorded for the main checkout is read there, a
-disconnect run there is recorded for the main checkout, and a connect there removes that off only when the main checkout itself names the worktree (main_checkout).
+disconnect run there is recorded for it and for the main checkout, and a connect there removes the main checkout's off only when that checkout itself names the
+worktree (main_checkout).
 
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
@@ -344,7 +345,12 @@ def set_(repo):
 
 def off(repo):
     root = chain(repo)[-1]
-    _record(main_checkout(root) or root, OFF)  # the choice is the repository's: from a linked worktree it is recorded for the main checkout
+    main = main_checkout(root)
+    try:
+        _record(root, OFF)
+    finally:  # the choice is the repository's too: from a linked worktree it is recorded for the main checkout as well, whatever the first write said
+        if main is not None:
+            _record(main, OFF)
 
 
 def clear(repo):
