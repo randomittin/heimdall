@@ -1,0 +1,13 @@
+# Spec 2026-12-29 phone-model-ai-switch, sections 4.1, 4.3 (I7, I9) and 5.2. One line per child of the launcher; MARK lines are the journey's own.
+# A busy cloud session: the phone picks local:auto, nothing restarts until the turn ends, then ONE TERM and the same conversation on local.
+# Then the phone picks claude:opus: refused without confirm (no probe, no restart), probed and swapped with it.
+START ai=cloud model=none resume=none restarts=0
+MARK turn-ends
+SIGNAL TERM
+EXIT rc=143
+START ai=local model=set resume=sid-13a restarts=0
+MARK phone-picks-opus
+PROBE ai=cloud model=opus
+SIGNAL TERM
+EXIT rc=143
+START ai=cloud model=opus resume=sid-13a restarts=0

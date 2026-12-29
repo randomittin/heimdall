@@ -1,0 +1,9 @@
+# Spec I2, I3, I9: an update restart of a switched-to-local session comes back on local; it is the launcher's first restart (the switch used none).
+START ai=cloud model=none resume=none restarts=0
+SIGNAL TERM
+EXIT rc=143
+START ai=local model=set resume=sid-13f restarts=0
+MARK update-restart
+SIGNAL TERM
+EXIT rc=143
+START ai=local model=set resume=sid-13f restarts=1
