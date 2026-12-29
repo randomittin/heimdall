@@ -44,13 +44,17 @@ PHONE SIDE (import)
         bad-params (request id), unsupervised|multiple-sessions|backend-unsupported, unknown-id, choice-unavailable,
         not-allowed, confirm-required, switch-in-progress, write-failed. The caller owns controls-off, rate limits and audit.
     check_request(build_state(...), choice, confirm) -> the same refusal code or None, without doing anything.
-    acknowledged(pid, request_id) -> False while the supervisor has not taken it; then signal_supervisor(record) again (5 s).
+    acknowledged(pid, request_id) -> False while the supervisor has not taken it; then signal_supervisor(record) again (5 s),
+        which signals only a launcher that is still published.
     discover(repo) -> (record|None, reason|None);  read_record(pid) -> record|None (None for a dead or reused pid)
     cloud_consent() -> `hmd app remote-cloud on`: the "cloud" switch of companion_remote_switches, off until it defines one.
     Constants: CAP "switch-v1", ACTION "session-switch", REV_REL, CHOICE_IDS.
 
 SUPERVISOR (CLI: python3 hmd_session_switch.py VERB ...). Output is `key=value` lines, a repeated key is a list, booleans are
-1/0. Exit 0 ok; 1 refused or failed (stdout `reason=` where noted, else stderr); 2 usage; 3 nothing there.
+1/0. Exit 0 ok; 1 refused or failed (stdout `reason=` where noted, else stderr); 2 usage; 3 nothing there (also record,
+request, status, conclude, cancel and check when P has no live record).
+`routed` is only as fresh as the record: fallback routing is not looked up here, so publish again with the current --routed
+before `preflight` and `check`.
     publish  --pid P --repo DIR --ai AI [--child C] [--choice ID] [--origin O] [--cloud-ready auto|0|1] [--routed 0|1]
              [--claude BIN]   writes launcher.json and prints it. Unset origin/choice: already published, else HMD_SWITCH_ORIGIN
              / HMD_SWITCH_CHOICE when HMD_LAUNCHER_PID is P (I3; a garbled origin reads local), else what AI implies.
@@ -68,7 +72,8 @@ SUPERVISOR (CLI: python3 hmd_session_switch.py VERB ...). Output is `key=value` 
              0 ok=1; 1 reason=<last reason>. Blocking (run it in the background); its children get no terminal, their output
              goes to the log. A claude target sends one probe, and only for the confirmed request ID, not routed, not from a
              local-gateway environment, and with consent when the session started local. A local target runs
-             `heimdall-local start`, checks the model and the size, and asks it for one token.
+             `heimdall-local start`, checks the model and the size, and asks it for one token; an unknown size fails it
+             (with no record to resolve the conversation from, pass --session).
     check    --pid P --choice C [--session S]    the re-check before the swap: 1 reason=<choice reason>. Also run `request`
              again then: a cancel or a newer request wins.
     session  --child C       pid session status of C's claude, or of the claude below C (local); 3 when none
@@ -510,10 +515,11 @@ def transcript_info(session, env=None):
             tokens, model = next(turns, (0, None))
     except (OSError, ValueError):
         return {"tokens": None, "model": None, "exists": True}
+    result = {"tokens": tokens, "model": model, "exists": True}
     if len(_TRANSCRIPTS) >= 32:
         _TRANSCRIPTS.clear()
-    _TRANSCRIPTS[path] = (key, {"tokens": tokens, "model": model, "exists": True})
-    return dict(_TRANSCRIPTS[path][1])
+    _TRANSCRIPTS[path] = (key, result)
+    return dict(result)
 
 
 def _conversation(record, session, env):
@@ -645,11 +651,11 @@ def unavailable(record, choice_id, session=None, home=None, env=None):
     """Why `choice_id` cannot be applied to this launcher now (a choice reason, or unknown-id), else None: the re-check before
     the swap. The current choice is what runs, so it is never unavailable."""
     home = heimdall_home(home)
+    if choice_id == record["choice"]:
+        return None
     choice = listed_choice(choice_id, record["repo"], env)
     if choice is None:
         return "unknown-id"
-    if choice.id == record["choice"]:
-        return None
     return _reason(choice, record, _conversation(record, session, env)["tokens"], home)
 
 
@@ -755,9 +761,9 @@ def cancel(record, request_id, home=None, now=None):
     now = int(time.time()) if now is None else now
     with _locked(home, record["pid"]):
         asked, pending = _asked(home, record), _read_status(home, record)["pending"]
-        late = bool(pending and pending["status"] == "switching") \
-            or bool(asked and asked["id"] == request_id and asked["from"] != record["choice"])
-        if not late:
+        mine = bool(asked and asked["id"] == request_id)
+        late = bool(pending and pending["status"] == "switching") or (mine and asked["from"] != record["choice"])
+        if not late and (pending or mine):
             ended = pending or {"id": request_id, "choice": record["choice"]}
             _save_status(home, record, None, {"id": ended["id"], "choice": ended["choice"], "outcome": "cancelled",
                                               "reason": None, "at": now})
@@ -775,9 +781,9 @@ def _describe(record, home, env, now):
     talk = _conversation(record, None, env)
     choices = []
     for choice in CHOICES:
-        if not _listed(choice, record["repo"], env):
-            continue
         current = choice.id == record["choice"]
+        if not (current or _listed(choice, record["repo"], env)):
+            continue
         why = None if current else _reason(choice, record, talk["tokens"], home)
         choices.append({"id": choice.id, "ai": choice.ai, "label": choice.label, "available": why is None, "reason": why,
                         "confirm": choice.ai == "claude" and not current})
@@ -822,9 +828,11 @@ def effective(ai, choice_id):
     return "next-request" if ai == "local" and choice and choice.ai == "local" else "at-idle"
 
 
-def signal_supervisor(record):
-    """SIGUSR1 to the launcher, only while its pid is still the process that published (a reused pid is left alone)."""
-    if process_start(record["pid"]) != record["started"]:
+def signal_supervisor(record, home=None):
+    """SIGUSR1 to the launcher, only while it is still published: it writes its record after installing the trap and removes it
+    before any exec or exit, and an untrapped USR1 would end it. A reused pid is left alone."""
+    current = read_record(record["pid"], home)  # also checks the pid's start time
+    if current is None or current["started"] != record["started"]:
         return False
     try:
         os.kill(record["pid"], signal.SIGUSR1)
@@ -876,10 +884,11 @@ def submit(repo, choice_id, confirm=False, request_id=None, home=None, env=None,
             if latest and latest["status"] == "switching":
                 raise Refused("switch-in-progress")
             _write_json(home, record["pid"], "switch.json", request)
-    except OSError:
-        raise Refused("write-failed")
+    except OSError as exc:
+        _log(home, "cannot write the request for launcher %d: %s" % (record["pid"], exc))
+        raise Refused("write-failed") from exc
     _touch_rev(home, record["repo"])
-    signal_supervisor(record)
+    signal_supervisor(record, home)
     return answer
 
 

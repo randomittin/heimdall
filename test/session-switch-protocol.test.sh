@@ -408,6 +408,12 @@ def scenarios():
     state = req.state()
     check("too late: the switch stands", (state["last"]["id"], state["last"]["outcome"], os.path.exists(asked)),
           ("w-00000005", "done", False))
+    cli("cancel", "--pid", req.pid, "--id", "w-000000ff")
+    check("cancelling nothing changes nothing", req.state()["last"], state["last"])
+
+    held = World("held-fable", publish=("--choice", "claude:fable"))
+    check("a running fable stays listed without the policy",
+          [(c["available"], c["confirm"]) for c in held.state()["choices"] if c["id"] == "claude:fable"], [(True, False)])
 
     late = World("expired")
     S.submit(late.repo, "local:fast", now=int(time.time()) - 1000)
@@ -489,8 +495,11 @@ def scenarios():
           (["local"], ["claude:sonnet"]))
     check("another launcher's env is ignored", republish(HMD_LAUNCHER_PID="1", **carried), (["claude"], ["claude:default"]))
     check("a garbled origin reads local", republish(HMD_LAUNCHER_PID=str(keep.pid), HMD_SWITCH_ORIGIN="??")[0], ["local"])
+    held_record = S.read_record(keep.pid)
     cli("unpublish", "--pid", keep.pid)
     check("unpublished", keep.state()["reason"], "unsupervised")
+    # an exec keeps pid and start time, and the new shell has no trap yet: USR1 would end it
+    check("an unpublished launcher is never signalled", (S.signal_supervisor(held_record), keep.usr1()), (False, 0))
 
     sys.path.insert(0, LIB)
     import hmd_local_session
