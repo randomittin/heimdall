@@ -82,6 +82,16 @@
       "remote_toggle": false
     },
     {
+      "event": "UserPromptSubmit",
+      "index": 8,
+      "id": "switch-notice-prompt",
+      "description": "switch-notice-start at the next prompt, for a session that did not restart (a switch between local models, a switch that failed); it also gives the model the line the person already saw at a Stop.",
+      "matcher": "",
+      "fingerprint": "1599a66b73865ab74c32465ef05b4bc1e5199ac9dc503bc0c7c01fb8146089cf",
+      "locked": true,
+      "remote_toggle": false
+    },
+    {
       "event": "PreToolUse",
       "index": 0,
       "id": "bash-gate-chain",
@@ -472,6 +482,16 @@
       "remote_toggle": false
     },
     {
+      "event": "SessionStart",
+      "index": 19,
+      "id": "switch-notice-start",
+      "description": "Tells the session, once, that its model or AI was switched from the phone or that a switch failed: a systemMessage for the person and additionalContext for the model (heimdall-switch-notice; the launcher leaves the notice in $HEIMDALL_HOME/restart/<launcher pid>/). A file test runs first, so nothing waiting costs no process. Only the launcher's own claude is told, never a nested or headless one. Fail-open. Locked: a session must not change its model or AI without saying so.",
+      "matcher": "",
+      "fingerprint": "42061edc97e13f68e6133e0e38137ff1b8aa17dfa6e8a8f63d0a164e16ef1643",
+      "locked": true,
+      "remote_toggle": false
+    },
+    {
       "event": "SubagentStop",
       "index": 0,
       "id": "subagent-metric",
@@ -589,6 +609,16 @@
       "matcher": "",
       "fingerprint": "eecd3d0c09d1fa4e6362ee3424240c57d05b599a849059bda81cbca852f04544",
       "locked": false,
+      "remote_toggle": false
+    },
+    {
+      "event": "Stop",
+      "index": 8,
+      "id": "switch-notice-stop",
+      "description": "switch-notice-start at the end of a turn, for the person only (systemMessage): context returned at Stop would start another turn, so the model is told by switch-notice-prompt.",
+      "matcher": "",
+      "fingerprint": "cff9e6c1f3efeea08299bbdba5523fa98e042a0eb587a9709fc5684ef0439729",
+      "locked": true,
       "remote_toggle": false
     },
     {
