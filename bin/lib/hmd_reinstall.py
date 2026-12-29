@@ -179,24 +179,42 @@ def release_below(own, repo, release):
     return found[-1][1]
 
 
-def check_room(home, wanted, old):
-    """Before anything changes: every file to be written or removed is reached without a link or a file in the way, and none is a directory the person filled."""
-    for path in sorted(set(wanted) | set(old)):
-        parts = path.split("/")
-        for depth in range(1, len(parts)):
-            above = os.path.join(home, *parts[:depth])
-            if os.path.lexists(above) and (os.path.islink(above) or not os.path.isdir(above)):
-                raise Stop("%s is not a directory, and the release keeps files in it: move it first" % above)
-        at = os.path.join(home, path)
-        if path in wanted and os.path.isdir(at) and not os.path.islink(at):
+def blocked(home, path):
+    """The first thing on the way to `path` in the home that is a link or no directory, or None. What is behind a link is not the home's."""
+    parts = path.split("/")
+    for depth in range(1, len(parts)):
+        above = os.path.join(home, *parts[:depth])
+        if os.path.lexists(above) and (os.path.islink(above) or not os.path.isdir(above)):
+            return above
+    return None
+
+
+def check_room(home, wanted):
+    """Before anything changes: every file of the release has a way to its place, and none of those places is a directory the person filled."""
+    for path in sorted(wanted):
+        above, at = blocked(home, path), os.path.join(home, path)
+        if above:
+            raise Stop("%s is not a directory, and the release keeps files in it: move it first" % above)
+        if os.path.isdir(at) and not os.path.islink(at):
             raise Stop("%s is a directory, and the release has a file there: move it first" % at)
 
 
-def changed(home, wanted, old):
-    """The files about to be overwritten or removed that hold something of the person's: neither what the old release had there nor what the new one has."""
+def dropped(home, wanted, old):
+    """The files of the old release to remove, which the new one has no more. Where the person put a directory in the place of one, or a link or a file in the place of the directory
+    it was in, nothing of the release's is left, and what is there stays."""
+    found = []
+    for path in sorted(set(old) - set(wanted)):
+        at = os.path.join(home, path)
+        if not blocked(home, path) and (os.path.islink(at) or os.path.isfile(at)):
+            found.append(path)
+    return found
+
+
+def changed(home, wanted, old, gone):
+    """The files about to be overwritten or removed (`gone`) that hold something of the person's: neither what the old release had there nor what the new one has."""
     folded = [{name.casefold(): blob for name, blob in tree.items()} for tree in (wanted, old)]  # a disk that ignores case shows one file under both spellings
     found = []
-    for path in sorted(set(wanted) | set(old)):
+    for path in sorted(set(wanted).union(gone)):
         at = os.path.join(home, path)
         if os.path.lexists(at) and (os.path.islink(at) or os.path.isfile(at)):
             if blob_of(at) not in [wanted.get(path), old.get(path)] + [tree.get(path.casefold()) for tree in folded]:
@@ -299,7 +317,7 @@ def refresh(home, stage):
         wanted = files_of(git_dir, commit)
         if "bin/heimdall" not in wanted or ".claude-plugin/plugin.json" not in wanted:
             raise Stop("%s at %s is not a heimdall release" % (repo, ref))
-        check_room(home, wanted, old or {})
+        check_room(home, wanted)
         own, below, doubt = os.path.join(home, ".git"), None, None
         if old is not None:
             try:
@@ -308,13 +326,14 @@ def refresh(home, stage):
                     old, below = files_of(own, base), base
             except Stop as error:
                 old, doubt = None, error
-        mine = changed(home, wanted, old or {})
+        gone = dropped(home, wanted, old or {})
+        mine = changed(home, wanted, old or {}, gone)
         if mine or below or doubt:
             save(home, mine, old or {}, below, doubt, git_dir == own)
         for path in sorted(wanted, key=lambda name: (name in LAST, name)):
             replace(home, tree, path)
         spelled = {name.casefold(): name for name in wanted}
-        for path in set(old or {}) - set(wanted):
+        for path in gone:
             at, twin = os.path.join(home, path), spelled.get(path.casefold())
             with contextlib.suppress(FileNotFoundError):
                 if twin and os.path.samefile(at, os.path.join(home, twin)):  # a disk that ignores case: the two names are one file, the release's new one

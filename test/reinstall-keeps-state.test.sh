@@ -21,6 +21,8 @@
 #       theirs written in between stops it and stays. While another installer runs, nothing is touched. `hmd update` and `hmd --reinstall` finish such a home too
 #   R10 `hmd --reinstall` over a commit of theirs, also when git cannot tell which commits are theirs or show them in a patch: the files it changed are copied beside the home, the ones
 #       it added (records among them) stay, and it keeps a name. install.sh stops when the clone has lost a file of that commit: the one on disk is the last copy
+#   R11 a directory, link or file of theirs where the release dropped a file, or the directory it was in, stays and does not stop `hmd --reinstall`. One where the release has a
+#       file does, with nothing changed
 #
 # HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
 # else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 and R9 run the real install.sh, ended where its
@@ -54,8 +56,9 @@ done
 printf '{"name":"hmd","version":"1.0.0"}\n' >"$SRC/.claude-plugin/plugin.json"
 printf '# stand-in for the installed installer: takes --reset\n: >"$INSTALLER_RAN"\n' >"$SRC/install.sh"
 printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"; printf 'old case\n' >"$SRC/bin/Cased"
+mkdir "$SRC/linked" "$SRC/filed"; printf 'v1\n' >"$SRC/linked/page"; printf 'v1\n' >"$SRC/filed/page"
 git -C "$SRC" init -q && git -C "$SRC" add -A && git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1
-printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased; printf 'new case\n' >"$SRC/bin/cased"
+printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased linked/page filed/page; printf 'new case\n' >"$SRC/bin/cased"
 head -c 2000000 /dev/zero | tr '\0' a >"$SRC/bin/large"   # larger than anything else here, and next to nothing in a pack
 git -C "$SRC" add -A && git -C "$SRC" commit -qm v2 && git -C "$SRC" tag v2
 git -C "$SRC" checkout -q -b next && printf 'v3\n' >"$SRC/bin/program" && git -C "$SRC" commit -qam v3 && git -C "$SRC" tag v3 && git -C "$SRC" checkout -q -
@@ -415,6 +418,18 @@ is "R10 with nothing changed" "committed theirs" "$(where)"
 says "R10 it names what is lost" "$blob"
 says "R10 and says what to do" "hmd --reinstall"
 reinstall; had "R10 which does it"; named "R10 which does it"
+
+# R11: something of theirs where the release dropped a file
+new_home dropped; rm "$D/bin/dropped-in-v2"; mkdir "$D/bin/dropped-in-v2"; printf 'notes\n' >"$D/bin/dropped-in-v2/notes"
+reinstall; finished "R11 a directory of that name" kept
+is "R11 a directory of that name: it stays, with what is in it" notes "$(cat "$D/bin/dropped-in-v2/notes" 2>/dev/null)"
+new_home above; rm -rf "$D/linked" "$D/filed"; mkdir "$T/elsewhere"; printf 'behind\n' >"$T/elsewhere/page"; ln -s "$T/elsewhere" "$D/linked"; printf 'a file\n' >"$D/filed"
+reinstall; finished "R11 a link or a file where its directory was"
+is "R11 a link or a file where its directory was: both stay, and what is behind the link" "behind a file" "$(cat "$D/linked/page" 2>/dev/null) $(cat "$D/filed" 2>/dev/null)"
+new_home needed; rm "$D/bin/program"; mkdir "$D/bin/program"; printf 'notes\n' >"$D/bin/program/notes"
+reinstall; fails "R11 control: a directory where the release has a file"; intact "R11 control: a directory where the release has a file"
+is "R11 control: it stays, and nothing is replaced" "notes v1 none" "$(cat "$D/bin/program/notes") $(head_is v1) $(cat "$D/bin/added-in-v2" 2>/dev/null || echo none)"
+says "R11 control: it is named" "$D/bin/program is a directory"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
