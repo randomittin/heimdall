@@ -114,6 +114,105 @@ in_the_way_fix() {
   fi
 }
 
+# ── A release put in place, file by file ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+# git writes a release's files one by one, straight to where they belong, and moves HEAD last. A run killed on the way leaves a mix of two releases, a file cut short and git's lock;
+# one that could not write every file (a full disk) leaves a mix that git calls done. So DIR/.git/hmd-install says that a release is going in until every file of it is there. Four
+# lines: the installer's pid, when that process started, the commit DIR was on, the commit going in ("-": none, as while it is still being fetched). The next run reads it, and finishes
+# that release before anything else.
+
+# head_of DIR: the commit checked out in DIR, "-" when there is none
+head_of() { git -C "$1" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || printf '%s' -; }
+
+# no_release_yet DIR: a sound clone in which nothing was ever checked out: a first install that was stopped
+no_release_yet() { git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1 && ! git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1; }
+
+# undo_clone DIR: take back the `git init` this run began in DIR. Nothing was checked out, so its .git holds nothing of anybody's, and DIR is as it was before the run.
+undo_clone() { rm -rf "$1/.git"; }
+
+# started_at PID: when that process started. The number alone can belong to another process by now.
+started_at() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
+
+# mark_install DIR FROM TO: this run is putting TO in place over FROM
+mark_install() {
+  local mark="$1/.git/hmd-install"
+  { printf '%s\n%s\n%s\n%s\n' "$$" "$(started_at "$$")" "$2" "$3" > "$mark.new" && mv -f "$mark.new" "$mark"; } 2>/dev/null
+}
+
+# installer_at_work DIR: the run that left the mark in DIR, or a git it started, is still running
+installer_at_work() {
+  local pid="" since=""
+  { IFS= read -r pid; IFS= read -r since; } 2>/dev/null < "$1/.git/hmd-install" || true
+  case "$pid" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null && [ "$(started_at "$pid")" = "$since" ]; then return 0; fi ;;
+  esac
+  case "$(ps -axww -o command= 2>/dev/null || true)" in *"git -C $1 "*) return 0 ;; esac
+  return 1
+}
+
+# compare_release DIR BASE TO: look at the files that TO has and BASE does not have in the same version. The index (GIT_INDEX_FILE, else DIR's own) holds TO. Beside the mark,
+# hmd-install.there gets those that are on disk as TO has them, in the form `git update-index --index-info` takes, and hmd-install.short the paths of the others.
+compare_release() {
+  local list="$1/.git/hmd-install" fold
+  fold="$(git -C "$1" config --bool core.ignorecase 2>/dev/null || true)"
+  git -C "$1" -c core.filemode=false diff-files --name-only > "$list.differ" || return 1
+  git -C "$1" diff-tree -r --no-renames "$2" "$3" > "$list.release" || return 1
+  : > "$list.short" || return 1
+  LIST="$list" FOLD="$fold" awk '
+    BEGIN { FS = "\t"; list = ENVIRON["LIST"]; while ((getline line < (list ".differ")) > 0) differ[line] = 1 }
+    { split($1, raw, " ") }
+    raw[5] == "D" { gone[$2] = 1; next }
+    $2 in differ { print $2 > (list ".short"); next }
+    { there[$2] = raw[2] " " raw[4]; folded[tolower($2)] = 1 }
+    END {   # a file renamed by case only is there under both names on a disk that ignores case: git has to forget the old one
+      if (ENVIRON["FOLD"] == "true") for (path in gone) if (tolower(path) in folded) print "0 0000000000000000000000000000000000000000\t" path
+      for (path in there) print there[path] "\t" path
+    }' "$list.release" > "$list.there"
+}
+
+# pick_up DIR FROM TO: a run was stopped while it put TO in place over FROM. Make DIR ready for git to do that again. What the run wrote is TO's own content, or, in a file it was cut
+# off in, the beginning of it: git is told that the first are in place, and the second are removed. Any other file at a path of TO is the person's. It stays, and git will stop at it.
+pick_up() {
+  local dir="$1" from="$2" to="$3" base="$2" list="$1/.git/hmd-install" path
+  if [ "$from" = - ]; then base="$(git -C "$dir" hash-object -t tree /dev/null)" || return 1; fi   # the empty tree
+  if [ "$from" != "$to" ] && [ "$(head_of "$dir")" = "$to" ]; then   # git moved HEAD although it could not write every file: back to where that run began
+    if [ "$from" = - ]; then { git -C "$dir" read-tree --empty && git -C "$dir" symbolic-ref HEAD refs/heads/main; } || return 1
+    else { git -C "$dir" read-tree --reset "$from" && git -C "$dir" update-ref --no-deref HEAD "$from"; } || return 1; fi
+  fi
+  ( export GIT_INDEX_FILE="$list.index"
+    git -C "$dir" read-tree "$to" || exit 1
+    git -C "$dir" -c core.filemode=false update-index -q --refresh >/dev/null 2>&1 || true   # its status only says that some differ
+    compare_release "$dir" "$base" "$to" ) || return 1
+  git -C "$dir" update-index --index-info < "$list.there" || return 1
+  git -C "$dir" -c core.filemode=false ls-files --modified --others > "$list.touched" || return 1   # neither as TO has it, now, nor as FROM had it
+  LIST="$list.touched" awk 'BEGIN { while ((getline line < ENVIRON["LIST"]) > 0) touched[line] = 1 } $0 in touched' "$list.short" > "$list.cut" || return 1
+  while IFS= read -r path; do
+    if [ -f "$dir/$path" ] && [ ! -L "$dir/$path" ] && git -C "$dir" cat-file --filters "$to:$path" > "$list.whole" 2>/dev/null; then
+      if [ ! -s "$dir/$path" ] || head -c "$(wc -c < "$dir/$path" | tr -d ' ')" "$list.whole" | cmp -s - "$dir/$path"; then rm -f "$dir/$path"; fi
+    fi
+  done < "$list.cut"
+}
+
+# put_in_place DIR TO: check TO out in DIR, done only when every file of it is there. Status 1: git stopped at files that are not the release's, and wrote nothing. Status 2: it could
+# not finish, and the mark stays for the next run. What git said is printed in both.
+put_in_place() {
+  local dir="$1" to="$2" mark="$1/.git/hmd-install" from base said="" rc=0 begun=""
+  from="$(head_of "$dir")"
+  base="$from"
+  if [ "$from" = - ]; then base="$(git -C "$dir" hash-object -t tree /dev/null)" || return 2; fi
+  begun="$(sed -n 4p "$mark" 2>/dev/null || true)"
+  if ! mark_install "$dir" "$from" "$to"; then printf '\n%s cannot be written\n' "$mark"; return 2; fi
+  said="$(git -C "$dir" -c core.filemode=false checkout --quiet --no-overwrite-ignore "$to" 2>&1)" || rc=$?
+  if [ "$(head_of "$dir")" = "$to" ]; then
+    if compare_release "$dir" "$base" "$to" && [ ! -s "$mark.short" ]; then rm -f "$mark" "$mark".*; return 0; fi
+    rc=2
+  fi
+  printf '\n%s\n' "$said"
+  if [ "$rc" -ne 1 ]; then return 2; fi
+  if [ "$begun" != "$to" ]; then rm -f "$mark" "$mark".*; fi   # DIR is as it was; when a stopped run had begun with TO, it is not
+  return 1
+}
+
 # Count the gates the plugin actually wires at runtime (the enforced hook
 # commands in hooks/hooks.json). Never hardcode — a fixed count is a stale-doc
 # bug the first time a gate is added. Falls back to counting "command" lines,
@@ -1033,7 +1132,7 @@ ensure_agy_plugin_installed() {
 # ── Lean reset: `install.sh --reset` (3.x lean-core plan, T4.4: docs/superpowers/plans/2026-11-12-3x-lean-core.md) ───────────────────
 # An EXISTING install becomes lean, in place, on request. It runs only for --reset and only after the fetch, so a plain run is untouched (INV-L8).
 # It never removes a file: ~/.heimdall is both the plugin clone and the home of the user's ledger, receipts, memory, team, pairing and data/, which
-# sparse-checkout and the one-key `set` helpers leave alone (INV-L10); `hmd --reinstall`, which wipes that directory, is not how this works.
+# sparse-checkout and the one-key `set` helpers leave alone (INV-L10); `hmd --reinstall`, which puts the program there again, is not how this works.
 # lean_reset only SEQUENCES helpers that carry their own proofs:
 #   1 route guard   2 backup   3 consent ask + not grandfathered   4 profile lean   5 lean tree   6 lean prompt   7 Headroom off   8 the undo command
 # Steps 5 and 7 are the two a live session can feel, and step 4 travels with step 5: a plain `install.sh` run applies the RECORDED profile (T3.4,
@@ -1694,8 +1793,16 @@ main() {
   fi
 
   # ── 3. Existing install? (idempotent upgrade path) ────────────────────────
-  local UPGRADING=0
-  if [ -d "$PLUGIN_DIR/.git" ]; then
+  # FROM and TO: the release an earlier run was stopped at (put_in_place, above), "-" for none.
+  local UPGRADING=0 FROM="" TO=""
+  if [ -f "$PLUGIN_DIR/.git/hmd-install" ]; then
+    if installer_at_work "$PLUGIN_DIR"; then
+      fail "another hmd install is at work in $PLUGIN_DIR" "let it finish, then run the same command again" "nothing was changed by this run"
+    fi
+    { read -r _; read -r _; read -r FROM; read -r TO; } < "$PLUGIN_DIR/.git/hmd-install" || true
+    case "$(head_of "$PLUGIN_DIR")" in "$FROM"|"$TO") ;; *) FROM="" TO="" ;; esac   # somebody checked something else out since: that is an install like any other
+  fi
+  if [ -d "$PLUGIN_DIR/.git" ] && [ "$FROM" != - ] && ! no_release_yet "$PLUGIN_DIR"; then
     UPGRADING=1
     local CUR_VER
     CUR_VER=$(resolved_version "$PLUGIN_DIR")
@@ -1711,50 +1818,91 @@ main() {
   # is the signal). HEIMDALL_HOME points the store inside the install footprint.
   #
   # Step: fetch the plugin at the pinned ref (the only network call).
+  local FETCHED="Fetched Heimdall ($REF)" DEPTH="--depth=1"
   if [ "$UPGRADING" -eq 1 ]; then
+    FETCHED="Updated Heimdall ($REF)" DEPTH=""
     step_begin "Updating Heimdall ($REF)"
-    git -C "$PLUGIN_DIR" remote set-url origin "$REPO" 2>/dev/null || true
-    if ! git -C "$PLUGIN_DIR" fetch --quiet origin "$REF" 2>/dev/null; then
-      fail "could not update from $REPO@$REF" \
-        "check network/ref, then re-run the installer" \
-        "previous install intact at $PLUGIN_DIR"
-    fi
-    # What is the person's in there is never replaced unsaid: their commits are kept under a ref, and a file of theirs in the release's way, one git ignores included, stops the checkout.
-    local KEPT SAID
-    KEPT="$(keep_own_commits "$PLUGIN_DIR")" || fail "could not keep the commits that are checked out in $PLUGIN_DIR" \
-      "see what git says there (git -C $PLUGIN_DIR status), then re-run the installer" "nothing was changed: previous install intact at $PLUGIN_DIR"
-    if [ -n "$KEPT" ]; then
-      printf '\n   Commits of your own were checked out here. They are kept in %s as %s\n   (to see them: git -C %s log %s)\n' "$PLUGIN_DIR" "$KEPT" "$PLUGIN_DIR" "$KEPT"
-    fi
-    if ! SAID="$(git -C "$PLUGIN_DIR" -c core.filemode=false checkout --quiet --no-overwrite-ignore FETCH_HEAD 2>&1)"; then
-      printf '\n%s\n' "$SAID"
-      fail "files of yours in $PLUGIN_DIR are in the way of $REF" "$(in_the_way_fix "$PLUGIN_DIR")" "nothing was changed: previous install intact at $PLUGIN_DIR"
-    fi
-    step_ok "Updated Heimdall ($REF)"
   else
     step_begin "Fetching Heimdall ($REF)"
-    if [ -n "$(ls -A "$PLUGIN_DIR" 2>/dev/null)" ]; then
-      # Files and no clone: the person's records are among them, so nothing here is ever removed. The directory is given a clone in place. The checkout is not
-      # forced, so a file in the release's way stops it, untouched. A run stopped halfway leaves a clone, which the upgrade path above finishes.
-      [ ! -e "$PLUGIN_DIR/.git" ] || fail "$PLUGIN_DIR/.git is not a directory" "move it aside, then re-run the installer"
-      if ! { git init --quiet "$PLUGIN_DIR" && git -C "$PLUGIN_DIR" remote add origin "$REPO" \
-             && git -C "$PLUGIN_DIR" fetch --quiet --depth 1 origin "$REF" \
-             && git -C "$PLUGIN_DIR" checkout --quiet --no-overwrite-ignore FETCH_HEAD; }; then
-        rm -rf "$PLUGIN_DIR/.git"   # the clone begun just above, nothing else
-        fail "$PLUGIN_DIR holds files and could not be turned into a Heimdall clone" \
-          "nothing in it was removed: move what is named above aside, or check the network and ref, then re-run"
-      fi
-    elif ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$PLUGIN_DIR" 2>/dev/null; then
+    rmdir "$PLUGIN_DIR" 2>/dev/null || true   # an empty one is as good as none
+  fi
+  if [ ! -e "$PLUGIN_DIR" ] && [ ! -L "$PLUGIN_DIR" ]; then
+    # Cloned beside and moved into place whole, so a run that is stopped leaves no half of an install there. What such a run left beside is cleared.
+    local NEW="$PLUGIN_DIR.installing.$$" OLD
+    rm -rf "$NEW"
+    for OLD in "$PLUGIN_DIR.installing."*; do
+      case "${OLD##*.}" in ''|*[!0-9]*) ;; *) kill -0 "${OLD##*.}" 2>/dev/null || rm -rf "$OLD" ;; esac
+    done
+    if ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$NEW" 2>/dev/null; then
       # --branch fails on commit SHAs / some local repos; fall back to full clone.
-      rm -rf "$PLUGIN_DIR"
-      if ! git clone --quiet "$REPO" "$PLUGIN_DIR" 2>/dev/null; then
+      rm -rf "$NEW"
+      if ! git clone --quiet "$REPO" "$NEW" 2>/dev/null; then
+        rm -rf "$NEW"
         fail "could not clone $REPO" \
           "check the URL/path and your network, then re-run"
       fi
-      git -C "$PLUGIN_DIR" checkout --quiet "$REF" 2>/dev/null || true
+      git -C "$NEW" checkout --quiet "$REF" 2>/dev/null || true
     fi
-    step_ok "Fetched Heimdall ($REF)"
+    mv "$NEW" "$PLUGIN_DIR" || fail "could not move the clone to $PLUGIN_DIR" "see what mv says above, then re-run"
+  else
+    # In place: the person's records are in this directory, so nothing in it is ever removed. What is theirs is never replaced unsaid either: a file in the release's way, one git
+    # ignores included, stops the checkout and is named, and commits of theirs are kept under a ref.
+    local BEGUN=0 STOPPED=0 RC=0 SAID="" KEPT=""
+    if [ ! -d "$PLUGIN_DIR/.git" ]; then
+      [ ! -e "$PLUGIN_DIR/.git" ] || fail "$PLUGIN_DIR/.git is not a directory" "move it aside, then re-run the installer"
+      git init --quiet "$PLUGIN_DIR" || fail "could not make a clone in $PLUGIN_DIR" "see what git says above, then re-run the installer"
+      BEGUN=1
+    elif [ -n "$FROM" ]; then
+      rm -f "$PLUGIN_DIR/.git/index.lock" "$PLUGIN_DIR/.git/HEAD.lock" "$PLUGIN_DIR/.git/shallow.lock" "$PLUGIN_DIR/.git/config.lock"   # git's, killed with that run
+      if [ "$TO" != - ]; then
+        STOPPED=1
+        printf '\n   An earlier run was stopped while it put a release in place: finishing that first\n'
+        pick_up "$PLUGIN_DIR" "$FROM" "$TO" || RC=2
+        if [ "$RC" -eq 0 ]; then put_in_place "$PLUGIN_DIR" "$TO" || RC=$?; fi
+      fi
+    elif [ -e "$PLUGIN_DIR/.git/index.lock" ]; then
+      fail "a git is at work in $PLUGIN_DIR, or was killed there: $PLUGIN_DIR/.git/index.lock exists" \
+        "let it finish; if none is running, remove that file. Then re-run the installer" "nothing was changed"
+    fi
+    if [ "$RC" -eq 0 ]; then
+      STOPPED=0
+      git -C "$PLUGIN_DIR" remote set-url origin "$REPO" 2>/dev/null || git -C "$PLUGIN_DIR" remote add origin "$REPO" 2>/dev/null || true
+      mark_install "$PLUGIN_DIR" "$(head_of "$PLUGIN_DIR")" - || true   # a kill from here on leaves git's lock behind; a disk that takes no mark takes no release either
+      if ! SAID="$(git -C "$PLUGIN_DIR" fetch --quiet ${DEPTH:+"$DEPTH"} origin "$REF" 2>&1)"; then
+        printf '\n%s\n' "$SAID"
+        if [ "$BEGUN" -eq 1 ]; then undo_clone "$PLUGIN_DIR"; else rm -f "$PLUGIN_DIR/.git/hmd-install"; fi
+        if [ "$UPGRADING" -eq 1 ]; then
+          fail "could not update from $REPO@$REF" "check network/ref, then re-run the installer" "previous install intact at $PLUGIN_DIR"
+        fi
+        fail "could not fetch $REPO@$REF into $PLUGIN_DIR" "nothing in it was removed: check the network and ref, then re-run"
+      fi
+      if [ "$UPGRADING" -eq 1 ]; then
+        if ! KEPT="$(keep_own_commits "$PLUGIN_DIR")"; then
+          rm -f "$PLUGIN_DIR/.git/hmd-install"
+          fail "could not keep the commits that are checked out in $PLUGIN_DIR" \
+            "see what git says there (git -C $PLUGIN_DIR status), then re-run the installer" "nothing was changed: previous install intact at $PLUGIN_DIR"
+        fi
+      fi
+      if [ -n "$KEPT" ]; then
+        printf '\n   Commits of your own were checked out here. They are kept in %s as %s\n   (to see them: git -C %s log %s)\n' "$PLUGIN_DIR" "$KEPT" "$PLUGIN_DIR" "$KEPT"
+      fi
+      put_in_place "$PLUGIN_DIR" "$(git -C "$PLUGIN_DIR" rev-parse 'FETCH_HEAD^{commit}')" || RC=$?
+    fi
+    if [ "$RC" -eq 2 ]; then
+      fail "not every file of the release could be put in $PLUGIN_DIR" "see what git says above (is the disk full?), then run the same command again: it goes on from there" \
+        "the program is half installed until then; your records and files there are as they were"
+    elif [ "$RC" -ne 0 ] && [ "$STOPPED" -eq 1 ]; then
+      fail "files that are not the release's are in its way in $PLUGIN_DIR" "move the files named above out of it, then run the same command again: it goes on from there" \
+        "the program is half installed until then; those files are as they were"
+    elif [ "$RC" -ne 0 ] && [ "$UPGRADING" -eq 1 ]; then
+      fail "files of yours in $PLUGIN_DIR are in the way of $REF" "$(in_the_way_fix "$PLUGIN_DIR")" "nothing was changed: previous install intact at $PLUGIN_DIR"
+    elif [ "$RC" -ne 0 ]; then
+      if [ "$BEGUN" -eq 1 ]; then undo_clone "$PLUGIN_DIR"; fi
+      fail "$PLUGIN_DIR holds files and could not be turned into a Heimdall clone" \
+        "nothing in it was removed: move what is named above aside, then re-run"
+    fi
   fi
+  step_ok "$FETCHED"
 
   # ── Install profile: lean or full (3.x lean-core plan, T3.4) ──────────────
   # `lean` narrows the clone to what runs (git sparse-checkout, bin/lib/lean_sparse.sh: every object stays in .git, so what the tree lacks

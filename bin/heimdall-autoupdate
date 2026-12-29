@@ -12,10 +12,10 @@
 #   A running hmd session has already SOURCED its scripts; its behaviour is fixed for the
 #   life of the process. We never edit, reload, or restart that live process. We only ask
 #   the LATEST installer to refresh the on-disk plugin tree in the BACKGROUND. install.sh
-#   is the ATOMIC unit of apply: it is idempotent (a re-run upgrades cleanly), it PRESERVES
-#   user config (cp-endpoint.json + pki seeds survive a re-run), and a partial/aborted run
-#   leaves the previous install intact (its own fetch step fails closed). So the worst case
-#   is "no upgrade this time"; there is no half-applied state and no live-session breakage.
+#   is the unit of apply: it is idempotent (a re-run upgrades cleanly), it PRESERVES
+#   user config (cp-endpoint.json + pki seeds survive a re-run), a run that cannot fetch
+#   leaves the previous install intact, and one stopped while it puts the release in place
+#   leaves a mark (unfinished, below), so the next check or update finishes it.
 #   The upgrade simply takes effect the NEXT time `hmd` launches.
 #
 # SUBCOMMANDS (the SessionStart hook depends on `check` — keep the interface stable):
@@ -204,6 +204,9 @@ installed_version() {
   printf '%s' "$ver"
 }
 
+# install.sh's mark names a release (its last line): a run of it was stopped while it put that one in ~/.heimdall, so what is there is a mix of two, whatever version it reads as.
+unfinished() { case "$(sed -n 4p "$HOME/.heimdall/.git/hmd-install" 2>/dev/null)" in ''|-) return 1 ;; esac; }
+
 # ── commits of the person's own ──────────────────────────────────────────────────
 # How many commits checked out in the clone $1 no release holds. An installer install has no origin/main to count from: it is a shallow clone at one tag, and
 # once updated it stands on a commit that only FETCH_HEAD names. So: not in a tag, a remote branch or the last fetch, and, when that leaves any, not in what
@@ -211,6 +214,7 @@ installed_version() {
 # count nobody could make is not zero.
 own_commits() {
   local dir="$1" fetched="" count listed
+  if git -C "$dir" symbolic-ref -q HEAD >/dev/null 2>&1 && ! git -C "$dir" rev-parse -q --verify HEAD >/dev/null 2>&1; then printf 0; return 0; fi   # nothing was ever checked out
   if git -C "$dir" rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1; then fetched="FETCH_HEAD"; fi
   count="$(git -C "$dir" rev-list --count HEAD --not --tags --remotes ${fetched:+"$fetched"} 2>/dev/null)" || return 1
   if [ "$count" != 0 ]; then
@@ -1048,7 +1052,7 @@ run_check() {
   # (opt-in-signature refusal, no-curl, dryrun). This is the always-on visible-signal write.
   write_update_cache "$installed" "$latest"
 
-  if [ "$(semver_is_newer "$installed" "$latest")" = "newer" ]; then
+  if [ "$(semver_is_newer "$installed" "$latest")" = "newer" ] || unfinished; then
     apply_update "$latest" "$installed"
   else
     log_line "check current (installed=$installed latest=$latest)"
@@ -1162,7 +1166,7 @@ cmd_update() {
     exit 1
   fi
 
-  if [ "$(semver_is_newer "$installed" "$latest")" != "newer" ]; then
+  if [ "$(semver_is_newer "$installed" "$latest")" != "newer" ] && ! unfinished; then
     printf 'heimdall: already on the latest version (v%s).\n' "$installed"
     log_line "manual-update current (installed=$installed latest=$latest)"
     exit 0

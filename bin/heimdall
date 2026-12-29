@@ -4270,7 +4270,9 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   # DEV-CHECKOUT GUARD: a contributor's editable clone (local commits or uncommitted
   # edits) must never be clobbered by an auto-update. If this is a dev checkout, print the
   # correct MANUAL step instead of guessing — never touch a contributor's working tree.
-  if [ -d "$PLUGIN_DIR/.git" ]; then
+  # When install.sh's mark names a release (its last line), a run of it was stopped with that release half in place: that is what differs from HEAD, and the installer finishes it.
+  half_in="$(sed -n 4p "$PLUGIN_DIR/.git/hmd-install" 2>/dev/null || true)"
+  if [ -d "$PLUGIN_DIR/.git" ] && [ "${half_in:--}" = - ]; then
     dirty_tree=0 ahead_count=0 cannot_tell=0 on_branch=0
     # Only what a contributor can lose counts: edits to tracked files (and, below, local commits). The update never touches an untracked file, and this clone
     # IS the runtime home, so hmd's own writers put untracked files here; mode bits are ignored because install.sh runs `chmod +x bin/*` over two tracked C

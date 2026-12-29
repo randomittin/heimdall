@@ -16,11 +16,14 @@
 #   R8  commits of the person's own on an installer install (a shallow clone at a tag, with no origin/main to count from): `hmd update` and the background update stop,
 #       also when git cannot tell; install.sh keeps them under a ref and says which. An install with no change of theirs is never stopped. Files of theirs in the way stop
 #       install.sh with nothing changed, and are named
+#   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
+#       not write whole (which git calls done). It never says it finished, no state is touched, and the same command run again finishes, a newer release included. A file of
+#       theirs written in between stops it and stays. While another installer runs, nothing is touched. `hmd update` and `hmd --reinstall` finish such a home too
 #
 # HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
-# else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 runs the real install.sh, ended where its
+# else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 and R9 run the real install.sh, ended where its
 # fetch step ends: the rest of it is test/use-cases/journeys/01.
-# budget: about 60 s solo: some thirty small local clones.
+# budget: about 90 s solo: some fifty small local clones.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,7 +54,9 @@ printf '# stand-in for the installed installer: takes --reset\n: >"$INSTALLER_RA
 printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"; printf 'old case\n' >"$SRC/bin/Cased"
 git -C "$SRC" init -q && git -C "$SRC" add -A && git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1
 printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased; printf 'new case\n' >"$SRC/bin/cased"
+head -c 2000000 /dev/zero | tr '\0' a >"$SRC/bin/large"   # larger than anything else here, and next to nothing in a pack
 git -C "$SRC" add -A && git -C "$SRC" commit -qm v2 && git -C "$SRC" tag v2
+git -C "$SRC" checkout -q -b next && printf 'v3\n' >"$SRC/bin/program" && git -C "$SRC" commit -qam v3 && git -C "$SRC" tag v3 && git -C "$SRC" checkout -q -
 
 # ── fakes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 cat >"$FAKEBIN/curl" <<'SH'
@@ -68,6 +73,8 @@ cat >"$FAKEBIN/git" <<'SH'
 case " $* " in
   *" fetch "*" $FAKE_SRC "*|*" clone "*" $FAKE_SRC "*)
     if [ -n "${DURING:-}" ] && [ ! -e "$DURING.done" ]; then : >"$DURING.done"; TOOL_PID=$PPID sh "$DURING"; [ ! -e "$DURING.stop" ] || exit 1; fi ;;
+  *" fetch "*" origin "*)   # the lock git holds while it fetches a shallow history, left behind
+    if [ -n "${KILL_AT_FETCH:-}" ]; then : >"$2/.git/shallow.lock"; kill -9 "$(cat "$INSTALLER_PID")"; exit 1; fi ;;
 esac
 exec "$REALGIT" "$@"
 SH
@@ -131,8 +138,24 @@ renv() {  # renv CMD...: CMD in $H as that account, the fakes first on PATH
       CURL_LOG="$T/curl.log" HEIMDALL_REPO="${USE_REPO:-$SRC}" "$@" 2>&1 </dev/null ); }
 run() { rm -f "$T/installer.ran" "$T/curl.log"; OUT="$(renv "$@")"; RC=$?; }
 reinstall() { run bash "${1:-$D/bin/heimdall}" --reinstall --yes; }
-awk '/── Install profile: lean or full/ { print "  exit 0\n}\nmain \"$@\""; exit } { print }' "$REPO/install.sh" >"$T/install-fetch.sh"
-installer() { run env HEIMDALL_REPO="file://$SRC" HEIMDALL_REF="$1" CI=1 bash "$T/install-fetch.sh"; }   # installer REF: the real one, over whatever $H holds
+awk '/── Install profile: lean or full/ { print "  echo \"upgrading=$UPGRADING\"; exit 0\n}\nmain \"$@\""; exit } { print }' "$REPO/install.sh" >"$T/install-fetch.sh"
+installer() {  # installer REF [VAR=VALUE...]: the real one, over whatever $H holds
+  local ref="$1"; shift
+  run env HEIMDALL_REPO="file://$SRC" HEIMDALL_REF="$ref" CI=1 INSTALLER_PID="$T/installer.pid" "$@" sh -c 'echo $$ >"$INSTALLER_PID"; exec bash "$0"' "$T/install-fetch.sh"
+}
+# stopped HOW REF: that installer, stopped once git has written the files before bin/program. kill: bin/program is cut short, and git and the installer die there. fail: git gives up
+# there. short: bin/large cannot be written whole (no file may grow past 1500 KB), which git does not count as a failure
+printf 'bin/program filter=stop\n' >"$T/attributes"
+printf 'printf v >bin/program; kill -9 "$(cat "$INSTALLER_PID")" "$PPID"; sleep 1\n' >"$T/cut-short.sh"
+stopped() {
+  local at="exec sh '$T/cut-short.sh'"
+  if [ "$1" = short ]; then trap '' XFSZ; OUT="$( ulimit -f 1500; installer "$2"; printf '%s' "$OUT"; exit "$RC" )"; RC=$?; trap - XFSZ; return; fi
+  [ "$1" = kill ] || at=false
+  installer "$2" GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0="$T/attributes" GIT_CONFIG_KEY_1=filter.stop.smudge GIT_CONFIG_VALUE_1="$at" \
+    GIT_CONFIG_KEY_2=filter.stop.clean GIT_CONFIG_VALUE_2=cat GIT_CONFIG_KEY_3=filter.stop.required GIT_CONFIG_VALUE_3=true
+}
+marks() { ls "$D/.git" 2>/dev/null | grep -E 'lock|hmd-install' | tr '\n' ' '; }   # what only a run that did not finish leaves in the clone
+left() { marks; ls -A "$H" | grep -v '^\.heimdall$' | tr '\n' ' '; }                # and beside the home
 new_install() {  # new_install NAME [REF] -> H, D: what install.sh makes, a shallow clone at one tag, with the person's state in it and the off recorded
   H="$T/$1"; D="$H/.heimdall"; mkdir -p "$H"; installer "${2:-v1}"; seed_state "$D"; choice off; BEFORE="$(sums)"; INODE="$(inode)"
 }
@@ -303,6 +326,61 @@ installer v2
 fails "R8 so does a file of theirs that git ignores"
 is "R8 which is left as it was" "their file v1" "$(cat "$D/bin/added-in-v2") $(head_is v1)"
 says "R8 and named" "bin/added-in-v2"
+
+# R9: install.sh stopped while the release goes in
+no_clone() { H="$T/$1"; D="$H/.heimdall"; mkdir -p "$D"; seed_state "$D"; choice off; BEFORE="$(sums)"; INODE="$(inode)"; }   # the person's state and nothing else
+large() { wc -c <"$D/bin/large" 2>/dev/null | tr -d ' '; }
+for how in kill fail short; do
+  for shape in no_clone new_install; do
+    "$shape" "$how$shape"
+    stopped "$how" v2
+    fails "R9 $how, $shape"; intact "R9 $how, $shape"
+    is "R9 $how, $shape: control: some of the release was in place, not all of it" "yes no" "$([ -e "$D/bin/added-in-v2" ] && echo yes) $([ "$(program) $(large)" = "v2 2000000" ] || echo no)"
+    installer v2; finished "R9 $how, $shape, run again"
+    is "R9 $how, $shape, run again: every file is whole, nothing is left behind" "2000000 " "$(large) $(left)"
+    is "R9 $how, $shape, run again: it is the same kind of install" "$([ "$shape" = no_clone ] && echo upgrading=0 || echo upgrading=1)" "${OUT##*$'\n'}"
+  done
+done
+H="$T/empty"; D="$H/.heimdall"; mkdir -p "$H"
+stopped kill v2; fails "R9 kill, empty HOME"
+installer v2
+is "R9 kill, empty HOME, run again" "0 v2 v2 upgrading=0 " "$RC $(program) $(head_is v2) ${OUT##*$'\n'} $(left)"
+
+no_clone fetching; installer v2 KILL_AT_FETCH=1
+fails "R9 killed while fetching"; intact "R9 killed while fetching"
+is "R9 killed while fetching: control: git's lock is left" yes "$([ -e "$D/.git/shallow.lock" ] && echo yes)"
+installer v2; finished "R9 killed while fetching, run again"
+
+new_install edited; printf 'their edit\n' >"$D/bin/program"; installer v2 KILL_AT_FETCH=1; update
+is "R9 killed while fetching, an install stays what it was, and hmd update still sees their edit" "their edit v1 no" "$(program) $(head_is v1) $(downloaded)"
+says "R9 and says so" "uncommitted local changes"
+
+new_install newer; stopped kill v2; installer v3
+is "R9 a newer release came out in between" "0 v3 v3 " "$RC $(program) $(head_is v3) $(left)"; intact "R9 a newer release"
+
+new_install between; printf 'their note\n' >>"$D/bin/heimdall-autoupdate"; stopped kill v2
+is "R9 control: an edit the release does not touch does not stop it" "v v1" "$(program) $(head_is v1)"
+printf 'theirs\n' >"$D/bin/added-in-v2"
+installer v2; fails "R9 a file of theirs written in between"
+says "R9 a file of theirs written in between is named" "bin/added-in-v2"
+is "R9 and is left as it was" theirs "$(cat "$D/bin/added-in-v2")"
+rm -f "$D/bin/added-in-v2"; installer v2
+is "R9 with it out of the way, the run finishes, their other edit kept" "0 v2 v2 their note " "$RC $(program) $(head_is v2) $(tail -n 1 "$D/bin/heimdall-autoupdate") $(left)"
+
+# another installer at work: this suite's own shell stands for it, a process that is there for as long as it is needed
+at_work() { printf '%s\n%s\n%s\n-\n' "$$" "$1" "$("$REALGIT" -C "$D" rev-parse HEAD)" >"$D/.git/hmd-install"; : >"$D/.git/index.lock"; }
+new_install busy; at_work "$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$$" | tr -s ' ')"
+installer v2; fails "R9 while another installer runs"
+is "R9 while another installer runs: its lock and the program are untouched" "yes v1" "$([ -e "$D/.git/index.lock" ] && echo yes) $(program)"
+at_work "Thu Jan 1 00:00:00 1970 "
+installer v2; finished "R9 that installer is gone, and another process has its number"
+
+new_install doors; stopped kill v2; update
+is "R9 hmd update takes a half-installed tree for what it is, not for edits" yes "$(downloaded)"
+run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=1.0.0 bash "$D/bin/heimdall-autoupdate" update
+is "R9 nor does the updater call it up to date" yes "$(downloaded)"
+reinstall; finished "R9 hmd --reinstall over it"
+is "R9 hmd --reinstall leaves no mark of the stopped run" "" "$(marks)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

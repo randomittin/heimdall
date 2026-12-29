@@ -236,6 +236,9 @@ def adopt(home, git_dir, commit):
     if git_dir == own:
         git(["--git-dir=" + own, "update-ref", "--no-deref", "HEAD", commit])
         git(["--git-dir=" + own, "read-tree", commit])
+        for name in os.listdir(own):
+            if name.startswith("hmd-install"):  # install.sh's mark of a run that was stopped halfway: there is no half any more
+                os.unlink(os.path.join(own, name))
         return
     if os.path.lexists(own):
         aside = "%s.broken-%s" % (own, time.strftime("%Y%m%d-%H%M%S"))
