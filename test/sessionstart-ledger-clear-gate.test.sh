@@ -478,12 +478,21 @@ fi
 #                                           switchable with `heimdall-hooks disable
 #                                           handoff-inbox-sync`, covered by
 #                                           test/hmd-send.test.sh.
+#
+# 19 -> 20 on 2026-12-29, one entry, known and advisory:
+#   20 heimdall-switch-notice             -- synchronous at 10s, exit 0 always: tells a
+#                                         session that the paired phone switched its
+#                                         model or AI. Silent unless this launcher has a
+#                                         notice in its own restart/<pid> directory.
+#                                         Registered in hooks/hooks.metadata.json,
+#                                         covered by test/supervise-switch.test.sh and
+#                                         use-case journey 13.
 # ══════════════════════════════════════════════════════════════════════════
 SS_COUNT="$(jq '.hooks.SessionStart | length' "$HOOKS_JSON")"
-if [ "$SS_COUNT" -eq 19 ]; then
-  ok "G9 all 19 SessionStart entries still present"
+if [ "$SS_COUNT" -eq 20 ]; then
+  ok "G9 all 20 SessionStart entries still present"
 else
-  bad "G9 expected 19 SessionStart entries, found $SS_COUNT"
+  bad "G9 expected 20 SessionStart entries, found $SS_COUNT"
 fi
 
 # The caveman `rules` entry specifically: it is the ONLY thing that puts hmd's
