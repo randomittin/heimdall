@@ -86,23 +86,26 @@ docs/superpowers/plans/
 /team.json
 /*.seed
 # RUNTIME STATE hmd writes at the home root. $HEIMDALL_HOME (default ~/.heimdall) IS the installed
-# plugin clone, so each file lands in the clone's work tree and shows as untracked: bin/heimdall's
-# dev-checkout guard (`git status --porcelain`, which counts untracked files) then reads an untouched
-# install as a contributor's checkout and refuses to update it. Root-anchored (a leading slash), so a
-# same-named file anywhere else in the tree stays visible to git. Only files a writer in bin/ really
-# puts at the root are named (test/update-prompt.test.sh T6b runs each writer to prove it):
+# plugin clone, so each file lands in the clone's work tree. bin/heimdall's dev-checkout guard counts
+# only tracked edits, so an unnamed runtime file no longer blocks `hmd update`; these rules keep
+# `git status` quiet in an install and stop a stray `git add .` from staging them. Root-anchored (a
+# leading slash), so a same-named file anywhere else in the tree stays visible to git. Only files a
+# writer in bin/ really puts at the root are named (test/update-prompt.test.sh T6b runs each writer
+# to prove it):
 #   /profile.json         bin/lib/hmd_profile.py     the lean|full install profile
 #   /setup-done           bin/heimdall               the first-run marker (.setup-done above is its old in-clone copy)
 #   /skills-config.json   bin/lib/skills_config.py   the per-operator skills settings
 #   /skills.lock          bin/lib/skills_lock.py     the MACHINE lock (the project lock is <project>/.planning/skills.lock)
 #   /backups/             bin/lib/lean_backup.py     the backup taken before a reset (copies of skills-config.json,
 #                                                    profile.json and the hmd slice of the user's settings.json)
+#   /.python3-path        bin/lib/hmd-python.sh      the cached interpreter path, written by hooks
 # packs/ ($HEIMDALL_HOME/packs) is NOT listed: bin/lib/skills_packs.py only reads it, nothing writes it yet.
 /profile.json
 /setup-done
 /skills-config.json
 /skills.lock
 /backups/
+/.python3-path
 # The per-user stores, written only where the judge in bin/lib/hmd_relay_approval.py lets them be: app/ (relay approvals, pairing choices, account grants and
 # deny lists, session logins, the launch allowlist), continue/ (bin/lib/hmd_continue.py, the /hmd:save records) and handoff/ (bin/lib/hmd_session_handoff.py).
 # They hold one user's consent and secrets: never committed, never a "local change" to the install, and left in place by an update.

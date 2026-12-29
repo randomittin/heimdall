@@ -4256,7 +4256,10 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   # correct MANUAL step instead of guessing — never touch a contributor's working tree.
   if [ -d "$PLUGIN_DIR/.git" ]; then
     dirty_tree=0
-    [ -n "$(git -C "$PLUGIN_DIR" status --porcelain 2>/dev/null)" ] && dirty_tree=1
+    # Only what a contributor can lose counts: edits to tracked files (and, below, local commits). The update never touches an untracked file, and this clone
+    # IS the runtime home, so hmd's own writers put untracked files here; mode bits are ignored because install.sh runs `chmod +x bin/*` over two tracked C
+    # sources. Counting either made every used install read as a development checkout.
+    [ -n "$(git -C "$PLUGIN_DIR" -c core.filemode=false status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty_tree=1
     ahead_count=$(git -C "$PLUGIN_DIR" rev-list origin/main..HEAD --count 2>/dev/null || echo 0)
     case "$ahead_count" in ''|*[!0-9]*) ahead_count=0 ;; esac
     if [ "$dirty_tree" -eq 1 ] || [ "$ahead_count" -gt 0 ]; then
@@ -4266,7 +4269,7 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
       printf "\n  %bAuto-update is disabled here%b to avoid discarding your work.\n" "$B" "$R"
       printf "  Update manually:\n\n"
       printf "    ${C}cd %s && git pull --ff-only${R}\n" "$PLUGIN_DIR"
-      printf "  %bor, for a clean reinstall of the released build:%b\n" "$D" "$R"
+      printf "  %bor, to replace it with the released build (your edits to hmd's files are dropped; your records and settings are kept):%b\n" "$D" "$R"
       printf "    %bhmd --reinstall%b\n\n" "$C" "$R"
       # THE NIGHTLY /dream PERMISSION STILL GETS ASKED HERE — this branch exits without
       # ever reaching bin/heimdall-autoupdate, where the ask normally lives, and a dev
@@ -4301,15 +4304,14 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   exec bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/randomittin/heimdall/main/install.sh | bash'
 fi
 
-# --reinstall: nuke and rebuild ~/.heimdall from scratch (fixes zombie states)
-# Uses the curl installer instead of doing it inline — avoids the
-# "script deletes itself mid-execution" problem.
+# --reinstall: a fresh copy of the program in ~/.heimdall (fixes zombie states). ~/.heimdall is the person's state too, so bin/lib/hmd_reinstall.py
+# keeps it: the old install is renamed aside, the published installer builds a new one, the state is copied across, and only then is the old one removed.
 if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
   apply_heimdall_theme 2>/dev/null || true
   printf "\n  \033[38;2;224;86;160m\033[1m░▒▓█ REINSTALLING █▓▒░\033[0m\n\n"
-  printf "  This will wipe ~/.heimdall and re-clone from GitHub.\n"
-  printf "  Your projects are NOT affected — only the heimdall tool itself.\n\n"
-  # Zero-stdin contract (same as --uninstall): this wipes ~/.heimdall, so it must
+  printf "  This replaces hmd's program files in ~/.heimdall with a fresh copy from GitHub.\n"
+  printf "  Your records, settings and keys stay; your projects are not affected.\n\n"
+  # Zero-stdin contract (same as --uninstall): this replaces ~/.heimdall, so it must
   # never block on a confirm prompt when piped or in a non-interactive shell.
   # Parse --yes/-y; if stdin is NOT a TTY and --yes was not given, refuse rather
   # than hang on a read that no one will answer (the class-4 TTY-read landmine).
@@ -4320,7 +4322,7 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
       # Arrow-key confirm (↑/↓ + Enter, default No); guarded typed fallback.
       confirm=n
       if command -v hmd_confirm >/dev/null 2>&1; then
-        hmd_confirm "  Proceed with reinstall (wipes ~/.heimdall)?" && confirm=y
+        hmd_confirm "  Proceed with reinstall (fresh copy of hmd, your records kept)?" && confirm=y
       else
         read -r -p "  Proceed? [y/N] " confirm
       fi
@@ -4334,11 +4336,13 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
     fi
   fi
   printf "\n"
-  # Remove old install and delegate to the curl installer.
-  # cd $HOME first — if user is inside ~/.heimdall, deleting it makes
-  # the cwd invalid and bash throws "getcwd: cannot access parent directories"
-  rm -rf "$HOME/.heimdall"
-  exec bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/randomittin/heimdall/main/install.sh | bash'
+  _ri_tool="$PLUGIN_DIR/bin/lib/hmd_reinstall.py"
+  if [ ! -f "$_ri_tool" ] || ! command -v python3 >/dev/null 2>&1; then
+    echo "heimdall --reinstall: it needs python3 and $_ri_tool to keep your records; nothing was changed." >&2
+    exit 1
+  fi
+  # exec: this script is inside the directory being replaced, and nothing more of it has to be read.
+  exec python3 -I "$_ri_tool"
 fi
 
 # --uninstall: remove heimdall completely (legacy flag; `hmd uninstall` is canonical)
@@ -5187,7 +5191,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --update         Pull latest heimdall from GitHub"
   echo "  heimdall --setup          Re-run first-time plugin setup"
   echo "  heimdall --team N \"task\"  Spawn N parallel Claude workers in tmux"
-  echo "  heimdall --reinstall      Nuke and re-clone from GitHub (fixes zombie states)"
+  echo "  heimdall --reinstall      Fresh copy of hmd from GitHub, your records kept (fixes zombie states)"
   echo "  heimdall reinstall --reset  Switch this install to lean in place (backup first, your data stays)"
   echo "  heimdall lean <status|on|off>  Lean profile: smaller install tree and prompt (off restores the full tree)"
   echo "  heimdall lean restore <dir>  Undo reinstall --reset from the backup directory it printed"
