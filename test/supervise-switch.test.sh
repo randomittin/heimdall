@@ -8,8 +8,9 @@
 # bin/heimdall does: a plain command under `set -euo pipefail`, so an unguarded failure in the library ends the launcher here as it would there.
 # The phone is the protocol module's own submit(). Expected traces 01, 02, 04 and 06 are the journey's (test/fixtures/switch-trace), written by its author.
 #
-#   I1 roundtrip unconfirmed local-origin late-route both-die both-die-cloud   I2 refusals update   I3 update refusals   I4 preflight-fails   I5 term-* and the source check
-#   I6 requests   I7 I8 roundtrip   I9 roundtrip update   the model that was running: own-model other-answered         mutants: one-line breaks of the library, each caught by the scene that pins it
+#   I1 roundtrip fresh live late-route late-local* both-die both-die-cloud guard   I2 refusals no-library update guard   I3 update refusals   I4 preflight-fails files-gone
+#   I5 term-* and the source check   I6 requests   I7 I8 roundtrip   I9 roundtrip update   the files a start needs: preamble-gone files-gone
+#   the model that was running: own-model other-answered never-ready late-local*         mutants: one-line breaks of the library, each caught by the scene that pins it
 #
 # Nothing outside the temp tree is read, written or signalled. Every scene runs at once, each with its own home, repo, pty and server; waits are polls with a
 # long limit, never speed assertions. Usage: bash test/supervise-switch.test.sh [scene...]

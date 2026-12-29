@@ -308,6 +308,13 @@ def scenarios():
     transcript(ran.sid, turn(4300, model="qwen"))
     check("...which is never named", way_back(ran), (["--resume", ran.sid], [""]))
 
+    odd = World("odd", ai="cursor", publish=("--model=GPT 5 (high)", "--session=cursor:the last one"))
+    check("names that only another CLI knows do not cost its record", odd.state()["reason"], "backend-unsupported")
+    cli("publish", "--pid", odd.pid, "--repo", odd.repo, "--ai", "claude", "--child", odd.child, "--model=--agent", "--session=the last one")
+    record = S.read_record(odd.pid) or {}
+    check("nor do such ones a claude's: they are not kept", [record.get(name, "no record") for name in ("model", "session", "mark")], [None] * 3)
+    check("...and another AI is another child, not another choice of the same", odd.state()["current"], {"ai": "claude", "choice": "claude:default", "model": "claude-opus-5-6"})
+
     # -- the model the phone shows: that of the last answer, and none while what runs now has not answered ----------------------
     seen = World("seen")
 

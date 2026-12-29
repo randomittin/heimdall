@@ -137,7 +137,7 @@ _hmd_sw_publish() {
   session=$(_hmd_sw_given --resume)
   if ! out=$(_hmd_sw publish --pid "$$" --repo "$PWD" --ai "$_HMD_SW_AI" --child "$_HMD_SV_PID" ${_HMD_SW_CHOICE:+--choice "$_HMD_SW_CHOICE"} \
       ${_HMD_SW_ORIGIN:+--origin "$_HMD_SW_ORIGIN"} --cloud-ready "$_HMD_SW_READY" --routed "$routed" --claude "$_HMD_SW_CLAUDE" \
-      ${model:+--model "$model"} ${session:+--session "$session"}); then
+      ${model:+"--model=$model"} ${session:+"--session=$session"}); then
     rm -f "$_HMD_SW_DIR/launcher.json" 2>/dev/null || true
     _hmd_sv_log "switch: this session could not be published"
     return 1

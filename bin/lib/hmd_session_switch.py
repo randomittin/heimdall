@@ -370,11 +370,14 @@ def initial_choice(ai, home):
     return {"fast": "local:fast", "strong": "local:strong"}.get(strategy, "local:auto")
 
 
-def _given(previous, child, choice, model, session, env):
-    """The record's "model", "session" and "mark": taken when `child` is a new one and kept while it runs on the same choice."""
-    if child is None or previous.get("child") != child:
+def _given(previous, record, model, session, env):
+    """The "model", "session" and "mark" of `record`: taken when its child is a new one, kept while that runs on the same choice."""
+    if record["child"] is None or any(previous.get(name) != record[name] for name in ("child", "ai")):
+        # any other name (cursor and grok have their own) is of no use here, and no reason to go without a record
+        model = model if _matches(MODEL_ARG_RE, model) else None
+        session = session if _matches(SESSION_ID_RE, session) else None
         return {"model": model, "session": session, "mark": transcript_info(session, env)["size"] if model else None}
-    if previous.get("choice") == choice:
+    if previous["choice"] == record["choice"]:
         return {name: previous.get(name) for name in ("model", "session", "mark")}
     # between the local models, in the claude that runs: its next answer is the first of the new one
     talk = _conversation(previous, None, env)
@@ -400,10 +403,9 @@ def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, rou
         ready = ai == "claude" or (ai not in OTHER_BACKENDS and cloud_ready(claude, env))
     record = {"v": 1, "pid": pid, "started": started, "repo": repo_root(repo), "child": child, "ai": ai,
               "choice": None if ai in OTHER_BACKENDS else choice, "origin": origin, "cloud_ready": ready, "routed": bool(routed)}
-    record.update(_given(previous, child, record["choice"], model, session, env))
+    record.update(_given(previous, record, model, session, env))
     if not _valid_record(record, pid):
-        raise ValueError("not a record of the protocol: ai %r, choice %r, origin %r, child %r, model %r, session %r"
-                         % (ai, choice, origin, child, model, session))
+        raise ValueError("not a record of the protocol: ai %r, choice %r, origin %r, child %r" % (ai, choice, origin, child))
     _write_json(home, pid, "launcher.json", record)
     return record
 
