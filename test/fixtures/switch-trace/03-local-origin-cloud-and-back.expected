@@ -1,0 +1,12 @@
+# Spec I1, 4.1 step 2, 5.2, 6: a session started `via local`. Refusals start no probe and no child. With consent and confirm: one probe
+# that does not go through the gateway, a swap to the cloud, and a swap back to local without any confirm.
+START ai=local model=none resume=none restarts=0
+MARK phone-confirms-cloud
+PROBE ai=cloud model=default
+SIGNAL TERM
+EXIT rc=143
+START ai=cloud model=default resume=sid-13c restarts=0
+MARK phone-picks-local
+SIGNAL TERM
+EXIT rc=143
+START ai=local model=set resume=sid-13c restarts=0
