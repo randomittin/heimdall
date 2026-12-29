@@ -14,7 +14,7 @@
 # Nothing outside the temp tree is read, written or signalled. Every scene runs at once, each with its own home, repo, pty and server; waits are polls with a
 # long limit, never speed assertions. Usage: bash test/supervise-switch.test.sh [scene...]
 #
-# budget: 90 -- ~50 s solo: a swap waits for a real gate (idle settle, two answers) and real processes; the scenes run in parallel.
+# budget: 60 -- ~25 s solo: a swap waits for a real gate (idle settle, two answers) and real processes; the scenes run in parallel.
 set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "supervise-switch"
@@ -283,7 +283,9 @@ class Scene:
         with open(self.path("pty.err"), "w") as err:
             self.pty = subprocess.Popen([sys.executable, "-I", T + "/pty.py", "240", self.path("out"), self.path("rc"), "bash", T + "/launcher.sh"] + list(argv),
                                         cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
-        return self.check("(setup) the launcher publishes its record", self.wait(lambda: self.record() and self.starts()), self.terminal())
+        # and claude has its session: until then the size of the conversation is unknown, and the phone is refused
+        return self.check("(setup) the launcher publishes its record", self.wait(
+            lambda: self.record() and self.starts() and sw.claude_session(self.record()["child"], self.env)), self.terminal())
 
     def events(self, kind=None):
         found = [json.loads(line) for line in read(self.path("claude.log")).splitlines() if line.endswith("}")]
