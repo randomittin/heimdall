@@ -7,7 +7,7 @@ reads as "not switchable" or "unavailable", never as permission to start a cloud
 
 CHOICES: a closed table. A phone's choice id is only ever looked up in it; it never reaches argv, env or a path (I6).
     id              claude --model                        local strategy
-    claude:default  default                               -
+    claude:default  the person's configured model, else default (configured_model)
     claude:opus     heimdall-model-resolve opus           -
     claude:sonnet   heimdall-model-resolve sonnet         -
     claude:haiku    heimdall-model-resolve haiku          -
@@ -22,7 +22,10 @@ and closed to group and others -- hmd_private_state). <id> is "w-" + 8 hex; time
     launcher.json       the live launcher, written by the supervisor (`publish`):
         {"v":1,"pid","started": ps lstart (UTC),"repo": git toplevel realpath,"child": pid|null,"ai": claude|local|third-party|
          agy|cursor|codex|grok,"choice": choice id (null for the last four),"origin": claude|local|third-party,
-         "cloud_ready": bool,"routed": bool (fallback routing would send a claude child to a third party)}
+         "cloud_ready": bool,"routed": bool (fallback routing would send a claude child to a third party),
+         "model": the --model the child was given|null,"session": the conversation it was given|null,
+         "mark": bytes of that conversation's transcript then|null without a --model: the child is on the model the last turn asked
+         for, which is what a resume without --model goes on with}
     switch.json         the one request, written by the phone side (submit); a newer one replaces it:
         {"v":1,"id","choice","from": current choice,"cancel": bool,"confirm": bool,"requested_at","expires_at": +900,
          "launcher_started"}
@@ -57,8 +60,9 @@ request, status, conclude, cancel and check when P has no live record).
 `routed` is only as fresh as the record: fallback routing is not looked up here, so publish again with the current --routed
 before `preflight` and `check`.
     publish  --pid P --repo DIR --ai AI [--child C] [--choice ID] [--origin O] [--cloud-ready auto|0|1] [--routed 0|1]
-             [--claude BIN]   writes launcher.json and prints it. Unset origin/choice: already published, else HMD_SWITCH_ORIGIN
-             / HMD_SWITCH_CHOICE when HMD_LAUNCHER_PID is P (I3; a garbled origin reads local), else what AI implies.
+             [--claude BIN] [--model M] [--session S]   writes launcher.json and prints it. Unset origin/choice: already
+             published, else HMD_SWITCH_ORIGIN / HMD_SWITCH_CHOICE when HMD_LAUNCHER_PID is P (I3; a garbled origin reads
+             local), else what AI implies. --model/--session: what the child was started with, taken once for each child
     unpublish --pid P        remove launcher.json (before any exec or exit)
     record   --pid P         print launcher.json; 3 when none, untrusted, or P is not that process any more
     request  --pid P         id choice confirm requested_at expires_at expired cancel; 3 when none or already concluded
@@ -69,6 +73,10 @@ before `preflight` and `check`.
     plan     --choice C [--pid P] [--session S]   ai choice mode=restart|live strategy ready_timeout, then `arg=` (append to
              the claude command: --resume S unless there is no transcript yet, --model M) and `env=NAME=VALUE`
              (HMD_SWITCH_CHOICE, HMD_SWITCH_ORIGIN, HMD_LOCAL_STRATEGY_FILE); 1 reason=unknown-id
+             --back 1 (with --pid and --session): the running child again, on the model it is on now. That is the --model it was
+             given until it has answered, and none after that: the person may have picked another, and the conversation says
+             which. `restores=` is that one, to be named when another child has answered in the conversation since
+    answered --pid P --session S    0 when the child has answered in S since it started, 1 when not
     preflight --pid P --choice C [--id ID] [--session S] [--claude BIN] [--local-bin PATH]
              0 ok=1; 1 reason=<last reason>. Blocking (run it in the background); its children get no terminal, their output
              goes to the log. A claude target sends one probe, and only for the confirmed request ID, not routed, not from a
@@ -151,6 +159,8 @@ LOG_ROTATE = 1 << 20
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 REQUEST_ID_RE = re.compile(r"w-[0-9a-f]{8}")
 MODEL_RE = re.compile(r"[A-Za-z0-9._\[\]-]{1,64}")
+# what --model may be given: also a provider's own name, never an option
+MODEL_ARG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,199}")
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 PID_DIR_RE = re.compile(r"[1-9][0-9]{0,9}")
 
@@ -285,6 +295,10 @@ def _valid_record(data, pid):
         return False
     if not (isinstance(data.get("cloud_ready"), bool) and isinstance(data.get("routed"), bool)):
         return False
+    model, session, mark = data.get("model"), data.get("session"), data.get("mark")
+    if not ((model is None or _matches(MODEL_ARG_RE, model)) and (session is None or _matches(SESSION_ID_RE, session))
+            and (mark is None or (_int(mark) and mark >= 0))):
+        return False
     if ai in OTHER_BACKENDS:
         return data.get("choice") is None
     choice = _choice(data.get("choice"))
@@ -355,7 +369,15 @@ def initial_choice(ai, home):
     return {"fast": "local:fast", "strong": "local:strong"}.get(strategy, "local:auto")
 
 
-def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, routed=False, claude="claude", home=None, env=None):
+def _given(previous, child, model, session, env):
+    """The record's "model", "session" and "mark": taken when `child` is a new one, kept for as long as it runs."""
+    if child is not None and previous.get("child") == child:
+        return {name: previous.get(name) for name in ("model", "session", "mark")}
+    return {"model": model, "session": session, "mark": transcript_info(session, env)["size"] if model else None}
+
+
+def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, routed=False, claude="claude", model=None, session=None,
+            home=None, env=None):
     """Write and return the record of the launcher `pid`: by the supervisor once its trap is installed, and after every change.
     What is not given is kept, inherited or implied (see the `publish` verb); `ready` is cloud_ready."""
     env = os.environ if env is None else env
@@ -373,8 +395,10 @@ def publish(pid, repo, ai, child=None, choice=None, origin=None, ready=None, rou
         ready = ai == "claude" or (ai not in OTHER_BACKENDS and cloud_ready(claude, env))
     record = {"v": 1, "pid": pid, "started": started, "repo": repo_root(repo), "child": child, "ai": ai,
               "choice": None if ai in OTHER_BACKENDS else choice, "origin": origin, "cloud_ready": ready, "routed": bool(routed)}
+    record.update(_given(previous, child, model, session, env))
     if not _valid_record(record, pid):
-        raise ValueError("not a record of the protocol: ai %r, choice %r, origin %r, child %r" % (ai, choice, origin, child))
+        raise ValueError("not a record of the protocol: ai %r, choice %r, origin %r, child %r, model %r, session %r"
+                         % (ai, choice, origin, child, model, session))
     _write_json(home, pid, "launcher.json", record)
     return record
 
@@ -390,17 +414,22 @@ def claude_dir(env=None):
     return env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
 
 
-def _session_of(pid, env):
-    """claude's own record of process `pid` (<claude>/sessions/<pid>.json), or None."""
-    path = os.path.join(claude_dir(env), "sessions", "%d.json" % pid)
+def _object_in(path, limit=-1):
+    """The JSON object in one of claude's files, or None."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
         with open(path, "rb") as handle:
-            data = json.loads(handle.read(STATE_LIMIT).decode("utf-8"))
+            data = json.loads(handle.read(limit).decode("utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("pid", pid) != pid or not _matches(SESSION_ID_RE, data.get("sessionId")):
+    return data if isinstance(data, dict) else None
+
+
+def _session_of(pid, env):
+    """claude's own record of process `pid` (<claude>/sessions/<pid>.json), or None."""
+    data = _object_in(os.path.join(claude_dir(env), "sessions", "%d.json" % pid), STATE_LIMIT)
+    if data is None or data.get("pid", pid) != pid or not _matches(SESSION_ID_RE, data.get("sessionId")):
         return None
     status = data.get("status")
     return {"pid": pid, "session": data["sessionId"], "status": status if _matches(TOKEN_RE, status) else None}
@@ -469,8 +498,9 @@ def _lines_from_the_end(handle, size):
 
 
 def _turn(line):
-    """(tokens, model) when `line` is an assistant turn of the main conversation that says how big it was, else None.
-    ValueError when it says so in a way that cannot be counted."""
+    """{"tokens","model","asked"} when `line` is an assistant turn of the main conversation that says how big it was, else None.
+    model signed the answer, asked is the one claude wanted: a local gateway answers for any. ValueError when the size cannot be
+    counted."""
     if b'"assistant"' not in line:
         return None
     try:
@@ -492,19 +522,24 @@ def _turn(line):
         raise ValueError("a token count is not a count")
     if not sum(counts):
         return None
-    model = message.get("model")
-    return sum(counts), model if _matches(MODEL_RE, model) else None
+    model, asked = message.get("model"), entry.get("requestedModel")
+    if asked is None and isinstance(model, str) and model.startswith("claude-"):
+        asked = model  # an older claude keeps only the signature; one of a local model says nothing about what was asked
+    return {"tokens": sum(counts), "model": model if _matches(MODEL_RE, model) else None,
+            "asked": asked if _matches(MODEL_ARG_RE, asked) else None}
 
 
 def transcript_info(session, env=None):
-    """{"tokens","model","exists"} of a conversation. tokens: input + cache read + cache creation + output of its last turn,
-    0 before the first one, None when that cannot be told. exists: None when the transcripts could not be searched."""
-    unknown = {"tokens": None, "model": None, "exists": None}
+    """{"tokens","model","asked","at","size","exists"} of a conversation. tokens: input + cache read + cache creation + output of
+    its last turn, 0 before the first one, None when that cannot be told; model and asked: see _turn; at: where in the transcript
+    that turn begins, None without one; size: of the transcript. exists: None when the transcripts could not be searched."""
+    unknown = {"tokens": None, "model": None, "asked": None, "at": None, "size": 0, "exists": None}
     if not _matches(SESSION_ID_RE, session):
         return unknown
     path, looked = find_transcript(session, env)
     if path is None:
-        return {"tokens": 0, "model": None, "exists": False} if looked else unknown
+        return dict(unknown, tokens=0, exists=False) if looked else unknown
+    result = dict(unknown, tokens=0, exists=True)
     try:
         with open(path, "rb") as handle:
             stamp = os.fstat(handle.fileno())
@@ -512,11 +547,16 @@ def transcript_info(session, env=None):
             cached = _TRANSCRIPTS.get(path)
             if cached and cached[0] == key:
                 return dict(cached[1])
-            turns = filter(None, map(_turn, _lines_from_the_end(handle, stamp.st_size)))
-            tokens, model = next(turns, (0, None))
+            result["size"] = begin = stamp.st_size
+            for line in _lines_from_the_end(handle, stamp.st_size):
+                begin -= len(line)
+                turn = _turn(line)
+                if turn:
+                    result.update(turn, at=begin)
+                    break
+                begin -= 1  # the line break in front of it
     except (OSError, ValueError):
-        return {"tokens": None, "model": None, "exists": True}
-    result = {"tokens": tokens, "model": model, "exists": True}
+        return dict(result, tokens=None)
     if len(_TRANSCRIPTS) >= 32:
         _TRANSCRIPTS.clear()
     _TRANSCRIPTS[path] = (key, result)
@@ -524,18 +564,44 @@ def transcript_info(session, env=None):
 
 
 def _conversation(record, session, env):
-    """transcript_info() of the conversation under `record` (`session`: its id when already known)."""
+    """transcript_info() of the conversation under `record` (`session`: its id when already known), with its "session"."""
     if session is None:
         found = claude_session(record["child"], env) if record["child"] else None
         session = found["session"] if found else None
-    return transcript_info(session, env)
+    return dict(transcript_info(session, env), session=session)
+
+
+def _tells_model(record, talk):
+    """Whether the last turn of the conversation `talk` says which model the launcher's child is on: not while the child was
+    given one and has not answered since."""
+    mark = record.get("mark")
+    return mark is None or (talk["at"] is not None and (talk["session"] != record.get("session") or talk["at"] >= mark))
 
 
 # -- availability -------------------------------------------------------------------------------------------------------------
+def configured_model(env=None):
+    """The model claude starts on by itself in this folder, for --model: "default" when the person has configured none, None when
+    what is configured is no model name. `--model default` is not that: it is the built-in one, whatever is configured. As claude
+    2.1.358 has it: ANTHROPIC_MODEL (an `env` block of the settings sets it over the environment's) before `model`, and of the
+    settings the folder's local ones before the folder's before the person's. An empty name is none, and hides those after it."""
+    env = os.environ if env is None else env
+    folder = os.path.join(os.getcwd(), ".claude")
+    paths = [os.path.join(folder, "settings.local.json"), os.path.join(folder, "settings.json"),
+             os.path.join(claude_dir(env), "settings.json")]
+    files = [found for found in map(_object_in, paths) if found]
+    pins = [found["env"].get("ANTHROPIC_MODEL") for found in files if isinstance(found.get("env"), dict)]
+    pins.append(env.get("ANTHROPIC_MODEL"))
+    name = ""
+    for names in (pins, [found.get("model") for found in files]):
+        name = name or next((value.strip() for value in names if isinstance(value, str)), "")
+    name = name or "default"
+    return name if _matches(MODEL_ARG_RE, name) else None
+
+
 def resolve_model(tier, repo=None, env=None):
     """The --model string of a Claude tier (bin/heimdall-model-resolve under the repo's policy); None when it may not be used."""
     if tier == "default":
-        return "default"
+        return configured_model(env)
     env = dict(os.environ if env is None else env)
     if repo:
         env["HEIMDALL_REPO"] = repo
@@ -906,23 +972,30 @@ def write_strategy(pid, value, home=None):
     _write(_writable_home(home), pid, "local-strategy", (value + "\n").encode("ascii"))
 
 
-def plan(choice_id, pid=None, session=None, home=None, env=None):
-    """How to start the launcher's child on `choice_id` (see the `plan` verb). Raises Refused("unknown-id")."""
+def plan(choice_id, pid=None, session=None, back=False, home=None, env=None):
+    """How to start the launcher's child on `choice_id`, or with `back` the running one again (see the `plan` verb). Raises
+    Refused("unknown-id")."""
     home = _writable_home(home)
     if session is not None and not _matches(SESSION_ID_RE, session):
         raise ValueError("not a session id: %r" % session)
     record = read_record(pid, home) if pid else None
     repo = record["repo"] if record else repo_root(os.getcwd())
-    choice = listed_choice(choice_id, repo, env)
-    model = None
-    if choice:
-        model = resolve_model(choice.tier, repo, env) if choice.ai == "claude" else "default"
-    if model is None:
+    talk = dict(transcript_info(session, env), session=session)
+    if back:  # what runs may go on, whatever may be started now
+        choice = _choice(choice_id) if record else None
+        model = None if choice is None or _tells_model(record, talk) else record.get("model")
+    else:
+        choice = listed_choice(choice_id, repo, env)
+        model = None
+        if choice:
+            model = resolve_model(choice.tier, repo, env) if choice.ai == "claude" else "default"
+    if choice is None or (model is None and not back):
         raise Refused("unknown-id")
     args = []
-    if session and transcript_info(session, env)["exists"] is not False:
+    if session and talk["exists"] is not False:
         args += ["--resume", session]
-    args += ["--model", model]  # always: resume would otherwise restore the transcript's model
+    if model:  # every new choice names one: a resume would go on with the conversation's
+        args += ["--model", model]
     environment = ["HMD_SWITCH_CHOICE=" + choice.id]
     if record:
         environment.append("HMD_SWITCH_ORIGIN=" + record["origin"])
@@ -933,7 +1006,8 @@ def plan(choice_id, pid=None, session=None, home=None, env=None):
             environment.append("HMD_LOCAL_STRATEGY_FILE=" + os.path.join(home, _rel(pid), "local-strategy"))
     live = record and effective(record["ai"], choice.id) == "next-request"
     return {"ai": choice.ai, "choice": choice.id, "mode": "live" if live else "restart", "strategy": strategy,
-            "ready_timeout": READY_TIMEOUT[choice.ai], "args": args, "env": environment}
+            "ready_timeout": READY_TIMEOUT[choice.ai], "restores": None if model else talk["asked"], "args": args,
+            "env": environment}
 
 
 def _run(argv, env, cwd, timeout, log):
@@ -1075,14 +1149,15 @@ def consume_notice(pid, home=None):
 
 # -- command line -------------------------------------------------------------------------------------------------------------
 _VERBS = {  # verb: (required options, optional ones)
-    "publish": ("pid repo ai", "child choice origin cloud-ready routed claude"),
+    "publish": ("pid repo ai", "child choice origin cloud-ready routed claude model session"),
     "unpublish": ("pid", ""),
     "record": ("pid", ""),
     "request": ("pid", ""),
     "status": ("pid id choice state", "blocked"),
     "conclude": ("pid id choice outcome", "reason"),
     "cancel": ("pid id", ""),
-    "plan": ("choice", "pid session"),
+    "plan": ("choice", "pid session back"),
+    "answered": ("pid session", ""),
     "preflight": ("pid choice", "id session claude local-bin"),
     "check": ("pid choice", "session"),
     "session": ("child", ""),
@@ -1140,6 +1215,8 @@ def _launcher_verb(verb, o):
         conclude(record, o["id"], o["choice"], o["outcome"], o["reason"])
     elif verb == "cancel":
         return 0 if cancel(record, o["id"]) else 1
+    elif verb == "answered":
+        return 0 if _tells_model(record, _conversation(record, o["session"], None)) else 1
     else:
         reason = unavailable(record, o["choice"], o["session"])
         if reason:
@@ -1151,12 +1228,12 @@ def _launcher_verb(verb, o):
 def _run_verb(verb, o):
     if verb == "publish":
         _emit(publish(o["pid"], o["repo"], o["ai"], o["child"], o["choice"], o["origin"], _flag(o["cloud_ready"]),
-                      _flag(o["routed"], False), o["claude"] or "claude").items())
+                      _flag(o["routed"], False), o["claude"] or "claude", o["model"], o["session"]).items())
     elif verb == "unpublish":
         unpublish(o["pid"])
     elif verb == "plan":
-        planned = plan(o["choice"], o["pid"], o["session"])
-        _emit([(key, planned[key]) for key in ("ai", "choice", "mode", "strategy", "ready_timeout")]
+        planned = plan(o["choice"], o["pid"], o["session"], _flag(o["back"], False))
+        _emit([(key, planned[key]) for key in ("ai", "choice", "mode", "strategy", "ready_timeout", "restores")]
               + [("arg", planned["args"]), ("env", planned["env"])])
     elif verb == "preflight":
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # unwinds through _run, which ends its child

@@ -19,8 +19,8 @@
 # confirmed request alone, or as the previous command it came from; _hmd_sv_allowed, in front of every start, checks just that for a session on local and is what
 # keeps it there otherwise. The old child is signalled only after everything that can fail has not, so a failure before that leaves it as it was. Both commands are
 # composed before the TERM, and what they need is looked for: going back asks nothing of a machine on which something has just failed. A TERM that was ignored is
-# still delivered: an exit 143 of that child later brings back the command it ran, as in hmd_supervise.sh (F8): _hmd_sw_settle keeps that one. A swap is not an
-# update restart: HMD_RESTART_COUNT does not move.
+# still delivered: an exit 143 of that child later brings back the command it ran, as in hmd_supervise.sh (F8): _hmd_sw_settle keeps that one. What comes back is on
+# the model that was running (_hmd_sw_exact). A swap is not an update restart: HMD_RESTART_COUNT does not move.
 
 # one verb of the protocol module; its messages for a person go nowhere, because claude is on the screen
 _hmd_sw() { HEIMDALL_HOME="$_HMD_SV_HOME" python3 -I -B "$_HMD_SW_PY" "$@" 2>/dev/null </dev/null; }
@@ -119,12 +119,25 @@ _hmd_sw_setup() {
 # would a claude started now be sent to a third party?
 _hmd_sw_routed() { [ "$_HMD_SW_CLOUD" = third-party ] || [ "$(_hmd_sv_json_str "$PWD/.heimdall/fallback.json" state)" = switch ]; }
 
+# what the command of the running child gives claude for option $1, empty when nothing
+_hmd_sw_given() {
+  local option=$1
+  set -- ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}
+  while [ $# -gt 1 ]; do
+    if [ "$1" = "$option" ]; then printf '%s' "$2"; return 0; fi
+    shift
+  done
+}
+
 # launcher.json as things are now, which is what makes this session switchable; without it (this failed) the phone sees none
 _hmd_sw_publish() {
-  local out routed=0
+  local out routed=0 model session
   if _hmd_sw_routed; then routed=1; fi
+  model=$(_hmd_sw_given --model)
+  session=$(_hmd_sw_given --resume)
   if ! out=$(_hmd_sw publish --pid "$$" --repo "$PWD" --ai "$_HMD_SW_AI" --child "$_HMD_SV_PID" ${_HMD_SW_CHOICE:+--choice "$_HMD_SW_CHOICE"} \
-      ${_HMD_SW_ORIGIN:+--origin "$_HMD_SW_ORIGIN"} --cloud-ready "$_HMD_SW_READY" --routed "$routed" --claude "$_HMD_SW_CLAUDE"); then
+      ${_HMD_SW_ORIGIN:+--origin "$_HMD_SW_ORIGIN"} --cloud-ready "$_HMD_SW_READY" --routed "$routed" --claude "$_HMD_SW_CLAUDE" \
+      ${model:+--model "$model"} ${session:+--session "$session"}); then
     rm -f "$_HMD_SW_DIR/launcher.json" 2>/dev/null || true
     _hmd_sv_log "switch: this session could not be published"
     return 1
@@ -338,7 +351,7 @@ _hmd_sw_live() {
   _hmd_sw_still || return 0
   sid=$(_hmd_sw_field "$(_hmd_sw session --child "$_HMD_SV_PID")" session)
   _HMD_SW_SID=${sid:-$_HMD_SW_SID}
-  _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO" ${_HMD_SW_SID:+--session "$_HMD_SW_SID"}) || { _hmd_sw_fail ""; return 0; }
+  _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO" ${_HMD_SW_SID:+--session "$_HMD_SW_SID"} --back 1) || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_wanted || return 0
   _hmd_sw_strategy || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_settle
@@ -376,7 +389,7 @@ _hmd_sw_swap() {
   sid=$_HMD_SW_SID
   sleep "$_HMD_SV_RECHECK" || true
   _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO" --session "$sid") || { _hmd_sw_fail ""; return 0; }
-  _HMD_SW_OLD=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_CHOICE" --session "$sid") || { _hmd_sw_fail ""; return 0; }
+  _HMD_SW_OLD=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_CHOICE" --session "$sid" --back 1) || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_strategy || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_still || return 0
   if ! _hmd_sw_complete new || ! _hmd_sw_complete old; then _hmd_sw_fail start-failed; return 0; fi
@@ -461,11 +474,23 @@ _hmd_sw_forward() {
   _hmd_sw_wait_ready "$_HMD_SW_NEW"
 }
 
+# the way back is on the model that was running. Without --model claude goes on with the one that the conversation's last answer was asked of, so what the plan says
+# is out of date once the child that just ended has answered: the new claude's model is in the conversation then, and the one before it has to be named; or, with no
+# $1, the running one's own is, whatever that was started with. When this cannot be told the plan stays as it is
+_hmd_sw_exact() {
+  local model
+  if ! _hmd_sw answered --pid "$$" --session "$_HMD_SW_SID"; then return 0; fi
+  if [ -z "$1" ]; then _HMD_SW_OLD=${_HMD_SW_OLD%%$'\n'arg=--model$'\n'*}; return 0; fi
+  model=$(_hmd_sw_field "$_HMD_SW_OLD" restores)
+  if [ -n "$model" ]; then _HMD_SW_OLD=$_HMD_SW_OLD$'\n'arg=--model$'\n'arg=$model; fi
+}
+
 # the previous command, on the same conversation: the new one failed ($1 says how), or a TERM that we had given up on took effect after all (no $1)
 _hmd_sw_back() {
   local reason=${1:-}
   _hmd_sw_stop_proof
   _hmd_sv_tty_restore
+  _hmd_sw_exact "$reason"
   _hmd_sw_use old
   _HMD_SV_CHOICE=$_HMD_SW_WAS
   _HMD_SW_TERMED=""

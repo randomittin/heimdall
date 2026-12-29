@@ -9,7 +9,7 @@
 # The phone is the protocol module's own submit(). Expected traces 01, 02, 04 and 06 are the journey's (test/fixtures/switch-trace), written by its author.
 #
 #   I1 roundtrip unconfirmed local-origin late-route both-die both-die-cloud   I2 refusals update   I3 update refusals   I4 preflight-fails   I5 term-* and the source check
-#   I6 requests   I7 I8 roundtrip   I9 roundtrip update         mutants: one-line breaks of the library, each caught by the scene that pins it
+#   I6 requests   I7 I8 roundtrip   I9 roundtrip update   the model that was running: own-model other-answered         mutants: one-line breaks of the library, each caught by the scene that pins it
 #
 # Nothing outside the temp tree is read, written or signalled. Every scene runs at once, each with its own home, repo, pty and server; waits are polls with a
 # long limit, never speed assertions. Usage: bash test/supervise-switch.test.sh [scene...]
@@ -250,9 +250,7 @@ class Scene:
         self.write("repo/.heimdall/app/connect.json", '{"session_id": "relay-1", "pid_client": 1}\n')
         self.write("home/.heimdall/ai-backend", "claude-code\n")
         if transcript:
-            usage = {"input_tokens": 1000, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 6211, "output_tokens": 1000}
-            turn = {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [], "usage": usage}}
-            self.write("home/.claude/projects/-repo/%s.jsonl" % self.sid, json.dumps(turn) + "\n")
+            self.answer("claude-opus-5-6")
         self.llama = subprocess.Popen([sys.executable, "-I", "-B", os.path.join(REPO, "test/lib/fake_llama.py"), "--port-file", self.path("port"),
                                        "--log", self.path("llama.log"), "--strong-ctx", str(strong_ctx)], stdin=subprocess.DEVNULL)
         self.wait(lambda: read(self.path("port")).strip())
@@ -344,6 +342,13 @@ class Scene:
             elif kind == "mark":
                 lines.append("MARK " + event["name"])
         return lines
+
+    def answer(self, signed, **more):
+        """One more turn of the conversation, as claude writes it: signed by the model that answered; requestedModel is the one it had asked for (2.1.358)."""
+        usage = {"input_tokens": 1000, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 6211, "output_tokens": 1000}
+        turn = dict({"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "model": signed, "content": [], "usage": usage}}, **more)
+        with open(self.path("home/.claude/projects/-repo/%s.jsonl" % self.sid), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(turn) + "\n")
 
     def saved(self):
         names = ("repo/.planning/settings.json", "home/.heimdall/ai-backend", "home/.heimdall/local.json", "repo/.heimdall/app/connect.json")
@@ -611,7 +616,44 @@ def never_ready(s):
     s.outcome("the new claude never gets ready: rolled back", "rolled-back", "ready-timeout")
     s.check("it got one TERM, and the previous command came back on the conversation", s.trace() == [
         "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=local model=set resume=sid-never-ready restarts=0",
-        "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=default resume=sid-never-ready restarts=0"], "\n".join(s.trace()))
+        "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=none resume=sid-never-ready restarts=0"], "\n".join(s.trace()))
+
+
+# ---------------------------------------------------------------------------------------------------- the model a person was on (2.1.358, measured): a resume without
+# --model goes on with the one the conversation's last answer was asked of, else with the configured one; `--model default` is neither, it is the built-in opus
+HAIKU, SONNET = "claude-haiku-4-5", "claude-sonnet-5-6"
+
+
+@scene("own-model", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n@3 set status=idle\n@4 set status=idle\n@5 exit 1\n@6 set status=idle\n")
+def own_model(s):
+    s.write("home/.claude/settings.json", json.dumps({"model": HAIKU}))
+    s.answer(SONNET, requestedModel=SONNET)  # and this conversation is on another than the configured one
+    if not s.launch():
+        return
+    s.phone("local:auto")
+    s.outcome("(setup) the new claude dies", "rolled-back", "start-failed")
+    s.check("the way back names no model, so claude goes on with the one that was running", (s.starts()[-1]["resume"], s.starts()[-1]["model"]) == (s.sid, "none"), s.trace())
+    s.phone("local:auto")
+    s.outcome("(setup) on local", "done")
+    s.phone("claude:default", confirm=True)
+    if not s.outcome("(setup) from there to claude:default", "done"):
+        return
+    s.check("claude:default is the model the person has configured, proved and started", [e["model"] for e in s.events("probe") + s.starts()[-1:]] == [HAIKU, HAIKU], s.trace())
+    s.phone("local:auto")
+    s.outcome("(setup) the next one dies again", "rolled-back", "start-failed")
+    s.check("back on a claude that had been given its model and had not answered yet: the same again", s.starts()[-1]["model"] == HAIKU, s.trace())
+
+
+@scene("other-answered", script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
+def other_answered(s):
+    s.answer(SONNET, requestedModel=SONNET)
+    if not s.launch():
+        return
+    s.phone("local:auto")
+    s.wait(lambda: len(s.starts()) == 2)
+    s.answer("qwen", requestedModel="claude-opus-5-6")
+    s.outcome("a new claude that answers and still never says it is ready: rolled back", "rolled-back", "ready-timeout")
+    s.check("a resume would go on with the model it had asked for, so the way back names the one before", s.starts()[-1]["model"] == SONNET, s.trace())
 
 
 @scene("both-die", script="@0 set status=idle\n@1 set status=idle\n@2 exit 1\n@3 exit 1\n@4 exit 1\n@5 exit 1\n")
@@ -661,7 +703,7 @@ def term_late(s):
     s.outcome("a claude slower than the wait: failed", "failed", "term-ignored")
     s.wait(lambda: len(s.starts()) == 2)
     s.check("when it ends after all, the previous command comes back on the conversation", s.trace() == [
-        "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=default resume=sid-term-late restarts=0"], "\n".join(s.trace()))
+        "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=none resume=sid-term-late restarts=0"], "\n".join(s.trace()))
     s.check("...and is what the record says", s.wait(lambda: s.record() and s.record()["child"] == s.starts()[1]["pid"]) and s.current() == ("claude", "claude", "claude:default"), s.state())
 
 
@@ -671,7 +713,8 @@ LATE_LOCAL = {"script": "@0 set status=idle\n@1 stop-hook\n@1 set status=idle\n@
 
 
 def ends_late(s, pick):
-    """From the cloud to a local claude that is not ready in time and not ended by its TERM; it works all the same, and the person may `pick` another local model. Then the TERM ends it."""
+    """From the cloud to a local claude that is not ready in time and not ended by its TERM; it works all the same, and the person may `pick` another local model and get an
+    answer from it. Then the TERM ends it."""
     if not s.launch():
         return False
     s.phone("local:auto")
@@ -683,6 +726,7 @@ def ends_late(s, pick):
         s.phone(pick)
         if not s.outcome("(setup) the person picks another local model", "done"):
             return False
+        s.answer("muse", requestedModel=HAIKU)
     s.write("go", "")
     return s.wait(lambda: len(s.events("exit")) == 2)
 
@@ -692,6 +736,7 @@ def comes_back_local(s, choice, strategy):
     if not s.check("a local claude that ends late comes back as a local one, on the conversation: the cloud from before is history (I1)",
                    [(event["gateway"], event["resume"]) for event in s.starts()] == [(False, "none"), (True, s.sid), (True, s.sid)], "\n".join(s.trace())):
         return
+    s.check("...asked for the model it was started with until it has answered, then for the conversation's", s.starts()[-1]["model"] == ("default" if choice == "local:auto" else "none"), s.trace())
     s.check("...as what it was", s.wait(lambda: s.record() and s.record()["child"] not in (None, s.starts()[1]["pid"]), 15) and s.current() == ("claude", "local", choice)
             and read(s.starts()[-1]["env"].get("HMD_LOCAL_STRATEGY_FILE", "")) == strategy, s.state())
 
@@ -832,6 +877,8 @@ mutant("proof-ignored", preflight_fails, (SWITCH_SH, 'if [ "$(_hmd_sw_field "$ou
 mutant("files-unchecked", files_gone, (SWITCH_SH, "if ! _hmd_sw_complete new || ! _hmd_sw_complete old; then", "if false; then"))
 mutant("late-end-forgotten", late_local, (SWITCH_SH, "stopping) _hmd_sw_settle; _hmd_sw_fail term-ignored ;;", "stopping) _hmd_sw_fail term-ignored ;;"), **LATE_LOCAL)
 mutant("late-pick-forgotten", late_local_picked, (SWITCH_SH, '  _hmd_sw_settle\n  _HMD_SW_CHOICE=$_HMD_SW_TO\n', '  _HMD_SW_CHOICE=$_HMD_SW_TO\n'), **LATE_LOCAL)
+mutant("back-on-default", never_ready, (SWITCH_SH, ' --session "$sid" --back 1)', ' --session "$sid")'), script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
+mutant("answer-unnoticed", other_answered, (SWITCH_SH, '  _hmd_sw_exact "$reason"\n', ""), script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
 mutant("late-end-unguarded", late_local_forgotten, FORGETS, UNGUARDED, **LATE_LOCAL)
 mutant("rollback-to-new", new_dies, (SWITCH_SH, "  _hmd_sw_use old\n", "  _hmd_sw_use new\n"), sid="sid-13d", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n")
 mutant("choice-forgotten", update, (SWITCH_SH, 'export HMD_SWITCH_CHOICE="$_HMD_SV_CHOICE"', "export HMD_SWITCH_CHOICE="), sid="sid-13f")

@@ -27,7 +27,7 @@ FAKE
 chmod +x "$TMP/bin/claude"
 
 unset HMD_LOCAL_SESSION_URL CLAUDE_CONFIG_DIR HEIMDALL_REPO HEIMDALL_REPO_POLICY HMD_LAUNCHER_PID HMD_SWITCH_ORIGIN \
-  HMD_SWITCH_CHOICE HEIMDALL_NO_1M HEIMDALL_MODEL_OPUS HEIMDALL_MODEL_SONNET HEIMDALL_MODEL_HAIKU HEIMDALL_MODEL_FABLE HMD_UI_CONTROLS
+  HMD_SWITCH_CHOICE ANTHROPIC_MODEL HEIMDALL_NO_1M HEIMDALL_MODEL_OPUS HEIMDALL_MODEL_SONNET HEIMDALL_MODEL_HAIKU HEIMDALL_MODEL_FABLE HMD_UI_CONTROLS
 export HOME="$TMP/home" HEIMDALL_HOME="$TMP/home/.heimdall" PATH="$TMP/bin:$PATH" FAKE_CLAUDE_ARGV="$TMP/claude.argv"
 
 ROOT="$ROOT" TMP="$TMP" "$PY" - <<'PY'
@@ -63,9 +63,9 @@ def refused(name, want, call):
         check(name, "accepted: %r" % (got,), want)
 
 
-def cli(*args, **env):
+def cli(*args, cwd=None, **env):
     done = subprocess.run([sys.executable, MODULE] + [str(a) for a in args], env=dict(os.environ, **env), stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+                          stderr=subprocess.PIPE, universal_newlines=True, timeout=120, cwd=cwd)
     lines = {}
     for line in done.stdout.splitlines():
         key, _, value = line.partition("=")
@@ -242,6 +242,71 @@ def scenarios():
     check("fable is listed only with the policy", [c["id"] for c in state["choices"]], [i for i in ids if i != "claude:fable"])
     code, out, _, _ = cli("plan", "--choice", "claude:fable", "--pid", plain.pid, "--session", plain.sid)
     check("an unlisted fable is refused", (code, out.get("reason")), (1, ["unknown-id"]))
+
+    # -- claude:default is the model the person has configured: what claude 2.1.358 starts on without --model, as measured --
+    conf = World("configured", ai="local", publish=("--origin", "claude"))
+    user = os.path.join(HOME, ".claude", "settings.json")
+    project, own = [os.path.join(conf.repo, ".claude", name) for name in ("settings.json", "settings.local.json")]
+    haiku, arn = {"model": "claude-haiku-4-5"}, "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/abc"
+
+    @contextlib.contextmanager
+    def settings(files):
+        for path, data in files.items():
+            put(path, data if isinstance(data, str) else json.dumps(data))
+        try:
+            yield
+        finally:
+            for path in files:
+                os.remove(path)
+
+    for what, files, env, want in (
+            ("nothing configured", {}, {}, "default"),
+            ("the user's settings", {user: haiku}, {}, "claude-haiku-4-5"),
+            ("the project's go before the user's", {user: haiku, project: {"model": "sonnet[1m]"}}, {}, "sonnet[1m]"),
+            ("the project's local ones before both", {user: haiku, project: {"model": "sonnet"}, own: {"model": "opus"}}, {}, "opus"),
+            ("ANTHROPIC_MODEL before any model setting", {user: haiku, own: {"model": "opus"}}, {"ANTHROPIC_MODEL": "sonnet"}, "sonnet"),
+            ("...and one in the settings before the environment's", {user: {"model": "opus", "env": {"ANTHROPIC_MODEL": "haiku"}}},
+             {"ANTHROPIC_MODEL": "sonnet"}, "haiku"),
+            ("...the project's local one first", {user: {"env": {"ANTHROPIC_MODEL": "haiku"}}, own: {"env": {"ANTHROPIC_MODEL": "opus"}}}, {}, "opus"),
+            ("...an empty one is none", {user: haiku}, {"ANTHROPIC_MODEL": ""}, "claude-haiku-4-5"),
+            ("an empty model hides the ones below it", {user: haiku, project: {"model": ""}}, {}, "default"),
+            ("null does not", {user: haiku, project: {"model": None}}, {}, "claude-haiku-4-5"),
+            ("a provider's own name", {user: {"model": arn}}, {}, arn),
+            ("settings that cannot be read", {user: haiku, project: "{", own: "[]"}, {}, "claude-haiku-4-5"),
+            ("what would be an option is no model, and no other is taken for it", {user: {"model": "--continue"}}, {}, "unknown-id")):
+        with settings(files):
+            out = cli("plan", "--choice", "claude:default", "--pid", conf.pid, "--session", conf.sid, cwd=conf.repo, **env)[1]
+        check("claude:default: %s" % what, out.get("arg", out.get("reason"))[-1:], [want])
+    S.submit(conf.repo, "claude:default", confirm=True, request_id="w-0000000d")
+    with settings({user: haiku}):
+        code = cli("preflight", "--pid", conf.pid, "--choice", "claude:default", "--id", "w-0000000d", cwd=conf.repo)[0]
+    check("the probe asks for that model too", (code, get(ARGV).split("\n")[3:5]), (0, ["--model", "claude-haiku-4-5"]))
+
+    # -- the way back: the model that was running. A resume without --model goes on with the one the last turn asked for (2.1.358) --
+    def way_back(world):
+        out = cli("plan", "--choice", world.state()["current"]["choice"], "--pid", world.pid, "--session", world.sid, "--back", "1")[1]
+        return out.get("arg", []), out.get("restores")
+
+    def publish(world, child, *more):
+        session_file(child, world.sid)
+        return cli("publish", "--pid", world.pid, "--repo", world.repo, "--child", child, "--session", world.sid, *more)[0]
+
+    ran = World("ran", tokens=None)
+    check("the way back to a claude without a conversation is the same start again", way_back(ran), ([], [""]))
+    transcript(ran.sid, turn(4000, model="claude-haiku-4-5"))
+    check("one that was given no model is given none: the conversation has it", way_back(ran), (["--resume", ran.sid], ["claude-haiku-4-5"]))
+    second = spawn(["sleep", "90"]).pid
+    publish(ran, second, "--ai", "claude", "--choice", "claude:sonnet", "--model", "sonnet[1m]")
+    check("one that was given a model and has not answered yet is given it again", way_back(ran), (["--resume", ran.sid, "--model", "sonnet[1m]"], [""]))
+    check("(it has not answered)", cli("answered", "--pid", ran.pid, "--session", ran.sid)[0], 1)
+    transcript(ran.sid, turn(4100, model="claude-sonnet-5-6", requestedModel="claude-sonnet-5-6"))
+    check("(now it has)", cli("answered", "--pid", ran.pid, "--session", ran.sid)[0], 0)
+    check("one that has answered is not: the person may have picked another since", way_back(ran), (["--resume", ran.sid], ["claude-sonnet-5-6"]))
+    publish(ran, spawn(["sleep", "90"]).pid, "--ai", "local", "--choice", "local:auto", "--model", "default")
+    transcript(ran.sid, turn(4200, model="qwen", requestedModel="claude-opus-5-6"))
+    check("in a local session it is what claude asked for, not the local model that answered", way_back(ran), (["--resume", ran.sid], ["claude-opus-5-6"]))
+    transcript(ran.sid, turn(4300, model="qwen"))
+    check("...which is never named", way_back(ran), (["--resume", ran.sid], [""]))
 
     # -- the state block of section 5.3 --------------------------------------------------------------------------------
     check("state keys", sorted(state), ["choices", "current", "last", "origin", "pending", "reason", "session_tokens",
