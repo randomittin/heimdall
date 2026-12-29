@@ -74,7 +74,7 @@ The supervisor only runs for an interactive `hmd` with a TTY and `HMD_AUTO_RESTA
 5. **Swap.** Size re-check, every file that the new and the previous command need (one missing: `failed` / `start-failed`, old child untouched), `heimdall-checkpoint write`, one TERM to the supervisor's own child, tty restore, start the new child. If the conversation has no transcript yet, start without `--resume`.
 6. **Ready.** New claude's `~/.claude/sessions/<pid>.json` shows `idle` within 90 s (180 s local). Then `done`.
 7. **Rollback.** Child exits before ready, or not ready in time: the new command never gets the `--continue` / fresh fallback. Start the previous command with the same session id (which keeps that fallback), report `rolled-back` with a reason. One rollback; if that dies too, print the exact `hmd [via local] --resume <id>` command.
-8. **TERM ignored** 20 s: `failed` / `term-ignored`, session left alone. A later exit 143 restarts the **previous** command.
+8. **TERM ignored** 20 s: `failed` / `term-ignored`, session left alone. A later exit 143 restarts the command that child ran: the previous one, or, when it was the new child that was not ready and would not end, the new one with the local model chosen since.
 
 A phone-started side run (quick ask, launch) may stay local after a switch to cloud if the relay client was started from a local session (`bin/lib/hmd_local_context.py`); that errs safe and is left alone.
 

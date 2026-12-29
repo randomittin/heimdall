@@ -16,11 +16,11 @@
 #   restoring  the previous command runs again, on the same conversation
 #
 # What must hold (I1-I9 of the spec) and where it does. A cloud child is only ever started from _hmd_sw_ended after a proof, which the module gives for a
-# confirmed request alone, or as the previous command it came from. A session moved to local is never started as anything else: _hmd_sv_allowed, in front of every
-# start. The old child is signalled only after everything that can fail has not, so a failure before that leaves it as it was. Both commands are composed before
-# the TERM, and what they need is looked for: going back asks nothing of a machine on which something has just failed. A TERM that was ignored is still
-# delivered: an exit 143 of that child later brings the previous command back, as in hmd_supervise.sh (F8). A swap is not an update restart: HMD_RESTART_COUNT
-# does not move.
+# confirmed request alone, or as the previous command it came from; _hmd_sv_allowed, in front of every start, checks just that for a session on local and is what
+# keeps it there otherwise. The old child is signalled only after everything that can fail has not, so a failure before that leaves it as it was. Both commands are
+# composed before the TERM, and what they need is looked for: going back asks nothing of a machine on which something has just failed. A TERM that was ignored is
+# still delivered: an exit 143 of that child later brings back the command it ran, as in hmd_supervise.sh (F8): _hmd_sw_settle keeps that one. A swap is not an
+# update restart: HMD_RESTART_COUNT does not move.
 
 # one verb of the protocol module; its messages for a person go nowhere, because claude is on the screen
 _hmd_sw() { HEIMDALL_HOME="$_HMD_SV_HOME" python3 -I -B "$_HMD_SW_PY" "$@" 2>/dev/null </dev/null; }
@@ -62,7 +62,7 @@ _hmd_sw_setup() {
   _HMD_SW_EXEC=${HMD_EXEC_BACKEND:-}
   _HMD_SW_READY=auto
   _HMD_SW_CHOICE="" _HMD_SW_ID="" _HMD_SW_TO="" _HMD_SW_FROM="" _HMD_SW_WAS="" _HMD_SW_NEW="" _HMD_SW_OLD=""
-  _HMD_SW_EXPIRES=0 _HMD_SW_PROOF="" _HMD_SW_WHY="" _HMD_SW_TOLD="" _HMD_SW_SID="" _HMD_SW_LOOKED=-1000 _HMD_SW_DEADLINE=0
+  _HMD_SW_EXPIRES=0 _HMD_SW_PROOF="" _HMD_SW_WHY="" _HMD_SW_TOLD="" _HMD_SW_LOOKED=-1000 _HMD_SW_DEADLINE=0
 
   # bin/heimdall applied fallback routing (apply_switch_fallback_env): this launcher's own environment sends every claude to a third party, to its end
   _HMD_SW_CLOUD=claude
@@ -255,6 +255,7 @@ _hmd_sw_take() {
     _hmd_sw_stop_proof
     _HMD_SW_ID=$id
     _HMD_SW_TO=$(_hmd_sw_field "$out" choice)
+    _HMD_SW_CONFIRMED=$(_hmd_sw_field "$out" confirm)
     _HMD_SW_EXPIRES=$(_hmd_sw_field "$out" expires_at)
     _HMD_SW_TOLD=""
     if [ "$(_hmd_sw_field "$out" expired)" != 1 ]; then _hmd_sw_prove; fi
@@ -325,13 +326,22 @@ _hmd_sw_wanted() {
   return 1
 }
 
+# the child runs on what `new` says, and it may still end late, by a TERM that we gave up on: that is what comes back then, not what had run before it
+_hmd_sw_settle() {
+  _HMD_SW_OLD=$_HMD_SW_NEW
+  _HMD_SW_WAS=$_HMD_SW_TO
+}
+
 # between the local models: the next request is answered by the new strategy
 _hmd_sw_live() {
-  local from=$_HMD_SW_CHOICE
+  local from=$_HMD_SW_CHOICE sid
   _hmd_sw_still || return 0
-  _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO") || { _hmd_sw_fail ""; return 0; }
+  sid=$(_hmd_sw_field "$(_hmd_sw session --child "$_HMD_SV_PID")" session)
+  _HMD_SW_SID=${sid:-$_HMD_SW_SID}
+  _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO" ${_HMD_SW_SID:+--session "$_HMD_SW_SID"}) || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_wanted || return 0
   _hmd_sw_strategy || { _hmd_sw_fail ""; return 0; }
+  _hmd_sw_settle
   _HMD_SW_CHOICE=$_HMD_SW_TO
   _HMD_SV_CHOICE=$_HMD_SW_TO
   _hmd_sw_publish || true
@@ -339,10 +349,12 @@ _hmd_sw_live() {
   _hmd_sw_end done
 }
 
-# is everything there that the `new` or the `old` command is started with? claude ends at once without its plugin or its preamble (2.1.358), and `--help` of the
-# local backend loads all that its `run` does. In a subshell: nothing of the command takes hold
+# would the `new` or the `old` command be started, and is everything there that it needs? claude ends at once without its plugin or its preamble (2.1.358), and
+# `--help` of the local backend loads all that its `run` does. In a subshell: nothing of the command takes hold
 _hmd_sw_complete() (
+  _HMD_SW_STATE=leaving
   _hmd_sw_use "$1"
+  _hmd_sv_allowed "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} 2>/dev/null || exit 1
   command -v "$_HMD_SW_CLAUDE" >/dev/null 2>&1 || exit 1
   if [ "$_HMD_SW_AI" = local ]; then "$_HMD_SV_BIN" --help >/dev/null 2>&1 </dev/null || exit 1; fi
   set -- ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}
@@ -413,7 +425,8 @@ _hmd_sw_watch() {
   esac
   if [ "$SECONDS" -lt "$_HMD_SW_DEADLINE" ]; then return 0; fi
   case "$_HMD_SW_STATE" in
-    leaving|stopping) _hmd_sw_fail term-ignored ;;
+    leaving) _hmd_sw_fail term-ignored ;;
+    stopping) _hmd_sw_settle; _hmd_sw_fail term-ignored ;;
     restoring) _HMD_SW_STATE="" _HMD_SV_POKED=1 ;;
     starting)
       _hmd_sv_log "switch $_HMD_SW_ID: the new claude did not get ready"
@@ -440,6 +453,7 @@ _hmd_sw_forward() {
   _hmd_sv_tty_restore
   _hmd_sw_use new
   _HMD_SV_CHOICE=$_HMD_SW_TO
+  _HMD_SW_TERMED=""
   _HMD_SV_RESUMING=0
   _hmd_sw_notice "$_HMD_SW_FROM" done || true
   _hmd_sv_start
@@ -500,7 +514,7 @@ _hmd_sw_over() {
   local via="via claude-code "
   rm -f "$_HMD_SW_DIR/launcher.json" 2>/dev/null || true
   _hmd_sw_stop_proof
-  if [ "$_HMD_SW_STATE" = restoring ] && [ "$1" -ne 0 ]; then
+  if [ "$_HMD_SW_STATE" = restoring ] && [ "$1" -ne 0 ] && [ -n "$_HMD_SV_PID" ]; then  # without a pid _hmd_sv_allowed has said it
     if [ "$_HMD_SW_AI" = local ]; then via="via local "; fi
     printf '[heimdall] the session could not be brought back (exit %s). The conversation is kept: hmd %s--resume %s\n' "$1" "$via" "$_HMD_SW_SID"
   fi

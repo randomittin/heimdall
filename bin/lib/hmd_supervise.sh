@@ -206,17 +206,17 @@ _hmd_sv_setup() {
   _HMD_SV_LEVEL=resume
   _HMD_SV_RESUMING=0
   _HMD_SW_ON=0
-  _HMD_SW_STATE=""
   _HMD_SW_TERMED=""
   _hmd_sv_keep_preamble
   return 0
 }
 
-# what the phone chose for this launcher before an update restart (see HMD_SWITCH_CHOICE above); empty when it chose nothing
+# what the phone chose for this launcher before an update restart (see HMD_SWITCH_CHOICE above); empty when it chose nothing. And what _hmd_sv_allowed goes by
 _hmd_sv_carried() {
   _HMD_SV_CHOICE=""
   _HMD_SV_ORIGIN=""
   _HMD_SV_REENTRY=0
+  _HMD_SV_RAN="" _HMD_SW_STATE="" _HMD_SW_CONFIRMED=0 _HMD_SW_SID=""
   if [ "${HMD_LAUNCHER_PID:-}" = "$$" ]; then
     _HMD_SV_CHOICE=${HMD_SWITCH_CHOICE:-}
     _HMD_SV_ORIGIN=${HMD_SWITCH_ORIGIN:-}
@@ -228,12 +228,16 @@ _hmd_sv_carried() {
 # is this the command of the local backend, `heimdall-local run -- <claude> ...`?
 _hmd_sv_is_local() { [ $# -ge 4 ] && [ "${1##*/} $2 $3" = "heimdall-local run --" ]; }
 
-# in front of every start: a session the phone moved to the local models runs on them or not at all (I2)
+# in front of every start, and the only place that decides it: a session on the local models is started on them or not at all (I2), but for the two ways to the cloud
+# that a person said yes to (I1): the switch in hand goes there and its request was confirmed, or it came from there and goes back. What the session is on is what its
+# last child ran on, whatever a choice or a way back written down somewhere says; before the first child, what an update restart brought (unknown words read as local)
 _hmd_sv_allowed() {
-  case "$_HMD_SV_CHOICE" in local:*) ;; *) return 0 ;; esac
+  local sid=${_HMD_SW_SID:-${HMD_RESUME_SESSION_ID:-}}
   if _hmd_sv_is_local "$@"; then return 0; fi
-  printf '[heimdall] this session was moved to the local models and they could not be set up again, so nothing was started. To go on: hmd via local%s\n' \
-    "${HMD_RESUME_SESSION_ID:+ --resume $HMD_RESUME_SESSION_ID}" >&2
+  case "${_HMD_SV_RAN:-${_HMD_SV_CHOICE:-$_HMD_SV_ORIGIN}}" in ''|cloud|claude|claude:*|third-party) return 0 ;; esac
+  case "$_HMD_SW_STATE:$_HMD_SW_CONFIRMED" in leaving:1|starting:*|stopping:*) return 0 ;; esac
+  printf '[heimdall] this session is on the local models and is not moved to the cloud by itself, so nothing was started. To go on: hmd via local%s\n' \
+    "${sid:+ --resume $sid}" >&2
   return 1
 }
 
@@ -244,6 +248,8 @@ _hmd_sv_start() {
   if ! _hmd_sv_allowed "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then return 0; fi
   "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} <&0 &
   _HMD_SV_PID=$!
+  _HMD_SV_RAN=cloud
+  if _hmd_sv_is_local "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then _HMD_SV_RAN=local; fi
   _HMD_SV_PENDING_LINE="$(_hmd_sv_q "$_HMD_SV_PENDING") --launcher-start-hmd $(_hmd_sv_q "$_HMD_SV_START_HMD") --pid $_HMD_SV_PID"
   if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_publish || true; fi
   _HMD_SV_STARTED=$SECONDS  # after the publishing, which can take seconds: a resume that failed meanwhile still counts as one that failed fast
