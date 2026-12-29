@@ -338,7 +338,9 @@ _hmd_sw_live() {
   _hmd_sw_end done
 }
 
-# the swap up to its TERM: two SAFE answers HMD_RESTART_RECHECK_S apart, with everything that can still fail in between
+# the swap up to its TERM: two SAFE answers HMD_RESTART_RECHECK_S apart, with everything that can still fail in between. Unlike an update restart it runs no
+# `heimdall-checkpoint write`: that also writes .planning/settings.json, which a switch never changes (I8), and claude's own SessionEnd hook, which runs when our
+# TERM ends it, saves a checkpoint anyway
 _hmd_sw_swap() {
   local sid
   if ! _hmd_sw_safe; then _hmd_sw_blocked; return 0; fi
@@ -347,7 +349,6 @@ _hmd_sw_swap() {
   _HMD_SW_NEW=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_TO" --session "$sid") || { _hmd_sw_fail ""; return 0; }
   _HMD_SW_OLD=$(_hmd_sw plan --pid "$$" --choice "$_HMD_SW_CHOICE" --session "$sid") || { _hmd_sw_fail ""; return 0; }
   _hmd_sw_strategy || { _hmd_sw_fail ""; return 0; }
-  "$_HMD_SV_CKPT" write "$PWD" >/dev/null 2>&1 </dev/null || _hmd_sv_log "heimdall-checkpoint write failed: the switch does not need it"
   _hmd_sw_still || return 0
   if ! _hmd_sw_safe; then _hmd_sw_blocked; return 0; fi
   if [ "$_HMD_SW_SID" != "$sid" ]; then return 0; fi  # /clear since the first answer: another conversation, both commands anew

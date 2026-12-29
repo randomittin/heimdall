@@ -4,7 +4,7 @@
 #
 # Real: bin/lib/hmd_supervise.sh with hmd_supervise_switch.sh, the protocol module, the restart gate, bin/heimdall-local with its gateway, the hook
 # commands of hooks/hooks.json. Doubles: claude (test/fixtures/fake-claude), llama-server (test/lib/fake_llama.py), the process table the gate reads
-# (this launcher's descendants), the live-agent count, `heimdall-checkpoint`, `heimdall-update-pending`, and a launcher that calls the library exactly as
+# (this launcher's descendants), the live-agent count, `heimdall-checkpoint` (the real one in the first scene), `heimdall-update-pending`, and a launcher that calls the library exactly as
 # bin/heimdall does: a plain command under `set -euo pipefail`, so an unguarded failure in the library ends the launcher here as it would there.
 # The phone is the protocol module's own submit(). Expected traces 01, 02, 04 and 06 are the journey's (test/fixtures/switch-trace), written by its author.
 #
@@ -47,14 +47,14 @@ EOF
 cat > "$T/bin/checkpoint.sh" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$SC_DIR/checkpoint.log"
-# what a scene wants to happen between the two answers of the gate
-if [ -x "$SC_DIR/at-checkpoint" ]; then "$SC_DIR/at-checkpoint"; fi
 EOF
 cat > "$T/bin/gate.sh" <<'EOF'
 #!/bin/sh
 out=$("$SC_PLUGIN/bin/heimdall-restart-gate" "$@")
 rc=$?
 printf '%s %s | %s\n' "$(date +%s)" "$out" "$*" >> "$SC_DIR/gate.log"
+# what a scene wants to happen between the two answers of the gate
+if [ "$out" = SAFE ] && [ -e "$SC_DIR/after-safe" ]; then mv "$SC_DIR/after-safe" "$SC_DIR/after-safe.ran"; sh "$SC_DIR/after-safe.ran" >/dev/null 2>&1 </dev/null; fi
 printf '%s\n' "$out"
 exit $rc
 EOF
@@ -409,6 +409,10 @@ def told(answer, event, wording):
 @scene("roundtrip", sid="sid-13a", script="@0 set status=idle\n@0 set status=busy\n@0 stop-hook\n@0 set status=idle\n@1 set status=idle\n@2 set status=idle\n",
        env={"SC_PROMPT": "Continue from the checkpoint.", "HMD_EXEC_BACKEND": "agy"})
 def roundtrip(s):
+    # the real heimdall-checkpoint, in a repository with a commit: there it also writes .planning/settings.json, which no switch may change (I8)
+    del s.env["HMD_CHECKPOINT_CMD"]
+    for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=dev", "-c", "user.email=dev@example.invalid", "commit", "-q", "-m", "start"]):
+        subprocess.run(["git", "-C", s.repo] + argv, env=s.env, stdin=subprocess.DEVNULL, check=True)
     if not (s.launch() and s.wait(lambda: s.events("stop-hook"))):
         return
     first, saved = s.starts()[0], s.saved()
@@ -510,8 +514,7 @@ def requests(s):
 
 @scene("late-cancel")
 def late_cancel(s):
-    s.write("at-checkpoint", '#!/bin/sh\nexec python3 -I -B -c \'import sys; sys.path.insert(0, sys.argv[1]); import hmd_session_switch as s; s.submit(sys.argv[2], "claude:default")\' "%s" "%s"\n' % (LIB, s.repo))
-    os.chmod(s.path("at-checkpoint"), 0o755)
+    s.write("after-safe", 'exec python3 -I -B -c \'import sys; sys.path.insert(0, sys.argv[1]); import hmd_session_switch as s; s.submit(sys.argv[2], "claude:default")\' "%s" "%s"\n' % (LIB, s.repo))
     if not s.launch():
         return
     s.phone("claude:opus", confirm=True)
@@ -521,8 +524,7 @@ def late_cancel(s):
 
 @scene("late-route")
 def late_route(s):
-    s.write("at-checkpoint", '#!/bin/sh\nprintf \'{"state": "switch"}\' > "%s/.heimdall/fallback.json"\n' % s.repo)
-    os.chmod(s.path("at-checkpoint"), 0o755)
+    s.write("after-safe", 'printf \'{"state": "switch"}\' > "%s/.heimdall/fallback.json"\n' % s.repo)
     if not s.launch():
         return
     s.phone("claude:opus", confirm=True)
