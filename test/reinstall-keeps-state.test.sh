@@ -161,6 +161,14 @@ is "R2 so is the file the release had a use for" "my file" "$(cat "$box/files/bi
 is "R2 with a patch of the tracked edit" 1 "$(grep -c '^+my edit' "$box/changes.patch" 2>/dev/null)"
 case "$OUT" in *"$box"*) ok "R2 the run says where" ;; *) bad "R2 the run says where" "$OUT" ;; esac
 
+new_home commits; printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine; mine="$("$REALGIT" -C "$D" rev-parse HEAD)"
+reinstall
+finished "R2 commits"
+box="$(ls -d "$H"/.heimdall.edits-* 2>/dev/null | head -n 1)"
+is "R2 a committed edit is saved beside the home too" 1 "$(grep -c '^+committed' "$box/commits.patch" 2>/dev/null)"
+case "$OUT" in *"$box"*) ok "R2 and the run says where" ;; *) bad "R2 and the run says where" "$OUT" ;; esac
+is "R2 and the commit stays in the clone, under a ref" "$mine" "$("$REALGIT" -C "$D" for-each-ref --format='%(objectname)' refs/hmd/before-reinstall | head -n 1)"
+
 new_home noclone; rm -rf "$D/.git"
 reinstall "$SRC/bin/heimdall"
 finished "R3 no clone" kept
@@ -176,6 +184,8 @@ new_home shallow; rm -rf "$D/.git"; "$REALGIT" clone -q --depth 1 --branch v1 "f
 is "control: a shallow clone with a sparse tree, as a lean install is" "yes no" "$("$REALGIT" -C "$D" rev-parse --is-shallow-repository | sed s/true/yes/) $([ -e "$D/install.sh" ] && echo yes || echo no)"
 reinstall; finished "R3 shallow sparse clone"
 is "R3 shallow sparse clone: nothing was taken for an edit" "" "$(beside)"
+reinstall; finished "R3 a second run over it"
+is "R3 a second run takes no upstream commit for one of the person's" "" "$(beside)"
 
 new_home nocurl; FAKE_CURL_FAILS=1 reinstall
 fails "R4 download fails"; intact "R4 download fails"

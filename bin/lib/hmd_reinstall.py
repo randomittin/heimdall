@@ -151,6 +151,18 @@ def fetch(home, stage, repo, ref):
     return tree, commit_at(os.path.join(tree, ".git"), "HEAD"), os.path.join(tree, ".git"), None
 
 
+def own_commits(own, repo):
+    """A patch of the commits checked out in the home that no release holds; b"" when HEAD is a commit the repository itself lists, or they cannot be read."""
+    span = ["HEAD", "--min-parents=1", "--not", "--remotes", "--tags"]
+    try:
+        if not git(["--git-dir=" + own, "rev-list"] + span) or commit_at(own, "HEAD").encode("ascii") in git(["ls-remote", repo]):
+            return b""
+        return git(["--git-dir=" + own, "format-patch", "--stdout", "--no-ext-diff", "--no-textconv"] + span)
+    except Stop as error:
+        print("hmd --reinstall: could not tell whether the clone holds commits of your own (%s); it stays as it is." % error, flush=True)
+        return b""
+
+
 def check_room(home, wanted, old):
     """Before anything changes: every file to be written or removed is reached without a link or a file in the way, and none is a directory the person filled."""
     for path in sorted(set(wanted) | set(old)):
@@ -174,9 +186,10 @@ def changed(home, wanted, old):
     return found
 
 
-def save(home, paths, git_dir, old):
-    """Copy `paths` to a new directory beside the home, with a patch of the tracked ones, and say where."""
-    box = tempfile.mkdtemp(prefix=".heimdall.edits-%s." % time.strftime("%Y%m%d-%H%M%S"), dir=os.path.dirname(home))
+def save(home, paths, git_dir, old, commits):
+    """Copy `paths` to a new directory beside the home, with a patch of the tracked ones and of the person's `commits`, and say where."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    box = tempfile.mkdtemp(prefix=".heimdall.edits-%s." % stamp, dir=os.path.dirname(home))
     for path in paths:
         copy = os.path.join(box, "files", path)
         os.makedirs(os.path.dirname(copy), exist_ok=True)
@@ -186,7 +199,13 @@ def save(home, paths, git_dir, old):
         patch = git(["--git-dir=" + git_dir, "--work-tree=" + home, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked, cwd=home)
         with open(os.path.join(box, "changes.patch"), "wb") as out:
             out.write(patch)
-    print("hmd --reinstall: %d file(s) of yours differ from the release. They are saved in %s" % (len(paths), box), flush=True)
+    if paths:
+        print("hmd --reinstall: %d file(s) of yours differ from the release. They are saved in %s" % (len(paths), box), flush=True)
+    if commits:
+        git(["--git-dir=" + os.path.join(home, ".git"), "update-ref", "refs/hmd/before-reinstall/" + stamp, "HEAD"])
+        with open(os.path.join(box, "commits.patch"), "wb") as out:
+            out.write(commits)
+        print("hmd --reinstall: your own commits are saved as a patch in %s, and stay in the clone as refs/hmd/before-reinstall/%s" % (box, stamp), flush=True)
 
 
 def replace(home, tree, path):
@@ -239,8 +258,10 @@ def refresh(home, stage):
             raise Stop("%s at %s is not a heimdall release" % (repo, ref))
         check_room(home, wanted, old or {})
         mine = changed(home, wanted, old or {})
-        if mine:
-            save(home, mine, git_dir, old or {})
+        own = os.path.join(home, ".git")
+        commits = own_commits(own, repo) if os.path.isdir(own) else b""
+        if mine or commits:
+            save(home, mine, git_dir, old or {}, commits)
         for path in sorted(wanted, key=lambda name: (name in LAST, name)):
             replace(home, tree, path)
         for path in set(old or {}) - set(wanted):
