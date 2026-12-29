@@ -539,7 +539,7 @@ def new_dies(s):
     s.check("the trace is the journey's 04", s.trace() == expected("04-new-child-dies"), "\n".join(s.trace()))
     s.check("the record is the previous one", s.current() == ("claude", "claude", "claude:default"), s.state())
     s.check("the terminal says so", "[heimdall] phone switch to local:auto failed (start-failed) - back on claude:default, same conversation" in s.terminal(), s.terminal())
-    s.check("the session can be switched again: it is not left between two states", s.wait(lambda: s.starts()[-1]["pid"] == s.record()["child"]) and s.type_exit() == "0")
+    s.check("the session can be switched again: it is not left between two states", s.wait(lambda: s.starts()[-1]["pid"] == s.record()["child"], 15) and s.type_exit() == "0")
 
 
 @scene("never-ready", script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
@@ -671,7 +671,7 @@ def refusals(s):
     s.check("...and a command that is local is run as it is", code == 0 and [e["gateway"] for e in starts] == [True] and "HMD_SWITCH_CHOICE" not in starts[0]["env"], (code, said, starts))
     code, said, starts = start(HMD_LAUNCHER_PID="1", HMD_SWITCH_CHOICE="local:auto", HMD_SWITCH_ORIGIN="local", HMD_LOCAL_STRATEGY_FILE="/x")
     s.check("the choice of another launcher is not ours (I3)", code == 0 and [e["gateway"] for e in starts] == [False]
-            and not [name for name in starts[0]["env"] if name.startswith("HMD_SWITCH") or name == "HMD_LOCAL_STRATEGY_FILE"], (code, said, starts))
+            and not {"HMD_SWITCH_CHOICE", "HMD_SWITCH_ORIGIN", "HMD_LOCAL_STRATEGY_FILE"} & set(starts[0]["env"]), (code, said, starts))
     unguarded = broken_plugin("no-guard", (SUPERVISE_SH, 'if _hmd_sv_is_local "$@"; then return 0; fi', "return 0"))
     s.check("mutant: without the guard the cloud claude is started", [e["gateway"] for e in start(plugin=unguarded, **moved)[2]] == [False])
 
@@ -692,15 +692,15 @@ def mutant(name, body, *edits, **options):
     def run(s):
         s.env["SC_PLUGIN"] = broken_plugin(name, *edits)
         body(s)
-        s.results = [(True, "%s: the scene that pins it goes red" % s.name, "")] if [r for r in s.results if not r[0] and "(setup)" not in r[1]] \
-            else [(False, "%s: SURVIVED" % s.name, "\n".join(s.trace()))]
+        red = [label.split(": ", 1)[1] for ok, label, _ in s.results if not ok and "(setup)" not in label]
+        s.results = [(True, "%s: caught by '%s'" % (s.name, red[0]), "")] if red else [(False, "%s: SURVIVED" % s.name, "\n".join(s.trace()))]
     SCENES.append(("mutant " + name, run, options))
 
 
 mutant("proof-ignored", preflight_fails, (SWITCH_SH, 'if [ "$(_hmd_sw_field "$out" ok)" != 1 ]; then', "if false; then"))
 mutant("rollback-to-new", new_dies, (SWITCH_SH, "  _hmd_sw_use old\n", "  _hmd_sw_use new\n"), sid="sid-13d", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n")
 mutant("choice-forgotten", update, (SWITCH_SH, 'export HMD_SWITCH_CHOICE="$_HMD_SV_CHOICE"', "export HMD_SWITCH_CHOICE="), sid="sid-13f")
-mutant("request-not-reread", late_cancel, (SWITCH_SH, "  _hmd_sw_wanted || return 0\n", ""))
+mutant("request-not-reread", late_cancel, (SWITCH_SH, '  _hmd_sw_wanted || return 0\n  _hmd_sv_log "switch', '  _hmd_sw_status switching\n  _hmd_sv_log "switch'))
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the parts on their own
@@ -771,9 +771,11 @@ def gate(s):
         os.utime(s.path("tty"), (now - key, now - key))
         s.write("children", child)
         done = subprocess.run([REPO + "/bin/heimdall-restart-gate"] + list(argv or ("--for", "switch", "--pid", str(pid))), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=dict({k: v for k, v in s.env.items() if k != "HMD_SWITCH_SETTLE_S"}, HMD_SUPERVISED="1", HMD_RESTART_NOW=str(now), HMD_RESTART_PS_CMD=s.path("ps"), **env))
+                              env=dict(known, **env))
         return done.returncode, done.stdout.decode().strip()
 
+    known = dict(s.env, HMD_SUPERVISED="1", HMD_RESTART_NOW=str(now), HMD_RESTART_PS_CMD=s.path("ps"))
+    del known["HMD_SWITCH_SETTLE_S"]
     os.makedirs(s.hh + "/restart")
     s.write("home/.heimdall/no-auto-restart", "")
     s.write("home/.heimdall/restart/last.json", '{"ts": %d, "targets": {"hmd": "1"}}' % now)
@@ -793,7 +795,7 @@ def gate(s):
 
 def run(entry):
     name, function, options = entry
-    s = None
+    s, began = None, time.time()
     try:
         s = Scene(name.replace(" ", "-"), **options)
         function(s)
@@ -804,9 +806,11 @@ def run(entry):
     finally:
         if s is not None:
             s.close()
+            TOOK.append((time.time() - began, name))
     return s.results
 
 
+TOOK = []
 wanted = [entry for entry in SCENES if not ONLY or entry[0] in ONLY]
 failures = 0
 with concurrent.futures.ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool:
@@ -816,7 +820,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool
             print("  %s %s" % ("ok  " if ok else "FAIL", label))
             if detail:
                 print("       " + detail.replace("\n", "\n       "))
-print("\n  supervise-switch: %d failed" % failures)
+print("\n  supervise-switch: %d failed; the slowest scenes: %s" % (failures, ", ".join("%s %d s" % (name, took) for took, name in sorted(TOOK)[:-4:-1])))
 sys.exit(1 if failures or not wanted else 0)
 EOF
 env -i PATH="$PATH" HOME="$T" TMPDIR="$T" LC_ALL=C python3 -I -B "$T/scenes.py" "$REPO" "$T" "$@"

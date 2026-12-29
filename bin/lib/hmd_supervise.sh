@@ -354,8 +354,8 @@ _hmd_sv_serve() {
 
 # block until the child is gone and leave its status in _HMD_SV_RC. `wait` ends early, above 128, when a trapped signal arrives; the child is then looked at
 # with `kill -0`, the request served, and the wait resumed. While a request waits, or a switch is under way, the block is a one-second `sleep` instead, so the
-# poll runs and the child's end is still noticed within the second. (A USR1 that lands between the test for a request and the start of `wait` waits for the next Stop: bash has no
-# way to close that window, and the request is not lost, only late.)
+# poll runs and the child's end is still noticed within the second. (A USR1 that lands between the test for a request and the start of `wait` waits for the
+# next Stop, or for the phone side, which signals again after 5 s: bash has no way to close that window, and the request is not lost, only late.)
 _hmd_sv_wait() {
   local r=0 first=""
   _HMD_SV_RC=0
