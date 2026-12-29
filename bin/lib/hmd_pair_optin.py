@@ -21,6 +21,13 @@ record of a store is asked which directory it names, by device and inode: any of
 removes them all. A record that cannot be believed is off under the directory's own two names (as asked and as on disk); under any other spelling it
 cannot be attributed to a directory and says nothing.
 
+A CHOICE IS FOR A REPOSITORY, SUBFOLDERS INCLUDED. A session is started wherever the person opens it, often a folder of the checkout, so the choice asked about a
+directory is read from it and from each directory above it up to the root of its git work tree (chain): any off among them wins. A disconnect or a connect run from a
+subfolder is the repository's too: it is recorded at that root, and a connect also removes what was recorded on the way up, which would veto it. A nested repository
+is its own, and outside every work tree a choice is about the one directory. A linked worktree is its repository's: an off recorded for the main checkout is read there, a
+disconnect run there is recorded for it and for the main checkout, and a connect there removes the main checkout's off only when that checkout itself names the
+worktree (main_checkout).
+
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
 empty directory of any path it can. A repo that named a directory with no record in it would find no record, no record is the default, and the default is
@@ -33,7 +40,8 @@ on -- the operator's `hmd app disconnect` forgotten, the token sent, nothing sai
     keeps HEIMDALL_HOME elsewhere on purpose is on for a repo once `hmd app connect` recorded it there.
   * a home is read at all only if it can be believed: an absolute path to a directory that exists and can be searched, reached through no link and no
     directory of another account's, that is not inside the repo asked about and not inside ANY git work tree (hmd_relay_approval.in_a_repo, the judge of
-    the relay-approval store: by file identity, on the directory that was opened, never by how a path is spelled). Anything else is OFF. The store itself
+    the relay-approval store: by file identity, on the directory that was opened, never by how a path is spelled). The one exception is its too: the own home
+    that is the install's own git clone, as install.sh leaves it (see that module). Anything else is OFF. The store itself
     (app/pair-optin) may be missing -- nothing was ever recorded -- and the home that would hold it is judged all the same.
   * `set` and `off` record in HEIMDALL_HOME AND in the own home: an off that only reached a home an environment named is lost the day that environment
     changes, and an on has to replace the off the own home keeps or `hmd app connect` could never turn pairing back on. Each write is judged as above (a home
@@ -60,14 +68,10 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 from importlib.util import module_from_spec, spec_from_file_location
-
-try:
-    import pwd
-except ImportError:  # no account database here: no directory can be told to be the operator's own home
-    pwd = None
 
 REL = "app/pair-optin"
 VERSION = 1
@@ -90,6 +94,8 @@ APPROVAL = _sibling("hmd_relay_approval")
 PRIVATE = APPROVAL.PRIVATE
 home = APPROVAL.home
 in_a_repo = APPROVAL.in_a_repo
+# The operator's own heimdall home, <pw_dir>/.heimdall from the account database and never from $HOME: the same definition the judge excepts the install's `.git` by.
+real_home = APPROVAL.account_home
 
 
 def _name(real):
@@ -109,16 +115,6 @@ def _seam_believed(path):
         return PRIVATE.read(path, "", SEAM_MARKER) is not None and not in_a_repo(dirfd)
     finally:
         os.close(dirfd)
-
-
-def real_home():
-    """The operator's own heimdall home: <pw_dir>/.heimdall, with pw_dir from the account database (pwd.getpwuid(os.getuid())) and never from $HOME, which a session's
-    environment sets as it sets HEIMDALL_HOME. None when the database has no entry, or none that is an absolute path."""
-    try:
-        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
-    except (AttributeError, KeyError, OSError):
-        return None
-    return os.path.join(pw_dir, ".heimdall") if os.path.isabs(pw_dir) else None
 
 
 def _seam():
@@ -182,6 +178,47 @@ def _about(found, repo):
     return about
 
 
+def chain(repo):
+    """The directories whose choice is about a session opened in `repo`: `repo` itself, then each directory above it up to the root of the git work tree it is in (the one
+    holding `.git`, a directory or a file), the root last. `repo` alone when it is in no work tree."""
+    here = canonical_dir(repo)
+    found = [repo]
+    while not os.path.lexists(os.path.join(here, ".git")):
+        parent = os.path.dirname(here)
+        if parent == here:
+            return [repo]
+        here = parent
+        found.append(here)
+    return found
+
+
+def main_checkout(root, confirmed=False):
+    """The main work tree that `root` is a linked worktree of (`.git` there is a file naming <main>/.git/worktrees/<name>), else None. With `confirmed`, that directory
+    must also name `root` back: only git writes it, inside the main checkout, so what is under `root` cannot claim a repository it is no part of. Unconfirmed is enough
+    to switch pairing off; anything that could switch it on asks for `confirmed`."""
+    dot = os.path.join(root, ".git")
+    try:
+        if not stat.S_ISREG(os.lstat(dot).st_mode):
+            return None
+        with open(dot, "rb") as source:
+            said = source.read(4096)
+        if not said.startswith(b"gitdir:"):
+            return None
+        admin = os.path.realpath(os.path.join(root, os.fsdecode(said[len(b"gitdir:"):].strip())))
+        worktrees = os.path.dirname(admin)
+        common = os.path.dirname(worktrees)
+        if os.path.basename(worktrees) != "worktrees" or os.path.basename(common) != ".git" or not os.path.isdir(admin):
+            return None
+        if confirmed:
+            with open(os.path.join(admin, "gitdir"), "rb") as source:
+                back = os.fsdecode(source.read(4096).strip())
+            if not os.path.samefile(os.path.join(admin, back), dot):
+                return None
+    except (OSError, ValueError):
+        return None
+    return os.path.dirname(common)
+
+
 def _deepest(base):
     """(descriptor, whole) of <base>/app/pair-optin when it exists, else of the deepest directory of the way to it that does -- `whole` says which. Every step is opened
     without following a link and must be a directory of ours. FileNotFoundError when `base` itself is missing, any other OSError for a link, a file, another account's
@@ -204,9 +241,15 @@ def _look(base, repo):
     except OSError:
         return UNBELIEVED
     try:
-        if in_a_repo(found, repo):
+        if in_a_repo(found, repo, base):
             return UNBELIEVED
-        choices = dict(_about(found, repo)).values() if whole else ()
+        choices = []
+        if whole:
+            places = chain(repo)
+            choices = [choice for place in places for _name_of, choice in _about(found, place)]
+            main = main_checkout(places[-1])
+            if main is not None:  # a disconnect of the repository covers its linked worktrees; nothing else is taken from the main checkout
+                choices += [choice for _name_of, choice in _about(found, main) if choice == OFF]
     except OSError:
         return OFF
     finally:
@@ -236,7 +279,7 @@ def _write(repo, choice, base):
         raise OSError("no absolute HEIMDALL_HOME or HOME to keep the choice under")
     probe = APPROVAL._deepest_dir(os.path.join(base, REL))  # the directory the store is in, or will be made in, judged before anything is created
     try:
-        refused = in_a_repo(probe, repo)
+        refused = in_a_repo(probe, repo, base)
     finally:
         os.close(probe)
     if refused:
@@ -290,17 +333,33 @@ def _record(repo, choice):
 
 
 def set_(repo):
-    _record(repo, ON)
+    places = chain(repo)
+    _record(places[-1], ON)
+    main = main_checkout(places[-1], confirmed=True)
+    vetoes = places[:-1] + ([main] if main is not None else [])  # an off recorded for a folder on the way, or for the main checkout, would veto the on for ever
+    for base in (home(), _own_home()):
+        if base is not None:
+            for other in vetoes:
+                _forget(base, other)
 
 
 def off(repo):
-    _record(repo, OFF)
+    root = chain(repo)[-1]
+    main = main_checkout(root)
+    try:
+        _record(root, OFF)
+    finally:  # the choice is the repository's too: from a linked worktree it is recorded for the main checkout as well, whatever the first write said
+        if main is not None:
+            _record(main, OFF)
 
 
 def clear(repo):
+    places = chain(repo)
+    main = main_checkout(places[-1], confirmed=True)
     for base in (home(), _own_home()):
         if base is not None:
-            _forget(base, repo)
+            for place in places + ([main] if main is not None else []):
+                _forget(base, place)
 
 
 def main(argv=None):

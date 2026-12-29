@@ -3,7 +3,7 @@
 # task T4.2; .planning/lean-core/INVARIANTS.md INV-L8, INV-L10).
 #
 # THE DEFECT CLASS. A word the dispatcher does not name is read as a TASK PROMPT: `hmd lean on` would start a Claude run with "lean on" as the task.
-# And the one reinstall this launcher already knows, the `--reinstall` flag, wipes ~/.heimdall, which is the plugin clone AND the home of the
+# And the one reinstall this launcher already knows, the `--reinstall` flag, replaces ~/.heimdall, which is the plugin clone AND the home of the
 # ledger, receipts, memory, team and pairing. The lean reset has to reach the installed install.sh and nothing else: an in-place reset that
 # deletes user data is the one failure this feature may not have.
 #
@@ -51,7 +51,9 @@ TMP="$(cd "$TMP" && pwd -P)"
 trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
 PLUG="$TMP/plugin"; FAKEBIN="$TMP/fakebin"; HOME_DIR="$TMP/home"; HH="$HOME_DIR/.heimdall"; PROJ="$TMP/proj"
 mkdir -p "$PLUG/bin" "$FAKEBIN" "$PROJ" "$HH"
+mkdir -p "$PLUG/bin/lib"
 cp "$HMD" "$PLUG/bin/heimdall"
+cp "$REPO/bin/lib/hmd_reinstall.py" "$PLUG/bin/lib/"
 LEAN_OUT="$TMP/lean.out"; INSTALL_OUT="$TMP/install.out"
 RM_LOG="$TMP/rm.log"; CURL_LOG="$TMP/curl.log"; CLAUDE_LOG="$TMP/claude.log"; TRACE="$TMP/trace"
 : >"$LEAN_OUT"; : >"$INSTALL_OUT"; : >"$RM_LOG"; : >"$CURL_LOG"; : >"$CLAUDE_LOG"; : >"$TRACE"
@@ -59,6 +61,7 @@ RM_LOG="$TMP/rm.log"; CURL_LOG="$TMP/curl.log"; CLAUDE_LOG="$TMP/claude.log"; TR
 # The user data the launcher's home holds, and the setup marker (a word that fell through to the launcher would then skip first-run setup).
 for d in ledger receipts memory team pairing data; do mkdir -p "$HH/$d"; printf 'canary %s\n' "$d" >"$HH/$d/keep.txt"; done
 touch "$HH/setup-done"
+mkdir "$HH/.git"  # an installed home is a clone: without one the installer is refused (test/reinstall-keeps-state.test.sh R7)
 canary_sum() { ( cd "$HH" && for d in ledger receipts memory team pairing data; do cat "$d/keep.txt" 2>/dev/null || echo "MISSING $d"; done | cksum ); }
 CANARY="$(canary_sum)"
 
@@ -213,8 +216,12 @@ hmd fix the login bug
 launched; t "E1 an unrouted command reaches the launch point in this sandbox (the trace fills), so D4 is not vacuous" 'rc=$RC trace=$(tr "\n" ";" <"$TRACE") err=$ERR'
 : >"$TRACE"; : >"$CLAUDE_LOG"; : >"$RM_LOG"; : >"$CURL_LOG"
 hmd --reinstall --yes
-grep -qF -- "-rf $HH" "$RM_LOG" && [ -s "$CURL_LOG" ]
-t "E2 the old --reinstall flag, in the same sandbox, trips the rm trap (-rf on HEIMDALL_HOME) and reaches curl, so D1 and D2 are not vacuous" 'rc=$RC rm=$(tr "\n" ";" <"$RM_LOG") curl=$(tr "\n" ";" <"$CURL_LOG") err=$ERR'
+[ -s "$CURL_LOG" ] && [ "$(canary_sum)" = "$CANARY" ]
+t "E2 the --reinstall flag, in the same sandbox, reaches curl (so D2 is not vacuous) and, the download giving nothing, leaves the data as it was" 'rc=$RC curl=$(tr "\n" ";" <"$CURL_LOG") err=$ERR'
+: >"$RM_LOG"
+hmd --uninstall --yes
+grep -qF -- "-rf $HH" "$RM_LOG"
+t "E3 --uninstall, the flag that does wipe, trips the rm trap (-rf under HEIMDALL_HOME), so D1 is not vacuous" 'rc=$RC rm=$(tr "\n" ";" <"$RM_LOG") err=$ERR'
 
 # ── F. help, the runhmd list, syntax ─────────────────────────────────────────────────────────────────────────────
 echo "F. help, syntax"

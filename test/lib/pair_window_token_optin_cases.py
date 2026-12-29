@@ -65,6 +65,14 @@ cannot make outside its own tree, and in no work tree). These run with the defau
   H8  the seam adds a store and never replaces the real home: an off in the real home is read even when HMD_TEST_CANONICAL_HOME and HEIMDALL_HOME name a decoy
   H9  `off` and `set` record in HEIMDALL_HOME and in the account's own home (so an off survives a change of environment, and `connect` can undo it), and say so, once, when the own
       home cannot be written
+THE INSTALL LAYOUT. install.sh clones the plugin INTO the account's own home, so on a standard install <pw_dir>/.heimdall IS a git work tree -- which the rule above ("in no git work
+tree") refused: neither on nor off could be recorded, every approval, grant and handoff record read as absent. The one directory whose own `.git` is no reason to refuse is that home
+(the account database's, by device and inode). These stand the account database in (pwd, for every module of the case's process), so the real home is neither read nor written.
+  I1  an account home installed as a git clone holds the choice (set, off, clear, an off wins over another home, check follows) and the relay approvals, through the helpers as run
+  I2  records kept there -- all five stores -- leave the clone clean to `git status --porcelain`, which `hmd update` reads as a developer's edits when it is not
+  I3  everything else is refused as it was: the repo asked about being the install (or a directory of it), an install nested in another work tree (a dotfiles $HOME), a directory of the
+      install or another clone as HEIMDALL_HOME, a `.git` on the way to the store, a home that is a link to a clone, a seam that is a clone; a project with a `.git` of its own is another repository
+  I4  what makes a record believable is unchanged inside it: loose permissions, a link, another account's home
 Scaled like the other pair-window cases: the relay keeps a registration 2 s (the real one 360 s), the floor is 0.5 s (300 s) and the lead 0.2 s
 (10 s). The window this replaces registered the code again about every 1.8 s here; WAIT seconds are about 4.5 lifetimes -- 27 minutes of the
 real relay's 6 -- and the old schedule would have made five or six registrations (each one a send of the token) in them.
@@ -74,6 +82,8 @@ import hashlib
 import io
 import json
 import os
+import pwd
+import shutil
 import subprocess
 import sys
 import time
@@ -89,6 +99,9 @@ REPO = H.REPO
 OPTIN_PY = os.path.join(REPO, "bin", "lib", "hmd_pair_optin.py")
 APPROVAL_PY = os.path.join(REPO, "bin", "lib", "hmd_relay_approval.py")
 DEVICES_PY = os.path.join(REPO, "bin", "lib", "hmd_devices.py")
+ACCOUNT_SYNC_PY = os.path.join(REPO, "bin", "lib", "hmd_account_sync.py")
+CONTINUE_PY = os.path.join(REPO, "bin", "lib", "hmd_continue.py")
+HANDOFF_PY = os.path.join(REPO, "bin", "lib", "hmd_session_handoff.py")
 KNOBS = {"HMD_PAIR_WINDOW_RENEW_MIN_S": "0.5", "HMD_PAIR_WINDOW_RENEW_LEAD_S": "0.2", "HMD_PAIR_WINDOW_POLL_S": "0.2",
          "HMD_PAIR_WINDOW_RESTART_S": "1", "HMD_CONNECT_RESTART_S": "1"}
 WAIT = 9.0
@@ -1019,17 +1032,18 @@ class Homes:
             os.chmod(self.locked, 0o700)  # so the sandbox can be removed
 
 
-def session_start(s, sid, home, **extra):
-    """A session start in the repo -- `hmd app pair-window`, which the SessionStart hook runs -- in the environment a repository could set up: `home` as HEIMDALL_HOME, no
+def session_start(s, sid, home, project=None, **extra):
+    """A session start in the repo (or in `project`, a folder of it) -- `hmd app pair-window`, which the SessionStart hook runs -- in the environment a repository could set up: `home` as HEIMDALL_HOME, no
     HMD_RELAY_URL (the default relay, which needs no approval) and a recorder where the relay client goes, run from the repo as the hook is. A window that opens is closed
     again, so the next start is judged on its own. Returns (the process, `gh auth token` reads it made, code windows it handed a client to, whether a window opened)."""
     reads, starts = s.gh_token_reads(), len(s.started())
-    out = C.run([H.APP_PATH, "pair-window", "--session", sid, "--pid", str(os.getpid()), "--repo", s.repo],
-                s.env(HEIMDALL_HOME=home, HMD_RELAY_URL=None, **dict(s.recorder(), **extra)), timeout=60, cwd=s.repo)
+    project = project or s.repo
+    out = C.run([H.APP_PATH, "pair-window", "--session", sid, "--pid", str(os.getpid()), "--repo", project],
+                s.env(HEIMDALL_HOME=home, HMD_RELAY_URL=None, **dict(s.recorder(), **extra)), timeout=60, cwd=project)
     pid = (s.window_state() or {}).get("pid")
     opened = isinstance(pid, int) and C.alive(pid)  # a window is open while its supervisor lives: the state file it leaves behind says nothing
     if opened:
-        C.run([H.APP_PATH, "pair-window", "--stop", "--session", sid, "--repo", s.repo], s.env(HEIMDALL_HOME=home), timeout=60, cwd=s.repo)
+        C.run([H.APP_PATH, "pair-window", "--stop", "--session", sid, "--repo", project], s.env(HEIMDALL_HOME=home), timeout=60, cwd=project)
     return out, s.gh_token_reads() - reads, len(s.started()) - starts, opened
 
 
@@ -1240,7 +1254,7 @@ def case_the_account_database_not_home_names_the_operators_home():
         empty = os.path.join(root, "empty")
         os.makedirs(empty, mode=0o700)
         asked = []
-        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: asked.append(uid) or types.SimpleNamespace(pw_dir=account))  # the account database, as a test can have it
+        optin.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: asked.append(uid) or types.SimpleNamespace(pw_dir=account))  # the account database, as a test can have it
         with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=elsewhere):
             named = optin.real_home()
         T.check(named == own and asked == [os.getuid()],
@@ -1279,7 +1293,7 @@ def case_the_seam_adds_a_store_and_never_replaces_the_real_home():
         decoy = os.path.join(root, "decoy")  # a directory an environment names as the seam, with the marker a test puts in it
         os.makedirs(decoy, mode=0o700)
         C.write_private(os.path.join(decoy, SEAM_MARKER), "a decoy\n")
-        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
+        optin.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
         with environment(HMD_TEST_CANONICAL_HOME=decoy, HEIMDALL_HOME=decoy, HOME=account):
             before = optin.state(sb.repo)
         plant(real, "off", sb.repo)  # the operator's `hmd app disconnect`, recorded in their real home
@@ -1303,7 +1317,7 @@ def case_off_and_on_are_recorded_in_the_account_home_too():
         real = os.path.join(account, ".heimdall")  # not made: recording is what makes it
         custom = os.path.join(root, "custom")  # a HEIMDALL_HOME that is not the account's own
         os.makedirs(custom, mode=0o700)
-        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
+        optin.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
 
         def kept(base):
             folder = os.path.join(base, "app", "pair-optin")
@@ -1327,7 +1341,7 @@ def case_off_and_on_are_recorded_in_the_account_home_too():
         broken = os.path.join(root, "broken-account")  # an account whose own home cannot be written: its .heimdall is a file
         os.makedirs(broken)
         C.write_private(os.path.join(broken, ".heimdall"), "not a directory\n")
-        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=broken))
+        optin.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=broken))
         second = os.path.join(root, "second")
         os.makedirs(second, mode=0o700)
         said = io.StringIO()
@@ -1350,7 +1364,7 @@ def case_a_choice_is_about_the_directory_however_its_path_is_spelled():
         account = os.path.join(root, "account")
         own = os.path.join(account, ".heimdall")
         os.makedirs(own, mode=0o700)
-        optin.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
+        optin.APPROVAL.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=account))
         folder = os.path.join(own, "app", "pair-optin")
 
         def records():
@@ -1400,7 +1414,355 @@ def case_a_choice_is_about_the_directory_however_its_path_is_spelled():
         sb.close()
 
 
-CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
+# -- I: the account's own home installed as a git clone ------------------------------------------------------------
+RELAY = "https://relay.example.test"  # an approval needs no relay to be listening
+# `hmd_pair_optin.py ...` as it is run, with the account database naming the case's own account (argv: that directory, the helper, its arguments)
+ACCOUNT_CLI = ("import pwd, runpy, sys, types\n"
+               "account = sys.argv.pop(1)\n"
+               "pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=account)\n"
+               "sys.argv = sys.argv[1:]\n"
+               "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
+def stand_in_account(account):
+    """From here on pwd.getpwuid answers that this account's home directory is `account`, for every module in this process -- the helpers' and the judge's alike. A case runs in a
+    process of its own (run_main)."""
+    pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=account)
+
+
+def git_in(sb, tree, *argv):
+    env = sb.env(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=" + os.devnull, "-C", tree] + list(argv), env=env, capture_output=True, text=True,
+                          check=True, timeout=60).stdout
+
+
+def clone_at(sb, path):
+    """`path` made a git clone of the plugin as far as anything here can tell: a repository with a commit, carrying the .gitignore the plugin ships (this checkout's)."""
+    os.makedirs(path, exist_ok=True)
+    shutil.copy(os.path.join(REPO, ".gitignore"), path)
+    git_in(sb, path, "init", "-q")
+    git_in(sb, path, "add", ".gitignore")
+    git_in(sb, path, "commit", "-q", "-m", "the installed tree")
+    return path
+
+
+def installed_account(sb, name="account"):
+    """(the account's home directory, <it>/.heimdall as install.sh leaves it)."""
+    account = os.path.join(os.path.realpath(sb.root), name)
+    return account, clone_at(sb, os.path.join(account, ".heimdall"))
+
+
+def plant_approval_in(approval, home, url=RELAY):
+    body = json.dumps({"v": approval.VERSION, "relay": url, "approved_at": int(time.time())}, sort_keys=True, separators=(",", ":"))
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    approval.PRIVATE.write(home, approval.REL, approval._name(url), body.encode("utf-8"))
+
+
+def what_is_allowed(optin, repo):
+    """What the stores answer in the environment in force for `repo`: (the choice's state, "off" refused, "approve" refused, a planted approval trusted)."""
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        recorded = optin.main(["off", "--repo", repo])
+    try:
+        optin.APPROVAL.approve("https://other.example.test", repo)
+        approved = True
+    except OSError:
+        approved = False
+    return optin.state(repo), recorded == 1 and "git work tree" in said.getvalue(), not approved, optin.APPROVAL.trusted(RELAY, DEFAULT_RELAY, repo)
+
+
+REFUSED = ("off", True, True, False)
+
+
+# -- I1 ------------------------------------------------------------------------------------------------------------
+def case_the_account_home_installed_as_a_clone_holds_the_choice():
+    sb = H.Sandbox()
+    try:
+        account, own = installed_account(sb)
+        stand_in_account(account)
+        optin = H.load_module("hmd_pair_optin_installed", OPTIN_PY)
+
+        def cli(action):
+            return C.run([sys.executable, "-c", ACCOUNT_CLI, account, OPTIN_PY, action, "--repo", sb.repo],
+                         sb.env(HOME=account, HEIMDALL_HOME=own, HMD_TEST_CANONICAL_HOME=""), timeout=60, cwd=sb.repo)
+
+        def said():
+            return cli("state").stdout.strip(), cli("check").returncode
+
+        before = said()
+        off, state_off = cli("off"), said()
+        on, state_on = cli("set"), said()
+        clear, state_clear = cli("clear"), said()
+        T.check(before == ("default", 0) and (off.returncode, state_off) == (0, ("off", 1)) and (on.returncode, state_on) == (0, ("on", 0)) and (clear.returncode, state_clear) == (0, ("default", 0)),
+                "I1. an account home installed as a git clone records the choice: a repo with no record is the default (on), `off` (what `hmd app disconnect` runs) turns it off, `set` (what "
+                "`hmd app connect` runs) on again, `clear` forgets it, and `check` follows each",
+                "before %r, off rc %d %r %r, set rc %d %r %r, clear rc %d %r %r" % (before, off.returncode, off.stderr[-160:], state_off, on.returncode, on.stderr[-160:], state_on,
+                                                                                  clear.returncode, clear.stderr[-160:], state_clear))
+        custom = os.path.join(os.path.realpath(sb.root), "custom")
+        os.makedirs(custom, mode=0o700)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=custom, HOME=account):
+            optin.set_(sb.repo)  # `hmd app connect` in a shell that keeps HEIMDALL_HOME elsewhere: on in both
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            optin.off(sb.repo)  # `hmd app disconnect` later, in a clean one
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=custom, HOME=account):
+            vetoed = optin.state(sb.repo)
+        T.check(vetoed == "off", "I1. ...and the off in the installed home wins over an `on` another HEIMDALL_HOME still holds", repr(vetoed))
+        link = os.path.join(os.path.realpath(sb.root), "link-to-own")
+        os.symlink(own, link)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=link, HOME=account):
+            optin.set_(sb.repo)
+            through = optin.state(sb.repo)
+        records = os.path.join(own, "app", "pair-optin")
+        modes = (os.stat(records).st_mode & 0o777, [os.stat(os.path.join(records, n)).st_mode & 0o777 for n in os.listdir(records)])
+        T.check(through == "on" and modes == (0o700, [0o600]), "I1. ...through a HEIMDALL_HOME that is a link to it too (one directory, by device and inode), in a 0600 record in a 0700 directory",
+                "state %r, modes %r" % (through, modes))
+        approval = optin.APPROVAL
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            approved = approval.approve(RELAY, sb.repo)
+            got = (approval.trusted(RELAY, DEFAULT_RELAY, sb.repo), approval.approved_origins(), approval.forget(RELAY), approval.trusted(RELAY, DEFAULT_RELAY, sb.repo))
+        T.check(approved == RELAY and got == (True, [RELAY], True, False),
+                "I1. ...and the relay approvals are kept, believed, listed and taken back there", repr(got))
+    finally:
+        sb.close()
+
+
+# -- I2 ------------------------------------------------------------------------------------------------------------
+def case_records_in_the_installed_clone_leave_it_clean_for_hmd_update():
+    sb = H.Sandbox()
+    try:
+        account, own = installed_account(sb)
+        stand_in_account(account)
+        optin = H.load_module("hmd_pair_optin_clean", OPTIN_PY)
+        sync = H.load_module("hmd_account_sync_clean", ACCOUNT_SYNC_PY)
+        continue_ = H.load_module("hmd_continue_clean", CONTINUE_PY)
+        handoff = H.load_module("hmd_session_handoff_clean", HANDOFF_PY)
+        repo = os.path.realpath(sb.repo)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            optin.off(repo)
+            optin.APPROVAL.approve(RELAY, repo)
+            sync.laptop_id()
+            sync.deny(repo, "A" * 43)
+            kept = continue_.keep_record(repo, "0badc0de", int(time.time()))
+            found = continue_.look_up(repo)[0]
+            recorded = handoff.record(repo, backend="claude-code", session_id="s-1")
+            last = handoff.query(repo, "agy").get("from_backend")
+        T.check(kept is None and found is not None and found["id"] == "0badc0de" and recorded is True and last == "claude-code",
+                "I2. the /hmd:save handoff record and the session ledger are kept in the installed home and read back",
+                "keep %r, found %r, record %r, last %r" % (kept, found, recorded, last))
+        written = [name for name in ("app/pair-optin", "app/relay-approved", "app/account", "continue", "handoff") if os.path.isdir(os.path.join(own, name))]
+        dirty = git_in(sb, own, "status", "--porcelain", "--untracked-files=all")
+        T.check(len(written) == 5 and dirty == "",
+                "I2. ...and with the choice, an approval, the account store, a handoff record and the session ledger in it the clone is still clean: `hmd update` reads an untracked file as a "
+                "developer's edit and refuses to update the install",
+                "stores written %r, status %r" % (written, dirty))
+        for name in ("app", "continue", "handoff"):
+            os.makedirs(os.path.join(own, "sub", name))
+            C.write_private(os.path.join(own, "sub", name, "x"), "a file of the plugin's own\n")
+        seen = git_in(sb, own, "status", "--porcelain", "--untracked-files=all")
+        T.check(all("sub/%s/x" % name in seen for name in ("app", "continue", "handoff")),
+                "I2. ...the ignore rules are anchored at the root: a directory of the same name further down is still git's to see", repr(seen))
+    finally:
+        sb.close()
+
+
+# -- I3 ------------------------------------------------------------------------------------------------------------
+def case_only_the_installed_clone_itself_is_believed():
+    sb = H.Sandbox()
+    try:
+        root = os.path.realpath(sb.root)
+        optin = H.load_module("hmd_pair_optin_refused", OPTIN_PY)
+        results = {}
+
+        def answer(label, account, repo, home=None):
+            """The stores' answer for `repo` with HEIMDALL_HOME `home` (None: unset), a perfect approval planted where the choice is read from."""
+            plant_approval_in(optin.APPROVAL, home or os.path.join(account, ".heimdall"))
+            stand_in_account(account)
+            with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=home, HOME=account):
+                results[label] = what_is_allowed(optin, repo)
+
+        account, own = installed_account(sb, "a-self")
+        answer("the repo asked about is the install itself", account, own)
+        docs = os.path.join(own, "docs")
+        os.makedirs(docs)
+        answer("the repo asked about is a directory of the install", account, docs)
+        answer("HEIMDALL_HOME is a directory of the install", account, sb.repo, home=os.path.join(own, ".heimdall"))
+        answer("HEIMDALL_HOME is another clone, not the account's own", account, sb.repo, home=clone_at(sb, os.path.join(root, "another-clone")))
+        account, own = installed_account(sb, "a-dotfiles")
+        git_in(sb, account, "init", "-q")  # $HOME is a dotfiles repository holding the install
+        answer("the install is inside another work tree (a dotfiles $HOME)", account, sb.repo)
+        account, own = installed_account(sb, "a-nested")
+        plant_approval_in(optin.APPROVAL, own)
+        git_in(sb, os.path.join(own, "app"), "init", "-q")
+        answer("a work tree on the way from the install to the store", account, sb.repo)
+        account = os.path.join(root, "a-linked")
+        os.makedirs(account)
+        os.symlink(clone_at(sb, os.path.join(root, "linked-clone")), os.path.join(account, ".heimdall"))
+        answer("the account's own home is a link to a clone", account, sb.repo)
+        wrong = {label: got for label, got in results.items() if got != REFUSED}
+        T.check(len(results) == 7 and not wrong,
+                "I3. everything else in a git work tree is refused as it was -- no choice recorded, no approval made or believed: the repo asked about being the install or a directory of it, "
+                "a directory of the install or another clone as HEIMDALL_HOME, an install inside a dotfiles repository, a `.git` between the install and the store, and an own home that is a link "
+                "to a clone", "wrong: %r" % wrong)
+        account, own = installed_account(sb, "a-project")
+        project = os.path.join(own, "projects", "mine")
+        os.makedirs(project)
+        git_in(sb, project, "init", "-q")
+        stand_in_account(account)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            before = optin.state(project)
+            optin.off(project)
+            after = optin.state(project)
+        T.check((before, after) == ("default", "off"),
+                "I3. ...but a project with a `.git` of its own, wherever it is kept, is another repository and not a part of the install", repr((before, after)))
+        seam = clone_at(sb, os.path.join(root, "seam-clone"))  # a seam is a test's stand-in and never an install: the marker does not make a work tree one
+        C.write_private(os.path.join(seam, SEAM_MARKER), "a marker in a clone\n")
+        with environment(HMD_TEST_CANONICAL_HOME=seam):
+            homes = optin.canonical_homes()
+        T.check(seam not in homes, "I3. ...and HMD_TEST_CANONICAL_HOME naming a git work tree with a marker in it is still no home: the exception is the account database's home alone", repr(homes))
+    finally:
+        sb.close()
+
+
+# -- I4 ------------------------------------------------------------------------------------------------------------
+def case_the_vetting_in_the_installed_clone_is_unchanged():
+    sb = H.Sandbox()
+    try:
+        account, own = installed_account(sb)
+        stand_in_account(account)
+        optin = H.load_module("hmd_pair_optin_vetting", OPTIN_PY)
+        approval = optin.APPROVAL
+        repo = os.path.realpath(sb.repo)
+        with environment(HMD_TEST_CANONICAL_HOME=None, HEIMDALL_HOME=None, HOME=account):
+            optin.set_(repo)
+            approval.approve(RELAY, repo)
+            record = os.path.join(own, "app", "pair-optin", optin._name(repo))
+            store = os.path.join(own, "app", "relay-approved")
+            relay_record = os.path.join(store, approval._name(RELAY))
+            sound = (optin.state(repo), approval.trusted(RELAY, DEFAULT_RELAY, repo))
+            os.chmod(record, 0o644)  # what a checkout under umask 022 leaves: a record a release tracked is not believed either
+            os.chmod(relay_record, 0o644)
+            loose = (optin.state(repo), approval.trusted(RELAY, DEFAULT_RELAY, repo))
+            os.chmod(record, 0o600)
+            os.chmod(relay_record, 0o600)
+            os.chmod(store, 0o755)
+            loose_dir = approval.trusted(RELAY, DEFAULT_RELAY, repo)
+            os.chmod(store, 0o700)
+            os.rename(record, record + ".real")
+            os.symlink(record + ".real", record)
+            linked = optin.state(repo)
+            os.remove(record)
+            os.rename(record + ".real", record)
+            restored = (optin.state(repo), approval.trusted(RELAY, DEFAULT_RELAY, repo))
+        T.check(sound == ("on", True) and loose == ("off", False) and loose_dir is False and linked == "off" and restored == ("on", True),
+                "I4. inside the installed home a record is vetted as ever: group or other bits on it or on its store directory, or a link in its place, and it is not believed (an unbelievable choice "
+                "is off)", "sound %r, loose %r, loose dir %r, link %r, restored %r" % (sound, loose, loose_dir, linked, restored))
+        real_geteuid = os.geteuid
+        here = os.open(os.path.join(own, "app"), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with environment(HOME=account):
+                mine = approval.in_a_repo(here, repo, base=own)
+                os.geteuid = lambda: real_geteuid() + 1  # an install another account owns
+                try:
+                    theirs = approval.in_a_repo(here, repo, base=own)
+                finally:
+                    os.geteuid = real_geteuid
+        finally:
+            os.close(here)
+        T.check((mine, theirs) == (False, True), "I4. ...and only an install of this account's is excepted: one owned by another account is a work tree like any other", repr((mine, theirs)))
+    finally:
+        sb.close()
+
+
+# -- I5 ------------------------------------------------------------------------------------------------------------
+def case_a_repository_choice_holds_in_its_subfolders():
+    with Scn() as s:
+        git_in(s.sb, s.repo, "init", "-q")
+        deep, side = os.path.join(s.repo, "pkg", "inner"), os.path.join(s.repo, "docs")
+        os.makedirs(deep)
+        os.makedirs(side)
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        choice_in(s, s.home, "off")  # `hmd app disconnect` at the root
+        seen = said(deep, side), choice_in(s, s.home, "check", repo=deep).returncode
+        T.check(seen == (["off", "off"], 1), "I5. an off recorded for a repository covers its subfolders: `state` and `check` there say off", repr(seen))
+        got = session_start(s, C.SID1, s.home, project=deep)
+        T.check(started_anything("session opened in a subfolder", got) is None,
+                "I5. ...and a session start there reads no token, hands no client one and opens no window", str(started_anything("subfolder", got)) + " " + got[0].stderr[-200:])
+        choice_in(s, s.home, "clear")
+        off = choice_in(s, s.home, "off", repo=deep)  # a disconnect from a session opened in a subfolder
+        T.check(off.returncode == 0 and said(s.repo, side, deep) == ["off"] * 3, "I5. a disconnect run from a subfolder switches the repository off, not that folder alone",
+                repr((off.returncode, off.stderr[-160:], said(s.repo, side, deep))))
+        on = choice_in(s, s.home, "set", repo=side)
+        T.check(on.returncode == 0 and said(s.repo, side, deep) == ["on"] * 3, "I5. ...and a connect from a subfolder turns the repository on again",
+                repr((on.returncode, on.stderr[-160:], said(s.repo, side, deep))))
+        # a subfolder that was once recorded alone (it had a .git of its own, or an earlier version keyed it): a connect there is not vetoed by that record
+        alone = os.path.join(s.repo, "tools")
+        os.makedirs(os.path.join(alone, ".git"))
+        choice_in(s, s.home, "off", repo=alone)
+        os.rmdir(os.path.join(alone, ".git"))
+        before = said(alone, s.repo)
+        choice_in(s, s.home, "set", repo=alone)
+        T.check(before == ["off", "on"] and said(alone, s.repo) == ["on", "on"], "I5. ...an off recorded for a subfolder alone holds until a connect there, which clears it",
+                repr((before, said(alone, s.repo))))
+        nested, plain = os.path.join(s.repo, "vendor", "lib"), os.path.join(os.path.realpath(s.sb.root), "plain")
+        os.makedirs(os.path.join(nested, ".git"))
+        os.makedirs(os.path.join(plain, "child"))
+        choice_in(s, s.home, "off")
+        choice_in(s, s.home, "off", repo=plain)
+        seen = said(nested, plain, os.path.join(plain, "child"))
+        T.check(seen == ["default", "off", "default"], "I5. ...but a repository nested inside it has its own choice, and outside every repository a choice is about that one folder", repr(seen))
+
+
+def case_a_linked_worktree_follows_its_repository():
+    with Scn() as s:
+        git_in(s.sb, s.repo, "init", "-q")
+        with open(os.path.join(s.repo, "kept.txt"), "w") as out:
+            out.write("one file, so there is a commit to check out\n")
+        git_in(s.sb, s.repo, "add", "kept.txt")
+        git_in(s.sb, s.repo, "commit", "-qm", "one")
+        away = os.path.join(os.path.realpath(s.sb.root), "away")
+        inner = os.path.join(s.repo, ".claude", "worktrees", "inner")
+        for name, path in (("away", away), ("inner", inner)):
+            git_in(s.sb, s.repo, "worktree", "add", "-q", "-b", name, path)
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        choice_in(s, s.home, "off")  # `hmd app disconnect` in the main checkout
+        seen = said(away, inner), choice_in(s, s.home, "check", repo=away).returncode
+        T.check(seen == (["off", "off"], 1), "I6. an off recorded for a repository covers its linked worktrees, wherever they are", repr(seen))
+        got = session_start(s, C.SID1, s.home, project=away)
+        T.check(started_anything("session opened in a linked worktree", got) is None,
+                "I6. ...and a session start there reads no token, hands no client one and opens no window", str(started_anything("worktree", got)) + " " + got[0].stderr[-200:])
+        choice_in(s, s.home, "clear")
+        off = choice_in(s, s.home, "off", repo=inner)  # a disconnect from a session opened in a worktree
+        T.check(off.returncode == 0 and said(s.repo, away, inner) == ["off"] * 3, "I6. a disconnect run from a linked worktree switches the repository off",
+                repr((off.returncode, off.stderr[-160:], said(s.repo, away, inner))))
+        on = choice_in(s, s.home, "set", repo=away)
+        T.check(on.returncode == 0 and "off" not in said(s.repo, away), "I6. ...and a connect from another linked worktree turns the repository on again",
+                repr((on.returncode, on.stderr[-160:], said(s.repo, away, inner))))
+        T.check(said(inner) == ["off"], "I6. ...while the worktree the disconnect was run in keeps the off recorded for it as well", repr(said(inner)))
+        there = choice_in(s, s.home, "set", repo=inner)
+        T.check(there.returncode == 0 and "off" not in said(s.repo, away, inner), "I6. ...until a connect there", repr((there.returncode, said(s.repo, away, inner))))
+        choice_in(s, s.home, "clear")
+        choice_in(s, s.home, "off")
+        # a directory that only CLAIMS to be a worktree of the repository (the tree under it wrote the `.git` file; the repository does not name it back)
+        claims = os.path.join(os.path.realpath(s.sb.root), "claims")
+        os.makedirs(claims)
+        with open(os.path.join(away, ".git")) as src, open(os.path.join(claims, ".git"), "w") as out:
+            out.write(src.read())
+        choice_in(s, s.home, "set", repo=claims)
+        seen = said(s.repo, claims)
+        T.check(seen == ["off", "off"], "I6. a directory claiming to be a worktree cannot switch the repository on: a connect there leaves the off", repr(seen))
+        other = os.path.join(os.path.realpath(s.sb.root), "other")
+        os.makedirs(other)
+        git_in(s.sb, other, "init", "-q")
+        T.check(said(other) == ["default"], "I6. control: an unrelated repository keeps the default", repr(said(other)))
+
+
+CASES = [case_a_linked_worktree_follows_its_repository, case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
          case_no_code_switches_it_off, case_record_is_outside_the_repo, case_replacement_client_resumes_without_a_token, case_machine_wide_off,
          case_gh_signed_out_starts_nothing, case_env_relay_nobody_approved_gets_nothing, case_default_relay_gets_the_token,
          case_approved_relay_gets_the_token, case_approval_planted_in_the_repo_is_not_honoured, case_home_in_the_repo_is_not_honoured_in_any_spelling,
@@ -1412,7 +1774,9 @@ CASES = [case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_d
          case_the_machine_switch_only_turns_pairing_off, case_the_choice_and_the_approval_judge_a_home_alike,
          case_a_home_that_is_not_the_operators_own_reads_off_with_no_record_anywhere, case_the_account_database_not_home_names_the_operators_home,
          case_the_seam_adds_a_store_and_never_replaces_the_real_home, case_off_and_on_are_recorded_in_the_account_home_too,
-         case_a_choice_is_about_the_directory_however_its_path_is_spelled]
+         case_a_choice_is_about_the_directory_however_its_path_is_spelled, case_the_account_home_installed_as_a_clone_holds_the_choice,
+         case_records_in_the_installed_clone_leave_it_clean_for_hmd_update, case_only_the_installed_clone_itself_is_believed, case_the_vetting_in_the_installed_clone_is_unchanged,
+         case_a_repository_choice_holds_in_its_subfolders]
 
 
 def main():

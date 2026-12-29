@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+#
+# reinstall-keeps-state.test.sh -- `hmd --reinstall` refreshes the program in ~/.heimdall in place; the person's state never moves.
+#
+# ~/.heimdall is the plugin clone AND the person's state: a recorded `hmd app disconnect` (app/pair-optin), relay approvals, signing keys, settings. A lost record
+# reads as the default (on), and then a session start sends the GitHub token. So the home is never moved, renamed or removed, and a run stopped anywhere leaves it whole.
+#
+# THE CONTRACT
+#   R1  the same directory afterwards, every piece of state with its content and mode, the recorded off still read; the program is the pinned release's
+#   R2  a tracked edit, and a file in the release's way, are copied beside the home first, and the run says where
+#   R3  a home with no clone, or a broken one, is refreshed too
+#   R4  a failed download or fetch changes nothing; a failed installer leaves the new program and the state, and a second run finishes
+#   R5  TERM or KILL during the fetch, or while files are being replaced: state intact, and a second run finishes without inventing edits
+#   R6  a disconnect made while it runs survives
+#   R7  nothing runs the installer over a home with no clone: the installer clones into it, and removes it when that fails
+#
+# HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
+# else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall.
+# budget: about 40 s solo: some twenty small local clones.
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; [ -z "${2:-}" ] || printf '       %s\n' "$2"; }
+is()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "want [$2] got [$3]"; fi; }
+fails() { if [ "$RC" -ne 0 ]; then ok "$1: exit status says it failed"; else bad "$1: exit status says it failed" "rc=0 out=$OUT"; fi; }
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/reinstall-state.XXXXXX")" || exit 1
+T="$(cd "$T" && pwd -P)"
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+unset HEIMDALL_HOME HEIMDALL_REF HEIMDALL_REPO HEIMDALL_INSTALL_ARTIFACT HEIMDALL_VERIFY_ONLY CLAUDE_PLUGIN_ROOT HMD_LAUNCHER_PID HMD_RELAUNCHED HMD_RESUME_SESSION_ID WORK_DIR 2>/dev/null || true
+export HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1
+SRC="$T/src"; FAKEBIN="$T/fakebin"; PROJ="$T/proj"; REALGIT="$(command -v git)"
+mkdir -p "$SRC/bin/lib" "$SRC/.claude-plugin" "$FAKEBIN" "$PROJ"
+
+# ── the releases: the real launcher and helpers plus stand-in program files ──────────────────────────────────────
+cp "$REPO/.gitignore" "$SRC/"
+cp "$REPO/bin/heimdall" "$REPO/bin/heimdall-autoupdate" "$SRC/bin/"
+for f in hmd_reinstall.py hmd_relay_approval.py hmd_pair_optin.py heimdall-verify.sh; do
+  [ ! -f "$REPO/bin/lib/$f" ] || cp "$REPO/bin/lib/$f" "$SRC/bin/lib/"
+done
+printf '{"name":"hmd","version":"1.0.0"}\n' >"$SRC/.claude-plugin/plugin.json"
+printf '# stand-in for the installed installer: takes --reset\n: >"$INSTALLER_RAN"\n' >"$SRC/install.sh"
+printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"; printf 'old case\n' >"$SRC/bin/Cased"
+git -C "$SRC" init -q && git -C "$SRC" add -A && git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1
+printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased; printf 'new case\n' >"$SRC/bin/cased"
+git -C "$SRC" add -A && git -C "$SRC" commit -qm v2 && git -C "$SRC" tag v2
+
+# ── fakes ────────────────────────────────────────────────────────────────────────────────────────────────────────
+cat >"$FAKEBIN/curl" <<'SH'
+#!/bin/sh
+echo "$*" >>"$CURL_LOG"
+[ -z "${FAKE_CURL_FAILS:-}" ] || exit 22
+out=""
+while [ $# -gt 0 ]; do [ "$1" != "-o" ] || { out="$2"; shift; }; shift; done
+if [ -n "$out" ]; then cat "$FAKE_INSTALLER" >"$out"; else cat "$FAKE_INSTALLER"; fi
+SH
+# git, with a hook: the first fetch or clone OF THE RELEASE runs the script $DURING names (TOOL_PID: the process that started git)
+cat >"$FAKEBIN/git" <<'SH'
+#!/bin/sh
+case " $* " in
+  *" fetch "*" $FAKE_SRC "*|*" clone "*" $FAKE_SRC "*)
+    if [ -n "${DURING:-}" ] && [ ! -e "$DURING.done" ]; then : >"$DURING.done"; TOOL_PID=$PPID sh "$DURING"; [ ! -e "$DURING.stop" ] || exit 1; fi ;;
+esac
+exec "$REALGIT" "$@"
+SH
+printf '#!/bin/sh\nexit 0\n' >"$FAKEBIN/claude"
+chmod +x "$FAKEBIN/curl" "$FAKEBIN/git" "$FAKEBIN/claude"
+cat >"$T/installer.sh" <<'SH'
+set -e
+DEFAULT_REF="v2"
+h="$HOME/.heimdall"; ref="${HEIMDALL_REF:-$DEFAULT_REF}"
+: >"$INSTALLER_RAN"
+if [ -d "$h/.git" ]; then
+  git -C "$h" remote set-url origin "$HEIMDALL_REPO"
+  git -C "$h" fetch -q origin "$ref" && git -C "$h" checkout -q FETCH_HEAD
+else
+  git clone -q "$HEIMDALL_REPO" "$h" || { rm -rf "$h"; exit 1; }
+fi
+[ -z "${INSTALLER_FAILS:-}" ] || exit 1
+SH
+cat >"$T/choice.py" <<'PY'
+import pwd, sys, types
+lib, home, verb, repo = sys.argv[1:5]
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
+sys.path.insert(0, lib)
+import hmd_pair_optin
+sys.exit(hmd_pair_optin.main([verb, "--repo", repo]))
+PY
+# the tool's own main(), signalled right after it has put the first file under bin/ in place
+cat >"$T/stop_replacing.py" <<'PY'
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("hmd_reinstall", sys.argv[1])
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+real, inside = os.replace, os.path.join(os.path.expanduser("~"), ".heimdall", "bin")
+
+
+def replace(source, target):
+    real(source, target)
+    if target.startswith(inside):
+        os.kill(os.getpid(), getattr(signal, "SIG" + sys.argv[2]))
+
+
+os.replace = replace
+sys.exit(tool.main())
+PY
+
+STATE="app/relay-approved continue/record handoff/ledger pki/dev.seed signing/key gh-app/key.pem team.json cp-endpoint.json remote.json identity.json local.json ai-backend profile.json memory/note receipts/old .heimdall/telemetry/events"
+
+seed_state() { local f; for f in $STATE; do ( umask 077; mkdir -p "$1/$(dirname "$f")"; printf 'kept: %s\n' "$f" >"$1/$f" ); done; printf 'stale\n' >"$1/.python3-path"; }
+new_home() {  # new_home NAME -> H (the account's home), D (its ~/.heimdall): release v1 installed, holding a used install's state, the off recorded
+  H="$T/$1"; D="$H/.heimdall"; mkdir -p "$H"
+  "$REALGIT" clone -q "$SRC" "$D" && "$REALGIT" -C "$D" checkout -q v1
+  chmod 700 "$D"; seed_state "$D"; choice off
+  BEFORE="$(sums)"; INODE="$(inode)"
+}
+sums() { local f; ls -ld "$D" | cut -c1-10; ls -ld "$D/app" | cut -c1-10
+  for f in $STATE; do printf '%s %s %s\n' "$f" "$(ls -ld "$D/$f" 2>/dev/null | cut -c1-10)" "$(cat "$D/$f" 2>/dev/null || echo MISSING)"; done; }
+inode() { ls -di "$D" | awk '{print $1}'; }
+choice() { HEIMDALL_HOME="$D" HOME="$H" python3 -I "$T/choice.py" "$REPO/bin/lib" "$H" "$1" "$PROJ"; }
+renv() {  # renv CMD...: CMD in $H as that account, the fakes first on PATH
+  ( cd "$H" && env PATH="$FAKEBIN:$PATH" HOME="$H" REALGIT="$REALGIT" FAKE_SRC="$SRC" FAKE_INSTALLER="$T/installer.sh" INSTALLER_RAN="$T/installer.ran" \
+      CURL_LOG="$T/curl.log" HEIMDALL_REPO="${USE_REPO:-$SRC}" "$@" 2>&1 </dev/null ); }
+run() { rm -f "$T/installer.ran" "$T/curl.log"; OUT="$(renv "$@")"; RC=$?; }
+reinstall() { run bash "${1:-$D/bin/heimdall}" --reinstall --yes; }
+beside() { ( cd "$H" && ls -d .heimdall.edits-* .heimdall.staging.* 2>/dev/null | tr '\n' ' ' ); }
+program() { cat "$D/bin/program" 2>/dev/null; }
+head_is() { [ "$("$REALGIT" -C "$D" rev-parse HEAD 2>/dev/null)" = "$("$REALGIT" -C "$SRC" rev-parse "$1^{commit}")" ] && echo "$1" || echo other; }
+intact() {  # intact LABEL: the same directory, every piece of state as it was, the off still off
+  is "$1: the home is the same directory" "$INODE" "$(inode)"
+  is "$1: every piece of state is as it was" "$BEFORE" "$(sums)"
+  is "$1: the recorded off is still read as off" off "$(choice state)"
+}
+finished() {  # finished LABEL [kept]: the release is in place; `kept`: no clone said which files were the program's, so one the release dropped stays
+  is "$1: exit 0 (${OUT##*$'\n'})" 0 "$RC"
+  is "$1: the program, its removals and HEAD are the release's" "v2 v2 ${2:-gone} v2" "$(program) $(cat "$D/bin/added-in-v2" 2>/dev/null) $([ -e "$D/bin/dropped-in-v2" ] && echo kept || echo gone) $(head_is v2)"
+  is "$1: git sees no tracked change" "" "$("$REALGIT" -C "$D" -c core.filemode=false status --porcelain --untracked-files=no)"
+  intact "$1"
+}
+
+echo "reinstall-keeps-state"
+
+new_home full
+is "control: the off is recorded before the reinstall" off "$(choice state)"
+reinstall
+finished "R1"
+is "R1 the installer ran its setup steps" yes "$([ -e "$T/installer.ran" ] && echo yes || echo no)"
+is "R1 a stale interpreter cache is cleared" gone "$([ -e "$D/.python3-path" ] && echo kept || echo gone)"
+is "R1 nothing was saved aside, nothing was left beside the home" "" "$(beside)"
+is "R1 a file the release renamed by case only is there, under its new name" "new case cased" "$(cat "$D/bin/cased" 2>/dev/null | tr '\n' ' ')$(ls "$D/bin" | grep -ix cased)"
+
+new_home edits; printf 'my edit\n' >"$D/bin/program"; printf 'my file\n' >"$D/bin/added-in-v2"
+reinstall
+finished "R2"
+box="$(ls -d "$H"/.heimdall.edits-* 2>/dev/null | head -n 1)"
+is "R2 the edit is saved beside the home" "my edit" "$(cat "$box/files/bin/program" 2>/dev/null)"
+is "R2 so is the file the release had a use for" "my file" "$(cat "$box/files/bin/added-in-v2" 2>/dev/null)"
+is "R2 with a patch of the tracked edit" 1 "$(grep -c '^+my edit' "$box/changes.patch" 2>/dev/null)"
+case "$OUT" in *"$box"*) ok "R2 the run says where" ;; *) bad "R2 the run says where" "$OUT" ;; esac
+
+new_home commits; printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine; mine="$("$REALGIT" -C "$D" rev-parse HEAD)"
+reinstall
+finished "R2 commits"
+box="$(ls -d "$H"/.heimdall.edits-* 2>/dev/null | head -n 1)"
+is "R2 a committed edit is saved beside the home too" 1 "$(grep -c '^+committed' "$box/commits.patch" 2>/dev/null)"
+case "$OUT" in *"$box"*) ok "R2 and the run says where" ;; *) bad "R2 and the run says where" "$OUT" ;; esac
+is "R2 and the commit stays in the clone, under a ref" "$mine" "$("$REALGIT" -C "$D" for-each-ref --format='%(objectname)' refs/hmd/before-reinstall | head -n 1)"
+
+new_home noclone; rm -rf "$D/.git"
+reinstall "$SRC/bin/heimdall"
+finished "R3 no clone" kept
+new_home broken; : >"$D/.git/HEAD"
+reinstall
+finished "R3 broken clone" kept
+is "R3 the unreadable clone is kept, not deleted" 1 "$(ls -d "$D"/.git.broken-* 2>/dev/null | wc -l | tr -d ' ')"
+
+new_home locks; : >"$D/.git/index.lock"; : >"$D/.git/HEAD.lock"; : >"$D/.git/shallow.lock"
+reinstall; finished "R3 a killed git's locks"
+new_home missing; printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine
+blob="$("$REALGIT" -C "$D" rev-parse HEAD:bin/heimdall)"; rm -f "$D/.git/objects/${blob:0:2}/${blob:2}"
+is "control: the clone is missing an object" no "$("$REALGIT" -C "$D" cat-file -e "$blob" 2>/dev/null && echo yes || echo no)"
+reinstall; finished "R3 a clone missing an object"
+is "R3 a clone missing an object is kept, not deleted" 1 "$(ls -d "$D"/.git.broken-* 2>/dev/null | wc -l | tr -d ' ')"
+is "R3 a clone missing an object: their commit is saved all the same, and no file is taken for an edit" "1 " "$(cat "$H"/.heimdall.edits-*/commits.patch 2>/dev/null | grep -c '^+committed') $(ls "$H"/.heimdall.edits-*/files 2>/dev/null)"
+new_home shallow; rm -rf "$D/.git"; "$REALGIT" clone -q --depth 1 --branch v1 "file://$SRC" "$T/shallow.git" && mv "$T/shallow.git/.git" "$D/.git"
+"$REALGIT" -C "$D" checkout -qf v1 && "$REALGIT" -C "$D" sparse-checkout set --no-cone '/bin/' '/.claude-plugin/'
+is "control: a shallow clone with a sparse tree, as a lean install is" "yes no" "$("$REALGIT" -C "$D" rev-parse --is-shallow-repository | sed s/true/yes/) $([ -e "$D/install.sh" ] && echo yes || echo no)"
+reinstall; finished "R3 shallow sparse clone"
+is "R3 shallow sparse clone: nothing was taken for an edit" "" "$(beside)"
+reinstall; finished "R3 a second run over it"
+is "R3 a second run takes no upstream commit for one of the person's" "" "$(beside)"
+
+new_home nocurl; FAKE_CURL_FAILS=1 reinstall
+fails "R4 download fails"; intact "R4 download fails"
+is "R4 download fails: the program is untouched" v1 "$(program)"
+new_home nofetch; USE_REPO="$T/nowhere" reinstall
+fails "R4 fetch fails"; intact "R4 fetch fails"
+is "R4 fetch fails: the program is untouched, the installer never ran" "v1 no" "$(program) $([ -e "$T/installer.ran" ] && echo yes || echo no)"
+new_home setup; INSTALLER_FAILS=1 reinstall
+fails "R4 installer fails"; intact "R4 installer fails"
+reinstall; finished "R4 second run"
+
+for sig in TERM KILL; do
+  new_home "fetch$sig"
+  printf 'kill -%s "$TOOL_PID"; : >"$DURING.stop"; sleep 1\n' "$sig" >"$T/during$sig"
+  DURING="$T/during$sig" reinstall
+  fails "R5 $sig during the fetch"; intact "R5 $sig during the fetch"
+  is "R5 $sig during the fetch: the program is untouched" v1 "$(program)"
+  reinstall; finished "R5 after $sig during the fetch"
+  is "R5 after $sig during the fetch: nothing left beside the home" "" "$(beside)"
+
+  new_home "replace$sig"
+  run python3 -I "$T/stop_replacing.py" "$D/bin/lib/hmd_reinstall.py" "$sig"
+  fails "R5 $sig while replacing"; intact "R5 $sig while replacing"
+  is "R5 $sig while replacing: it was halfway, HEAD still the old release" v1 "$(head_is v1)"
+  reinstall; finished "R5 after $sig while replacing"
+  is "R5 after $sig while replacing: the half-applied files are not taken for edits" "" "$(beside)"
+done
+
+new_home race; choice set
+is "control: pairing is on before the run" on "$(choice state)"
+printf 'HEIMDALL_HOME="%s" python3 -I "%s" "%s" "%s" off "%s"\n' "$D" "$T/choice.py" "$REPO/bin/lib" "$H" "$PROJ" >"$T/disconnect"
+DURING="$T/disconnect" reinstall
+is "R6 exit 0" 0 "$RC"
+is "R6 the disconnect was made during the run" yes "$([ -e "$T/disconnect.done" ] && echo yes || echo no)"
+is "R6 and it survives" off "$(choice state)"
+
+new_home guard; rm -rf "$D/.git"
+run bash "$D/bin/heimdall" update
+fails "R7 hmd update"; intact "R7 hmd update"
+is "R7 hmd update: neither the installer nor a download started" "no no" "$([ -e "$T/installer.ran" ] && echo yes || echo no) $([ -s "$T/curl.log" ] && echo yes || echo no)"
+run bash "$D/bin/heimdall" reinstall --reset
+fails "R7 hmd reinstall --reset"; intact "R7 hmd reinstall --reset"
+is "R7 hmd reinstall --reset: the installer never ran" no "$([ -e "$T/installer.ran" ] && echo yes || echo no)"
+run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall-autoupdate" update
+fails "R7 heimdall-autoupdate"; intact "R7 heimdall-autoupdate"
+is "R7 heimdall-autoupdate: nothing was even downloaded" no "$([ -s "$T/curl.log" ] && echo yes || echo no)"
+case "$OUT" in *"hmd --reinstall"*) ok "R7 and it says what to run instead" ;; *) bad "R7 and it says what to run instead" "$OUT" ;; esac
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -2357,6 +2357,14 @@ fi
 hmd_bump_run_count || true
 hmd_skills_consent_init
 
+# install.sh clones into a ~/.heimdall that has no clone of its own and REMOVES it when that fails, the person's records with it: never run it over one.
+_hmd_refuse_installer_without_clone() {
+  if [ ! -d "$HOME/.heimdall/.git" ] && [ -n "$(ls -A "$HOME/.heimdall" 2>/dev/null)" ]; then
+    printf '  %s has no git clone, so the installer cannot run over it safely. Nothing was changed. Run: hmd --reinstall\n' "$HOME/.heimdall" >&2
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   version|--version|-v|-V)
     # Resolve via the SAME dynamic resolver the banner + install card use, so all
@@ -2726,8 +2734,8 @@ case "${1:-}" in
     # `hmd reinstall --reset [--yes]`: switch THIS install to the lean profile in place (3.x lean-core, task T4.2 of
     # docs/superpowers/plans/2026-11-12-3x-lean-core.md). A thin wrapper over the installed install.sh, which owns the whole
     # sequence (backup first, user data untouched, the restore command printed): the wrapper reuses it and implements none of it.
-    # It is deliberately NOT the wipe-and-reclone flag block lower down: that one deletes all of ~/.heimdall, which is the plugin
-    # clone AND the home of the ledger, receipts, memory, team and pairing, so nothing in this arm deletes a file or reaches that
+    # It is deliberately NOT the `--reinstall` flag block lower down, which rewrites the program files of ~/.heimdall (the plugin
+    # clone AND the home of the ledger, receipts, memory, team and pairing): nothing in this arm deletes a file or reaches that
     # block (test/lean-dispatch.test.sh holds both). Only the word `reinstall` is consumed: --reset goes first, exactly once, and
     # every other argument (--yes) after it, in the order typed.
     #   no --reset   usage on stderr, exit 2: a bare `hmd reinstall` has no meaning and is never read as a wipe
@@ -2759,6 +2767,7 @@ case "${1:-}" in
     fi
     _ri_installer="$PLUGIN_DIR/install.sh"
     if [ -f "$_ri_installer" ] && grep -q -- '--reset' "$_ri_installer" 2>/dev/null; then
+      _hmd_refuse_installer_without_clone
       exec bash "$_ri_installer" --reset "$@"
     fi
     _ri_tail=" --reset"
@@ -3377,7 +3386,7 @@ EOF
     # enforcement -- a hook can only inject text, never verify the model
     # followed it. For the measured read-back, see `caveman-audit` below.
     shift
-    _cavl="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman"
+    _cavl="$PLUGIN_DIR/bin/heimdall-caveman"
     if [ -x "$_cavl" ]; then exec "$_cavl" "$@"; fi
     echo "error: heimdall-caveman not found at $_cavl" >&2; exit 2
     ;;
@@ -3387,7 +3396,7 @@ EOF
     # That pairing destroyed 16 unpushed commits on 2026-09-14
     # (/private/tmp/rally-cc-aggregator, cleared on reboot).
     shift
-    _vrg="$(cd "$(dirname "$0")" && pwd)/heimdall-volatile-repo-guard"
+    _vrg="$PLUGIN_DIR/bin/heimdall-volatile-repo-guard"
     if [ -x "$_vrg" ]; then exec "$_vrg" "$@"; fi
     echo "error: heimdall-volatile-repo-guard not found at $_vrg" >&2; exit 2
     ;;
@@ -3396,7 +3405,7 @@ EOF
     # (.planning/plans/PLAN-companion-ui.md, Wave 1). A READ-ONLY renderer over
     # the state hmd already writes; binds 127.0.0.1 with a per-launch token.
     shift
-    _ui="$(cd "$(dirname "$0")" && pwd)/heimdall-ui"
+    _ui="$PLUGIN_DIR/bin/heimdall-ui"
     if [ -x "$_ui" ]; then exec "$_ui" "$@"; fi
     echo "error: heimdall-ui not found at $_ui" >&2; exit 2
     ;;
@@ -3406,7 +3415,7 @@ EOF
     # `hmd ui`'s POST /api/send) into this session. Modes: stop|prompt|tmux|
     # status -- see bin/heimdall-inbox-deliver --help.
     shift
-    _inbox="$(cd "$(dirname "$0")" && pwd)/heimdall-inbox-deliver"
+    _inbox="$PLUGIN_DIR/bin/heimdall-inbox-deliver"
     if [ -x "$_inbox" ]; then exec "$_inbox" "$@"; fi
     echo "error: heimdall-inbox-deliver not found at $_inbox" >&2; exit 2
     ;;
@@ -3416,7 +3425,7 @@ EOF
     # (.planning/plans/PLAN-hmd-app-connect.md, Wave 2). Subcommands:
     # connect|status|disconnect|doctor -- see bin/heimdall-app --help.
     shift
-    _app="$(cd "$(dirname "$0")" && pwd)/heimdall-app"
+    _app="$PLUGIN_DIR/bin/heimdall-app"
     if [ -x "$_app" ]; then exec "$_app" "$@"; fi
     echo "error: heimdall-app not found at $_app" >&2; exit 2
     ;;
@@ -3443,7 +3452,7 @@ EOF
     # settings.json env block, which are applied on every launch and
     # invisible to `env` (bin/heimdall-settings-guard).
     shift
-    _sg="$(cd "$(dirname "$0")" && pwd)/heimdall-settings-guard"
+    _sg="$PLUGIN_DIR/bin/heimdall-settings-guard"
     if [ -x "$_sg" ]; then exec "$_sg" "$@"; fi
     echo "error: heimdall-settings-guard not found at $_sg" >&2; exit 2
     ;;
@@ -3454,7 +3463,7 @@ EOF
     # task-prompt path and launched Claude with "hooks --help" as the task.
     # Bare `hooks` and `hooks help` map to --help (argparse has no `help` sub).
     shift
-    _hk="$(cd "$(dirname "$0")" && pwd)/heimdall-hooks"
+    _hk="$PLUGIN_DIR/bin/heimdall-hooks"
     if [ -x "$_hk" ]; then
       case "${1:-}" in ""|help) exec "$_hk" --help ;; esac
       exec "$_hk" "$@"
@@ -3508,7 +3517,7 @@ EOF
     # removable content and deliberately claims nothing about savings, since
     # a keyword count cannot see paraphrase-level compression.
     shift
-    _cav="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman-compliance"
+    _cav="$PLUGIN_DIR/bin/heimdall-caveman-compliance"
     if [ -x "$_cav" ]; then exec "$_cav" "$@"; fi
     echo "error: heimdall-caveman-compliance not found at $_cav" >&2; exit 2
     ;;
@@ -3529,7 +3538,7 @@ EOF
     # billing, not Claude API token spend); that tool is invoked directly by
     # path and has no arm in this dispatcher.
     shift
-    _costf="$(cd "$(dirname "$0")" && pwd)/heimdall-cost-forensics"
+    _costf="$PLUGIN_DIR/bin/heimdall-cost-forensics"
     if [ -x "$_costf" ]; then exec "$_costf" "$@"; fi
     echo "error: heimdall-cost-forensics not found at $_costf" >&2; exit 2
     ;;
@@ -3541,7 +3550,7 @@ EOF
     # ON DEMAND, never dumped. Solo repo -> own-context-only, no crash. Engine:
     # bin/lib/branch_context.py. 8/8 test/si3-branch-context.test.sh.
     shift
-    _bctx="$(cd "$(dirname "$0")" && pwd)/heimdall-branch-context"
+    _bctx="$PLUGIN_DIR/bin/heimdall-branch-context"
     if [ -x "$_bctx" ]; then exec "$_bctx" "$@"; fi
     echo "error: heimdall-branch-context not found at $_bctx" >&2; exit 2
     ;;
@@ -3555,7 +3564,7 @@ EOF
     # no merged file -- the verdict is the job, not the merge. 11/11
     # test/team-collision.test.sh.
     shift
-    _coll="$(cd "$(dirname "$0")" && pwd)/heimdall-collision"
+    _coll="$PLUGIN_DIR/bin/heimdall-collision"
     if [ -x "$_coll" ]; then exec "$_coll" "$@"; fi
     echo "error: heimdall-collision not found at $_coll" >&2; exit 2
     ;;
@@ -3569,7 +3578,7 @@ EOF
     # never enforces. Consumed by heimdall-team-board (board/leaderboard).
     # 23/23 test/heimdall-team-board.test.sh.
     shift
-    _task="$(cd "$(dirname "$0")" && pwd)/heimdall-task"
+    _task="$PLUGIN_DIR/bin/heimdall-task"
     if [ -x "$_task" ]; then exec "$_task" "$@"; fi
     echo "error: heimdall-task not found at $_task" >&2; exit 2
     ;;
@@ -3584,7 +3593,7 @@ EOF
     # forward / history rewrite / credential ops always STOP for a human.
     # 18/18 test/land-flow.test.sh; conformance/gates/land-reversibility.
     shift
-    _land="$(cd "$(dirname "$0")" && pwd)/heimdall-land"
+    _land="$PLUGIN_DIR/bin/heimdall-land"
     if [ -x "$_land" ]; then exec "$_land" "$@"; fi
     echo "error: heimdall-land not found at $_land" >&2; exit 2
     ;;
@@ -3598,7 +3607,7 @@ EOF
     # NOTHING transmits in this build -- the outbox IS the local queue. 48/48
     # across the four test/heimdall-issue-corpus-*.test.sh falsifier suites.
     shift
-    _issc="$(cd "$(dirname "$0")" && pwd)/heimdall-issue-corpus"
+    _issc="$PLUGIN_DIR/bin/heimdall-issue-corpus"
     if [ -x "$_issc" ]; then exec "$_issc" "$@"; fi
     echo "error: heimdall-issue-corpus not found at $_issc" >&2; exit 2
     ;;
@@ -3613,7 +3622,7 @@ EOF
     # test/verified-memory.test.sh, 59/59 test/memory-codec.test.sh, 18/18
     # test/vm-readpath.test.sh.
     shift
-    _vmem="$(cd "$(dirname "$0")" && pwd)/heimdall-memory"
+    _vmem="$PLUGIN_DIR/bin/heimdall-memory"
     if [ -x "$_vmem" ]; then exec "$_vmem" "$@"; fi
     echo "error: heimdall-memory not found at $_vmem" >&2; exit 2
     ;;
@@ -3626,7 +3635,7 @@ EOF
     # fabricated delta, and a non-win prints the null verdict rather than
     # burying it. 29/29 test/vm-bench.test.sh.
     shift
-    _vmb="$(cd "$(dirname "$0")" && pwd)/heimdall-vm-bench"
+    _vmb="$PLUGIN_DIR/bin/heimdall-vm-bench"
     if [ -x "$_vmb" ]; then exec "$_vmb" "$@"; fi
     echo "error: heimdall-vm-bench not found at $_vmb" >&2; exit 2
     ;;
@@ -3644,7 +3653,7 @@ EOF
     # only path that spends real quota and is opt-in behind
     # --confirm-spend (--dry-run shows the call-count estimate for free).
     shift
-    _cev="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman-eval"
+    _cev="$PLUGIN_DIR/bin/heimdall-caveman-eval"
     if [ -x "$_cev" ]; then exec "$_cev" "$@"; fi
     echo "error: heimdall-caveman-eval not found at $_cev" >&2; exit 2
     ;;
@@ -3667,7 +3676,7 @@ EOF
     # docstring for the full security model and test/heimdall-web.test.sh
     # for the falsifiable red-proofs (hermetic, local fixture servers only).
     shift
-    _web="$(cd "$(dirname "$0")" && pwd)/heimdall-web"
+    _web="$PLUGIN_DIR/bin/heimdall-web"
     if [ -x "$_web" ]; then exec "$_web" "$@"; fi
     echo "error: heimdall-web not found at $_web" >&2; exit 2
     ;;
@@ -3682,7 +3691,7 @@ EOF
     # Measures and reports only, like heimdall-deadcode -- cannot force a wave to be
     # treated as verified.
     shift
-    _pv="$(cd "$(dirname "$0")" && pwd)/heimdall-plan-verify"
+    _pv="$PLUGIN_DIR/bin/heimdall-plan-verify"
     if [ -x "$_pv" ]; then exec "$_pv" "$@"; fi
     echo "error: heimdall-plan-verify not found at $_pv" >&2; exit 2
     ;;
@@ -3702,7 +3711,7 @@ EOF
     # gate -- see bin/heimdall-metric-compliance's own header for the full method,
     # its --all repo-wide mode, and its honestly-documented correlation limits.
     shift
-    _mca="$(cd "$(dirname "$0")" && pwd)/heimdall-metric-compliance"
+    _mca="$PLUGIN_DIR/bin/heimdall-metric-compliance"
     if [ -x "$_mca" ]; then exec "$_mca" "$@"; fi
     echo "error: heimdall-metric-compliance not found at $_mca" >&2; exit 2
     ;;
@@ -4155,7 +4164,7 @@ EOF
     # --advise never exits nonzero (SessionStart notice, TTL-cached). 33/33
     # test/heimdall-unconnected.test.sh.
     shift
-    _unconn="$(cd "$(dirname "$0")" && pwd)/heimdall-unconnected"
+    _unconn="$PLUGIN_DIR/bin/heimdall-unconnected"
     if [ -x "$_unconn" ]; then exec "$_unconn" "$@"; fi
     echo "error: heimdall-unconnected not found at $_unconn" >&2; exit 2
     ;;
@@ -4263,7 +4272,10 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   # correct MANUAL step instead of guessing — never touch a contributor's working tree.
   if [ -d "$PLUGIN_DIR/.git" ]; then
     dirty_tree=0
-    [ -n "$(git -C "$PLUGIN_DIR" status --porcelain 2>/dev/null)" ] && dirty_tree=1
+    # Only what a contributor can lose counts: edits to tracked files (and, below, local commits). The update never touches an untracked file, and this clone
+    # IS the runtime home, so hmd's own writers put untracked files here; mode bits are ignored because install.sh runs `chmod +x bin/*` over two tracked C
+    # sources. Counting either made every used install read as a development checkout.
+    [ -n "$(git -C "$PLUGIN_DIR" -c core.filemode=false status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty_tree=1
     ahead_count=$(git -C "$PLUGIN_DIR" rev-list origin/main..HEAD --count 2>/dev/null || echo 0)
     case "$ahead_count" in ''|*[!0-9]*) ahead_count=0 ;; esac
     if [ "$dirty_tree" -eq 1 ] || [ "$ahead_count" -gt 0 ]; then
@@ -4273,7 +4285,7 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
       printf "\n  %bAuto-update is disabled here%b to avoid discarding your work.\n" "$B" "$R"
       printf "  Update manually:\n\n"
       printf "    ${C}cd %s && git pull --ff-only${R}\n" "$PLUGIN_DIR"
-      printf "  %bor, for a clean reinstall of the released build:%b\n" "$D" "$R"
+      printf "  %bor, to replace it with the released build (files you changed are saved beside it; your records and settings are not touched):%b\n" "$D" "$R"
       printf "    %bhmd --reinstall%b\n\n" "$C" "$R"
       # THE NIGHTLY /dream PERMISSION STILL GETS ASKED HERE — this branch exits without
       # ever reaching bin/heimdall-autoupdate, where the ask normally lives, and a dev
@@ -4288,6 +4300,8 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
       exit 0
     fi
   fi
+
+  _hmd_refuse_installer_without_clone  # neither path below may run over such a home
 
   # SIGNED UPDATE (the teammate / released-install path). Delegate to the verifying updater:
   # it resolves installed vs latest, fetches the release, VERIFIES its minisign signature
@@ -4308,15 +4322,14 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   exec bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/randomittin/heimdall/main/install.sh | bash'
 fi
 
-# --reinstall: nuke and rebuild ~/.heimdall from scratch (fixes zombie states)
-# Uses the curl installer instead of doing it inline — avoids the
-# "script deletes itself mid-execution" problem.
+# --reinstall: the program in ~/.heimdall brought to the pinned release (fixes zombie states). ~/.heimdall is the person's state too, so
+# bin/lib/hmd_reinstall.py refreshes it IN PLACE: the home is never moved or removed, and only tracked files change.
 if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
   apply_heimdall_theme 2>/dev/null || true
   printf "\n  \033[38;2;224;86;160m\033[1m░▒▓█ REINSTALLING █▓▒░\033[0m\n\n"
-  printf "  This will wipe ~/.heimdall and re-clone from GitHub.\n"
-  printf "  Your projects are NOT affected — only the heimdall tool itself.\n\n"
-  # Zero-stdin contract (same as --uninstall): this wipes ~/.heimdall, so it must
+  printf "  This brings hmd's program files in ~/.heimdall back to the released ones from GitHub.\n"
+  printf "  Your records, settings and keys are not touched; files you changed are saved beside it.\n\n"
+  # Zero-stdin contract (same as --uninstall): this replaces ~/.heimdall, so it must
   # never block on a confirm prompt when piped or in a non-interactive shell.
   # Parse --yes/-y; if stdin is NOT a TTY and --yes was not given, refuse rather
   # than hang on a read that no one will answer (the class-4 TTY-read landmine).
@@ -4327,7 +4340,7 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
       # Arrow-key confirm (↑/↓ + Enter, default No); guarded typed fallback.
       confirm=n
       if command -v hmd_confirm >/dev/null 2>&1; then
-        hmd_confirm "  Proceed with reinstall (wipes ~/.heimdall)?" && confirm=y
+        hmd_confirm "  Proceed with reinstall (fresh copy of hmd, your records kept)?" && confirm=y
       else
         read -r -p "  Proceed? [y/N] " confirm
       fi
@@ -4341,11 +4354,13 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
     fi
   fi
   printf "\n"
-  # Remove old install and delegate to the curl installer.
-  # cd $HOME first — if user is inside ~/.heimdall, deleting it makes
-  # the cwd invalid and bash throws "getcwd: cannot access parent directories"
-  rm -rf "$HOME/.heimdall"
-  exec bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/randomittin/heimdall/main/install.sh | bash'
+  _ri_tool="$PLUGIN_DIR/bin/lib/hmd_reinstall.py"
+  if [ ! -f "$_ri_tool" ] || ! command -v python3 >/dev/null 2>&1; then
+    echo "heimdall --reinstall: it needs python3 and $_ri_tool to keep your records; nothing was changed." >&2
+    exit 1
+  fi
+  # exec: this script is one of the files being replaced, and nothing more of it has to be read.
+  exec python3 -I "$_ri_tool"
 fi
 
 # --uninstall: remove heimdall completely (legacy flag; `hmd uninstall` is canonical)
@@ -5199,7 +5214,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --update         Pull latest heimdall from GitHub"
   echo "  heimdall --setup          Re-run first-time plugin setup"
   echo "  heimdall --team N \"task\"  Spawn N parallel Claude workers in tmux"
-  echo "  heimdall --reinstall      Nuke and re-clone from GitHub (fixes zombie states)"
+  echo "  heimdall --reinstall      Fresh copy of hmd from GitHub, your records kept (fixes zombie states)"
   echo "  heimdall reinstall --reset  Switch this install to lean in place (backup first, your data stays)"
   echo "  heimdall lean <status|on|off>  Lean profile: smaller install tree and prompt (off restores the full tree)"
   echo "  heimdall lean restore <dir>  Undo reinstall --reset from the backup directory it printed"

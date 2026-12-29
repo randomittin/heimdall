@@ -13,7 +13,8 @@
 #   5. every response row of the contract -> one reason, nothing stored on a failure; redirects not followed; garbage, oversize and wrong types refused
 #   6. an unapproved relay gets nothing, one a repository approved for itself included; plain http only to this machine; TLS trusts a fixed CA file and no
 #      environment variable; HMD_ACCOUNT_SYNC; a token that is not one
-#   7. corrupt, loose, expired, foreign and linked records are "no grant"; a home in a git tree and a linked store directory are sent nothing
+#   7. corrupt, loose, expired, foreign and linked records are "no grant"; a home in a git tree and a linked store directory are sent nothing; a home that is
+#      itself the install's git clone works, one inside another work tree (a dotfiles $HOME) still keeps nothing
 #   8. grant_delete
 #   9. the denylist, which denies everything when it cannot be read, drops nothing, is one per directory however spelled, and is not hidden by the test seam
 #  10. evictable
@@ -636,6 +637,36 @@ def _(home):
         check(raises(OSError, AS.laptop_id), "laptop_id")
         check(raises(OSError, AS.deny, new_repo(), fp("a")), "deny")
         check(AS.grant_load(relay.url, PROJECT) is None, "load")
+
+
+@case("an account home installed as a git clone (what install.sh leaves) keeps the laptop id, the grant and the denylist")
+def _(home):
+    subprocess.run(["git", "init", "-q", os.path.join(home, ".heimdall")], check=True, timeout=30)
+    with approved_relay() as relay:
+        grant, reason = AS.grant_fetch(relay.url, token(), PROJECT)
+        check(reason == "ok" and AS.grant_load(relay.url, PROJECT) == grant, "%r %r" % (grant, reason))
+        check(mode(stored(home, "grant-")) == 0o600 and mode(store_dir(home)) == 0o700, "modes")
+        check(len(AS.laptop_id()) == 22, "laptop id")
+        repo = new_repo()
+        AS.deny(repo, fp("a"))
+        check(AS.denied(repo) == [fp("a")], "%r" % AS.denied(repo))
+        AS.block(repo, "full")
+        check(AS.blocked(repo) == "full", "blocked")
+        AS.clear_denied(repo)
+        check(AS.denied(repo) == [] and AS.blocked(repo) is None, "cleared")
+        out, _text = status(relay.url, repo)
+        check(out == {"enabled": True, "grant": True, "gh_login": "octocat", "reason": "ok"}, "%r" % out)
+
+
+@case("an install clone inside another git work tree (a dotfiles repository at $HOME) keeps nothing")
+def _(home):
+    subprocess.run(["git", "init", "-q", os.path.join(home, ".heimdall")], check=True, timeout=30)
+    os.mkdir(os.path.join(home, ".git"))
+    os.environ["HEIMDALL_HOME"] = tempfile.mkdtemp(dir=TMP)  # the approval store, which is outside the tree
+    with approved_relay() as relay:
+        check(AS.grant_fetch(relay.url, token(), PROJECT) == (None, "unavailable") and relay.seen == [], "sent with nowhere to keep the grant")
+        check(raises(OSError, AS.laptop_id) and raises(OSError, AS.deny, new_repo(), fp("a")), "written")
+        check(not os.path.exists(os.path.join(home, ".heimdall", "app")), "a store was made")
 
 
 @case("a store directory that is a link is sent nothing and written nowhere")

@@ -438,6 +438,7 @@ bin/lib/hmd_profile.py
 bin/lib/hmd_push_target.py
 bin/lib/hmd_qr.py
 bin/lib/hmd_read_dedup.py
+bin/lib/hmd_reinstall.py
 bin/lib/hmd_relay_approval.py
 bin/lib/hmd_relay_e2e.py
 bin/lib/hmd_relay_ws.py

@@ -885,6 +885,15 @@ apply_update() {
     return 0
   fi
 
+  # install.sh clones into a ~/.heimdall that has no clone of its own and REMOVES it when that fails, the person's records with it: never run the published
+  # installer over one (the test seams that hand in their own artifact are not the published one).
+  if [ -z "${HEIMDALL_INSTALL_ARTIFACT:-}" ] && [ "${HEIMDALL_VERIFY_ONLY:-0}" != "1" ] \
+     && [ ! -d "$HOME/.heimdall/.git" ] && [ -n "$(ls -A "$HOME/.heimdall" 2>/dev/null)" ]; then
+    log_line "refuse $latest no-clone ($HOME/.heimdall has no git clone) — run: hmd --reinstall"
+    printf 'hmd: %s has no git clone, so the installer cannot update it safely. Run: hmd --reinstall\n' "$HOME/.heimdall" >&2
+    return 1
+  fi
+
   # Load the verifier library. It is the trust boundary — if it is absent we CANNOT verify,
   # so we refuse rather than apply unverified code.
   local verlib="$SELF_DIR/lib/heimdall-verify.sh"

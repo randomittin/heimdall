@@ -1572,7 +1572,7 @@ main() {
     fi
   }
 
-  # Failure (A5): cross, reason, one-line fix, state-left, how-to-clean, exit nonzero.
+  # Failure (A5): cross, reason, one-line fix, state-left, exit nonzero.
   fail() {
     local reason="$1" fix="$2" left="${3:-nothing installed}"
     blank
@@ -1583,9 +1583,6 @@ main() {
     fi
     printf '   %sfix:%s     %s\n' "$C_DIM" "$C_RESET" "$fix"
     printf '   %sstate:%s   %s\n' "$C_DIM" "$C_RESET" "$left"
-    if [ "$left" != "nothing installed" ]; then
-      printf '   %sclean:%s   rm -rf %s\n' "$C_DIM" "$C_RESET" "$PLUGIN_DIR"
-    fi
     blank
     exit 1
   }
@@ -1693,7 +1690,7 @@ main() {
     step_begin "Updating Heimdall ($REF)"
     git -C "$PLUGIN_DIR" remote set-url origin "$REPO" 2>/dev/null || true
     if ! git -C "$PLUGIN_DIR" fetch --quiet origin "$REF" 2>/dev/null \
-       || ! git -C "$PLUGIN_DIR" checkout --quiet FETCH_HEAD 2>/dev/null; then
+       || ! git -C "$PLUGIN_DIR" -c core.filemode=false checkout --quiet FETCH_HEAD 2>/dev/null; then
       fail "could not update from $REPO@$REF" \
         "check network/ref, then re-run the installer" \
         "previous install intact at $PLUGIN_DIR"
@@ -1701,7 +1698,18 @@ main() {
     step_ok "Updated Heimdall ($REF)"
   else
     step_begin "Fetching Heimdall ($REF)"
-    if ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$PLUGIN_DIR" 2>/dev/null; then
+    if [ -n "$(ls -A "$PLUGIN_DIR" 2>/dev/null)" ]; then
+      # Files and no clone: the person's records are among them, so nothing here is ever removed. The directory is given a clone in place. The checkout is not
+      # forced, so a file in the release's way stops it, untouched. A run stopped halfway leaves a clone, which the upgrade path above finishes.
+      [ ! -e "$PLUGIN_DIR/.git" ] || fail "$PLUGIN_DIR/.git is not a directory" "move it aside, then re-run the installer"
+      if ! { git init --quiet "$PLUGIN_DIR" && git -C "$PLUGIN_DIR" remote add origin "$REPO" \
+             && git -C "$PLUGIN_DIR" fetch --quiet --depth 1 origin "$REF" \
+             && git -C "$PLUGIN_DIR" checkout --quiet --no-overwrite-ignore FETCH_HEAD; }; then
+        rm -rf "$PLUGIN_DIR/.git"   # the clone begun just above, nothing else
+        fail "$PLUGIN_DIR holds files and could not be turned into a Heimdall clone" \
+          "nothing in it was removed: move what is named above aside, or check the network and ref, then re-run"
+      fi
+    elif ! git clone --quiet --depth 1 --branch "$REF" "$REPO" "$PLUGIN_DIR" 2>/dev/null; then
       # --branch fails on commit SHAs / some local repos; fall back to full clone.
       rm -rf "$PLUGIN_DIR"
       if ! git clone --quiet "$REPO" "$PLUGIN_DIR" 2>/dev/null; then
@@ -1741,7 +1749,10 @@ main() {
       fi
     fi
   fi
-  chmod +x "$PLUGIN_DIR/bin/"* 2>/dev/null || true
+  local BIN_FILE
+  for BIN_FILE in "$PLUGIN_DIR/bin/"*; do
+    case "$BIN_FILE" in *.c) ;; *) chmod +x "$BIN_FILE" 2>/dev/null || true ;; esac   # the C sources are tracked non-executables: chmod would modify them
+  done
 
   # ── --reset: an existing install becomes lean, on request (3.x lean-core plan, T4.4) ──────────────────────────────────────────────────
   # Only with the flag: a run without it never enters the branch below, so the install it makes is the one it always made (INV-L8). RT_HOME is the
