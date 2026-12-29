@@ -15,8 +15,8 @@
 #   R7  nothing runs the installer over a home with no clone: the installer clones into it, and removes it when that fails
 #   R8  commits of the person's own on an installer install (a shallow clone at a tag, with no origin/main to count from): `hmd update` and the background update stop,
 #       also when they tagged or pushed them, a branch of the release repository's included, or cut the history off there, and when git cannot tell; install.sh keeps them under a ref and
-#       says which. An install, of a release or of main, with no change of theirs is never stopped. Files of theirs in the way stop
-#       install.sh with nothing changed, and are named
+#       says which. Git never answering is such a case: it is ended with all that it started. No partial clone is made for the question, and a home that is one fetches nothing.
+#       An install, of a release or of main, with no change of theirs is never stopped. Files of theirs in the way stop install.sh with nothing changed, and are named
 #   R9  install.sh stopped while git puts the release in place, over a home with no clone, over an install, or in an empty HOME: killed, given up, or with a file git could
 #       not write whole (which git calls done). It never says it finished, no state is touched, and the same command run again finishes, a newer release included. A file of
 #       theirs written in between stops it and stays. While another installer runs, nothing is touched. A home that appears during the first fetch stops it, and gets nothing put
@@ -59,7 +59,8 @@ printf '{"name":"hmd","version":"1.0.0"}\n' >"$SRC/.claude-plugin/plugin.json"
 printf '# stand-in for the installed installer: takes --reset\n: >"$INSTALLER_RAN"\n' >"$SRC/install.sh"
 printf 'v1\n' >"$SRC/bin/program"; printf 'v1\n' >"$SRC/bin/dropped-in-v2"; printf 'old case\n' >"$SRC/bin/Cased"
 mkdir "$SRC/linked" "$SRC/filed"; printf 'v1\n' >"$SRC/linked/page"; printf 'v1\n' >"$SRC/filed/page"
-git -C "$SRC" init -q && git -C "$SRC" symbolic-ref HEAD refs/heads/main && git -C "$SRC" add -A && git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1 && git -C "$SRC" tag v1.0.0
+hours() { echo "@$(( $(date +%s) + $1 * 3600 )) +0000"; }   # hours N: the time that many hours from now, for git
+git -C "$SRC" init -q && git -C "$SRC" symbolic-ref HEAD refs/heads/main && git -C "$SRC" add -A && GIT_COMMITTER_DATE="$(hours -1000)" git -C "$SRC" commit -qm v1 && git -C "$SRC" tag v1 && git -C "$SRC" tag v1.0.0
 printf 'v2\n' >"$SRC/bin/program"; printf 'v2\n' >"$SRC/bin/added-in-v2"; git -C "$SRC" rm -q bin/dropped-in-v2 bin/Cased linked/page filed/page; printf 'new case\n' >"$SRC/bin/cased"
 head -c 2000000 /dev/zero | tr '\0' a >"$SRC/bin/large"   # larger than anything else here, and next to nothing in a pack
 git -C "$SRC" add -A && git -C "$SRC" commit -qm v2 && git -C "$SRC" tag v2 && git -C "$SRC" tag v2.0.0
@@ -74,10 +75,16 @@ out=""
 while [ $# -gt 0 ]; do [ "$1" != "-o" ] || { out="$2"; shift; }; shift; done
 if [ -n "$out" ]; then cat "$FAKE_INSTALLER" >"$out"; else cat "$FAKE_INSTALLER"; fi
 SH
-# git, with a hook: the first fetch or clone OF THE RELEASE runs the script $DURING names (TOOL_PID: the process that started git). The command $FAIL_GIT names fails
+# git, with a hook: the first fetch or clone OF THE RELEASE runs the script $DURING names (TOOL_PID: the process that started git). The command $FAIL_GIT names fails, the one $HANG_GIT
+# names never answers, and OLD_GIT makes it a git from before GIT_NO_LAZY_FETCH.
+# A PARTIAL CLONE IS REFUSED HERE, AND WRITTEN DOWN, BEFORE ANY GIT RUNS. In one, git fetches what is missing from inside any command, and from a repository whose history is cut off each such
+# fetch starts the next, until the account can start no process at all. A test that let that happen would be the accident itself.
 cat >"$FAKEBIN/git" <<'SH'
 #!/bin/sh
+case " $* " in *" --filter"*) echo "$*" >>"$PARTIAL"; echo "fatal: a partial clone" >&2; exit 128 ;; esac
 case "${FAIL_GIT:+ $* }" in *" ${FAIL_GIT:-} "*) echo "fatal: $FAIL_GIT was told to fail" >&2; exit 128 ;; esac
+case "${HANG_GIT:+ $* }" in *" ${HANG_GIT:-} "*) exec sh "$ENDLESS.sh" ;; esac
+[ -z "${OLD_GIT:-}" ] || unset GIT_NO_LAZY_FETCH
 case " $* " in
   *" fetch "*" $FAKE_SRC "*|*" clone "*" $FAKE_SRC "*)
     if [ -n "${DURING:-}" ] && [ ! -e "$DURING.done" ]; then : >"$DURING.done"; TOOL_PID=$PPID sh "$DURING"; [ ! -e "$DURING.stop" ] || exit 1; fi ;;
@@ -88,6 +95,12 @@ exec "$REALGIT" "$@"
 SH
 printf '#!/bin/sh\n[ "${1:-}" != --version ] || echo "2.1.323 (Claude Code)"\nexit 0\n' >"$FAKEBIN/claude"
 chmod +x "$FAKEBIN/curl" "$FAKEBIN/git" "$FAKEBIN/claude"
+# the git that never answers: it starts one more of itself every tenth of a second. 60 at most, and each is gone by itself after 20 s, whatever the code under test does
+cat >"$T/endless.sh" <<'SH'
+echo $$ >>"$ENDLESS"
+[ "$(wc -l <"$ENDLESS")" -ge 60 ] || { ( sleep 0.1; exec sh "$0" ) & }
+exec sleep 20
+SH
 cat >"$T/installer.sh" <<'SH'
 set -e
 DEFAULT_REF="v2"
@@ -143,7 +156,7 @@ inode() { ls -di "$D" | awk '{print $1}'; }
 choice() { HEIMDALL_HOME="$D" HOME="$H" python3 -I "$T/choice.py" "$REPO/bin/lib" "$H" "$1" "$PROJ"; }
 renv() {  # renv CMD...: CMD in $H as that account, the fakes first on PATH
   ( cd "$H" && env PATH="$FAKEBIN:$PATH" HOME="$H" REALGIT="$REALGIT" FAKE_SRC="$SRC" FAKE_INSTALLER="$T/installer.sh" INSTALLER_RAN="$T/installer.ran" \
-      CURL_LOG="$T/curl.log" HEIMDALL_REPO="${USE_REPO:-$SRC}" "$@" 2>&1 </dev/null ); }
+      CURL_LOG="$T/curl.log" PARTIAL="$T/partial" ENDLESS="$T/endless" HEIMDALL_REPO="${USE_REPO:-$SRC}" "$@" 2>&1 </dev/null ); }
 run() { rm -f "$T/installer.ran" "$T/curl.log"; OUT="$(renv "$@")"; RC=$?; }
 reinstall() { run bash "${1:-$D/bin/heimdall}" --reinstall --yes; }
 awk '/── Install profile: lean or full/ { print "  echo \"upgrading=$UPGRADING\"; exit 0\n}\nmain \"$@\""; exit } { print }' "$REPO/install.sh" >"$T/install-fetch.sh"
@@ -184,6 +197,14 @@ background() { run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "
 kept_ref() { "$REALGIT" -C "$D" for-each-ref --format='%(refname)' refs/hmd; }
 update() { run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall" update; }
 downloaded() { [ -s "$T/curl.log" ] && echo yes || echo no; }
+own_commits() { run "$@" sh -c 'exec bash "$0" "$@" 2>/dev/null' "$D/bin/lib/hmd_own_commits.sh" "$D" "${USE_REPO:-$SRC}"; }   # own_commits [env VAR=VALUE...]: the rule itself, on $D
+# ended: whether the git that never answers was started and stopped before its 60, and how many of its processes still run. One that was about to be started has shown itself after 0.3 s, and
+# those on their way out get a moment more
+ended() {
+  local n=0 up=0; sleep 0.3
+  while up="$(ps -o stat= -p "$(paste -s -d, "$T/endless" 2>/dev/null)" 2>/dev/null | grep -vc '^Z')"; [ "$up" -gt 0 ] && [ "$n" -lt 30 ]; do sleep 0.1; n=$((n + 1)); done
+  echo "$([ -s "$T/endless" ] && [ "$(wc -l <"$T/endless")" -lt 60 ] && echo stopped || echo no) $up"; rm -f "$T/endless"
+}
 where() { echo "$(program) $([ "$("$REALGIT" -C "$D" rev-parse HEAD)" = "$MINE" ] && echo theirs || echo moved)"; }   # the program and HEAD, "committed theirs" while their commit is checked out
 says() { case "$OUT" in *"$2"*) ok "$1" ;; *) bad "$1" "no [$2] in: $OUT" ;; esac; }
 beside() { ( cd "$H" && ls -d .heimdall.edits-* .heimdall.staging.* 2>/dev/null | tr '\n' ' ' ); }
@@ -315,11 +336,17 @@ fails "R8 when git cannot tell whose the commits are, hmd update stops"; intact 
 is "R8 cannot tell: nothing was downloaded" no "$(downloaded)"
 says "R8 cannot tell: it says what to do" "hmd --reinstall"
 "$REALGIT" clone -q "$SRC" "$T/moving"   # hmd's repository, where main moves on
-onward() { printf '%s\n' "$1" >"$T/moving/bin/program"; "$REALGIT" -C "$T/moving" commit -qam "$1"; }
+onward() { printf '%s\n' "$1" >"$T/moving/bin/program"; GIT_COMMITTER_DATE="$(hours "$2")" "$REALGIT" -C "$T/moving" commit -qam "$1"; }   # onward NAME HOURS: its next commit
 of_main() { new_install "$1" main HEIMDALL_REPO="file://$T/moving"; }
-onward main-1; of_main updated; of_main reinstalled; onward main-2
+onward main-1 1000; of_main updated; of_main reinstalled; onward main-2 999   # by a clock that is an hour behind
 is "R8 control: an install of main, which has moved on: its history is cut off there, and nothing names it" "main-1 true 0" \
   "$(program) $("$REALGIT" -C "$D" rev-parse --is-shallow-repository) $("$REALGIT" ls-remote "$T/moving" | grep -c "$("$REALGIT" -C "$D" rev-parse HEAD)")"
+for depth in 1 2; do "$REALGIT" clone -q --bare --depth "$depth" "file://$T/moving" "$T/cut-$depth.git"; done   # release repositories whose own history is cut off
+USE_REPO="file://$T/cut-2.git" own_commits; is "R8 a release repository that is cut off itself, and holds the commit: it is a release's" "0 none" "$RC $OUT"
+USE_REPO="file://$T/cut-1.git" own_commits; is "R8 one that is cut off after it: it counts as theirs" "0 $("$REALGIT" -C "$D" rev-parse HEAD)" "$RC $OUT"
+cp -R "$T/moving/.git" "$T/worn.git"; old="$("$REALGIT" -C "$SRC" rev-parse v1:bin/dropped-in-v2)"; rm -f "$T/worn.git/objects/${old:0:2}/${old:2}"   # its first commit cannot be read any more
+USE_REPO="file://$T/worn.git" own_commits
+is "R8 main's history is asked for from the time of the commit in question on, and no further back" "0 none" "$RC $OUT"
 USE_REPO="file://$T/moving" reinstall; finished "R8 hmd --reinstall over an install of main"
 is "R8 hmd --reinstall over an install of main: nothing in it was taken for theirs" " " "$(beside) $(kept_ref)"
 H="$T/updated"; D="$H/.heimdall"; update
@@ -353,6 +380,35 @@ for how in tagged pushed proposed branched shortened; do
   is "R8 $how: install.sh updates over it, and keeps the commit with the records it tracks" "0 v2 v2 kept: signing/key" \
     "$RC $(program) $(head_is v2) $("$REALGIT" -C "$D" show "${ref:-none}:signing/key" 2>/dev/null)"
   says "R8 $how: and says where" "${ref:-refs/hmd/}"
+done
+
+new_install late v2; GIT_COMMITTER_DATE="$(hours 2000)" own_commit; USE_REPO="file://$T/worn.git" own_commits
+is "R8 a commit of theirs newer than main: main's history is asked for from the release it is made on" "0 $MINE" "$RC ${OUT%% *}"
+
+mkdir "$T/temporary" "$T/noperl"
+for at in ls-remote clone; do   # clone: main's history is asked for because a commit of theirs is checked out
+  new_install "hung-$at"; own_commit
+  HANG_GIT=$at HMD_OWN_COMMITS_TIMEOUT_S=3 TMPDIR="$T/temporary" update
+  fails "R8 git $at never answers: hmd update stops"
+  says "R8 git $at never answers: it cannot tell, and says so" "git could not tell"
+  is "R8 git $at never answers: nothing was changed or downloaded" "committed theirs no" "$(where) $(downloaded)"
+  is "R8 git $at never answers: all that it started is ended with it, and nothing is left behind" "stopped 0 " "$(ended) $(ls -A "$T/temporary")"
+done
+HANG_GIT=ls-remote renv perl -e 'setpgrp(0, 0); open my $f, ">", shift; print $f $$; close $f; exec @ARGV' "$T/group" bash "$D/bin/lib/hmd_own_commits.sh" "$D" "$SRC" >/dev/null &
+for n in $(seq 100); do [ ! -s "$T/endless" ] || break; sleep 0.1; done
+kill -TERM -- "-$(cat "$T/group")"; wait $! 2>/dev/null
+is "R8 told to stop while git is asked, it ends git and all that it started" "stopped 0" "$(ended)"
+"$REALGIT" -C "$D" checkout -q -b theirs; HANG_GIT="--verify HEAD" HMD_OWN_COMMITS_TIMEOUT_S=3 own_commits   # on a branch, git's own "no such commit" there means that nothing is theirs
+is "R8 a time limit that is up is no answer: it is not taken for none" "1  stopped 0" "$RC $OUT $(ended)"
+for tool in sh bash awk mktemp rm; do ln -s "$(command -v "$tool")" "$T/noperl/$tool"; done; ln -s "$REALGIT" "$T/noperl/git"
+own_commits env PATH="$T/noperl"; is "R8 it tells on a machine without perl too" "0 $MINE" "$RC ${OUT%% *}"
+# a home that is a partial clone: asked about a commit it does not have, git would fetch it from origin, from inside the command. This origin serves nothing, and writes down that it was asked
+printf '#!/bin/sh\necho asked >>"%s"\nexit 1\n' "$T/asked" >"$T/serve"; chmod +x "$T/serve"
+"$REALGIT" -C "$D" config core.repositoryformatversion 1; "$REALGIT" -C "$D" config extensions.partialClone origin
+"$REALGIT" -C "$D" config remote.origin.promisor true; "$REALGIT" -C "$D" config remote.origin.uploadpack "$T/serve"
+for old in "" 1; do
+  OLD_GIT=$old own_commits
+  is "R8 a home that is a partial clone${old:+, with an older git}: its origin is asked for nothing" "0 $MINE no" "$RC ${OUT%% *} $([ -e "$T/asked" ] && echo asked || echo no)"
 done
 
 new_install channel; their_work   # their branch goes on, and its next commit leaves the key to the disk alone; install.sh is told to install that branch
@@ -496,6 +552,8 @@ new_home needed; rm "$D/bin/program"; mkdir "$D/bin/program"; printf 'notes\n' >
 reinstall; fails "R11 control: a directory where the release has a file"; intact "R11 control: a directory where the release has a file"
 is "R11 control: it stays, and nothing is replaced" "notes v1 none" "$(cat "$D/bin/program/notes") $(head_is v1) $(cat "$D/bin/added-in-v2" 2>/dev/null || echo none)"
 says "R11 control: it is named" "$D/bin/program is a directory"
+
+is "no partial clone was ever asked for" "" "$(cat "$T/partial" 2>/dev/null)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
