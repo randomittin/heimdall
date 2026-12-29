@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# reinstall-keeps-state.test.sh -- `hmd --reinstall` refreshes the program in ~/.heimdall in place; the person's state never moves.
+# reinstall-keeps-state.test.sh -- `hmd --reinstall`, `hmd update` and install.sh change the program in ~/.heimdall in place; what is the person's never gets lost.
 #
 # ~/.heimdall is the plugin clone AND the person's state: a recorded `hmd app disconnect` (app/pair-optin), relay approvals, signing keys, settings. A lost record
 # reads as the default (on), and then a session start sends the GitHub token. So the home is never moved, renamed or removed, and a run stopped anywhere leaves it whole.
@@ -13,10 +13,14 @@
 #   R5  TERM or KILL during the fetch, or while files are being replaced: state intact, and a second run finishes without inventing edits
 #   R6  a disconnect made while it runs survives
 #   R7  nothing runs the installer over a home with no clone: the installer clones into it, and removes it when that fails
+#   R8  commits of the person's own on an installer install (a shallow clone at a tag, with no origin/main to count from): `hmd update` and the background update stop,
+#       also when git cannot tell; install.sh keeps them under a ref and says which. An install with no change of theirs is never stopped. Files of theirs in the way stop
+#       install.sh with nothing changed, and are named
 #
 # HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
-# else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall.
-# budget: about 40 s solo: some twenty small local clones.
+# else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 runs the real install.sh, ended where its
+# fetch step ends: the rest of it is test/use-cases/journeys/01.
+# budget: about 60 s solo: some thirty small local clones.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,7 +71,7 @@ case " $* " in
 esac
 exec "$REALGIT" "$@"
 SH
-printf '#!/bin/sh\nexit 0\n' >"$FAKEBIN/claude"
+printf '#!/bin/sh\n[ "${1:-}" != --version ] || echo "2.1.323 (Claude Code)"\nexit 0\n' >"$FAKEBIN/claude"
 chmod +x "$FAKEBIN/curl" "$FAKEBIN/git" "$FAKEBIN/claude"
 cat >"$T/installer.sh" <<'SH'
 set -e
@@ -127,6 +131,16 @@ renv() {  # renv CMD...: CMD in $H as that account, the fakes first on PATH
       CURL_LOG="$T/curl.log" HEIMDALL_REPO="${USE_REPO:-$SRC}" "$@" 2>&1 </dev/null ); }
 run() { rm -f "$T/installer.ran" "$T/curl.log"; OUT="$(renv "$@")"; RC=$?; }
 reinstall() { run bash "${1:-$D/bin/heimdall}" --reinstall --yes; }
+awk '/── Install profile: lean or full/ { print "  exit 0\n}\nmain \"$@\""; exit } { print }' "$REPO/install.sh" >"$T/install-fetch.sh"
+installer() { run env HEIMDALL_REPO="file://$SRC" HEIMDALL_REF="$1" CI=1 bash "$T/install-fetch.sh"; }   # installer REF: the real one, over whatever $H holds
+new_install() {  # new_install NAME [REF] -> H, D: what install.sh makes, a shallow clone at one tag, with the person's state in it and the off recorded
+  H="$T/$1"; D="$H/.heimdall"; mkdir -p "$H"; installer "${2:-v1}"; seed_state "$D"; choice off; BEFORE="$(sums)"; INODE="$(inode)"
+}
+own_commit() { printf 'committed\n' >"$D/bin/program"; "$REALGIT" -C "$D" commit -qam mine; MINE="$("$REALGIT" -C "$D" rev-parse HEAD)"; }
+update() { run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall" update; }
+downloaded() { [ -s "$T/curl.log" ] && echo yes || echo no; }
+where() { echo "$(program) $([ "$("$REALGIT" -C "$D" rev-parse HEAD)" = "$MINE" ] && echo theirs || echo moved)"; }   # the program and HEAD, "committed theirs" while their commit is checked out
+says() { case "$OUT" in *"$2"*) ok "$1" ;; *) bad "$1" "no [$2] in: $OUT" ;; esac; }
 beside() { ( cd "$H" && ls -d .heimdall.edits-* .heimdall.staging.* 2>/dev/null | tr '\n' ' ' ); }
 program() { cat "$D/bin/program" 2>/dev/null; }
 head_is() { [ "$("$REALGIT" -C "$D" rev-parse HEAD 2>/dev/null)" = "$("$REALGIT" -C "$SRC" rev-parse "$1^{commit}")" ] && echo "$1" || echo other; }
@@ -240,6 +254,55 @@ run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall
 fails "R7 heimdall-autoupdate"; intact "R7 heimdall-autoupdate"
 is "R7 heimdall-autoupdate: nothing was even downloaded" no "$([ -s "$T/curl.log" ] && echo yes || echo no)"
 case "$OUT" in *"hmd --reinstall"*) ok "R7 and it says what to run instead" ;; *) bad "R7 and it says what to run instead" "$OUT" ;; esac
+
+# R8: what is the person's in an installer install
+new_install ordinary
+is "R8 control: an installer install is a shallow clone at a tag, with no origin/main" "0 true v1 none" "$RC $("$REALGIT" -C "$D" rev-parse --is-shallow-repository) $(head_is v1) $("$REALGIT" -C "$D" rev-parse -q --verify origin/main || echo none)"
+update
+is "R8 with no change of theirs, hmd update goes on to the download" yes "$(downloaded)"
+installer v2
+is "R8 with no change of theirs, install.sh updates it, and keeps no ref" "0 v2 v2 " "$RC $(program) $(head_is v2) $("$REALGIT" -C "$D" for-each-ref --format='%(refname)' refs/hmd)"
+update
+is "R8 so does hmd update once it has been updated: only FETCH_HEAD names what is checked out" yes "$(downloaded)"
+"$REALGIT" -C "$D" fetch -q "$T/nowhere" v2 2>/dev/null
+is "R8 control: a fetch that failed emptied FETCH_HEAD" 0 "$(wc -c <"$D/.git/FETCH_HEAD" | tr -d ' ')"
+update
+is "R8 and hmd update still goes on: the repository lists the commit" yes "$(downloaded)"
+"$REALGIT" -C "$D" remote set-url origin "$T/nowhere"
+update
+fails "R8 when git cannot tell whose the commits are, hmd update stops"; intact "R8 cannot tell"
+is "R8 cannot tell: nothing was downloaded" no "$(downloaded)"
+says "R8 cannot tell: it says what to do" "hmd --reinstall"
+
+new_install mine; own_commit
+update
+is "R8 hmd update leaves a commit of theirs checked out, and downloads nothing" "committed theirs no" "$(where) $(downloaded)"
+says "R8 hmd update says why" "1 local commit"
+says "R8 and what to do" "hmd --reinstall"
+run env HEIMDALL_HOME="$D" HEIMDALL_LATEST_OVERRIDE=99.0.0 bash "$D/bin/heimdall-autoupdate" --force
+is "R8 so does the background update" "committed theirs no" "$(where) $(downloaded)"
+is "R8 and its log says why" 1 "$(grep -c 'own-commits=1' "$D/autoupdate.log" 2>/dev/null)"
+installer v2
+is "R8 install.sh updates over it" "0 v2 v2" "$RC $(program) $(head_is v2)"; intact "R8 install.sh"
+ref="$("$REALGIT" -C "$D" for-each-ref --format='%(refname)' --points-at "$MINE" refs/hmd)"
+is "R8 and the commit is kept under a ref" yes "$([ -n "$ref" ] && echo yes || echo no)"
+says "R8 which it names" "${ref:-refs/hmd/}"
+
+new_install unkept; own_commit; "$REALGIT" -C "$D" update-ref refs/hmd v1   # a ref of this name leaves no room for one below it
+installer v2
+fails "R8 when the ref cannot be written, install.sh stops"
+is "R8 with nothing changed" "committed theirs" "$(where)"
+
+new_install way; printf 'their edit\n' >"$D/bin/program"; printf 'their file\n' >"$D/bin/added-in-v2"; echo bin/added-in-v2 >>"$D/.git/info/exclude"
+installer v2
+fails "R8 an edit in the way stops install.sh"
+is "R8 with nothing changed: the edit, their file, HEAD" "their edit their file v1" "$(program) $(cat "$D/bin/added-in-v2") $(head_is v1)"
+says "R8 and the edited file is named" "bin/program"
+"$REALGIT" -C "$D" checkout -q -- bin/program
+installer v2
+fails "R8 so does a file of theirs that git ignores"
+is "R8 which is left as it was" "their file v1" "$(cat "$D/bin/added-in-v2") $(head_is v1)"
+says "R8 and named" "bin/added-in-v2"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

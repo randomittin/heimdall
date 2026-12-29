@@ -89,6 +89,31 @@ resolved_version() {
   printf '%s' "$ver"
 }
 
+# keep_own_commits DIR: an update is about to move HEAD of the clone DIR, and on an installer install nothing else names a commit made there. When DIR has commits checked out that
+# neither the release just fetched, nor a tag, nor a remote branch has, and that the repository it came from does not list (or when git cannot tell), HEAD is kept under a ref, and the ref
+# is printed. Status 1: it could not be kept, so HEAD must not move.
+keep_own_commits() {
+  local dir="$1" head own listed ref
+  head="$(git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || return 1
+  own="$(git -C "$dir" rev-list --count HEAD --not FETCH_HEAD --tags --remotes 2>/dev/null)" || own="unknown"
+  if [ "$own" = 0 ]; then return 0; fi
+  listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin 2>/dev/null)" || listed=""
+  case "$listed" in *"$head"*) return 0 ;; esac
+  ref="refs/hmd/before-update/$(printf '%.12s' "$head")"
+  git -C "$dir" update-ref "$ref" "$head" 2>/dev/null || return 1
+  printf '%s' "$ref"
+}
+
+# in_the_way_fix DIR: what a person whose own files stop an update of DIR can do. The `hmd --reinstall` that comes with hmd_reinstall.py saves such files beside DIR and goes on; the one
+# before it removes DIR, records and all, so it is never suggested.
+in_the_way_fix() {
+  if [ -f "$1/bin/lib/hmd_reinstall.py" ]; then
+    printf 'run: hmd --reinstall (it saves the files named above beside %s, then updates)' "$1"
+  else
+    printf 'move the files named above out of %s, then re-run the installer' "$1"
+  fi
+}
+
 # Count the gates the plugin actually wires at runtime (the enforced hook
 # commands in hooks/hooks.json). Never hardcode — a fixed count is a stale-doc
 # bug the first time a gate is added. Falls back to counting "command" lines,
@@ -1689,11 +1714,21 @@ main() {
   if [ "$UPGRADING" -eq 1 ]; then
     step_begin "Updating Heimdall ($REF)"
     git -C "$PLUGIN_DIR" remote set-url origin "$REPO" 2>/dev/null || true
-    if ! git -C "$PLUGIN_DIR" fetch --quiet origin "$REF" 2>/dev/null \
-       || ! git -C "$PLUGIN_DIR" -c core.filemode=false checkout --quiet FETCH_HEAD 2>/dev/null; then
+    if ! git -C "$PLUGIN_DIR" fetch --quiet origin "$REF" 2>/dev/null; then
       fail "could not update from $REPO@$REF" \
         "check network/ref, then re-run the installer" \
         "previous install intact at $PLUGIN_DIR"
+    fi
+    # What is the person's in there is never replaced unsaid: their commits are kept under a ref, and a file of theirs in the release's way, one git ignores included, stops the checkout.
+    local KEPT SAID
+    KEPT="$(keep_own_commits "$PLUGIN_DIR")" || fail "could not keep the commits that are checked out in $PLUGIN_DIR" \
+      "see what git says there (git -C $PLUGIN_DIR status), then re-run the installer" "nothing was changed: previous install intact at $PLUGIN_DIR"
+    if [ -n "$KEPT" ]; then
+      printf '\n   Commits of your own were checked out here. They are kept in %s as %s\n   (to see them: git -C %s log %s)\n' "$PLUGIN_DIR" "$KEPT" "$PLUGIN_DIR" "$KEPT"
+    fi
+    if ! SAID="$(git -C "$PLUGIN_DIR" -c core.filemode=false checkout --quiet --no-overwrite-ignore FETCH_HEAD 2>&1)"; then
+      printf '\n%s\n' "$SAID"
+      fail "files of yours in $PLUGIN_DIR are in the way of $REF" "$(in_the_way_fix "$PLUGIN_DIR")" "nothing was changed: previous install intact at $PLUGIN_DIR"
     fi
     step_ok "Updated Heimdall ($REF)"
   else

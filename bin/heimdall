@@ -4271,21 +4271,38 @@ if [[ "${1:-}" == "--update" || "${1:-}" == "update" ]]; then
   # edits) must never be clobbered by an auto-update. If this is a dev checkout, print the
   # correct MANUAL step instead of guessing — never touch a contributor's working tree.
   if [ -d "$PLUGIN_DIR/.git" ]; then
-    dirty_tree=0
+    dirty_tree=0 ahead_count=0 cannot_tell=0 on_branch=0
     # Only what a contributor can lose counts: edits to tracked files (and, below, local commits). The update never touches an untracked file, and this clone
     # IS the runtime home, so hmd's own writers put untracked files here; mode bits are ignored because install.sh runs `chmod +x bin/*` over two tracked C
     # sources. Counting either made every used install read as a development checkout.
-    [ -n "$(git -C "$PLUGIN_DIR" -c core.filemode=false status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty_tree=1
-    ahead_count=$(git -C "$PLUGIN_DIR" rev-list origin/main..HEAD --count 2>/dev/null || echo 0)
-    case "$ahead_count" in ''|*[!0-9]*) ahead_count=0 ;; esac
+    if ! tree_edits="$(git -C "$PLUGIN_DIR" -c core.filemode=false status --porcelain --untracked-files=no 2>/dev/null)"; then cannot_tell=1; elif [ -n "$tree_edits" ]; then dirty_tree=1; fi
+    # Local commits: on a branch beside an origin/main, what it is ahead by. Anywhere else, what no release holds: an installer install stands on a release, not on a
+    # branch, and has no origin/main (or, in a full clone, one that never moves). A count git cannot give is not zero.
+    if git -C "$PLUGIN_DIR" symbolic-ref -q HEAD >/dev/null 2>&1; then on_branch=1; fi
+    if [ "$on_branch" -eq 1 ] && git -C "$PLUGIN_DIR" rev-parse -q --verify 'origin/main^{commit}' >/dev/null 2>&1; then
+      ahead_count="$(git -C "$PLUGIN_DIR" rev-list origin/main..HEAD --count 2>/dev/null)" || cannot_tell=1
+    else
+      ahead_count="$("$PLUGIN_DIR/bin/heimdall-autoupdate" own-commits "$PLUGIN_DIR" 2>/dev/null)" || cannot_tell=1
+    fi
+    case "$ahead_count" in ''|*[!0-9]*) ahead_count=0 cannot_tell=1 ;; esac
+    if [ "$dirty_tree" -eq 0 ] && [ "$ahead_count" -eq 0 ] && [ "$cannot_tell" -eq 1 ]; then
+      printf "  git could not tell whether %s holds edits or commits of your own, so nothing was changed.\n" "$PLUGIN_DIR" >&2
+      printf "  If you are offline, try again when you have a connection. To get the released build, with what you changed saved beside it: hmd --reinstall\n\n" >&2
+      exit 1
+    fi
     if [ "$dirty_tree" -eq 1 ] || [ "$ahead_count" -gt 0 ]; then
       printf "  ${W}This looks like a development checkout${R} ${D}(%s)${R}\n" "$PLUGIN_DIR"
       [ "$dirty_tree" -eq 1 ]    && printf "    %b• uncommitted local changes present%b\n" "$D" "$R"
-      [ "$ahead_count" -gt 0 ]   && printf "    ${D}• %s local commit(s) ahead of origin/main${R}\n" "$ahead_count"
+      [ "$ahead_count" -gt 0 ]   && printf "    ${D}• %s local commit(s) that no release holds${R}\n" "$ahead_count"
       printf "\n  %bAuto-update is disabled here%b to avoid discarding your work.\n" "$B" "$R"
-      printf "  Update manually:\n\n"
-      printf "    ${C}cd %s && git pull --ff-only${R}\n" "$PLUGIN_DIR"
-      printf "  %bor, to replace it with the released build (files you changed are saved beside it; your records and settings are not touched):%b\n" "$D" "$R"
+      if [ "$on_branch" -eq 1 ]; then  # an installer install is on none, and there is nothing to pull into
+        printf "  Update manually:\n\n"
+        printf "    ${C}cd %s && git pull --ff-only${R}\n" "$PLUGIN_DIR"
+        printf "  %bor, to replace%b" "$D" "$R"
+      else
+        printf "  %bTo replace%b" "$D" "$R"
+      fi
+      printf " %bit with the released build (files you changed are saved beside it; your records and settings are not touched):%b\n" "$D" "$R"
       printf "    %bhmd --reinstall%b\n\n" "$C" "$R"
       # THE NIGHTLY /dream PERMISSION STILL GETS ASKED HERE — this branch exits without
       # ever reaching bin/heimdall-autoupdate, where the ask normally lives, and a dev

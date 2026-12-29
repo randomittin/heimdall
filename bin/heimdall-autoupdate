@@ -30,6 +30,8 @@
 #                                  installs (never install.sh's stale DEFAULT_REF).
 #   heimdall-autoupdate status     print installed + latest + whether an update is pending.
 #                                  A read-only inspection — never applies.
+#   heimdall-autoupdate own-commits DIR   how many commits checked out in the clone DIR are the person's own (own_commits, below; bin/heimdall's
+#                                  update guard asks). Exit 1 and no number when git cannot tell.
 #
 # SAFETY CONTRACT.
 #   * SIGNATURE-GATED apply: the downloaded install.sh is APPLIED only after its detached
@@ -200,6 +202,23 @@ installed_version() {
     fi
   fi
   printf '%s' "$ver"
+}
+
+# ── commits of the person's own ──────────────────────────────────────────────────
+# How many commits checked out in the clone $1 no release holds. An installer install has no origin/main to count from: it is a shallow clone at one tag, and
+# once updated it stands on a commit that only FETCH_HEAD names. So: not in a tag, a remote branch or the last fetch, and, when that leaves any, not in what
+# the repository it came from lists either (a fetch that failed empties FETCH_HEAD). Prints the number. Status 1, and no number, when git cannot tell: a
+# count nobody could make is not zero.
+own_commits() {
+  local dir="$1" fetched="" count listed
+  if git -C "$dir" rev-parse -q --verify 'FETCH_HEAD^{commit}' >/dev/null 2>&1; then fetched="FETCH_HEAD"; fi
+  count="$(git -C "$dir" rev-list --count HEAD --not --tags --remotes ${fetched:+"$fetched"} 2>/dev/null)" || return 1
+  if [ "$count" != 0 ]; then
+    listed="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$listed" | awk 'NF { print "^" $1 }' \
+             | git -C "$dir" rev-list --count --ignore-missing --stdin HEAD --not --tags --remotes ${fetched:+"$fetched"} 2>/dev/null)" || return 1
+  fi
+  printf '%s' "$count"
 }
 
 # ── latest version ───────────────────────────────────────────────────────────────
@@ -871,7 +890,7 @@ module_blockers() {
 # detach and logs would-apply — it exists purely so the offline autoupdate test can read the
 # semver/opt-out/throttle DECISION without a network fetch or a real key.
 apply_update() {
-  local latest="$1"
+  local latest="$1" own
   local from="${2:-}"                    # installed version (for the visible from→to log line)
   local ref="v${latest}"
   local span; span="v${from:-?} -> v${latest}"
@@ -886,12 +905,21 @@ apply_update() {
   fi
 
   # install.sh clones into a ~/.heimdall that has no clone of its own and REMOVES it when that fails, the person's records with it: never run the published
-  # installer over one (the test seams that hand in their own artifact are not the published one).
-  if [ -z "${HEIMDALL_INSTALL_ARTIFACT:-}" ] && [ "${HEIMDALL_VERIFY_ONLY:-0}" != "1" ] \
-     && [ ! -d "$HOME/.heimdall/.git" ] && [ -n "$(ls -A "$HOME/.heimdall" 2>/dev/null)" ]; then
-    log_line "refuse $latest no-clone ($HOME/.heimdall has no git clone) — run: hmd --reinstall"
-    printf 'hmd: %s has no git clone, so the installer cannot update it safely. Run: hmd --reinstall\n' "$HOME/.heimdall" >&2
-    return 1
+  # installer over one (the test seams that hand in their own artifact are not the published one). Nor over a clone that has commits of the person's checked
+  # out: it would put the release in their place, and in the background nobody reads where it kept them.
+  if [ -z "${HEIMDALL_INSTALL_ARTIFACT:-}" ] && [ "${HEIMDALL_VERIFY_ONLY:-0}" != "1" ] && [ -n "$(ls -A "$HOME/.heimdall" 2>/dev/null)" ]; then
+    if [ ! -d "$HOME/.heimdall/.git" ]; then
+      log_line "refuse $latest no-clone ($HOME/.heimdall has no git clone) — run: hmd --reinstall"
+      printf 'hmd: %s has no git clone, so the installer cannot update it safely. Run: hmd --reinstall\n' "$HOME/.heimdall" >&2
+      return 1
+    fi
+    own="$(own_commits "$HOME/.heimdall")" || own="unknown"
+    if [ "$own" != 0 ]; then
+      log_line "refuse $latest own-commits=$own in $HOME/.heimdall — run: hmd --reinstall"
+      printf 'hmd: commits of your own checked out in %s: %s. The update would replace them, so nothing was changed.\n' "$HOME/.heimdall" "$own" >&2
+      printf 'hmd: to get the released build, with what you changed saved beside it, run: hmd --reinstall\n' >&2
+      return 1
+    fi
   fi
 
   # Load the verifier library. It is the trust boundary — if it is absent we CANNOT verify,
@@ -1168,6 +1196,7 @@ case "$SUB" in
   --force|force) run_check force ;;
   update)       cmd_update ;;
   status)       cmd_status ;;
+  own-commits)  own_commits "${2:?own-commits needs the clone to look at}" ;;
   -h|--help|help)
     cat <<'USAGE'
 heimdall-autoupdate — hmd keeps itself current, safely, in the background
