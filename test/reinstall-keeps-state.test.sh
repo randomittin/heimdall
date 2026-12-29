@@ -29,7 +29,7 @@
 # HERMETIC. HOME, the release and the project are throwaway; `curl` is a fake that hands out a stand-in for install.sh with install.sh's two paths (upgrade a clone;
 # else clone, and remove the directory when that fails), so nothing touches the network or the operator's ~/.heimdall. R8 and R9 run the real install.sh, ended where its
 # fetch step ends: the rest of it is test/use-cases/journeys/01.
-# budget: about 90 s solo: some sixty small local clones.
+# budget: about 130 s solo (measured): small local clones, installs and updates, one after another.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,7 +81,7 @@ SH
 # fetch starts the next, until the account can start no process at all. A test that let that happen would be the accident itself.
 cat >"$FAKEBIN/git" <<'SH'
 #!/bin/sh
-case " $* " in *" --filter"*) echo "$*" >>"$PARTIAL"; echo "fatal: a partial clone" >&2; exit 128 ;; esac
+case " $* " in *" --filter="*|*" --filter "*) echo "$*" >>"$PARTIAL"; echo "fatal: a partial clone" >&2; exit 128 ;; esac   # not --filters, which is about the content of a file
 case "${FAIL_GIT:+ $* }" in *" ${FAIL_GIT:-} "*) echo "fatal: $FAIL_GIT was told to fail" >&2; exit 128 ;; esac
 case "${HANG_GIT:+ $* }" in *" ${HANG_GIT:-} "*) exec sh "$ENDLESS.sh" ;; esac
 [ -z "${OLD_GIT:-}" ] || unset GIT_NO_LAZY_FETCH
@@ -326,6 +326,8 @@ case "$OUT" in *"hmd --reinstall"*) ok "R7 and it says what to run instead" ;; *
 
 # R8: what is the person's in an installer install
 new_install ordinary
+renv git clone -q --filter=tree:0 "$SRC" "$T/partial-1" >/dev/null; renv git clone -q --filter tree:0 "$SRC" "$T/partial-2" >/dev/null
+is "control: this suite's git refuses a partial clone, however it is asked for, and writes it down" "2 " "$(wc -l <"$T/partial" | tr -d ' ') $(ls -d "$T"/partial-* 2>/dev/null)"; rm -f "$T/partial"
 is "R8 control: an installer install is a shallow clone at a tag, with no origin/main" "0 true v1 none" "$RC $("$REALGIT" -C "$D" rev-parse --is-shallow-repository) $(head_is v1) $("$REALGIT" -C "$D" rev-parse -q --verify origin/main || echo none)"
 update
 is "R8 with no change of theirs, hmd update goes on to the download" yes "$(downloaded)"
