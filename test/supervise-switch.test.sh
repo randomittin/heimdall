@@ -8,8 +8,9 @@
 # bin/heimdall does: a plain command under `set -euo pipefail`, so an unguarded failure in the library ends the launcher here as it would there.
 # The phone is the protocol module's own submit(). Expected traces 01, 02, 04 and 06 are the journey's (test/fixtures/switch-trace), written by its author.
 #
-#   I1 roundtrip unconfirmed local-origin late-route both-die both-die-cloud   I2 refusals update   I3 update refusals   I4 preflight-fails   I5 term-* and the source check
-#   I6 requests   I7 I8 roundtrip   I9 roundtrip update         mutants: one-line breaks of the library, each caught by the scene that pins it
+#   I1 roundtrip fresh live late-route late-local* both-die both-die-cloud guard   I2 refusals no-library update guard   I3 update refusals   I4 preflight-fails files-gone
+#   I5 term-* and the source check   I6 requests   I7 I8 roundtrip   I9 roundtrip update   the files a start needs: preamble-gone files-gone
+#   the model that was running: own-model other-answered never-ready late-local*         mutants: one-line breaks of the library, each caught by the scene that pins it
 #
 # Nothing outside the temp tree is read, written or signalled. Every scene runs at once, each with its own home, repo, pty and server; waits are polls with a
 # long limit, never speed assertions. Usage: bash test/supervise-switch.test.sh [scene...]
@@ -31,7 +32,19 @@ cat > "$T/bin/claude" <<'EOF'
 #!/bin/sh
 # claude on PATH: signed in; everything else is the recording double. In a local session it notes the gateway it was given, so the test can talk to it.
 if [ "${1:-}" = auth ]; then exit 0; fi
-if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then printf '%s\n%s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$SC_DIR/gateway"; fi
+# like the real one (2.1.358), which ends at once when its preamble or its plugin is not there
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --append-system-prompt-file) [ -e "$a" ] || { echo "Error: Append system prompt file not found: $a" >&2; exit 1; } ;;
+    --plugin-dir) [ -d "$a" ] || { echo "--agent 'heimdall' not found." >&2; exit 1; } ;;
+  esac
+  prev=$a
+done
+if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then
+  printf '%s\n%s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$SC_DIR/gateway"
+  if [ -n "${SC_LOCAL_TERM:-}" ]; then export FAKE_CLAUDE_TERM="$SC_LOCAL_TERM"; fi  # only the local claude takes a TERM this way
+fi
 exec bash "$FAKE_CLAUDE_SH" "$@"
 EOF
 cat > "$T/bin/agents.sh" <<'EOF'
@@ -238,9 +251,7 @@ class Scene:
         self.write("repo/.heimdall/app/connect.json", '{"session_id": "relay-1", "pid_client": 1}\n')
         self.write("home/.heimdall/ai-backend", "claude-code\n")
         if transcript:
-            usage = {"input_tokens": 1000, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 6211, "output_tokens": 1000}
-            turn = {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "model": "claude-opus-5-6", "content": [], "usage": usage}}
-            self.write("home/.claude/projects/-repo/%s.jsonl" % self.sid, json.dumps(turn) + "\n")
+            self.answer("claude-opus-5-6")
         self.llama = subprocess.Popen([sys.executable, "-I", "-B", os.path.join(REPO, "test/lib/fake_llama.py"), "--port-file", self.path("port"),
                                        "--log", self.path("llama.log"), "--strong-ctx", str(strong_ctx)], stdin=subprocess.DEVNULL)
         self.wait(lambda: read(self.path("port")).strip())
@@ -333,6 +344,13 @@ class Scene:
                 lines.append("MARK " + event["name"])
         return lines
 
+    def answer(self, signed, **more):
+        """One more turn of the conversation, as claude writes it: signed by the model that answered; requestedModel is the one it had asked for (2.1.358)."""
+        usage = {"input_tokens": 1000, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 6211, "output_tokens": 1000}
+        turn = dict({"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "model": signed, "content": [], "usage": usage}}, **more)
+        with open(self.path("home/.claude/projects/-repo/%s.jsonl" % self.sid), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(turn) + "\n")
+
     def saved(self):
         names = ("repo/.planning/settings.json", "home/.heimdall/ai-backend", "home/.heimdall/local.json", "repo/.heimdall/app/connect.json")
         return hashlib.sha256("".join(read(self.path(name)) for name in names).encode()).hexdigest()
@@ -398,6 +416,11 @@ class Scene:
         self.llama.terminate()
 
 
+def given(start, option):
+    """What the claude of this start was given for `option`."""
+    return dict(zip(start["argv"], start["argv"][1:])).get(option)
+
+
 def told(answer, event, wording):
     """Is this hook answer a message to the person and context for the model?"""
     status, said = answer
@@ -426,6 +449,9 @@ def roundtrip(s):
     if not s.outcome("cloud -> local: done", "done"):
         return
     s.check("the record says local, origin still cloud, nothing pending", s.current() == ("claude", "local", "local:auto") and s.pending() is None, s.state())
+    shown = [s.state()["current"]["model"]]
+    s.answer("qwen", requestedModel="claude-opus-5-6")
+    s.check("the phone is shown no model until the new claude has answered, then its own", shown + [s.state()["current"]["model"]] == [None, "qwen"], s.state())
     local = s.starts()[1]
     env, record = local["env"], s.record()
     s.check("the local child has the launcher's environment for local, and no restart was counted (I9)",
@@ -433,8 +459,8 @@ def roundtrip(s):
             and env["HMD_LOCAL_STRATEGY_FILE"] == "%s/restart/%d/local-strategy" % (s.hh, record["pid"]) and "HMD_RESTART_COUNT" not in env, env)
     s.check("the strategy file holds the choice's strategy", read(env["HMD_LOCAL_STRATEGY_FILE"]) == "ensemble\n", read(env["HMD_LOCAL_STRATEGY_FILE"]))
     s.check("the opening prompt is not said again, every other argument is kept",
-            local["argv"][:10] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:7] and first["argv"][0] == "Continue from the checkpoint."
-            and first["argv"][-1] == s.path("pre amble"), (first["argv"], local["argv"]))
+            local["argv"][:11] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:] and first["argv"][0] == "Continue from the checkpoint."
+            and first["argv"][1:7] == ["--agent", "heimdall", "--dangerously-skip-permissions", "--plugin-dir", s.env["SC_PLUGIN"], "--append-system-prompt-file"], (first["argv"], local["argv"]))
     line = "[heimdall] phone switched this session: claude:default -> local:auto - same conversation"
     s.check("the terminal says so", s.terminal().count(line) == 1, s.terminal())
     s.check("a nested or headless claude does not take the notice", s.hook("UserPromptSubmit", session="sid-other") == (0, None)
@@ -447,7 +473,7 @@ def roundtrip(s):
     s.log_mark("phone-picks-opus")
     s.phone("claude:opus", confirm=True)
     if s.outcome("local -> cloud, confirmed: done", "done"):
-        s.check("the record says claude:opus", s.current() == ("claude", "claude", "claude:opus"), s.state())
+        s.check("the record says claude:opus, and does not call it qwen", s.current() == ("claude", "claude", "claude:opus") and s.state()["current"]["model"] is None, s.state())
         env = s.starts()[2]["env"]
         s.check("the cloud child has the environment of the first one again", env["HMD_BACKEND"] == "claude-code" and env["HMD_EXEC_BACKEND"] == "agy"
                 and "HMD_LOCAL_STRATEGY_FILE" not in env, env)
@@ -468,7 +494,47 @@ def fresh(s):
     s.check("...and the session stays local, unprobed", len(s.starts()) == 2 and not s.events("probe") and s.current()[1] == "local", s.trace())
 
 
+@scene("preamble-gone", script="@0 set status=idle\n@1 set status=idle\n@2 exit 1\n@3 set status=idle\n")
+def preamble_gone(s):
+    # bin/heimdall writes the preamble to /tmp, where macOS removes what nobody has used for three days
+    if not s.launch():
+        return
+    os.unlink(s.path("pre amble"))
+    s.phone("local:auto")
+    if not s.outcome("the launcher's temporary preamble is long gone: a switch works all the same", "done"):
+        return
+    copy = given(s.starts()[1], "--append-system-prompt-file")
+    s.check("claude was given a private copy in the launcher's own directory", copy == "%s/restart/%d/preamble" % (s.hh, s.record()["pid"]) and read(copy) == "the preamble\n"
+            and os.stat(copy).st_mode & 0o777 == 0o600 and os.stat(os.path.dirname(copy)).st_mode & 0o777 == 0o700, copy)
+    s.phone("claude:opus", confirm=True)
+    s.outcome("...and so does the way back from a switch that fails", "rolled-back", "start-failed")
+    s.check("the session goes on where it was", [event["gateway"] for event in s.starts()] == [False, True, False, True] and s.current() == ("claude", "local", "local:auto"), s.trace())
+    s.check("the end of the launcher takes the copy with it", s.type_exit() == "0" and os.listdir(s.hh + "/restart") == [], os.listdir(s.hh + "/restart"))
+
+
 # ------------------------------------------------------------------------------------------------------------------------------------ failures, before
+@scene("files-gone")
+def files_gone(s):
+    if s.env["SC_PLUGIN"] == REPO:
+        s.env["SC_PLUGIN"] = broken_plugin("files-gone")  # a tree that can lose a file
+    if not s.launch():
+        return
+    pid, preamble = s.starts()[0]["pid"], given(s.starts()[0], "--append-system-prompt-file")
+    os.rename(preamble, preamble + ".away")
+    s.phone("local:auto")
+    s.outcome("a file that the new command needs is gone: failed", "failed", "start-failed")
+    if not s.check("...before the old claude was signalled (I4)", alive(pid) and len(s.starts()) == 1 and not s.events("signal") and s.current() == ("claude", "claude", "claude:default"), s.trace()):
+        return
+    os.rename(preamble + ".away", preamble)
+    s.phone("local:auto")
+    if not s.outcome("(setup) on local", "done"):
+        return
+    s.write("after-safe", 'rm "$SC_PLUGIN/bin/heimdall-local"\n')
+    s.phone("claude:opus", confirm=True)
+    s.outcome("the way back is gone: failed too", "failed", "start-failed")
+    s.check("...and the local claude was not signalled", alive(s.starts()[1]["pid"]) and len(s.starts()) == 2 and s.current() == ("claude", "local", "local:auto"), s.trace())
+
+
 def refuse_to_start(s):
     s.write("serve", "#!/bin/sh\necho 'cannot load the model' >&2\nexit 1\n")
     os.chmod(s.path("serve"), 0o755)
@@ -554,7 +620,45 @@ def never_ready(s):
     s.outcome("the new claude never gets ready: rolled back", "rolled-back", "ready-timeout")
     s.check("it got one TERM, and the previous command came back on the conversation", s.trace() == [
         "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=local model=set resume=sid-never-ready restarts=0",
-        "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=default resume=sid-never-ready restarts=0"], "\n".join(s.trace()))
+        "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=none resume=sid-never-ready restarts=0"], "\n".join(s.trace()))
+
+
+# ---------------------------------------------------------------------------------------------------- the model a person was on (2.1.358, measured): a resume without
+# --model goes on with the one the conversation's last answer was asked of, else with the configured one; `--model default` is neither, it is the built-in opus
+HAIKU, SONNET = "claude-haiku-4-5", "claude-sonnet-5-6"
+
+
+@scene("own-model", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n@3 set status=idle\n@4 set status=idle\n@5 exit 1\n@6 set status=idle\n")
+def own_model(s):
+    s.write("home/.claude/settings.json", json.dumps({"model": HAIKU}))
+    s.answer(SONNET, requestedModel=SONNET)  # and this conversation is on another than the configured one
+    if not s.launch():
+        return
+    s.phone("local:auto")
+    s.outcome("(setup) the new claude dies", "rolled-back", "start-failed")
+    s.check("the way back names no model, so claude goes on with the one that was running", (s.starts()[-1]["resume"], s.starts()[-1]["model"]) == (s.sid, "none"), s.trace())
+    s.check("...which is the one the phone shows", s.wait(lambda: s.record()["child"] == s.starts()[-1]["pid"], 15) and s.state()["current"]["model"] == SONNET, s.state())
+    s.phone("local:auto")
+    s.outcome("(setup) on local", "done")
+    s.phone("claude:default", confirm=True)
+    if not s.outcome("(setup) from there to claude:default", "done"):
+        return
+    s.check("claude:default is the model the person has configured, proved and started", [e["model"] for e in s.events("probe") + s.starts()[-1:]] == [HAIKU, HAIKU], s.trace())
+    s.phone("local:auto")
+    s.outcome("(setup) the next one dies again", "rolled-back", "start-failed")
+    s.check("back on a claude that had been given its model and had not answered yet: the same again", s.starts()[-1]["model"] == HAIKU, s.trace())
+
+
+@scene("other-answered", script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
+def other_answered(s):
+    s.answer(SONNET, requestedModel=SONNET)
+    if not s.launch():
+        return
+    s.phone("local:auto")
+    s.wait(lambda: len(s.starts()) == 2)
+    s.answer("qwen", requestedModel="claude-opus-5-6")
+    s.outcome("a new claude that answers and still never says it is ready: rolled back", "rolled-back", "ready-timeout")
+    s.check("a resume would go on with the model it had asked for, so the way back names the one before", s.starts()[-1]["model"] == SONNET, s.trace())
 
 
 @scene("both-die", script="@0 set status=idle\n@1 set status=idle\n@2 exit 1\n@3 exit 1\n@4 exit 1\n@5 exit 1\n")
@@ -604,8 +708,68 @@ def term_late(s):
     s.outcome("a claude slower than the wait: failed", "failed", "term-ignored")
     s.wait(lambda: len(s.starts()) == 2)
     s.check("when it ends after all, the previous command comes back on the conversation", s.trace() == [
-        "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=default resume=sid-term-late restarts=0"], "\n".join(s.trace()))
+        "START ai=cloud model=none resume=none restarts=0", "SIGNAL TERM", "EXIT rc=143", "START ai=cloud model=none resume=sid-term-late restarts=0"], "\n".join(s.trace()))
     s.check("...and is what the record says", s.wait(lambda: s.record() and s.record()["child"] == s.starts()[1]["pid"]) and s.current() == ("claude", "claude", "claude:default"), s.state())
+
+
+LATE_LOCAL = {"script": "@0 set status=idle\n@1 stop-hook\n@1 set status=idle\n@1 stop-hook\n@1 exit 143\n@2 set status=idle\n", "strong_ctx": 131072,
+              "env": {"SC_LOCAL_TERM": "ignore", "HMD_SWITCH_READY_S": "3", "HMD_RESTART_TERM_WAIT_S": "2",
+                      "FAKE_CLAUDE_STOP_HOOK": 'while ! mv "$SC_DIR/go" "$SC_DIR/went" 2>/dev/null; do sleep 0.2; done'}}  # each stop-hook waits for a `go` of its own
+
+
+def ends_late(s, pick):
+    """From the cloud to a local claude that is not ready in time and not ended by its TERM; it works all the same, and the person may `pick` another local model and get an
+    answer from it. Then the TERM ends it."""
+    if not s.launch():
+        return False
+    s.phone("local:auto")
+    s.outcome("a local claude that is not ready in time and ignores the TERM: failed", "failed", "term-ignored")
+    s.write("go", "")
+    s.wait(lambda: sw.claude_session(s.record()["child"], s.env)["status"] == "idle")
+    s.check("it is what runs, and the record says so", s.current() == ("claude", "local", "local:auto"), s.state())
+    if pick:
+        s.phone(pick)
+        if not s.outcome("(setup) the person picks another local model", "done"):
+            return False
+        s.answer("muse", requestedModel=HAIKU)
+    s.write("go", "")
+    return s.wait(lambda: len(s.events("exit")) == 2)
+
+
+def comes_back_local(s, choice, strategy):
+    s.wait(lambda: len(s.starts()) == 3 or s.pty.poll() is not None)
+    if not s.check("a local claude that ends late comes back as a local one, on the conversation: the cloud from before is history (I1)",
+                   [(event["gateway"], event["resume"]) for event in s.starts()] == [(False, "none"), (True, s.sid), (True, s.sid)], "\n".join(s.trace())):
+        return
+    s.check("...asked for the model it was started with until it has answered, then for the conversation's", s.starts()[-1]["model"] == ("default" if choice == "local:auto" else "none"), s.trace())
+    s.check("...as what it was", s.wait(lambda: s.record() and s.record()["child"] not in (None, s.starts()[1]["pid"]), 15) and s.current() == ("claude", "local", choice)
+            and read(s.starts()[-1]["env"].get("HMD_LOCAL_STRATEGY_FILE", "")) == strategy, s.state())
+
+
+@scene("late-local", **LATE_LOCAL)
+def late_local(s):
+    if ends_late(s, None):
+        comes_back_local(s, "local:auto", "ensemble\n")
+
+
+@scene("late-local-picked", **LATE_LOCAL)
+def late_local_picked(s):
+    if ends_late(s, "local:strong"):
+        comes_back_local(s, "local:strong", "strong\n")
+
+
+FORGETS = (SWITCH_SH, "  _HMD_SW_OLD=$_HMD_SW_NEW\n  _HMD_SW_WAS=$_HMD_SW_TO\n", "  :\n")
+
+
+@scene("late-local-forgotten", **LATE_LOCAL)
+def late_local_forgotten(s):
+    """The same with a supervisor that still holds the cloud command from before for the way back: the check in front of every start is all there is then."""
+    if s.env["SC_PLUGIN"] == REPO:
+        s.env["SC_PLUGIN"] = broken_plugin("forgets", FORGETS)
+    if ends_late(s, "local:strong"):
+        s.wait(lambda: len(s.starts()) == 3 or s.pty.poll() is not None)
+        s.check("the launcher ends rather than start the cloud (I1)", len(s.starts()) == 2 and read(s.path("rc")) == "1", "\n".join(s.trace()))
+        s.check("...and prints how to go on, on the local models only", re.findall(r"hmd via .*", s.terminal()) == ["hmd via local --resume " + s.sid], s.terminal())
 
 
 # --------------------------------------------------------------------------------------------------------------------------------------- local sessions
@@ -667,6 +831,9 @@ def update(s):
 
 
 # ---------------------------------------------------------------------------------------------------------------- I2, I3: a launcher that starts again
+UNGUARDED = (SUPERVISE_SH, 'if _hmd_sv_is_local "$@"; then return 0; fi', "return 0")
+
+
 @scene("refusals")
 def refusals(s):
     def start(plugin=REPO, **env):
@@ -686,7 +853,7 @@ def refusals(s):
     code, said, starts = start(HMD_LAUNCHER_PID="1", HMD_SWITCH_CHOICE="local:auto", HMD_SWITCH_ORIGIN="local", HMD_LOCAL_STRATEGY_FILE="/x")
     s.check("the choice of another launcher is not ours (I3)", code == 0 and [e["gateway"] for e in starts] == [False]
             and not {"HMD_SWITCH_CHOICE", "HMD_SWITCH_ORIGIN", "HMD_LOCAL_STRATEGY_FILE"} & set(starts[0]["env"]), (code, said, starts))
-    unguarded = broken_plugin("no-guard", (SUPERVISE_SH, 'if _hmd_sv_is_local "$@"; then return 0; fi', "return 0"))
+    unguarded = broken_plugin("no-guard", UNGUARDED)
     s.check("mutant: without the guard the cloud claude is started", [e["gateway"] for e in start(plugin=unguarded, **moved)[2]] == [False])
 
 
@@ -712,6 +879,12 @@ def mutant(name, body, *edits, **options):
 
 
 mutant("proof-ignored", preflight_fails, (SWITCH_SH, 'if [ "$(_hmd_sw_field "$out" ok)" != 1 ]; then', "if false; then"))
+mutant("files-unchecked", files_gone, (SWITCH_SH, "if ! _hmd_sw_complete new || ! _hmd_sw_complete old; then", "if false; then"))
+mutant("late-end-forgotten", late_local, (SWITCH_SH, "stopping) _hmd_sw_settle; _hmd_sw_fail term-ignored ;;", "stopping) _hmd_sw_fail term-ignored ;;"), **LATE_LOCAL)
+mutant("late-pick-forgotten", late_local_picked, (SWITCH_SH, '  _hmd_sw_settle\n  _HMD_SW_CHOICE=$_HMD_SW_TO\n', '  _HMD_SW_CHOICE=$_HMD_SW_TO\n'), **LATE_LOCAL)
+mutant("back-on-default", never_ready, (SWITCH_SH, ' --session "$sid" --back 1)', ' --session "$sid")'), script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
+mutant("answer-unnoticed", other_answered, (SWITCH_SH, '  _hmd_sw_exact "$reason"\n', ""), script="@0 set status=idle\n@2 set status=idle\n", env={"HMD_SWITCH_READY_S": "3"})
+mutant("late-end-unguarded", late_local_forgotten, FORGETS, UNGUARDED, **LATE_LOCAL)
 mutant("rollback-to-new", new_dies, (SWITCH_SH, "  _hmd_sw_use old\n", "  _hmd_sw_use new\n"), sid="sid-13d", script="@0 set status=idle\n@1 exit 1\n@2 set status=idle\n")
 mutant("choice-forgotten", update, (SWITCH_SH, 'export HMD_SWITCH_CHOICE="$_HMD_SV_CHOICE"', "export HMD_SWITCH_CHOICE="), sid="sid-13f")
 mutant("request-not-reread", late_cancel, (SWITCH_SH, '  _hmd_sw_wanted || return 0\n  _hmd_sv_log "switch', '  _hmd_sw_status switching\n  _hmd_sv_log "switch'))
@@ -734,6 +907,40 @@ def sources(s):
     clean = subprocess.run(["bash", "-c", 'set -euo pipefail; before=$(compgen -v); . "$1"; trap -p; diff <(echo "$before") <(compgen -v | grep -v "^before$")', "_", os.path.join(LIB, SUPERVISE_SH)],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     s.check("sourcing defines functions only", clean.stdout == b"", clean.stdout.decode())
+
+
+@scene("guard")
+def guard(s):
+    """The one check in front of every start, in each situation: what the last child ran on | the choice and the origin an update restart brought | the state of a switch
+    | was its request confirmed -> is a cloud command started?"""
+    table = {
+        "a session that never was local": ("cloud", "", "", "", "0", True),
+        "...nor one before its first start": ("", "", "", "", "0", True),
+        "...nor one the phone had put on another Claude": ("", "claude:opus", "claude", "", "0", True),
+        "...nor one that started local and was moved to the cloud": ("", "claude:opus", "local", "", "0", True),
+        "a restart of a session on local": ("", "local:auto", "claude", "", "0", False),
+        "a restart of a session that started local": ("", "", "local", "", "0", False),
+        "a session on local, no switch in hand (a stale way back)": ("local", "", "", "", "1", False),
+        "...whatever choice is written down": ("local", "claude:default", "claude", "", "1", False),
+        "...while a switch is still being proved": ("local", "local:auto", "claude", "preparing", "1", False),
+        "...or waits for a safe moment": ("local", "local:auto", "claude", "waiting", "1", False),
+        "a confirmed switch from local to the cloud": ("local", "local:auto", "claude", "leaving", "1", True),
+        "...one that was not confirmed": ("local", "local:auto", "claude", "leaving", "0", False),
+        "a switch to local that failed goes back to the cloud it came from": ("local", "", "claude", "starting", "0", True),
+        "...also when its claude had to be ended": ("local", "", "claude", "stopping", "0", True),
+        "...and not a second time": ("local", "local:auto", "claude", "restoring", "1", False),
+        "a choice that is none of the table": ("", "clod:opus", "claude", "", "1", False)}
+    for label, (ran, choice, origin, state, sure, started) in table.items():
+        for command, allowed in ((["claude", "--agent", "heimdall"], started), (["/x/heimdall-local", "run", "--", "claude"], True)):
+            done = subprocess.run(["bash", "-c", """set -euo pipefail; . "$1"; _hmd_sv_carried
+                _HMD_SV_RAN=$2 _HMD_SV_CHOICE=$3 _HMD_SV_ORIGIN=$4 _HMD_SW_STATE=$5 _HMD_SW_CONFIRMED=$6 _HMD_SW_SID=sid-1; shift 6
+                if _hmd_sv_allowed "$@"; then echo started; fi""", "_", os.path.join(LIB, SUPERVISE_SH), ran, choice, origin, state, sure] + command,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+            if allowed != (done == "started\n") or (not allowed and "hmd via local --resume sid-1" not in done):
+                s.check(label, False, (command, done))
+                break
+        else:
+            s.check(label, True)
 
 
 @scene("engine")

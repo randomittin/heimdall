@@ -21,7 +21,8 @@
 #                             it ends in `exit`, which then only ends the subshell. The launcher's EXIT trap does not run on an exec
 # What it gives claude (all exported before the child starts; claude is a DIRECT child of HMD_LAUNCHER_PID, as the Stop hook checks)
 #   HMD_LAUNCHER_PID          this launcher's pid: the hook sends USR1 to it
-#   HMD_RESTART_DIR           a 0700 directory ($HEIMDALL_HOME/restart/<pid>, the same one across the exec: the pid is kept) where the hook writes req.json
+#   HMD_RESTART_DIR           a 0700 directory ($HEIMDALL_HOME/restart/<pid>, the same one across the exec: the pid is kept) where the hook writes req.json;
+#                             claude's --append-system-prompt-file names the copy of the launcher's preamble in it (_hmd_sv_keep_preamble)
 #   HMD_LAUNCHER_START_HMD    the hmd version in .claude-plugin/plugin.json when this launcher started (what `heimdall-update-pending` compares with)
 #   HMD_RESTART_TTY           the tty whose atime is the last keystroke (the gate's quiet window); a value already set is kept
 # The phone's switch of the model or the AI (docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md) is served from the same loop by the sibling
@@ -146,6 +147,21 @@ _hmd_sv_tty_restore() {
   if [ -n "$_HMD_SV_STTY" ]; then stty "$_HMD_SV_STTY" 2>/dev/null || true; fi
 }
 
+# the preamble is a temp file of the launcher in /tmp, where macOS removes what nobody has used for three days, and claude ends at once without the file it is
+# given. A switch starts claude again after any time: every start of this launcher is given a copy (0600) in its own directory, which goes with the launcher
+_hmd_sv_keep_preamble() {
+  local i copy="$HMD_RESTART_DIR/preamble"
+  for ((i = 1; i < ${#_HMD_SV_ARGS[@]}; i++)); do
+    if [ "${_HMD_SV_ARGS[$((i - 1))]}" != --append-system-prompt-file ]; then continue; fi
+    if ( umask 077; cat "${_HMD_SV_ARGS[$i]}" > "$copy.tmp.$$" && mv -f "$copy.tmp.$$" "$copy" ) 2>/dev/null; then
+      _HMD_SV_ARGS[$i]=$copy
+    else
+      rm -f "$copy.tmp.$$" 2>/dev/null || true
+      _hmd_sv_log "the preamble could not be copied: ${_HMD_SV_ARGS[$i]} is used, and no switch is made once it is gone"
+    fi
+  done
+}
+
 # everything the supervised path needs; 1 (so the caller launches claude bare) when any of it is missing: a supervisor that could not relaunch is only risk
 _hmd_sv_setup() {
   local lib_dir bin_dir plugin_dir
@@ -190,16 +206,17 @@ _hmd_sv_setup() {
   _HMD_SV_LEVEL=resume
   _HMD_SV_RESUMING=0
   _HMD_SW_ON=0
-  _HMD_SW_STATE=""
   _HMD_SW_TERMED=""
+  _hmd_sv_keep_preamble
   return 0
 }
 
-# what the phone chose for this launcher before an update restart (see HMD_SWITCH_CHOICE above); empty when it chose nothing
+# what the phone chose for this launcher before an update restart (see HMD_SWITCH_CHOICE above); empty when it chose nothing. And what _hmd_sv_allowed goes by
 _hmd_sv_carried() {
   _HMD_SV_CHOICE=""
   _HMD_SV_ORIGIN=""
   _HMD_SV_REENTRY=0
+  _HMD_SV_RAN="" _HMD_SW_STATE="" _HMD_SW_CONFIRMED=0 _HMD_SW_SID=""
   if [ "${HMD_LAUNCHER_PID:-}" = "$$" ]; then
     _HMD_SV_CHOICE=${HMD_SWITCH_CHOICE:-}
     _HMD_SV_ORIGIN=${HMD_SWITCH_ORIGIN:-}
@@ -211,12 +228,16 @@ _hmd_sv_carried() {
 # is this the command of the local backend, `heimdall-local run -- <claude> ...`?
 _hmd_sv_is_local() { [ $# -ge 4 ] && [ "${1##*/} $2 $3" = "heimdall-local run --" ]; }
 
-# in front of every start: a session the phone moved to the local models runs on them or not at all (I2)
+# in front of every start, and the only place that decides it: a session on the local models is started on them or not at all (I2), but for the two ways to the cloud
+# that a person said yes to (I1): the switch in hand goes there and its request was confirmed, or it came from there and goes back. What the session is on is what its
+# last child ran on, whatever a choice or a way back written down somewhere says; before the first child, what an update restart brought (unknown words read as local)
 _hmd_sv_allowed() {
-  case "$_HMD_SV_CHOICE" in local:*) ;; *) return 0 ;; esac
+  local sid=${_HMD_SW_SID:-${HMD_RESUME_SESSION_ID:-}}
   if _hmd_sv_is_local "$@"; then return 0; fi
-  printf '[heimdall] this session was moved to the local models and they could not be set up again, so nothing was started. To go on: hmd via local%s\n' \
-    "${HMD_RESUME_SESSION_ID:+ --resume $HMD_RESUME_SESSION_ID}" >&2
+  case "${_HMD_SV_RAN:-${_HMD_SV_CHOICE:-$_HMD_SV_ORIGIN}}" in ''|cloud|claude|claude:*|third-party) return 0 ;; esac
+  case "$_HMD_SW_STATE:$_HMD_SW_CONFIRMED" in leaving:1|starting:*|stopping:*) return 0 ;; esac
+  printf '[heimdall] this session is on the local models and is not moved to the cloud by itself, so nothing was started. To go on: hmd via local%s\n' \
+    "${sid:+ --resume $sid}" >&2
   return 1
 }
 
@@ -227,6 +248,8 @@ _hmd_sv_start() {
   if ! _hmd_sv_allowed "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then return 0; fi
   "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} <&0 &
   _HMD_SV_PID=$!
+  _HMD_SV_RAN=cloud
+  if _hmd_sv_is_local "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then _HMD_SV_RAN=local; fi
   _HMD_SV_PENDING_LINE="$(_hmd_sv_q "$_HMD_SV_PENDING") --launcher-start-hmd $(_hmd_sv_q "$_HMD_SV_START_HMD") --pid $_HMD_SV_PID"
   if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_publish || true; fi
   _HMD_SV_STARTED=$SECONDS  # after the publishing, which can take seconds: a resume that failed meanwhile still counts as one that failed fast
@@ -462,7 +485,7 @@ hmd_supervised_launch() {
   trap ':' USR1
   trap - INT
   if [ "$_HMD_SW_ON" = 1 ]; then _hmd_sw_over "$rc" || true; fi
-  rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" 2>/dev/null || true
+  rm -f "$HMD_RESTART_DIR/req.json" "$HMD_RESTART_DIR/restarting.json" "$HMD_RESTART_DIR/supervisor.log" "$HMD_RESTART_DIR/preamble" 2>/dev/null || true
   rmdir "$HMD_RESTART_DIR" 2>/dev/null || true
   return "$rc"
 }

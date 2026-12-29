@@ -33,6 +33,8 @@ The "Not yet known" points were settled by E1-E3 (section 8), run 2026-12-29: pa
 
 The transcript records the model that answered, so every relaunch passes `--model` (never leaves resume to restore `qwen`).
 
+As built (measured offline, 2.1.358): a resume without `--model` does not restore `qwen`; it goes on with the model the last turn asked for (`requestedModel` in the transcript; `message.model` is who signed the answer) or, when that is not recorded or is retired, with the configured one. `--model default` is the built-in default, whatever the person has configured. So a relaunch onto a choice passes `--model`, the way back mostly goes without it (4.1 step 7), and `claude:default` passes the configured model: `ANTHROPIC_MODEL` (an `env` block of the settings before the environment), then `model`, each from the folder's `.claude/settings.local.json`, its `.claude/settings.json`, `~/.claude/settings.json`; only with none of them `default`. Managed settings are not read.
+
 ### 1.2 Sizes
 
 Measured on this laptop: `qwen` (fast) ctx 131072, `muse` (strong) ctx 32768. hmd's own prompt takes about 34,000 tokens. Claude Code compacts no earlier than 100,000 (`MIN_COMPACT_WINDOW`), and the gateway reserves 31,072 for the answer.
@@ -77,6 +79,11 @@ The supervisor only runs for an interactive `hmd` with a TTY and `HMD_AUTO_RESTA
 6. **Ready.** New claude's `~/.claude/sessions/<pid>.json` shows `idle` within 90 s (180 s local). Then `done`.
 7. **Rollback.** Child exits before ready, or not ready in time: the new command never gets the `--continue` / fresh fallback. Start the previous command with the same session id (which keeps that fallback), report `rolled-back` with a reason. One rollback; if that dies too, print the command that opens that conversation again: `hmd via claude-code --resume <id>` or `hmd via local --resume <id>`. As built `hmd --resume <id>` passes a conversation id to claude (before, it picked only a background session and otherwise continued the last conversation).
 8. **TERM ignored** 20 s: `failed` / `term-ignored`, session left alone. A later exit 143 restarts the **previous** command.
+
+As built:
+- Step 5 first looks at every file that the new and the previous command need. One missing: `failed` / `start-failed`, old child untouched.
+- Steps 7 and 8: the previous command comes back on the model that was running: with the `--model` it had been given while it had not answered yet, afterwards without one (1.1), and with its last model named when the failed child had answered in between. A `/model` typed with no answer after it is not in the conversation and is not brought back, as with any resume.
+- Step 8: a later exit 143 restarts the command that child ran: the previous one, or, when it was the new child that was not ready and would not end, the new one with the local model chosen since.
 
 A phone-started side run (quick ask, launch) may stay local after a switch to cloud if the relay client was started from a local session (`bin/lib/hmd_local_context.py`); that errs safe and is left alone.
 
@@ -136,7 +143,7 @@ Additive key on `/api/state` and every state frame. Absent = the laptop is too o
 }
 ```
 
-- `ai`: `claude` | `local` | `third-party` (launched under `hmd fallback` switch routing). `model` is the transcript's last model, matched against `[A-Za-z0-9._\[\]-]{1,64}`, else null.
+- `ai`: `claude` | `local` | `third-party` (launched under `hmd fallback` switch routing). `model` signed the conversation's last answer, matched against `[A-Za-z0-9._\[\]-]{1,64}`, else null; null too from a switch to the first answer after it, when the last one is still the previous model's (the app shows only the AI's name then).
 - `status`: `queued` | `preparing` | `switching`. `outcome`: `done` | `rolled-back` | `failed` | `expired` | `cancelled`.
 - Choice `reason`: `session-too-large`, `session-size-unknown`, `context-too-small`, `local-down`, `not-signed-in`, `fallback-switch-on`, `laptop-consent-needed`.
 - `last.reason`: `local-start-failed`, `local-model-missing`, `cloud-probe-failed`, `session-too-large`, `start-failed`, `ready-timeout`, `term-ignored`.
@@ -151,7 +158,7 @@ Additive key on `/api/state` and every state frame. Absent = the laptop is too o
 
 ### 5.5 Files between phone side and launcher
 
-In `$HEIMDALL_HOME/restart/<launcher_pid>/` (0700, files 0600, atomic rename): `launcher.json` (pid, process start time, repo realpath, child pid, ai, choice, origin, cloud_ready, routed), `switch.json` (request), `switch-status.json`, `local-strategy`, `notice.json`. After writing `switch.json` the phone side sends `USR1` only when the recorded pid's start time still matches, and re-sends while a request stays unacknowledged for 5 s. The supervisor writes `launcher.json` only after its trap is installed and removes it before any exec or exit. It touches `<repo>/.heimdall/ui/switch.rev` on each status change (added to `WATCH_SOURCES`).
+In `$HEIMDALL_HOME/restart/<launcher_pid>/` (0700, files 0600, atomic rename): `launcher.json` (pid, process start time, repo realpath, child pid, ai, choice, origin, cloud_ready, routed, and what the child was started with: model, session, mark = the transcript's size then), `switch.json` (request), `switch-status.json`, `local-strategy`, `notice.json`, `preamble` (the supervisor's copy of the launcher's temp preamble, given to every child: macOS empties `/tmp` after three idle days). After writing `switch.json` the phone side sends `USR1` only when the recorded pid's start time still matches, and re-sends while a request stays unacknowledged for 5 s. The supervisor writes `launcher.json` only after its trap is installed and removes it before any exec or exit. It touches `<repo>/.heimdall/ui/switch.rev` on each status change (added to `WATCH_SOURCES`).
 
 ## 6. Security
 
