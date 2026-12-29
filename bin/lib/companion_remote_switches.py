@@ -5,6 +5,8 @@ them is bin/lib/companion_ui_controls.py; this module is what it asks, and the c
 
     $HEIMDALL_HOME/remote-launch.json   {"enabled": bool, "since": "<iso>"}   the launch switch   (off unless a person flipped it)
     $HEIMDALL_HOME/remote-merge.json    {"enabled": bool, "since": "<iso>"}   the merge switch    (a separate decision)
+    $HEIMDALL_HOME/remote-cloud.json    {"enabled": bool, "since": "<iso>"}   the cloud consent: a session started on local models
+                                        may be switched to Claude from the phone (bin/lib/hmd_session_switch.py; off unless flipped)
     $HEIMDALL_HOME/app/launch-allowlist.json  (0600, in a 0700 directory)
         [{"id": "r-3fa9", "label": "heimdall", "path": "<abs, never sent to the phone>", "merge": false}]
         id = "r-" + the first 4 hex of sha256 of the REALPATH; the path is realpath'd when it is added and re-checked on
@@ -15,6 +17,7 @@ them is bin/lib/companion_ui_controls.py; this module is what it asks, and the c
     hmd app remote-launch on|off|status [--repo DIR]     (bin/heimdall-app delegates here: python3 <this file> remote-launch ...)
     hmd app remote-merge  on|off|status [--repo DIR]
     hmd app remote-asks   on|off|status [--repo DIR]     (the phone's read-only quick-ask, bin/lib/companion_quick_ask.py)
+    hmd app remote-cloud  on|off|status [--repo DIR]     (inside a local session hmd refuses it: run it outside, hmd via claude-code app ...)
     hmd app launch-allow <repo-path> [--merge] | --remove <id> | --list
     status-line [--repo DIR]                            one line for `hmd app status`: both switches and the allowlist size
 
@@ -48,11 +51,11 @@ from importlib.util import module_from_spec, spec_from_file_location
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 SWITCHES = {"launch": "remote-launch.json", "merge": "remote-merge.json", "dashboards": "remote-dashboards.json",
-            "asks": "remote-asks.json", "alerts": "remote-alerts.json"}
+            "asks": "remote-asks.json", "alerts": "remote-alerts.json", "cloud": "remote-cloud.json"}
 CLI_SWITCH = {"remote-launch": "launch", "remote-merge": "merge", "remote-dashboards": "dashboards", "remote-asks": "asks",
-              "remote-alerts": "alerts"}
+              "remote-alerts": "alerts", "remote-cloud": "cloud"}
 SWITCH_WORDS = {"launch": "remote launch", "merge": "remote merge", "dashboards": "remote dashboards", "asks": "remote asks",
-                "alerts": "remote alerts"}
+                "alerts": "remote alerts", "cloud": "remote cloud"}
 OPEN_SWITCHES = frozenset(("dashboards", "alerts"))   # a switch that is the whole gate: its action acts on the session's own repo, no allowlist
 SWITCH_MAX_BYTES = 4096
 ALLOWLIST_REL = os.path.join("app", "launch-allowlist.json")
@@ -355,6 +358,7 @@ USAGE = ("usage: hmd app remote-launch on|off|status [--repo DIR]\n"
          "       hmd app remote-dashboards on|off|status [--repo DIR]\n"
          "       hmd app remote-asks on|off|status [--repo DIR]\n"
          "       hmd app remote-alerts on|off|status [--repo DIR]\n"
+         "       hmd app remote-cloud on|off|status [--repo DIR]\n"
          "       hmd app launch-allow <repo-path> [--merge] | --remove <id> | --list\n")
 
 
@@ -433,6 +437,10 @@ def _cmd_switch(switch, cmd, rest):
         _say("remote alerts: on -- a threshold the phone sets on a number tile is evaluated on this laptop after every producer run and "
              "delivered as a push (kind tile_alert); it needs remote dashboards on and a push registration. Turn it off with: hmd app "
              "remote-alerts off")
+        return 0
+    elif switch == "cloud":
+        _say("remote cloud: on -- the paired phone can switch a session that started on local models to Claude, after confirming on the "
+             "phone: the whole conversation is then sent to Anthropic and can cost money. Turn it off with: hmd app remote-cloud off")
         return 0
     else:
         _say("remote merge: on -- the paired phone can merge a pull request for a repo allowlisted with --merge, only while "

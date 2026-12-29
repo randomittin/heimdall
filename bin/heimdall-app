@@ -395,6 +395,13 @@
 #                              refuses unless stdin is a terminal; `off` and `status` need no terminal. State, 0600:
 #                              $HEIMDALL_HOME/remote-alerts.json. Delegates to bin/lib/companion_remote_switches.py; the
 #                              alerts are bin/lib/dashboard_alerts.py.
+#   hmd app remote-cloud on|off|status [--repo DIR]
+#                              Consent for the paired phone to switch a running session that started on local models to Claude
+#                              in the cloud (the phone still confirms each time; capability switch-v1): the conversation is
+#                              then sent to Anthropic and can cost money. Off by default. `on` refuses unless stdin is a
+#                              terminal, and inside a local session hmd refuses it: run it outside, as hmd via claude-code app
+#                              remote-cloud on. State, 0600: $HEIMDALL_HOME/remote-cloud.json. Delegates to
+#                              bin/lib/companion_remote_switches.py; the switch itself is bin/lib/companion_session_switch.py.
 #   hmd app controls on|off|status [--repo DIR]
 #                              The paired phone's remote controls (capability
 #                              controls-v1: interrupt, save-checkpoint, hook-toggle,
@@ -5001,7 +5008,7 @@ case "$CMD" in
   add-device) cmd_add_device "$@"; exit $? ;;
   doctor) cmd_doctor "$@"; exit $? ;;
   remote-login) cmd_remote_login "$@"; exit $? ;;
-  remote-launch|remote-merge|launch-allow|remote-dashboards|remote-asks|remote-alerts) cmd_remote_switches "$CMD" "$@"; exit $? ;;
+  remote-launch|remote-merge|launch-allow|remote-dashboards|remote-asks|remote-alerts|remote-cloud) cmd_remote_switches "$CMD" "$@"; exit $? ;;
   controls) cmd_controls "$@"; exit $? ;;
   push-test) cmd_push_test "$@"; exit $? ;;
   *)
