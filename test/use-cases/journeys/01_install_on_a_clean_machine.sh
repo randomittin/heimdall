@@ -10,6 +10,7 @@
 #        Their own profile line and settings key are still there; Claude Code was told about the plugin (marketplace add, plugins install); no keychain access
 #     5. running it again is idempotent: exit 0, still one PATH line, same commit
 #     6. the next step the README gives works from the installed hmd: `hmd attack ~/.heimdall/fixtures/attack/buggy-webhook --yes` is DENIED
+#     7. every subcommand that hands over to a sibling tool reaches it through the installed symlink, and `bin/hmd` reached by a symlink does too
 #
 # Engines reused: test/install-stranger.test.sh (stranger HOME, PATH setup, statusline, idempotency), test/install-validate.test.sh (fake claude, local source).
 # Mutants (test/use-cases/mutants.list): the PATH line is never written, the entry points are copies instead of symlinks.
@@ -86,5 +87,28 @@ if [ "$(git -C "$INSTALLED" rev-parse HEAD 2>/dev/null)" = "$UC_SHA" ]; then uc_
 uc_run "$UC_HOME" "$UC_WORK" -- "$UC_HOME/.local/bin/hmd" attack "$UC_HOME/.heimdall/fixtures/attack/buggy-webhook" --yes
 uc_rc "hmd attack ~/.heimdall/fixtures/attack/buggy-webhook, as the README says, is DENIED" 1
 uc_has "…with the verdict card" "$UC_OUT" 'VERDICT: DENIED'
+
+# 7. subcommands that hand over to a sibling tool. $0 is the symlink in ~/.local/bin, where no sibling lives, so each must answer exactly as the
+# installed tool itself does. Only --help: nothing is started or changed.
+for pair in caveman:caveman volatile-repo-guard:volatile-repo-guard ui:ui inbox:inbox-deliver app:app settings-guard:settings-guard hooks:hooks \
+  caveman-audit:caveman-compliance cost-forensics:cost-forensics branch-context:branch-context collision:collision task:task land:land \
+  issue:issue-corpus memory:memory vm-bench:vm-bench caveman-eval:caveman-eval web:web plan-verify:plan-verify metric-audit:metric-compliance \
+  unconnected:unconnected; do
+  arm="${pair%%:*}"; tool="$(dirname "$real_launcher")/heimdall-${pair#*:}"
+  uc_run "$UC_HOME" "$UC_WORK" -- "$tool" --help
+  want_rc="$UC_RC"; want="$(cat "$UC_OUT" "$UC_ERR")"
+  uc_run "$UC_HOME" "$UC_WORK" -- "$UC_HOME/.local/bin/hmd" "$arm" --help
+  if [ "$UC_RC" = "$want_rc" ] && [ -n "$want" ] && [ "$(cat "$UC_OUT" "$UC_ERR")" = "$want" ]; then
+    uc_ok "hmd $arm --help through the symlink reaches heimdall-${pair#*:}"
+  else
+    uc_bad "hmd $arm --help through the symlink does not answer as heimdall-${pair#*:} does (rc $UC_RC, want $want_rc)" "$(head -c 200 "$UC_ERR")"
+  fi
+done
+# a new arm written the old way is caught here even though it is not in the list above
+uc_lacks "no arm of the launcher looks for its sibling beside the path it was invoked by" "$real_launcher" 'dirname "\$0"'
+mkdir -p "$UC_ROOT/elsewhere"
+ln -s "$(dirname "$real_launcher")/hmd" "$UC_ROOT/elsewhere/hmd"
+uc_run "$UC_HOME" "$UC_WORK" -- /bin/bash "$UC_ROOT/elsewhere/hmd" app --help
+uc_rc "a symlink to bin/hmd in another directory runs a sibling subcommand" 0
 
 uc_finish

@@ -3370,7 +3370,7 @@ EOF
     # enforcement -- a hook can only inject text, never verify the model
     # followed it. For the measured read-back, see `caveman-audit` below.
     shift
-    _cavl="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman"
+    _cavl="$PLUGIN_DIR/bin/heimdall-caveman"
     if [ -x "$_cavl" ]; then exec "$_cavl" "$@"; fi
     echo "error: heimdall-caveman not found at $_cavl" >&2; exit 2
     ;;
@@ -3380,7 +3380,7 @@ EOF
     # That pairing destroyed 16 unpushed commits on 2026-09-14
     # (/private/tmp/rally-cc-aggregator, cleared on reboot).
     shift
-    _vrg="$(cd "$(dirname "$0")" && pwd)/heimdall-volatile-repo-guard"
+    _vrg="$PLUGIN_DIR/bin/heimdall-volatile-repo-guard"
     if [ -x "$_vrg" ]; then exec "$_vrg" "$@"; fi
     echo "error: heimdall-volatile-repo-guard not found at $_vrg" >&2; exit 2
     ;;
@@ -3389,7 +3389,7 @@ EOF
     # (.planning/plans/PLAN-companion-ui.md, Wave 1). A READ-ONLY renderer over
     # the state hmd already writes; binds 127.0.0.1 with a per-launch token.
     shift
-    _ui="$(cd "$(dirname "$0")" && pwd)/heimdall-ui"
+    _ui="$PLUGIN_DIR/bin/heimdall-ui"
     if [ -x "$_ui" ]; then exec "$_ui" "$@"; fi
     echo "error: heimdall-ui not found at $_ui" >&2; exit 2
     ;;
@@ -3399,7 +3399,7 @@ EOF
     # `hmd ui`'s POST /api/send) into this session. Modes: stop|prompt|tmux|
     # status -- see bin/heimdall-inbox-deliver --help.
     shift
-    _inbox="$(cd "$(dirname "$0")" && pwd)/heimdall-inbox-deliver"
+    _inbox="$PLUGIN_DIR/bin/heimdall-inbox-deliver"
     if [ -x "$_inbox" ]; then exec "$_inbox" "$@"; fi
     echo "error: heimdall-inbox-deliver not found at $_inbox" >&2; exit 2
     ;;
@@ -3409,7 +3409,7 @@ EOF
     # (.planning/plans/PLAN-hmd-app-connect.md, Wave 2). Subcommands:
     # connect|status|disconnect|doctor -- see bin/heimdall-app --help.
     shift
-    _app="$(cd "$(dirname "$0")" && pwd)/heimdall-app"
+    _app="$PLUGIN_DIR/bin/heimdall-app"
     if [ -x "$_app" ]; then exec "$_app" "$@"; fi
     echo "error: heimdall-app not found at $_app" >&2; exit 2
     ;;
@@ -3436,7 +3436,7 @@ EOF
     # settings.json env block, which are applied on every launch and
     # invisible to `env` (bin/heimdall-settings-guard).
     shift
-    _sg="$(cd "$(dirname "$0")" && pwd)/heimdall-settings-guard"
+    _sg="$PLUGIN_DIR/bin/heimdall-settings-guard"
     if [ -x "$_sg" ]; then exec "$_sg" "$@"; fi
     echo "error: heimdall-settings-guard not found at $_sg" >&2; exit 2
     ;;
@@ -3447,7 +3447,7 @@ EOF
     # task-prompt path and launched Claude with "hooks --help" as the task.
     # Bare `hooks` and `hooks help` map to --help (argparse has no `help` sub).
     shift
-    _hk="$(cd "$(dirname "$0")" && pwd)/heimdall-hooks"
+    _hk="$PLUGIN_DIR/bin/heimdall-hooks"
     if [ -x "$_hk" ]; then
       case "${1:-}" in ""|help) exec "$_hk" --help ;; esac
       exec "$_hk" "$@"
@@ -3501,7 +3501,7 @@ EOF
     # removable content and deliberately claims nothing about savings, since
     # a keyword count cannot see paraphrase-level compression.
     shift
-    _cav="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman-compliance"
+    _cav="$PLUGIN_DIR/bin/heimdall-caveman-compliance"
     if [ -x "$_cav" ]; then exec "$_cav" "$@"; fi
     echo "error: heimdall-caveman-compliance not found at $_cav" >&2; exit 2
     ;;
@@ -3522,7 +3522,7 @@ EOF
     # billing, not Claude API token spend); that tool is invoked directly by
     # path and has no arm in this dispatcher.
     shift
-    _costf="$(cd "$(dirname "$0")" && pwd)/heimdall-cost-forensics"
+    _costf="$PLUGIN_DIR/bin/heimdall-cost-forensics"
     if [ -x "$_costf" ]; then exec "$_costf" "$@"; fi
     echo "error: heimdall-cost-forensics not found at $_costf" >&2; exit 2
     ;;
@@ -3534,7 +3534,7 @@ EOF
     # ON DEMAND, never dumped. Solo repo -> own-context-only, no crash. Engine:
     # bin/lib/branch_context.py. 8/8 test/si3-branch-context.test.sh.
     shift
-    _bctx="$(cd "$(dirname "$0")" && pwd)/heimdall-branch-context"
+    _bctx="$PLUGIN_DIR/bin/heimdall-branch-context"
     if [ -x "$_bctx" ]; then exec "$_bctx" "$@"; fi
     echo "error: heimdall-branch-context not found at $_bctx" >&2; exit 2
     ;;
@@ -3548,7 +3548,7 @@ EOF
     # no merged file -- the verdict is the job, not the merge. 11/11
     # test/team-collision.test.sh.
     shift
-    _coll="$(cd "$(dirname "$0")" && pwd)/heimdall-collision"
+    _coll="$PLUGIN_DIR/bin/heimdall-collision"
     if [ -x "$_coll" ]; then exec "$_coll" "$@"; fi
     echo "error: heimdall-collision not found at $_coll" >&2; exit 2
     ;;
@@ -3562,7 +3562,7 @@ EOF
     # never enforces. Consumed by heimdall-team-board (board/leaderboard).
     # 23/23 test/heimdall-team-board.test.sh.
     shift
-    _task="$(cd "$(dirname "$0")" && pwd)/heimdall-task"
+    _task="$PLUGIN_DIR/bin/heimdall-task"
     if [ -x "$_task" ]; then exec "$_task" "$@"; fi
     echo "error: heimdall-task not found at $_task" >&2; exit 2
     ;;
@@ -3577,7 +3577,7 @@ EOF
     # forward / history rewrite / credential ops always STOP for a human.
     # 18/18 test/land-flow.test.sh; conformance/gates/land-reversibility.
     shift
-    _land="$(cd "$(dirname "$0")" && pwd)/heimdall-land"
+    _land="$PLUGIN_DIR/bin/heimdall-land"
     if [ -x "$_land" ]; then exec "$_land" "$@"; fi
     echo "error: heimdall-land not found at $_land" >&2; exit 2
     ;;
@@ -3591,7 +3591,7 @@ EOF
     # NOTHING transmits in this build -- the outbox IS the local queue. 48/48
     # across the four test/heimdall-issue-corpus-*.test.sh falsifier suites.
     shift
-    _issc="$(cd "$(dirname "$0")" && pwd)/heimdall-issue-corpus"
+    _issc="$PLUGIN_DIR/bin/heimdall-issue-corpus"
     if [ -x "$_issc" ]; then exec "$_issc" "$@"; fi
     echo "error: heimdall-issue-corpus not found at $_issc" >&2; exit 2
     ;;
@@ -3606,7 +3606,7 @@ EOF
     # test/verified-memory.test.sh, 59/59 test/memory-codec.test.sh, 18/18
     # test/vm-readpath.test.sh.
     shift
-    _vmem="$(cd "$(dirname "$0")" && pwd)/heimdall-memory"
+    _vmem="$PLUGIN_DIR/bin/heimdall-memory"
     if [ -x "$_vmem" ]; then exec "$_vmem" "$@"; fi
     echo "error: heimdall-memory not found at $_vmem" >&2; exit 2
     ;;
@@ -3619,7 +3619,7 @@ EOF
     # fabricated delta, and a non-win prints the null verdict rather than
     # burying it. 29/29 test/vm-bench.test.sh.
     shift
-    _vmb="$(cd "$(dirname "$0")" && pwd)/heimdall-vm-bench"
+    _vmb="$PLUGIN_DIR/bin/heimdall-vm-bench"
     if [ -x "$_vmb" ]; then exec "$_vmb" "$@"; fi
     echo "error: heimdall-vm-bench not found at $_vmb" >&2; exit 2
     ;;
@@ -3637,7 +3637,7 @@ EOF
     # only path that spends real quota and is opt-in behind
     # --confirm-spend (--dry-run shows the call-count estimate for free).
     shift
-    _cev="$(cd "$(dirname "$0")" && pwd)/heimdall-caveman-eval"
+    _cev="$PLUGIN_DIR/bin/heimdall-caveman-eval"
     if [ -x "$_cev" ]; then exec "$_cev" "$@"; fi
     echo "error: heimdall-caveman-eval not found at $_cev" >&2; exit 2
     ;;
@@ -3660,7 +3660,7 @@ EOF
     # docstring for the full security model and test/heimdall-web.test.sh
     # for the falsifiable red-proofs (hermetic, local fixture servers only).
     shift
-    _web="$(cd "$(dirname "$0")" && pwd)/heimdall-web"
+    _web="$PLUGIN_DIR/bin/heimdall-web"
     if [ -x "$_web" ]; then exec "$_web" "$@"; fi
     echo "error: heimdall-web not found at $_web" >&2; exit 2
     ;;
@@ -3675,7 +3675,7 @@ EOF
     # Measures and reports only, like heimdall-deadcode -- cannot force a wave to be
     # treated as verified.
     shift
-    _pv="$(cd "$(dirname "$0")" && pwd)/heimdall-plan-verify"
+    _pv="$PLUGIN_DIR/bin/heimdall-plan-verify"
     if [ -x "$_pv" ]; then exec "$_pv" "$@"; fi
     echo "error: heimdall-plan-verify not found at $_pv" >&2; exit 2
     ;;
@@ -3695,7 +3695,7 @@ EOF
     # gate -- see bin/heimdall-metric-compliance's own header for the full method,
     # its --all repo-wide mode, and its honestly-documented correlation limits.
     shift
-    _mca="$(cd "$(dirname "$0")" && pwd)/heimdall-metric-compliance"
+    _mca="$PLUGIN_DIR/bin/heimdall-metric-compliance"
     if [ -x "$_mca" ]; then exec "$_mca" "$@"; fi
     echo "error: heimdall-metric-compliance not found at $_mca" >&2; exit 2
     ;;
@@ -4148,7 +4148,7 @@ EOF
     # --advise never exits nonzero (SessionStart notice, TTL-cached). 33/33
     # test/heimdall-unconnected.test.sh.
     shift
-    _unconn="$(cd "$(dirname "$0")" && pwd)/heimdall-unconnected"
+    _unconn="$PLUGIN_DIR/bin/heimdall-unconnected"
     if [ -x "$_unconn" ]; then exec "$_unconn" "$@"; fi
     echo "error: heimdall-unconnected not found at $_unconn" >&2; exit 2
     ;;
