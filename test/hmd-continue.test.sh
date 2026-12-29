@@ -1011,7 +1011,7 @@ expect_refused "6q. a relative HEIMDALL_HOME (it would mean the cwd, the reposit
 # install.sh clones the plugin INTO the account's own home, so there the records are kept although that home is a git work tree of its own -- the handoff
 # record and the session ledger alike -- and a repository that is the install itself is still refused. The account database is stood in, in-process.
 if python3 -I - "$REPO/bin/lib" "$TMPROOT/installed" "$(phys "$P")" >"$TMPROOT/inst.out" 2>&1 <<'PY'
-import os, pwd, subprocess, sys, time, types
+import json, os, pwd, subprocess, sys, time, types
 lib, account, repo = sys.argv[1], sys.argv[2], sys.argv[3]
 own = os.path.join(account, ".heimdall")
 os.makedirs(own, mode=0o700)
@@ -1031,9 +1031,38 @@ own_real = os.path.realpath(own)
 reason = continue_.keep_record(own_real, "0badc0de", ts)
 assert reason and "git work tree" in reason and continue_.look_up(own_real)[0] is None, ("the install as the repo", reason)
 assert handoff.record(own_real, backend="claude-code") is False, "the install as the repo, session record"
+
+
+# the READ side: a well-formed record PLANTED where the store is refused is not believed (the refused writes above left nothing there to read)
+def plant(base, store, name, body):
+    os.makedirs(os.path.join(base, store), mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(base, store, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, json.dumps(body).encode("utf-8"))
+    os.close(fd)
+
+
+def kept_as(store, name):
+    with open(os.path.join(own, store, name), encoding="utf-8") as source:
+        return name, json.load(source)
+
+
+mine = {"continue": kept_as("continue", continue_.record_name(repo)), "handoff": kept_as("handoff", handoff._record_name(repo))}
+plant(own, "continue", continue_.record_name(own_real), dict(mine["continue"][1], repo=own_real))
+plant(own, "handoff", handoff._record_name(own_real), dict(mine["handoff"][1], repo=own_real))
+found, why = continue_.look_up(own_real)
+assert found is None and "git work tree" in why, ("read, the install as the repo", found, why)
+assert handoff._read_store(own_real) is None, "session read, the install as the repo"
+# the same records in a home outside every work tree are believed (the plant is good), and in a home that is a directory of the install are not
+for base, believed in ((os.path.join(account, "plain"), True), (os.path.join(own, "below"), False)):
+    for store, (name, body) in mine.items():
+        plant(base, store, name, body)
+    os.environ["HEIMDALL_HOME"] = base
+    found, why = continue_.look_up(repo)
+    assert (found is not None) is believed and (believed or "git work tree" in why), ("read, HEIMDALL_HOME", base, found, why)
+    assert (handoff._read_store(repo) is not None) is believed, ("session read, HEIMDALL_HOME", base)
 PY
 then
-  ok "6s. an own home that is the install's git clone keeps and believes the handoff record and the session ledger -- and refuses both when the repository asked about is that clone itself"
+  ok "6s. an own home that is the install's git clone keeps and believes the handoff record and the session ledger -- and neither writes nor believes them when the repository asked about is that clone itself, nor believes them in a home that is a directory of it"
 else
   bad "6s. records in an installed (git clone) own home: $(tail -c 300 "$TMPROOT/inst.out")"
 fi
