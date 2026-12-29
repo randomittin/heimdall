@@ -1,6 +1,6 @@
 # Switch model and AI of a running hmd session from the phone
 
-Date: 2026-12-29. Repos: heimdall (laptop, base `92e708b`), hmdapp (app). Status: design, proposed; dispatch no task until the decisions in section 10 are answered.
+Date: 2026-12-29. Repos: heimdall (laptop, base `92e708b`), hmdapp (app). Status: built (tasks T0-T5, branches `feat/phone-model-ai-switch`) with the recommended defaults of section 10; where the build differs from the design the text says "As built".
 
 Operator requirement, verbatim: "auto pairing by github along iwht model switch and AI switch from app itself is needed too". Auto pairing is designed and built (`2026-12-26-github-auto-login.md`). It is out of scope here; nothing below may change it.
 
@@ -28,6 +28,8 @@ Operator requirement, verbatim: "auto pairing by github along iwht model switch 
 | Claude -> Claude, other model | The API drops thinking blocks the new model cannot read; the request does not fail (Anthropic preserved-thinking docs, "Switching models mid-conversation"). | E2 |
 | Cloud -> local | Measured 2026-12-29: `llama-server` `/v1/messages` with a signed `thinking` block in history answered 200, correctly. | E3 (through Claude Code, with tool calls) |
 | Local -> cloud | Measured: `llama-server` emits `thinking` blocks with `"signature":""`, and local transcripts on this laptop hold them, with `"model":"qwen"` / `"muse"`. The API rejects a bad signature with 400. Claude Code 2.1.358 contains a strip-and-retry path for rejected thinking signatures. | E1 (does that path cover `""`) |
+
+The "Not yet known" points were settled by E1-E3 (section 8), run 2026-12-29: passed.
 
 The transcript records the model that answered, so every relaunch passes `--model` (never leaves resume to restore `qwen`).
 
@@ -71,9 +73,9 @@ The supervisor only runs for an interactive `hmd` with a TTY and `HMD_AUTO_RESTA
 2. **Preflight, cloud target.** `claude --safe-mode -p "Reply OK" --model <m> --tools "" --no-session-persistence`, 60 s, with the environment the new child will get. Catches not signed in, no model access, no network. Costs one tiny call.
 3. **Safe moment.** `heimdall-restart-gate --for switch`: supervised; claude `status == idle` for 3 s; no live subagents, sweeps or background tasks; keyboard quiet 30 s. Skips the update-only conditions (opt-out file, pending update, Stop timing, loop guard, git mid-operation). Two SAFE answers, as today. The gate's reason token is shown as `blocked`.
 4. **Busy turn.** Nothing is interrupted. The request waits; the app offers the existing Stop turn button. Choosing the current choice cancels a waiting request. A different choice replaces it. From `switching` on: `switch-in-progress`.
-5. **Swap.** Size re-check, `heimdall-checkpoint write`, one TERM to the supervisor's own child, tty restore, start the new child. If the conversation has no transcript yet, start without `--resume`.
+5. **Swap.** Size re-check, one TERM to the supervisor's own child, tty restore, start the new child. If the conversation has no transcript yet, start without `--resume`. As built there is no `heimdall-checkpoint write` here (an update restart runs one): it also writes `.planning/settings.json`, which would break I8. Claude's own SessionEnd hook, which runs when the TERM ends it, saves a checkpoint as on any exit (that one stamps phase and time there, never the choice).
 6. **Ready.** New claude's `~/.claude/sessions/<pid>.json` shows `idle` within 90 s (180 s local). Then `done`.
-7. **Rollback.** Child exits before ready, or not ready in time: the new command never gets the `--continue` / fresh fallback. Start the previous command with the same session id (which keeps that fallback), report `rolled-back` with a reason. One rollback; if that dies too, print the exact `hmd [via local] --resume <id>` command.
+7. **Rollback.** Child exits before ready, or not ready in time: the new command never gets the `--continue` / fresh fallback. Start the previous command with the same session id (which keeps that fallback), report `rolled-back` with a reason. One rollback; if that dies too, print the command that opens that conversation again: `hmd via claude-code --resume <id>` or `hmd via local --resume <id>`. As built `hmd --resume <id>` passes a conversation id to claude (before, it picked only a background session and otherwise continued the last conversation).
 8. **TERM ignored** 20 s: `failed` / `term-ignored`, session left alone. A later exit 143 restarts the **previous** command.
 
 A phone-started side run (quick ask, launch) may stay local after a switch to cloud if the relay client was started from a local session (`bin/lib/hmd_local_context.py`); that errs safe and is left alone.
@@ -178,9 +180,9 @@ A card "AI and model" on the Status tab under Controls (`app/(tabs)/session.tsx`
 
 No optimistic state: what is shown as current comes from the state frame. All laptop strings render as `Text`.
 
-## 8. Experiments that need a person's go (they spend cloud calls; not run)
+## 8. Experiments (they spend cloud calls): E1-E3 run 2026-12-29, all passed
 
-Run in an empty directory. `S=$(uuidgen | tr A-Z a-z)` before each; `L=/Users/rally/src/heimdall-wt-switch/bin/heimdall-local`.
+As built, E1 passing means T3 needed no transcript copy. To run them again, in an empty directory. `S=$(uuidgen | tr A-Z a-z)` before each; `L=/Users/rally/src/heimdall-wt-switch/bin/heimdall-local`.
 
 E1, local -> cloud (gates task T3):
 ```
@@ -216,7 +218,7 @@ Found while reading, not fixed here: update restarts never fire for local sessio
 | D1 | May the phone move a session that started `via local` to cloud with only its confirm? | No: also require `hmd app remote-cloud on` once at the laptop. Sessions that started on cloud need only the confirm, including the return from local. |
 | D2 | Must "switch AI" include Cursor / Codex / agy / Grok? | Not in v1. It would be a new conversation from a summary, and the phone may lose control of the session. |
 | D3 | A conversation too big for local models (today over 100,000 tokens): refuse, or compact automatically (one more cloud call, lossy)? | Refuse with the reason; `/compact` at the laptop. |
-| D4 | Run E1-E3 (a few cloud calls)? | Yes, before T3. |
+| D4 | Run E1-E3 (a few cloud calls)? | Yes, before T3. Run 2026-12-29: passed. |
 
 ## 11. Tasks
 
@@ -284,7 +286,7 @@ Found while reading, not fixed here: update restarts never fire for local sessio
 ### T5: wire the gate, ship list, docs
 - Wave 3. Dependencies: T0, T3, T4. Agent: `hmd:coder` (graded afterwards by `hmd:verifier`). Model: `sonnet`, default.
 - Read first: `test/use-cases/run.sh`, `test/use-cases/mutants.list`, `bin/heimdall-runtime-closure`.
-- Files: modify `test/use-cases/mutants.list`, `release/runtime-files.txt` (regenerated by `bin/heimdall-runtime-closure`), `README.md` (phone section).
+- Files: modify `test/use-cases/mutants.list`, `release/runtime-files.txt` (regenerated by `bin/heimdall-runtime-closure`), `README.md` (phone section). As built also `bin/heimdall` and `bin/lib/hmd_supervise_switch.sh` (`--resume <id>`, section 4.1 step 7) and `CHANGELOG.md`.
 - Mutants that must go RED on journey 13: preflight result ignored; `--resume` dropped on swap; cloud accepted without `confirm`; rollback starts the new command instead of the previous; update restart forgets the choice.
 - Oracle gate: no domain in `evals/oracles/registry.json` matches. `gate_type: trace-diff`, `independent: true`: the expected traces come from T0's author, who writes no product code. Falsifiable through the mutants.
 - Acceptance:
@@ -324,11 +326,11 @@ Before the final merge, recommend (run only on the developer's say-so): heimdall
 
 | Risk | Prob. | Impact | Mitigation | Owner |
 |---|---|---|---|---|
-| Cloud rejects local thinking blocks | med | high | E1 first; transcript-copy fallback | T3 |
+| Cloud rejects local thinking blocks | med | high | E1 passed 2026-12-29: no transcript copy built | T3 |
 | Resume dialog blocks the new child | med | med | E2; ready timeout and rollback | T3 |
 | Uncached full-context request on every cloud switch | high | med | size shown in the confirm sheet | T2 |
 | Local model handles a long cloud conversation badly or slowly | med | med | size rule, probe, one tap back | T1 |
-| TERM kills work the gate cannot see | low | high | same gate as updates, keyboard quiet, checkpoint | T3 |
+| TERM kills work the gate cannot see | low | high | same gate as updates, keyboard quiet, claude's SessionEnd checkpoint | T3 |
 | Supervisor regression breaks update restarts | med | high | existing suites in T3 acceptance, journey 13 scenario 6 | T3 |
 | Silent cloud after a failure or restart | low | high | I1-I3 with tests and mutants | T3, T5 |
 | A running background shell keeps claude's status at `shell`, so a switch waits | med | low | `blocked` shown, 900 s expiry | T3 |
@@ -337,7 +339,7 @@ Before the final merge, recommend (run only on the developer's say-so): heimdall
 
 | Claim | Task | Command that settles it |
 |---|---|---|
-| How `release/runtime-files.txt` is regenerated | T5 | `bin/heimdall-runtime-closure --help` |
+| How `release/runtime-files.txt` is regenerated | T5 | settled: `bin/heimdall-runtime-closure list > release/runtime-files.txt` |
 | Self-review only: no independent reviewer agent has read this plan | before dispatch | spawn `hmd:reviewer` on this file |
 
 ## OUT OF SCOPE
