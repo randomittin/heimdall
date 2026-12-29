@@ -73,6 +73,11 @@ tree") refused: neither on nor off could be recorded, every approval, grant and 
   I3  everything else is refused as it was: the repo asked about being the install (or a directory of it), an install nested in another work tree (a dotfiles $HOME), a directory of the
       install or another clone as HEIMDALL_HOME, a `.git` on the way to the store, a home that is a link to a clone, a seam that is a clone; a project with a `.git` of its own is another repository
   I4  what makes a record believable is unchanged inside it: loose permissions, a link, another account's home
+A CHOICE IS FOR A REPOSITORY. A session is opened in any folder and any work tree of one:
+  I5  a choice made at the root or in a subfolder holds in all of them; a nested repository has its own
+  I6  a disconnect in the main checkout or in a linked worktree covers all of them, a connect in one that git lists undoes it, and a directory that only claims to be one cannot
+  I7  so it does where there is no main checkout to record it for: a bare repository with worktrees, in their folder or somewhere else, and a git directory kept somewhere else
+  I8  an off that a released version recorded for one worktree alone covers the others, until a later connect
 Scaled like the other pair-window cases: the relay keeps a registration 2 s (the real one 360 s), the floor is 0.5 s (300 s) and the lead 0.2 s
 (10 s). The window this replaces registered the code again about every 1.8 s here; WAIT seconds are about 4.5 lifetimes -- 27 minutes of the
 real relay's 6 -- and the old schedule would have made five or six registrations (each one a send of the token) in them.
@@ -1762,7 +1767,138 @@ def case_a_linked_worktree_follows_its_repository():
         T.check(said(other) == ["default"], "I6. control: an unrelated repository keeps the default", repr(said(other)))
 
 
-CASES = [case_a_linked_worktree_follows_its_repository, case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
+# -- I7 ------------------------------------------------------------------------------------------------------------
+def committed(s, name="seed"):
+    """A repository with one commit, to clone the layouts below from."""
+    seed = os.path.join(os.path.realpath(s.sb.root), name)
+    os.makedirs(seed)
+    git_in(s.sb, seed, "init", "-q")
+    git_in(s.sb, seed, "commit", "-q", "--allow-empty", "-m", "one")
+    return seed
+
+
+def case_a_disconnect_covers_every_work_tree_whatever_the_layout():
+    with Scn() as s:
+        root, seed = os.path.realpath(s.sb.root), committed(s)
+
+        def at(*names):
+            return os.path.join(root, *names)
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        def pick(action, place):
+            done = choice_in(s, s.home, action, repo=place)
+            T.check(done.returncode == 0, "I7. control: %s in %s is recorded" % (action, os.path.relpath(place, root)), done.stderr[-200:])
+
+        os.makedirs(at("proj"))
+        git_in(s.sb, root, "clone", "-q", "--bare", seed, at("proj", ".bare"))
+        with open(at("proj", ".git"), "w") as out:
+            out.write("gitdir: ./.bare\n")
+        for name in ("one", "two"):
+            git_in(s.sb, at("proj"), "worktree", "add", "-q", "-b", name, at("proj", name))
+        git_in(s.sb, root, "clone", "-q", "--bare", seed, at("shared.git"))
+        for name in ("three", "four"):
+            git_in(s.sb, at("shared.git"), "worktree", "add", "-q", "-b", name, at(name))
+        git_in(s.sb, root, "clone", "-q", "--separate-git-dir", at("apart.git"), seed, at("five"))
+        git_in(s.sb, at("five"), "worktree", "add", "-q", "-b", "six", at("six"))
+        layouts = [("a bare repository in the folder of its worktrees", at("proj", "one"), at("proj", "two"), at("proj")),
+                   ("a bare repository somewhere else", at("three"), at("four"), at("shared.git")),
+                   ("a work tree whose git directory is somewhere else", at("six"), at("five"), at("five"))]
+        for label, here, there, home_of_it in layouts:
+            pick("off", here)
+            T.check(said(there, home_of_it) == ["off", "off"], "I7. %s: a disconnect in one of its work trees switches the repository off" % label, repr(said(here, there, home_of_it)))
+            got = session_start(s, C.SID1, s.home, project=there)
+            T.check(started_anything("session opened in the other one", got) is None, "I7. %s: ...and a session start in the other one reads no token, hands no client one and opens "
+                    "no window" % label, str(started_anything("the other one", got)) + " " + got[0].stderr[-200:])
+            pick("set", there)
+            T.check(said(there)[0] == "on", "I7. %s: a connect is never overruled by the off that went before it" % label, repr(said(here, there, home_of_it)))
+            pick("set", here)
+            T.check("off" not in said(here, there, home_of_it), "I7. %s: ...and with a connect in the one that was switched off, nothing of it is off" % label,
+                    repr(said(here, there, home_of_it)))
+            pick("off", there)
+            T.check(said(here, there, home_of_it) == ["off"] * 3, "I7. %s: a disconnect after a connect wins in the work tree that was connected too" % label,
+                    repr(said(here, there, home_of_it)))
+        pick("set", at("proj"))
+        T.check(said(at("proj"), at("proj", "one"), at("proj", "two")) == ["on", "on", "off"], "I7. a connect in the folder that holds the bare repository turns it on again, but for the work "
+                "tree the disconnect was run in", repr(said(at("proj"), at("proj", "one"), at("proj", "two"))))
+
+        # a directory whose `.git` only claims the repository: no connect there turns the repository on
+        os.makedirs(at("claims"))
+        with open(at("four", ".git")) as src:
+            claims = ["gitdir: %s\n" % at("shared.git"), src.read()]
+        for claim in claims:
+            with open(at("claims", ".git"), "w") as out:
+                out.write(claim)
+            pick("set", at("claims"))
+            T.check(said(at("three"), at("four")) == ["off", "off"], "I7. a directory that only claims the bare repository cannot switch it on", repr((claim, said(at("three"), at("four")))))
+
+
+# -- I8 ------------------------------------------------------------------------------------------------------------
+def case_an_off_recorded_for_one_worktree_alone_covers_the_others():
+    """What released versions wrote: a record for the one directory the command was run in, and none for the repository."""
+    with Scn() as s:
+        root, seed = os.path.realpath(s.sb.root), committed(s)
+        git_in(s.sb, s.repo, "init", "-q")
+        git_in(s.sb, s.repo, "commit", "-q", "--allow-empty", "-m", "one")
+        git_in(s.sb, root, "clone", "-q", "--bare", seed, os.path.join(root, "shared.git"))
+        trees = {}
+        for repository, names in ((s.repo, ("a", "b")), (os.path.join(root, "shared.git"), ("c", "d"))):
+            for name in names:
+                trees[name] = os.path.join(root, name)
+                git_in(s.sb, repository, "worktree", "add", "-q", "-b", name, trees[name])
+        optin = H.load_module("hmd_pair_optin_alone", OPTIN_PY)
+
+        def alone(place, choice, when):
+            body = {"v": 1, "repo": place, "state": choice, "off_at" if choice == "off" else "connected_at": when}
+            optin.PRIVATE.write(s.home, optin.REL, optin._name(place), json.dumps(body).encode("utf-8"))
+
+        def said(*places):
+            return [choice_in(s, s.home, "state", repo=place).stdout.strip() for place in places]
+
+        now = int(time.time())
+        alone(trees["a"], "off", now - 50)
+        T.check(said(s.repo, trees["b"]) == ["off", "off"], "I8. an off recorded for one worktree alone covers the main checkout and the other worktrees", repr(said(s.repo, trees["b"])))
+        alone(trees["c"], "off", now - 50)
+        T.check(said(trees["d"]) == ["off"], "I8. ...and the other worktrees of a bare repository", repr(said(trees["d"])))
+        alone(trees["b"], "on", now - 40)
+        T.check(said(s.repo, trees["a"], trees["b"]) == ["default", "off", "on"], "I8. a later connect in another worktree is what the rest of the repository goes by; each keeps its own",
+                repr(said(s.repo, trees["a"], trees["b"])))
+        alone(trees["a"], "off", now - 30)
+        T.check(said(s.repo) == ["off"], "I8. ...until a later disconnect", repr(said(s.repo)))
+        alone(trees["a"], "on", now - 25)
+        before = said(s.repo)
+        os.chmod(os.path.join(s.home, optin.REL, optin._name(trees["a"])), 0o644)
+        T.check((before, said(s.repo)) == (["default"], ["off"]), "I8. a choice of another worktree that cannot be believed is off for the rest of the repository too",
+                repr((before, said(s.repo))))
+        alone(s.repo, "on", now - 20)
+        T.check(said(s.repo) == ["on"], "I8. a checkout with a choice of its own is not asked about the others", repr(said(s.repo)))
+        folder = os.path.join(root, "folder")
+        os.makedirs(folder)
+        git_in(s.sb, root, "clone", "-q", "--bare", seed, os.path.join(folder, ".bare"))
+        with open(os.path.join(folder, ".git"), "w") as out:
+            out.write("gitdir: ./.bare\n")
+        git_in(s.sb, folder, "worktree", "add", "-q", "-b", "e", os.path.join(folder, "e"))
+        alone(folder, "off", now - 50)
+        T.check(said(os.path.join(folder, "e")) == ["off"], "I8. an off recorded for the folder that holds a bare repository covers its worktrees", repr(said(os.path.join(folder, "e"))))
+        # a repository whose git directory lists a work tree that is not its own takes nothing from it
+        stranger = os.path.join(root, "stranger")
+        os.makedirs(stranger)
+        git_in(s.sb, stranger, "init", "-q")
+        os.makedirs(os.path.join(stranger, ".git", "worktrees", "x"))
+        with open(os.path.join(stranger, ".git", "worktrees", "x", "gitdir"), "w") as out:
+            out.write(os.path.join(trees["c"], ".git") + "\n")
+        T.check(said(stranger) == ["default"], "I8. control: a repository that lists another one's worktree is not that one", repr(said(stranger)))
+        with open(os.path.join(stranger, ".git", "worktrees", "x", "gitdir"), "wb") as out:
+            out.write(b"\0nowhere")
+        nowhere = os.path.join(root, "nowhere")
+        os.makedirs(nowhere)
+        with open(os.path.join(nowhere, ".git"), "wb") as out:
+            out.write(b"gitdir: \0\n")
+        T.check(said(stranger, nowhere) == ["default", "default"], "I8. control: a name git never wrote is no repository", repr(said(stranger, nowhere)))
+
+
+CASES = [case_a_disconnect_covers_every_work_tree_whatever_the_layout, case_an_off_recorded_for_one_worktree_alone_covers_the_others, case_a_linked_worktree_follows_its_repository, case_switched_off_nothing_sent, case_connect_is_an_explicit_yes, case_default_repo_registers_once, case_paired_phone_needs_no_code,
          case_no_code_switches_it_off, case_record_is_outside_the_repo, case_replacement_client_resumes_without_a_token, case_machine_wide_off,
          case_gh_signed_out_starts_nothing, case_env_relay_nobody_approved_gets_nothing, case_default_relay_gets_the_token,
          case_approved_relay_gets_the_token, case_approval_planted_in_the_repo_is_not_honoured, case_home_in_the_repo_is_not_honoured_in_any_spelling,

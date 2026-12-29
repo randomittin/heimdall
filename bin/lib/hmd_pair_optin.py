@@ -24,9 +24,14 @@ cannot be attributed to a directory and says nothing.
 A CHOICE IS FOR A REPOSITORY, SUBFOLDERS INCLUDED. A session is started wherever the person opens it, often a folder of the checkout, so the choice asked about a
 directory is read from it and from each directory above it up to the root of its git work tree (chain): any off among them wins. A disconnect or a connect run from a
 subfolder is the repository's too: it is recorded at that root, and a connect also removes what was recorded on the way up, which would veto it. A nested repository
-is its own, and outside every work tree a choice is about the one directory. A linked worktree is its repository's: an off recorded for the main checkout is read there, a
-disconnect run there is recorded for it and for the main checkout, and a connect there removes the main checkout's off only when that checkout itself names the
-worktree (main_checkout).
+is its own, and outside every work tree a choice is about the one directory.
+
+AND FOR ALL OF ITS WORK TREES, WHATEVER THE LAYOUT (repository). A disconnect in one is recorded for it and for the place that stands for the repository: the main checkout, or
+the git directory itself where that is in none (a bare repository with worktrees, `git clone --separate-git-dir`, a submodule). That off is read in every work tree. A connect
+removes it only from a work tree that is the repository's beyond doubt, one that git lists there or that holds the git directory: what is under a directory can claim any
+repository. Where git lists nothing (the work tree that `--separate-git-dir` or a submodule made), a connect counts for that work tree alone, until a later disconnect. A work
+tree with nothing recorded for it or for that place goes by the latest choice recorded for another one (_latest), since released versions recorded a disconnect for one worktree
+alone: an off there is off here, an on is the default.
 
 WHICH HOME IS BELIEVED. A no is only as good as the place it is read from, and a repository names that place: it sets the environment of the session it
 is opened in (`.claude/settings.json` "env", `.envrc`), HEIMDALL_HOME and HOME included, and hmd's own interpreter cache (bin/lib/hmd-python.sh) makes an
@@ -71,6 +76,7 @@ import os
 import stat
 import sys
 import time
+from collections import namedtuple
 from importlib.util import module_from_spec, spec_from_file_location
 
 REL = "app/pair-optin"
@@ -79,6 +85,11 @@ ON, OFF, DEFAULT = "on", "off", "default"
 NOTHING, UNBELIEVED = "nothing", "unbelieved"  # what ONE store says besides on and off: a home that can be believed holds no record for the repo / it cannot be believed
 SEAM = "HMD_TEST_CANONICAL_HOME"
 SEAM_MARKER = ".hmd-test-canonical-home"
+# One record of a store: its file name, the directory it is about (_identity; None when there is none, or it cannot be believed), ON or OFF, and when that was chosen
+Record = namedtuple("Record", "name about choice when")
+LAST = (float("inf"), 0)  # when an off was chosen that cannot be believed: no connect is known to be later
+# The repository a work tree belongs to: its git directory, the place a choice for all of it is recorded for, whether this is one of its linked worktrees, and whether that is sure
+Repository = namedtuple("Repository", "git place linked sure")
 
 
 def _sibling(name):
@@ -129,13 +140,19 @@ def canonical_homes():
     return [place for place in (real_home(), _seam()) if place is not None]
 
 
-def _same_place(a, b):
-    """True when `a` and `b` are one directory, by device and inode -- never by how either path is spelled (APFS reads two letter cases as one place)."""
+def _identity(path):
+    """What makes `path` one place however it is spelled (APFS reads two letter cases as one): its device and inode. None when nothing can be reached there."""
     try:
-        x, y = os.stat(a), os.stat(b)
+        seen = os.stat(path)
     except OSError:
-        return False
-    return (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
+        return None
+    return seen.st_dev, seen.st_ino
+
+
+def _same_place(a, b):
+    """True when `a` and `b` are one directory, by device and inode -- never by how either path is spelled."""
+    place = _identity(a)
+    return place is not None and place == _identity(b)
 
 
 def _listed(parent, name):
@@ -163,18 +180,32 @@ def canonical_dir(repo):
     return done
 
 
-def _about(found, repo):
-    """(file name, ON or OFF) of every record in the open store `found` that is about the directory `repo`, under whatever spelling it was written (see the module docstring).
-    One under the directory's own name, as asked or as on disk, that cannot be believed is OFF."""
-    own = {_name(os.path.realpath(repo)), _name(canonical_dir(repo))}
-    about = []
+def _records(found):
+    """Every record in the open store `found`; one that cannot be believed is an off, about no directory that can be told."""
+    records = []
     for name in os.listdir(found):
         rec = APPROVAL._record(found, name) or {}  # read through the descriptor that in_a_repo judged: the check and the read cannot disagree
         path, chosen = rec.get("repo"), rec.get("state", ON)  # a record from before "state" existed is the `hmd app connect` one: on
-        if rec.get("v") == VERSION and isinstance(path, str) and name == _name(path) and chosen in (ON, OFF) and _same_place(path, repo):
-            about.append((name, chosen))
-        elif name in own:
-            about.append((name, OFF))
+        if rec.get("v") == VERSION and isinstance(path, str) and name == _name(path) and chosen in (ON, OFF):
+            said, written = rec.get("off_at" if chosen == OFF else "connected_at"), 0
+            with contextlib.suppress(OSError):
+                written = os.stat(name, dir_fd=found, follow_symlinks=False).st_mtime_ns  # tells two choices of one second apart
+            records.append(Record(name, _identity(path), chosen, (said if isinstance(said, (int, float)) else 0, written)))
+        else:
+            records.append(Record(name, None, OFF, LAST))
+    return records
+
+
+def _about(records, repo):
+    """The `records` that are about the directory `repo`, under whatever spelling they were written (see the module docstring). One under the directory's own name, as asked or as on
+    disk, that cannot be believed is OFF."""
+    here, own = _identity(repo), {_name(os.path.realpath(repo)), _name(canonical_dir(repo))}
+    about = []
+    for rec in records:
+        if rec.about is not None and rec.about == here:
+            about.append(rec)
+        elif rec.name in own:
+            about.append(rec._replace(choice=OFF, when=LAST))
     return about
 
 
@@ -192,31 +223,60 @@ def chain(repo):
     return found
 
 
-def main_checkout(root, confirmed=False):
-    """The main work tree that `root` is a linked worktree of (`.git` there is a file naming <main>/.git/worktrees/<name>), else None. With `confirmed`, that directory
-    must also name `root` back: only git writes it, inside the main checkout, so what is under `root` cannot claim a repository it is no part of. Unconfirmed is enough
-    to switch pairing off; anything that could switch it on asks for `confirmed`."""
-    dot = os.path.join(root, ".git")
+def _path_in(name, prefix=b""):
+    """The path that the file `name` of git's holds after `prefix`, taken from the directory the file is in; None when there is no such file or it holds none."""
     try:
-        if not stat.S_ISREG(os.lstat(dot).st_mode):
+        if not stat.S_ISREG(os.stat(name).st_mode):
             return None
-        with open(dot, "rb") as source:
+        with open(name, "rb") as source:
             said = source.read(4096)
-        if not said.startswith(b"gitdir:"):
-            return None
-        admin = os.path.realpath(os.path.join(root, os.fsdecode(said[len(b"gitdir:"):].strip())))
-        worktrees = os.path.dirname(admin)
-        common = os.path.dirname(worktrees)
-        if os.path.basename(worktrees) != "worktrees" or os.path.basename(common) != ".git" or not os.path.isdir(admin):
-            return None
-        if confirmed:
-            with open(os.path.join(admin, "gitdir"), "rb") as source:
-                back = os.fsdecode(source.read(4096).strip())
-            if not os.path.samefile(os.path.join(admin, back), dot):
-                return None
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    return os.path.dirname(common)
+    if not said.startswith(prefix) or b"\0" in said:
+        return None
+    return os.path.realpath(os.path.join(os.path.dirname(name), os.fsdecode(said[len(prefix):].strip())))
+
+
+def _git_dir(dot):
+    """The directory that `dot`, the `.git` of a work tree, is or names; None when that is not there."""
+    found = os.path.realpath(dot) if os.path.isdir(dot) else _path_in(dot, b"gitdir:")
+    return found if found is not None and os.path.isdir(found) else None
+
+
+def repository(root):
+    """The Repository that the work tree `root` says it is one of, None when it says none. What is under `root` can claim any, which is enough to switch pairing off; whatever could
+    switch it on asks for `sure`: git lists the worktree there, or the git directory is inside `root`."""
+    dot = os.path.join(root, ".git")
+    named = _git_dir(dot)
+    if named is None:
+        return None
+    linked = os.path.basename(os.path.dirname(named)) == "worktrees" and os.path.isfile(os.path.join(named, "commondir"))
+    git = os.path.dirname(os.path.dirname(named)) if linked else named
+    sure = _same_place(_path_in(os.path.join(named, "gitdir")) or "", dot) if linked else canonical_dir(git).startswith(canonical_dir(root) + os.sep)
+    return Repository(git, os.path.dirname(git) if os.path.basename(git) == ".git" else git, linked, sure)
+
+
+def _beside(root):
+    """The Repository `root` is a work tree of when a choice for all of it is recorded for another place than `root`, else None."""
+    whole = repository(root)
+    return None if whole is None or _same_place(whole.place, root) else whole
+
+
+def _latest(records, whole):
+    """The latest of the `records` about the repository `whole`: about its place, the folder its git directory is in, or a linked worktree git lists there. A work tree counts when its
+    own `.git` names the repository back. None when there is none."""
+    trees = [(os.path.join(os.path.dirname(whole.git), ".git"), whole.git)]
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        for name in os.listdir(os.path.join(whole.git, "worktrees")):
+            admin = os.path.join(whole.git, "worktrees", name)
+            trees.append((_path_in(os.path.join(admin, "gitdir")), admin))
+    found = _about(records, whole.place)
+    for dot, admin in trees:
+        if dot is not None:
+            about = _about(records, os.path.dirname(dot))
+            if about and _same_place(_git_dir(dot) or "", admin):
+                found += about
+    return max(found, key=lambda rec: (rec.when, rec.choice == OFF), default=None)
 
 
 def _deepest(base):
@@ -233,6 +293,20 @@ def _deepest(base):
             rel = rel.rpartition("/")[0]
 
 
+def _chosen(records, repo):
+    """The `records` that decide about `repo`: those about it and the directories above it up to its root, and what its repository adds to them (see the module docstring)."""
+    places = chain(repo)
+    chosen = [rec for place in places for rec in _about(records, place)]
+    whole = _beside(places[-1])
+    if whole is not None:  # nothing but an off is taken from there
+        chosen += [rec for rec in _about(records, whole.place) if rec.choice == OFF and (whole.linked or all(rec.when >= other.when for other in chosen))]
+    if not chosen and any(rec.choice == OFF for rec in records):
+        whole = repository(places[-1])
+        last = _latest(records, whole) if whole is not None else None
+        chosen = [last] if last is not None and last.choice == OFF else []
+    return chosen
+
+
 def _look(base, repo):
     """What the store under the home `base` says about `repo`: OFF when any record about it says so or cannot be believed (_about), else ON when one says that, NOTHING when the
     home can be believed and holds no record for it, UNBELIEVED when the home cannot be (see the module docstring). Creates nothing."""
@@ -243,20 +317,14 @@ def _look(base, repo):
     try:
         if in_a_repo(found, repo, base):
             return UNBELIEVED
-        choices = []
-        if whole:
-            places = chain(repo)
-            choices = [choice for place in places for _name_of, choice in _about(found, place)]
-            main = main_checkout(places[-1])
-            if main is not None:  # a disconnect of the repository covers its linked worktrees; nothing else is taken from the main checkout
-                choices += [choice for _name_of, choice in _about(found, main) if choice == OFF]
+        chosen = _chosen(_records(found), repo) if whole else []
     except OSError:
         return OFF
     finally:
         os.close(found)
-    if not choices:
+    if not chosen:
         return NOTHING
-    return OFF if OFF in choices else ON
+    return OFF if any(rec.choice == OFF for rec in chosen) else ON
 
 
 def state(repo):
@@ -300,10 +368,10 @@ def _forget(base, repo, keep=None):
     except FileNotFoundError:
         return  # nothing was ever recorded there
     try:
-        for name, _choice in _about(found, repo):
-            if name != keep:
+        for rec in _about(_records(found), repo):
+            if rec.name != keep:
                 with contextlib.suppress(FileNotFoundError):  # another session removed it first
-                    os.unlink(name, dir_fd=found)
+                    os.unlink(rec.name, dir_fd=found)
     finally:
         os.close(found)
 
@@ -335,8 +403,8 @@ def _record(repo, choice):
 def set_(repo):
     places = chain(repo)
     _record(places[-1], ON)
-    main = main_checkout(places[-1], confirmed=True)
-    vetoes = places[:-1] + ([main] if main is not None else [])  # an off recorded for a folder on the way, or for the main checkout, would veto the on for ever
+    whole = _beside(places[-1])
+    vetoes = places[:-1] + ([whole.place] if whole is not None and whole.sure else [])  # an off recorded for a folder on the way, or for the repository, would veto the on for ever
     for base in (home(), _own_home()):
         if base is not None:
             for other in vetoes:
@@ -345,20 +413,20 @@ def set_(repo):
 
 def off(repo):
     root = chain(repo)[-1]
-    main = main_checkout(root)
     try:
         _record(root, OFF)
-    finally:  # the choice is the repository's too: from a linked worktree it is recorded for the main checkout as well, whatever the first write said
-        if main is not None:
-            _record(main, OFF)
+    finally:  # the choice is the repository's too: it is recorded for the place that stands for that as well, whatever the first write said
+        whole = _beside(root)
+        if whole is not None:
+            _record(whole.place, OFF)
 
 
 def clear(repo):
     places = chain(repo)
-    main = main_checkout(places[-1], confirmed=True)
+    whole = _beside(places[-1])
     for base in (home(), _own_home()):
         if base is not None:
-            for place in places + ([main] if main is not None else []):
+            for place in places + ([whole.place] if whole is not None and whole.sure else []):
                 _forget(base, place)
 
 
