@@ -28,6 +28,10 @@ used is not a replay). dispatch() returns (ok, detail, extra); `extra`
 is merged into the sealed ack next to ok / of_seq / detail and holds only `id`, `result` (<= 1 KiB, hmd-computed values,
 never free text), `dup`, `retry_after_s`.
 
+SESSION SWITCH. `session-switch` {"choice": str, "confirm"?: true} (class risky-write; its rules, refusals and ack are
+bin/lib/companion_session_switch.py's and bin/lib/hmd_session_switch.py's) is registered by ACTION_MODULES like the others
+above; its own refusals come before `rate-limited` (policy `precheck`).
+
 STATE. snapshot() is the additive `controls` key of /api/state (so of every relay state frame):
     {"v":1,"actions":[..usable now..],"hooks_toggleable":[ids],"hooks":[{"id","enabled"}..],
      "fallback":{"mode":..,"modes":["off","auto","switch","coop"],"confirm":["auto","switch","coop"]},"enabled":bool,
@@ -147,11 +151,13 @@ GATE_SWITCHES = ("asks",)    # the laptop switches that gate a NON-expand action
 # when its switch is off (default not-allowed). open_switch: the switch is the whole gate, there is no repo allowlist (the action
 # only ever acts on the session's own repo). timeline_ops: only these `op`s are also recorded in relay-events.jsonl. gate_switch: a
 # GATE_SWITCHES laptop switch that must be on for an action that is not expand (a read action behind its own consent); off = its
-# off_detail, answered before the params are read, the rid memory or any bucket is touched.
+# off_detail, answered before the params are read, the rid memory or any bucket is touched. precheck: (root, fields, ctx) -> a
+# refusal code or None, for an action whose contract puts its own refusals BEFORE `rate-limited` (session-switch): it runs once the
+# params are read and a replayed rid is answered, and before any bucket is charged, so what it refuses spends no budget.
 MAX_COMMAND_CEILING = 1024 * 1024   # the most a policy max_bytes may raise the command limit to: the 1 MiB envelope
 LARGE_COMMAND_BYTES = 64 * 1024     # a policy max_bytes over this: the command is charged to its rate buckets before its params are validated or decoded
 # max_bytes: the whole command may be this long (MAX_COMMAND_BYTES up to MAX_COMMAND_CEILING) instead of MAX_COMMAND_BYTES -- attach-chunk carries a picture.
-POLICY_KEYS = frozenset(("cap", "rid_re", "replay_detail", "global_rate", "off_detail", "open_switch", "timeline_ops", "gate_switch", "max_bytes"))
+POLICY_KEYS = frozenset(("cap", "rid_re", "replay_detail", "global_rate", "off_detail", "open_switch", "timeline_ops", "gate_switch", "max_bytes", "precheck"))
 RESERVED_EXPAND = {"launch-session": "launch", "pr-merge": "merge"}   # fixed by CP2: class expand, this switch, always
 KILL_SWITCH_EXEMPT = frozenset(("launch-stop",))   # reduce-direction: ends only what the phone started
 EXPAND_RATES = {"launch-session": ((1, 1 / 60.0),),
@@ -173,6 +179,7 @@ CONFIRM_MODES = tuple(m for m in FALLBACK_MODES if m != "off")   # `off` routes 
 RID_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 HOOK_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 ACTION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+CHOICE_RE = re.compile(r"(?:claude|local):[a-z]{1,16}")   # a session-switch choice id (bin/lib/hmd_session_switch.py)
 STOP_ID_RE = re.compile(r"s-[0-9a-f]{8}")
 REPO_ID_RE = re.compile(r"r-[0-9a-f]{4}")         # an allowlist id (companion_remote_switches.repo_id)
 TILE_ID_RE = re.compile(r"t-[0-9a-f]{8}")         # a dashboard tile id (bin/lib/companion_dashboards.py)
@@ -582,6 +589,7 @@ _AUDIT_FIELDS = {
     "number": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 < v < 10 ** 9,
     "op": lambda v: v in AUDIT_OPS,
     "tile_id": lambda v: isinstance(v, str) and TILE_ID_RE.fullmatch(v) is not None,
+    "choice": lambda v: isinstance(v, str) and CHOICE_RE.fullmatch(v) is not None,
 }
 
 
@@ -860,11 +868,11 @@ register_action("fallback-mode", cls=CLASS_RISKY_WRITE, handler=_do_fallback_mod
 # -- actions a sibling module owns ------------------------------------------------------------------------------
 # A module named here registers its own action(s) through register_actions(kit) when this one imports (trusted code only,
 # like every register_action call); one that cannot load, or raises, simply leaves its action off the allowlist.
-ACTION_MODULES = ("companion_dashboards", "companion_quick_ask", "companion_attach")
+ACTION_MODULES = ("companion_dashboards", "companion_quick_ask", "companion_attach", "companion_session_switch")
 
 
 def _load_action_modules():
-    kit = types.SimpleNamespace(register_action=register_action, CLASS_EXPAND=CLASS_EXPAND, CLASS_READ=CLASS_READ, CLASS_SAFE_WRITE=CLASS_SAFE_WRITE, Refusal=_Refusal, audit=_audit,
+    kit = types.SimpleNamespace(register_action=register_action, CLASS_EXPAND=CLASS_EXPAND, CLASS_READ=CLASS_READ, CLASS_SAFE_WRITE=CLASS_SAFE_WRITE, CLASS_RISKY_WRITE=CLASS_RISKY_WRITE, Refusal=_Refusal, audit=_audit,
                                 iso=_iso, controls_enabled=controls_enabled)
     for name in ACTION_MODULES:
         hook = getattr(_sibling(name), "register_actions", None)
@@ -997,9 +1005,13 @@ def _run_command(root, action, params, device_id, started, caps=None):
                 return ok, (replay if ok and replay else detail), dict(extra, dup=True), audit_params, True, repo
         if spec["cls"] == CLASS_EXPAND and not _audit_ready(root):
             return False, "internal-error", {}, audit_params, False, repo
+        ctx = _Ctx(device_id, started + _deadline_s(), entry, caps)
+        if "precheck" in spec["policy"]:
+            code = spec["policy"]["precheck"](root, fields, ctx)
+            if code is not None:
+                return False, code, {}, audit_params, False, repo
         if not charged:
             _charge(root, action)
-        ctx = _Ctx(device_id, started + _deadline_s(), entry, caps)
         try:
             ok, detail, extra = spec["handler"](root, fields, ctx)
         except _Timeout:

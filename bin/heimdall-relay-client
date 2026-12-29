@@ -448,6 +448,11 @@ behind `hmd app remote-asks on`, off by default), acked {"ok":true,"detail":"que
 resync listed `ask-v1`, held in memory only, and it sends the state again the moment a result changes. The command event names the
 action only: never the question, never an answer.
 
+SESSION SWITCH (capability `switch-v1`; docs/superpowers/specs/2026-12-29-phone-model-ai-switch.md): state.ai_switch says
+whether the running session's model or AI can be switched, and `caps` lists `switch-v1` in exactly the frames whose block says
+supported. The phone seals {"action":"session-switch","params":{"choice":..,"confirm"?:true}}, which companion_ui_controls.py
+dispatches like any registered action; its rules are bin/lib/companion_session_switch.py's and bin/lib/hmd_session_switch.py's.
+
 MATCHED ANSWERS (capability `ask-answer-v1`; hmdapp's docs/HANDOFF-TO-HEIMDALL-phone-replies-reach-session.md 4(a), bin/lib/companion_ui_inbox.py
 owns every rule): `caps` also lists `ask-answer-v1` while INBOX.answers_supported() -- the question derivation loads and can end an episode.
 It changes nothing on the wire the phone sends: an answer is the ordinary sealed `send-message` {"text":..} (acked {"ok":true,"of_seq":N,"id":..}).
@@ -576,6 +581,7 @@ DASH = _load_module("companion_dashboards", os.path.join(LIB_DIR, "companion_das
 ASK = CONTROLS._sibling("companion_quick_ask") if CONTROLS is not None else None
 # Likewise ONE instance for attach: the uploads that are open live in the memory of the copy the dispatcher registered its handlers from.
 ATTACH = CONTROLS._sibling("companion_attach") if CONTROLS is not None else None
+SWITCH_SIDE = CONTROLS._sibling("companion_session_switch") if CONTROLS is not None else None   # state.ai_switch decides switch-v1
 DASH_ALERTS = _load_module("dashboard_alerts", os.path.join(LIB_DIR, "dashboard_alerts.py"))
 if PUSH_STORE is not None and getattr(UI, "PUSH", None) is not None:
     PUSH_STORE.bind_extension_kinds(UI.PUSH.registered_kinds)   # the store accepts, and hmd advertises, exactly the kinds hmd can send
@@ -1905,7 +1911,8 @@ class RelayClient:
         frame still in flight when an ack takes the next seq) is _tick_once's
         to repair."""
         if type_ == "state":  # hmd's capability tokens ride in EVERY state frame (FRAME COMPRESSION AND RESYNC)
-            plaintext_obj = dict(plaintext_obj, caps=E2E.hmd_caps(self._feature_caps(), push=PUSH_STORE is not None))
+            plaintext_obj = dict(plaintext_obj, caps=E2E.hmd_caps(self._feature_caps(plaintext_obj.get("state")),
+                                                                 push=PUSH_STORE is not None))
             self.last_sent_state = plaintext_obj.get("state")
         plaintext = json.dumps(plaintext_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
         if type_ == "state":  # compress BEFORE the seal; only a state frame, only for a phone that listed "z-zlib"
@@ -2892,8 +2899,9 @@ class RelayClient:
                                              emit=lambda obj: emit(obj), on_change=self._rearm_state)
         return self._login
 
-    def _feature_caps(self):
-        """Capability tokens of the optional features whose modules loaded (added to the codec's own)."""
+    def _feature_caps(self, state=None):
+        """Capability tokens of the optional features whose modules loaded (added to the codec's own). `state`: the state the
+        frame carries -- `switch-v1` is listed only while its ai_switch says the session can be switched."""
         return (([E2E.CAP_LOGIN] if LOGIN is not None else [])
                 + ([E2E.CAP_CONTROLS] if CONTROLS is not None else [])
                 + ([VIEW.CAP_VIEW] if VIEW is not None else [])
@@ -2901,6 +2909,7 @@ class RelayClient:
                 + ([ASK.CAP_ASK] if ASK is not None else [])
                 + ([INBOX.CAP_ASK_ANSWER] if INBOX is not None and INBOX.answers_supported() else [])   # a phone answer is matched to the open question (companion_ui_inbox.py)
                 + ([ATTACH.CAP_ATTACH] if ATTACH is not None and ATTACH.enabled() else [])      # the phone's picture upload (companion_attach.py)
+                + ([SWITCH_SIDE.CAP] if SWITCH_SIDE is not None and SWITCH_SIDE.switchable(state) else [])   # per frame (SESSION SWITCH)
                 + ([DASH_ALERTS.CAP_ALERTS] if DASH is not None and DASH_ALERTS is not None else [])   # requires dash-v1
                 + (list(PUSH_STORE.extension_kinds().values()) if self._push_ready() else []))          # push-tile-alert-v1, push-digest-v1, ...
 
