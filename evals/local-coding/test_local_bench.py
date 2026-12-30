@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""run.py and the two prompts in real sessions, against the scripted server. It needs claude installed, takes about two minutes and uses no model, so it
+"""local_bench.py and the two prompts in real sessions, against the scripted server. It needs claude installed, takes about two minutes and uses no model, so it
 is not among the suites of test/. Run it after a change to this directory or to the lean prompt, and after an update of Claude Code:
 
-  python3 evals/local-coding/test_run.py
+  python3 evals/local-coding/test_local_bench.py
 
 SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
 refuse the same calls, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools.
@@ -20,7 +20,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-import run  # noqa: E402
+import local_bench  # noqa: E402
 import sandbox  # noqa: E402
 from tasks import TASKS  # noqa: E402
 from tasks.steps import bash, done, read, write  # noqa: E402
@@ -60,14 +60,33 @@ def descendants(pid):
     return found
 
 
-def still_running(before, seconds):
-    """Which of `before` run on after `seconds`; empty as soon as none does."""
+def alive(before):
+    """Which processes of an earlier table() or descendants() still run."""
+    now = table()
+    return [row[2][:120] for pid, row in before.items() if now.get(pid, (0, None))[1] == row[1]]
+
+
+def inside(directory):
+    """The processes that work in `directory`: a session's, also those that left its process group."""
+    listed = subprocess.run(["lsof", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            universal_newlines=True, errors="replace").stdout
+    found, pid = [], None
+    for line in listed.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n" + directory + "/"):
+            found.append(pid)
+    every = table()
+    return [every[pid][2][:120] for pid in found if pid in every]
+
+
+def left(look, seconds=5):
+    """What `look` still finds after `seconds`; empty as soon as it finds nothing."""
     deadline = time.monotonic() + seconds
     while True:
-        now = table()
-        left = [row[2][:120] for pid, row in before.items() if now.get(pid, (0, None))[1] == row[1]]
-        if not left or time.monotonic() > deadline:
-            return left
+        found = look()
+        if not found or time.monotonic() > deadline:
+            return found
         time.sleep(0.2)
 
 
@@ -82,7 +101,7 @@ class Runner(Scratch):
     def begin(self):
         log = open(os.path.join(self.work, "log"), "a")
         self.addCleanup(log.close)
-        runner = subprocess.Popen([sys.executable, os.path.join(HERE, "run.py"), "--work", self.work, "--arm", ARM, "--task", TASK, "--fake", "solution"],
+        runner = subprocess.Popen([sys.executable, os.path.join(HERE, "local_bench.py"), "--work", self.work, "--arm", ARM, "--task", TASK, "--fake", "solution"],
                                   stdout=log, stderr=log, start_new_session=True)
         self.addCleanup(self.finish, runner)
         return runner
@@ -115,12 +134,14 @@ class Runner(Scratch):
             commands = " ".join(row[2] for row in below.values())
             for part in ("fake_model.py", "hmd_local.py run", "--agent hmd-local"):
                 self.assertIn(part, commands)
+            self.assertTrue(inside(self.work))
             runner.send_signal(signum)
             self.assertEqual(runner.wait(60), 128 + signum, self.said())
-            self.assertEqual(still_running(below, 5), [], "left by %s" % signum.name)
-            self.assertEqual(run.load_results(self.work), [], "an interrupted job has no result")
+            self.assertEqual(left(lambda: alive(below) + inside(self.work)), [], "after %s" % signum.name)
+            self.assertEqual(local_bench.load_results(self.work), [], "an interrupted job has no result")
         self.assertEqual(self.begin().wait(600), 0, self.said())
-        rows = run.load_results(self.work)
+        self.assertEqual(left(lambda: inside(self.work)), [], "after a finished run")
+        rows = local_bench.load_results(self.work)
         self.assertEqual([(row["arm"], row["task"], row["attempt"]) for row in rows], [(ARM, TASK, 1)])
         row = rows[0]
         self.assertEqual({name: row[name] for name in ("pass", "failures", "status", "timed_out", "unwanted", "committed", "tool_errors", "consulted", "models")},
@@ -131,7 +152,7 @@ class Runner(Scratch):
         self.assertEqual([(body["messages"][0]["content"], body["extra_params"]) for body in strong],
                          [("Which line is wrong?", {"chat_template_kwargs": {"reasoning_effort": "high"}})])
         self.assertEqual(self.begin().wait(60), 0, self.said())
-        self.assertEqual(run.load_results(self.work), rows, "a finished job is not done again")
+        self.assertEqual(local_bench.load_results(self.work), rows, "a finished job is not done again")
 
     def test_the_server_ends_with_a_run_that_was_killed(self):
         port = os.path.join(self.work, "port")
@@ -146,14 +167,14 @@ class Runner(Scratch):
         parent.kill()
         parent.wait()
         self.assertEqual(len(below), 1)
-        self.assertEqual(still_running(below, 5), [])
+        self.assertEqual(left(lambda: alive(below)), [])
 
 
 class Prompts(Scratch):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        template = run.claude_template(cls.work)
+        template = local_bench.claude_template(cls.work)
         cls.full, cls.lean = (cls.play(arm, template) for arm in ("qwen-full", "qwen-lean"))
 
     @classmethod
@@ -164,9 +185,9 @@ class Prompts(Scratch):
         repo = os.path.join(job, "repo")
         os.makedirs(job)
         sandbox.make_repo({"files": dict(task["files"], **{".env": "API_KEY=%s\n" % SECRET})}, repo)
-        with run.scripted_server(job, [call for _, call, _ in CALLS] + [done()], repo) as url:
-            env = run.session_env(job, template, dict(run.ARMS[arm], base_url=url))
-            status, _, _ = run.session(job, env, "Do what the script says.", 300)
+        with local_bench.scripted_server(job, [call for _, call, _ in CALLS] + [done()], repo) as url:
+            env = local_bench.session_env(job, template, dict(local_bench.ARMS[arm], base_url=url))
+            status, _, _ = local_bench.session(job, env, "Do what the script says.", 300)
         results = {}
         for path in glob.glob(os.path.join(env["HOME"], ".claude", "projects", "*", "*.jsonl")):
             with open(path) as lines:
@@ -182,6 +203,7 @@ class Prompts(Scratch):
         return {"status": status, "results": [results.get(turn) for turn in range(len(CALLS))], "sent": sent, "first": first}
 
     def test_the_guards_refuse_the_same_calls(self):
+        self.assertEqual(left(lambda: inside(self.work)), [])
         for session in (self.full, self.lean):
             self.assertEqual(session["status"], 0)
             self.assertNotIn(SECRET, session["sent"])

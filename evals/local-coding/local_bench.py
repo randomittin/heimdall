@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Coding tasks through the real one-shot session, `hmd via local "task"`, one at a time. Python 3.7+, stdlib only.
 
-  run.py --selfcheck                      every task: its solution passes the hidden check, doing nothing and each wrong answer fail (no session)
-  run.py --work DIR --arm A [--arm B] --split dev|held|all [--task NAME] [--repeat N]
-  run.py --work DIR --report              the table so far
-  run.py --work DIR --fake solution|nothing ...   the same sessions against a scripted server instead of a model
-  run.py --list
+  local_bench.py --selfcheck                      every task: its solution passes the hidden check, doing nothing and each wrong answer fail (no session)
+  local_bench.py --work DIR --arm A [--arm B] --split dev|held|all [--task NAME] [--repeat N]
+  local_bench.py --work DIR --report              the table so far
+  local_bench.py --work DIR --fake solution|nothing ...   the same sessions against a scripted server instead of a model
+  local_bench.py --list
 
 --work holds everything: results.jsonl, the repositories, a scratch HOME per job. Start the same command again to go on: a finished job is skipped, an
 interrupted one starts over. SIGINT and SIGTERM end the session under way too. DIR must not be in a session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the
 first and reads the other one too in the second.
 The model server must be up; it is never started, loaded or changed. Hidden checks are plain programs that run on a copy. No model grades anything.
-test_run.py tests this program in real sessions.
+test_local_bench.py tests this program in real sessions.
 """
 import argparse
 import collections
@@ -49,7 +49,7 @@ STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def fail(message):
-    sys.stderr.write("run.py: %s\n" % message)
+    sys.stderr.write("local_bench.py: %s\n" % message)
     raise SystemExit(2)
 
 
@@ -114,6 +114,10 @@ def session_env(job, template, local):
             stream.write(text)
     with open(os.path.join(home, ".claude.json"), "w") as stream:
         json.dump({"hasCompletedOnboarding": True, "projects": {os.path.join(job, "repo"): {"hasTrustDialogAccepted": True}}}, stream)
+    # Without this each session would leave a process behind that tries to reach hmd's presence server for half an hour.
+    os.makedirs(os.path.join(home, ".heimdall"))
+    with open(os.path.join(home, ".heimdall", "cp-consent.json"), "w") as stream:
+        json.dump({"decision": "severed"}, stream)
     os.makedirs(os.path.join(job, "tmp"))
     os.makedirs(hmd)
     open(os.path.join(hmd, "setup-done"), "w").close()  # else the first launch would install plugins from the network

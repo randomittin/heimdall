@@ -865,9 +865,6 @@ evals/lean/prompt-parity.receipt.json
 evals/lean/prompt-parity.sh
 evals/live-isolation/LATEST.json
 evals/live-isolation/LATEST.md
-evals/local-coding/fake_model.py
-evals/local-coding/run.py
-evals/local-coding/sandbox.py
 evals/local-coding/tasks/__init__.py
 evals/oracles/BLIND-VERIFICATION.md
 evals/oracles/README.md
