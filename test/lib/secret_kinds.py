@@ -153,6 +153,56 @@ EXTRA = {
 }
 
 
+# A password written in the ways tools and config files take one. Each is also held to giving back exactly the value, for redaction.
+tv = j("Zq7", "!kd9", "#Tx2", "Lp5")
+hexid = hexa(32)
+Q, S, BS = chr(34), chr(39), chr(92)
+PASSWORD_WORD, DB_NAME = j("pass", "word"), j("DB_PASS", "WORD")
+WRITTEN = {
+    "cue then a quoted value": "%s %s%s%s" % (PASSWORD_WORD, Q, tv, Q),
+    "sql create user": "CREATE USER app WITH %s '%s';" % (PASSWORD_WORD.upper(), tv),
+    "sql alter role": "ALTER ROLE app WITH %s '%s';" % (PASSWORD_WORD.upper(), tv),
+    "sql identified by": "CREATE USER 'app'@'%%' IDENTIFIED BY '%s';" % tv,
+    "sql identified with": "ALTER USER 'a'@'h' IDENTIFIED WITH mysql_native_%s BY '%s';" % (PASSWORD_WORD, tv),
+    "oracle identified by": "ALTER USER app IDENTIFIED BY %s;" % tv,
+    "tsql unicode string": "ALTER LOGIN sa WITH %s = N'%s';" % (PASSWORD_WORD.upper(), tv),
+    "sql password function": "SET %s FOR 'app'@'localhost' = %s('%s');" % (PASSWORD_WORD.upper(), PASSWORD_WORD.upper(), tv),
+    "k8s name then value": "env:\n  - name: %s\n    value: %s" % (DB_NAME, tv),
+    "k8s quoted value": "env:\n  - name: %s\n    value: %s%s%s" % (DB_NAME, Q, tv, Q),
+    "task definition json": json.dumps({"name": DB_NAME, "value": tv}),
+    "xml add element": "<add key=%s%s%s value=%s%s%s />" % (Q, DB_NAME, Q, Q, tv, Q),
+    "cloudformation parameter": "ParameterKey=DB%s,ParameterValue=%s" % (PASSWORD_WORD.title(), tv),
+    "terraform variable default": "variable %sdb_%s%s {\n  default = %s%s%s\n}" % (Q, PASSWORD_WORD, Q, Q, tv, Q),
+    "terraform output json": '{"db_%s": {"sensitive": true, "type": "string", "value": "%s"}}' % (PASSWORD_WORD, tv),
+    "escaped json": "body = %s{%s%s%s%s%s:%s%s%s%s%s}%s" % (Q, BS, Q, PASSWORD_WORD, BS, Q, BS, Q, tv, BS, Q, Q),
+    "twice escaped json": "{%s%s%s%s%s: %s%s%s%s%s}" % (BS * 3 + Q, PASSWORD_WORD, BS * 3, Q, "", BS * 3, Q, tv, BS * 3, Q),
+    "mysql -p in quotes": "mysql -u root -p'%s' app" % tv,
+    "mysql -p in double quotes": "mysql -u root -p%s%s%s" % (Q, tv, Q),
+    "a --pass flag": "run the loader with --pass %s" % tv,
+    "a --pwd flag": "run the loader with --pwd %s" % tv,
+    "a --db-pass flag": "./migrate --db-pass=%s" % tv,
+    "keytool store password": "keytool -list -keystore a.jks -storepass %s" % tv,
+    "openssl pass argument": "openssl enc -d -aes-256-cbc -pass pass:%s -in f" % tv,
+    "redis-cli -a": "redis-cli -h cache.internal -a %s ping" % tv,
+    "docker login -p": "docker login registry.example.com -u ci -p %s" % tv,
+    "mongosh -p": "mongosh --host db -u admin -p %s" % tv,
+    "ldapsearch -w": "ldapsearch -x -D cn=admin -w %s -b dc=x" % tv,
+    "sqlcmd -P": "sqlcmd -S db -U sa -P %s" % tv,
+    "unzip -P": "unzip -P %s backup.zip" % tv,
+    "7z -p": "7z x -p%s backup.7z" % tv,
+    "plink -pw": "plink -pw %s root@host" % tv,
+    "smbclient user%password": "smbclient //h/share -U admin%%%s" % tv,
+    "xfreerdp /p:": "xfreerdp /u:admin /p:%s /v:host" % tv,
+    "echo into docker login": "echo '%s' | docker login -u ci --password-stdin" % tv,
+    "echo into chpasswd": "echo %sapp:%s%s | chpasswd" % (Q, tv, Q),
+    "a builder setter": "client.%s(%s%s%s)" % (PASSWORD_WORD, Q, tv, Q),
+    "a python bytes value": "%s = b%s%s%s" % (PASSWORD_WORD, Q, tv, Q),
+    "netrc line": "machine api.example.com login deploy %s %s" % (PASSWORD_WORD, tv),
+    "env line with shell symbols": "%s=%s" % (DB_NAME, j("a<", "Bq9>(", "x)[", "z}{", ":?+&ab=", "*")),
+}
+EXTRA.update(WRITTEN)
+
+
 def samples():
     for kind, value in KINDS.items():
         for where, wrap in POSITIONS.items():
@@ -274,6 +324,43 @@ made = ([uniform(ALNUM, 40) for _ in range(60)] + [base64.urlsafe_b64encode(raw(
 caught = sum(1 for v in made if psf.detect("here is the thing for the payment gateway secret, use it -- %s ok" % v))
 print("%s random values near a cue: at least 90%% of %d are caught (%d)" % ("PASS" if caught * 10 >= len(made) * 9 else "FAIL", len(made), caught))
 
+inexact = [name for name, text in WRITTEN.items() if name != "env line with shell symbols" and tv not in [v for _, v in psf.detect(text)]]
+env_line = WRITTEN["env line with shell symbols"]
+if env_line.partition("=")[2] not in [v for _, v in psf.detect(env_line)]:
+    inexact.append("env line with shell symbols")
+print("%s written forms: each of %d gives back exactly the value%s" % ("FAIL" if inexact else "PASS", len(WRITTEN), ": " + "; ".join(inexact) if inexact else ""))
+
+# A generated password is found however it is written, whatever symbols it holds: these are the ones Terraform's random_password uses.
+SYMBOLS = "!@#$%&*()-_=+[]{}<>:?"
+gen = random.Random(20261231)
+generated = ["".join(gen.choice(ALNUM + SYMBOLS) for _ in range(24)) for _ in range(250)]
+GENERATED_FORMS = {
+    "env line": lambda p: "%s=%s" % (DB_NAME, p),
+    "exported env line": lambda p: "export %s=%s" % (DB_NAME, p),
+    "quoted env line": lambda p: "%s='%s'" % (DB_NAME, p),
+    "env before a command": lambda p: "run it with %s=%s npm start" % (DB_NAME, p),
+    "yaml": lambda p: "%s: %s" % (PASSWORD_WORD, p),
+    "ini": lambda p: "%s = %s" % (PASSWORD_WORD, p),
+    "json": lambda p: json.dumps({PASSWORD_WORD: p}),
+    "tight": lambda p: "%s=%s" % (PASSWORD_WORD, p),
+    "sentence": lambda p: "the %s is %s" % (PASSWORD_WORD, p),
+    "flag": lambda p: "run it with --%s %s" % (PASSWORD_WORD, p),
+    "flag with =": lambda p: "run it with --%s=%s" % (PASSWORD_WORD, p),
+    "k8s": lambda p: "- name: %s\n  value: %s" % (DB_NAME, p),
+    "sql": lambda p: "ALTER ROLE app WITH %s '%s';" % (PASSWORD_WORD.upper(), p),
+    "mysql -p quoted": lambda p: "mysql -u root -p'%s' app" % p,
+    "cue then quoted": lambda p: "%s '%s'" % (PASSWORD_WORD, p),
+}
+low = []
+for name, write in GENERATED_FORMS.items():
+    results = [(p, [v for _, v in psf.detect(write(p))]) for p in generated]
+    found = sum(1 for _, values in results if values)
+    exact = sum(1 for p, values in results if p in values)
+    if found * 100 < len(generated) * 98 or exact * 100 < len(generated) * 95:
+        low.append("%s: found %d, exact %d" % (name, found, exact))
+print("%s generated passwords: at least 98%% of %d found and 95%% found whole in each of %d forms%s"
+      % ("FAIL" if low else "PASS", len(generated), len(GENERATED_FORMS), ": " + "; ".join(low) if low else ""))
+
 sha1 = "".join(RNG.choice("0123456789abcdef") for _ in range(40))
 sha256 = "".join(RNG.choice("0123456789abcdef") for _ in range(64))
 uuid = "%s-%s-%s-%s-%s" % (hexa(8), hexa(4), hexa(4), hexa(4), hexa(12))
@@ -362,6 +449,33 @@ ORDINARY = [
     "the token docs are at docs.google.com/document/d/1%s/edit" % mixed(40),
     "go.sum pins the jwt key library: h1:%s=" % mixed(43),
     "secret: clientSecret, token: accessToken",
+    # Vue, Rails logs, request ids.
+    "<input :type=\"showPassword ? 'text' : 'password'\" v-model=\"password\">",
+    '<el-input %s:type="secure-input" />' % PASSWORD_WORD,
+    ':%s-rules="passwordRules" :type="show ? \'text\' : \'%s\'"' % (PASSWORD_WORD, PASSWORD_WORD),
+    'Parameters: {"user"=>{"email"=>"a@b.co", "%s"=>"[FILTERED]"}}' % PASSWORD_WORD,
+    '%s: "[FILTERED]"' % PASSWORD_WORD,
+    '{"token": "[REDACTED]", "secret": "<hidden>"}',
+    "api_key=****************",
+    "2026-12-30 INFO trace_id=%s token refreshed" % hexid,
+    '{"level": "warn", "trace_id": "%s", "msg": "token expired"}' % hexid,
+    "x-request-id: %s came back with an auth error" % hexid,
+    # Commands and config that name no value.
+    "mysql -u root -p -h db.internal mydb",
+    "docker run -p 8080:80 --name auth nginx",
+    "ssh -p 2222 deploy@host and the key is picked up",
+    "unzip -p archive.zip secret.txt | head",
+    "kubectl create secret generic db --from-literal=password=$DB_PASSWORD",
+    "ALTER ROLE app PASSWORD NULL;",
+    "CREATE USER app IDENTIFIED BY <password>;",
+    "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef:\n      name: db\n      key: password",
+    '{"name": "API_KEY", "value": "$(API_KEY)"}',
+    "keytool -list -keystore a.jks -storepass $STOREPASS",
+    'echo "$PASSWORD" | docker login -u ci --password-stdin',
+    'redis-cli -a "$REDIS_PASS" ping',
+    "docker login -u ci --password-stdin < token.txt",
+    'the password "field" needs a label',
+    "records are identified by 'email' and the password column is hashed",
 ]
 wrong = [(t, [s for s, _ in psf.detect(t)]) for t in ORDINARY if psf.detect(t)]
 print("%s ordinary prompts: all %d pass%s" % ("FAIL" if wrong else "PASS", len(ORDINARY), ": REFUSED %d: %s" % (len(wrong), " | ".join("%s %s" % (t[:60], s) for t, s in wrong)) if wrong else ""))

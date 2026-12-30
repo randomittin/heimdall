@@ -522,6 +522,9 @@ bin/lib/runhmd_receipt.py
 bin/lib/runhmd_receipt_cli.py
 bin/lib/runhmd_receipt_site.py
 bin/lib/runhmd_schema.py
+bin/lib/secret_code.py
+bin/lib/secret_commands.py
+bin/lib/secret_forms.py
 bin/lib/secret_shapes.py
 bin/lib/secret_values.py
 bin/lib/select.sh
