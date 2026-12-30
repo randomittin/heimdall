@@ -202,6 +202,24 @@ expect_block "Bash: find .ssh | xargs cat (coarse xargs/dir heuristic)" \
 expect_allow "Bash: find . -name '*.ts' | xargs wc -l (uncovered reader, no sensitive dir)" \
   "$GUARD" "$(bash_payload "find $TMP -name '*.ts' | xargs wc -l")"
 
+echo "-- 4b. a reader handed to 'hmd secret run' is still a reader --"
+expect_block "Bash: hmd secret run X -- cat .env" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- cat $TMP/.env")"
+expect_block "Bash: heimdall secret run X,Y -- head -1 .env.local" \
+  "$GUARD" "$(bash_payload "heimdall secret run A,B -- head -1 $TMP/.env.local")"
+expect_block "Bash: bin/heimdall-secret run X -- grep KEY .env" \
+  "$GUARD" "$(bash_payload "$REPO/bin/heimdall-secret run A -- grep KEY $TMP/.env")"
+expect_block "Bash: hmd secret run X -- hmd secret run Y -- cat id_rsa (nested)" \
+  "$GUARD" "$(bash_payload "hmd secret run A -- hmd secret run B -- cat $TMP/id_rsa")"
+expect_allow "Bash: hmd secret run X -- npm start" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- npm start")"
+expect_allow "Bash: hmd secret run X -- cat ordinary.ts" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- cat $TMP/ordinary.ts")"
+expect_allow "Bash: hmd secret push X host:/srv/.env (a remote path, nothing read here)" \
+  "$GUARD" "$(bash_payload "hmd secret push API_KEY deploy@host.example:/srv/app/.env")"
+expect_allow "Bash: hmd secret list" \
+  "$GUARD" "$(bash_payload "hmd secret list")"
+
 echo "-- 5. escape hatch: allows AND always announces on stderr ------------"
 if run_guard "$GUARD" "$(read_payload .env)" "$TMP" "HMD_ALLOW_SECRET_READ=1"; then
   if printf '%s' "$GUARD_ERR" | grep -q "HMD_ALLOW_SECRET_READ"; then

@@ -232,6 +232,7 @@ bin/heimdall-runtime-closure
 bin/heimdall-s6-manifest
 bin/heimdall-s6-sweep
 bin/heimdall-scrub-claude-mem
+bin/heimdall-secret
 bin/heimdall-secret-filter
 bin/heimdall-seed-demo-wall
 bin/heimdall-self-improve
@@ -449,6 +450,7 @@ bin/lib/hmd_relay_ws.py
 bin/lib/hmd_repo_checks.py
 bin/lib/hmd_repo_receipt.py
 bin/lib/hmd_restart_gate.py
+bin/lib/hmd_secret.py
 bin/lib/hmd_send.py
 bin/lib/hmd_session_code.py
 bin/lib/hmd_session_handoff.py

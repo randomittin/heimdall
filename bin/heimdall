@@ -2219,7 +2219,7 @@ _hmd_resolve_backend_runtime() {
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        local) ;;
+        local|secret) ;;
         version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
@@ -2388,6 +2388,11 @@ case "${1:-}" in
     # Ask the local models, or show their status: bin/heimdall-local.
     shift
     exec "$PLUGIN_DIR/bin/heimdall-local" "$@"
+    ;;
+  secret)
+    # Keep a key in .env and use it by name, never pasted into a chat: bin/heimdall-secret.
+    shift
+    exec "$PLUGIN_DIR/bin/heimdall-secret" "$@"
     ;;
   backend|select-backend)
     shift
@@ -5225,6 +5230,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
   echo "  heimdall backend [list|show|select <id>]                             Choose/persist default AI CLI backend"
   echo "  heimdall local \"<prompt>\" | local status                              Ask models on this machine; via local (-b local) runs Claude Code on them"
+  echo "  heimdall secret set|list|run|push                                    Keep a key in .env and use it by name, never in chat"
   echo "  heimdall --skip-creds [...]                                          Scrub cross-provider & repo tokens from child env"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
