@@ -2,7 +2,8 @@
 """hmd_repo_trust.py: one answer, trusted or not, for the repository a person has open.
 
 Some of hmd's features use the project's own files: the linters in its node_modules, its git hooks, its oracles and corpus, its planning notes in the session's
-prompt, its fallback routing. Those files were written by whoever wrote the repository, so none of them is used before the person has said yes to this repository.
+prompt, its fallback routing, the AI its settings name. Those files were written by whoever wrote the repository, so none of them is used before the person has
+said yes to this repository.
 Until then hmd works without them. hmd's own guards (the stub and secret scans, the push gate) run from the plugin either way.
 
 YES COMES FROM
@@ -52,8 +53,8 @@ except ImportError:  # no such module on Windows: no lock and no second look at 
     fcntl = None
 
 ID_NAME = "hmd-trust-id"
-NOTE = ("hmd: this repository is not trusted, so its own linters, git hooks, checks, fallback routing and planning notes are not used "
-        "(hmd's own guards still run). To use them: hmd trust")
+USES = "linters, git hooks, checks, planning notes, fallback routing and choice of AI"
+NOTE = "hmd: this repository is not trusted, so its own %s are not used (hmd's own guards still run). To use them: hmd trust" % USES
 SAID_DAYS = 30
 
 # key: the path an answer is filed under. git_dir: the git directory that carries the id, None when it could not be made sure of. top: this checkout.
@@ -390,8 +391,8 @@ def main(argv):
         print("trusted" if trusted else {"ask": "ask", "replaced": "ask", "unusable": "ask"}.get(why, why))
     elif args.command == "status":
         print("%s: %s (%s)" % ("trusted" if trusted else "not trusted", where, WORDS.get(why, why)))
-        print("  hmd uses this repository's own linters, git hooks, checks, fallback routing and planning notes%s"
-              % (". To stop that: hmd trust --revoke" if trusted else " only when you trust it. To do so: hmd trust"))
+        print("  hmd uses this repository's own %s%s"
+              % (USES, ". To stop that: hmd trust --revoke" if trusted else " only when you trust it. To do so: hmd trust"))
     elif args.command == "note" and not trusted and _say_once(where):
         sys.stderr.write(NOTE + "\n")
     return 0 if trusted else 1

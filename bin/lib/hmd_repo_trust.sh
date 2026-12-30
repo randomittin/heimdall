@@ -46,8 +46,9 @@ hmd_repo_trust_ask() {
   [ "$(_hmd_repo_trust state --repo "$repo" 2>/dev/null)" = ask ] || return 0
   HMD_REPO_TRUST_SHOWN=1
   printf '\n  Do you trust this repository?  %s\n\n' "$(hmd_repo_trust_where "$repo")"
-  printf '  hmd can use the files it brings: its linters, git hooks, checks, fallback routing and planning notes.\n'
-  printf '  They run on your computer, as you. Say yes only if you know where the repository comes from.\n'
+  printf '  hmd can use the files it brings: its linters, git hooks and checks, which run on your computer as you, its planning notes,\n'
+  printf '  and its settings for where your code and prompts go (fallback routing, choice of AI).\n'
+  printf '  Say yes only if you know where the repository comes from.\n'
   printf '  With a no, hmd works without them. Change the answer any time: hmd trust, hmd trust --revoke\n\n'
   hmd_select 0 "" "No, leave them out" "Yes, I trust this repository" || return 0
   [ "${HMD_SELECT_ABORTED:-1}" = 0 ] || return 0      # Esc is no answer: ask again at the next launch
@@ -70,7 +71,7 @@ hmd_repo_trust_cmd() {
     --revoke) _hmd_repo_trust revoke || rc=$? ;;
     -h|--help|help)
       printf '%s\n' \
-        "Usage: hmd trust             Trust this repository: hmd may use its own linters, git hooks, checks, fallback routing and planning notes" \
+        "Usage: hmd trust             Trust this repository: hmd may use its own linters, git hooks, checks, planning notes, fallback routing and choice of AI" \
         "       hmd trust --revoke    Take that back" \
         "       hmd trust --status    Say whether it is trusted, and why (exit 0 trusted, 1 not)" \
         "" \

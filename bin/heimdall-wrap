@@ -108,10 +108,11 @@ is_tool() {
 # Order: repo config → user config → installed-tool detection → ask once (TTY
 # only) → claude. Detection walks $TOOLS in order so the answer is deterministic
 # on a box with several tools installed; the dev overrides it once with --default
-# and never sees the question again.
+# and never sees the question again. The repo config decides whose servers get the
+# code and the prompts, so it counts only in a repository the person trusts.
 resolve_default() {
   local t
-  if [ -r "$REPO_DEFAULT_FILE" ]; then
+  if [ -r "$REPO_DEFAULT_FILE" ] && hmd_repo_trusted "$REPO"; then
     t="$(head -n1 "$REPO_DEFAULT_FILE" 2>/dev/null | tr -d '[:space:]')"
     if is_tool "$t"; then printf '%s' "$t"; return 0; fi
   fi

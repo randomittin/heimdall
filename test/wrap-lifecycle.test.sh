@@ -150,6 +150,9 @@ done
 TOOL_OUT="$WORK/tool.log"
 : > "$TOOL_OUT"
 
+# shellcheck source=lib/trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
+
 # new_repo NAME — a throwaway git repo. Echoes its path.
 # has_hooks REPO: the pre-commit hook is where git looks for it: hmd's own folder, or .heimdall/hooks in a repository that is trusted
 has_hooks() {
@@ -847,6 +850,7 @@ R5b="$(new_repo defaults-repo)"
 git -C "$R5b" commit -qm init --allow-empty >/dev/null 2>&1
 mkdir -p "$R5b/.heimdall/wrap"
 printf 'cursor\n' > "$R5b/.heimdall/wrap/default"
+HOME="$WORK/fakehome" HEIMDALL_HOME="$WORK/fakehome/.heimdall" trust_repo "$R5b"   # it decides who gets the code, so only in a repository the person trusts
 if [ "$(run_wrap_v "$R5b" default)" = "cursor" ]; then
   ok "5c a repo-level default overrides the user-level one"
 else
