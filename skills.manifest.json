@@ -433,7 +433,7 @@
   "keyword_skills": ["ui-ux-pro-max", "oh-my-mermaid", "token-optimizer", "context-mode", "godogen", "claude-obsidian", "claude-ads", "claude-seo", "get-shit-done"],
   "suggest": [
     {"id": "playwright", "intents": ["browser"], "does": "drives a real browser to open pages, click and take screenshots", "maker": "Microsoft", "cloud": false, "files": ["playwright.config.*"]},
-    {"id": "frontend-design", "intents": ["design"], "does": "design guidance for UI and frontend work", "maker": "Anthropic", "cloud": false},
+    {"id": "frontend-design", "intents": ["design"], "does": "UI and frontend work gets design guidance", "maker": "Anthropic", "cloud": false},
     {"id": "mcp-server-dev", "intents": ["mcp"], "does": "guidance for building MCP servers", "maker": "Anthropic", "cloud": false},
     {"id": "slack", "intents": ["slack"], "does": "reads and posts Slack messages", "maker": "Slack", "cloud": true, "vendor": true, "words": ["slack"]},
     {"id": "supabase", "ref": "supabase@claude-plugins-official", "marketplace": "claude-plugins-official", "intents": ["database"], "does": "manages a Supabase database and runs SQL", "maker": "Supabase", "cloud": true, "vendor": true, "words": ["supabase"], "files": ["supabase/config.toml"]},
