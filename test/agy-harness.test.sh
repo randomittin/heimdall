@@ -353,13 +353,13 @@ fi
 # PostToolUse + PostInvocation + Stop
 POST_OUT="$(printf '{"hookEventName":"PostToolUse","conversationId":"conv-agy-1","cwd":"%s","toolCall":{"id":"tc2","name":"write_to_file","args":{"TargetFile":"%s/src/foo.py","CodeContent":"def add(a,b): return a+b\n"}}}' "$TEST_REPO" "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" PostToolUse)"
-printf '{"text":"please also add unit tests"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"please also add unit tests"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 touch "$TEST_REPO/.heimdall/ui/inbox.wait"
 PINV_OUT="$(printf '{"hookEventName":"PostInvocation","conversationId":"conv-agy-1","cwd":"%s"}' "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" PostInvocation)"
 
 # Re-seed inbox for Stop test
-printf '{"text":"follow up on phone stop"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"follow up on phone stop"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 STOP_CONT="$(printf '{"hookEventName":"Stop","conversationId":"conv-agy-1","cwd":"%s","continuationActive":false}' "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" Stop)"
 STOP_LOOP="$(printf '{"hookEventName":"Stop","conversationId":"conv-agy-1","cwd":"%s","continuationActive":true}' "$TEST_REPO" \
@@ -385,7 +385,7 @@ printf '{"conversation_id":"conv-dead","repo":"%s","ppid":999999}' "$TEST_REPO" 
 # Live PID session + phone connect + inbox should wake stub agy
 mkdir -p "$TEST_REPO/.heimdall/app"
 printf '{"url":"https://example.invalid"}' > "$TEST_REPO/.heimdall/app/connect.json"
-printf '{"text":"wake up"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"wake up"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 printf '{"conversation_id":"conv-live","repo":"%s","ppid":%d}' "$TEST_REPO" "$$" > "$HEIMDALL_HOME/agy-sessions/conv-live.json"
 STUB_AGY_ARGV="$WORK/sidecar-agy-argv.txt"
 PATH="$ISO_PATH" HMD_AGY_BIN="$STUBBIN/agy" STUB_AGY_ARGV="$STUB_AGY_ARGV" \

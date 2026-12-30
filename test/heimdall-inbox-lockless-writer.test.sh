@@ -55,7 +55,8 @@ INLINE_PLUGIN="$(mktemp -d)"
 trap 'rm -rf "$INLINE_PLUGIN"' EXIT
 mkdir -p "$INLINE_PLUGIN/bin/lib"
 cp "$HOOK" "$INLINE_PLUGIN/bin/"
-cp "$REPO/bin/lib/hmd_private_state.py" "$REPO/bin/lib/hmd_one_shot.py" "$INLINE_PLUGIN/bin/lib/"
+cp "$REPO/bin/lib/hmd_private_state.py" "$REPO/bin/lib/hmd_one_shot.py" "$REPO/bin/lib/hmd_inbox_seal.py" "$INLINE_PLUGIN/bin/lib/"
+export HEIMDALL_HOME="$INLINE_PLUGIN/hmd-home"   # scratch key for the sealed fixtures
 MODULE_HOOK="$HOOK"
 # use_flavour inline|module -- which implementation the next hook run exercises.
 use_flavour() { if [ "$1" = inline ]; then HOOK="$INLINE_PLUGIN/bin/heimdall-inbox-deliver"; else HOOK="$MODULE_HOOK"; fi; }
@@ -93,7 +94,7 @@ fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)   # the
 time.sleep(1.0)                                                              # a writer that is slow to its first write
 os.write(fd, (sys.argv[2] + "\n").encode())
 os.close(fd)
-' "$ui/inbox.jsonl" '{"id":"l1","ts":1,"text":"slow writer hello","source":"test"}'
+' "$ui/inbox.jsonl" "$(printf '%s' '{"id":"l1","ts":1,"text":"slow writer hello","source":"test"}' | python3 -I "$REPO/test/lib/seal-line.py" "$d")"
   wait "$hold" 2>/dev/null
   ELAPSED=$(( $(date +%s) - t0 ))
   OUT="$(cat "$ui/hold.out")"

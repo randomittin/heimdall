@@ -83,7 +83,7 @@ PY
 # reset -- an empty queue, no quota record, an empty marker.
 reset() { rm -rf "$H/.heimdall" "$H/.planning" "$MARK"; mkdir -p "$H/.heimdall/ui"; }
 # queue ID TEXT -- one waiting message.
-queue() { printf '{"id":"%s","ts":1,"text":"%s","source":"test"}\n' "$1" "$2" >> "$H/.heimdall/ui/inbox.jsonl"; }
+queue() { printf '{"id":"%s","ts":1,"text":"%s","source":"test"}\n' "$1" "$2" | python3 -I "$REPO/test/lib/seal-line.py" "$H" >> "$H/.heimdall/ui/inbox.jsonl"; }
 # run SCRIPT MODE PAYLOAD [ARG...] -- as a hook runs it: from the repo, with the repo on PYTHONPATH and in PYTHONSTARTUP.
 run() {
   local script="$1" mode="$2" payload="$3"
