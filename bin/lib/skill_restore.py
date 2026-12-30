@@ -271,7 +271,7 @@ def registry_needed(project_dir):
     could not answer (a non-zero exit, a timeout, no interpreter to run it). Its own reason is on stderr already. The resolver only reads."""
     if not registry_on():
         return None
-    command = [PYTHON, "-I", os.path.join(LIB_DIR, "skills_resolver.py"), "activate-set", "--manifest", MANIFEST, "--project", project_dir]
+    command = [PYTHON, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), os.path.join(LIB_DIR, "skills_resolver.py"), "activate-set", "--manifest", MANIFEST, "--project", project_dir]
     try:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=REGISTRY_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:

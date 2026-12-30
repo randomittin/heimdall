@@ -75,6 +75,8 @@
 #
 # Exit: 0 ok; 2 usage/IO error; 3 a degraded-crypto identity request.
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 # ── path resolution (mirrors bin/heimdall-redum) ──────────────────────────────
 SELF="$0"
@@ -162,6 +164,7 @@ case "$SUB" in
   serve)
     LIB_DIR="$LIB_DIR" HOST="$HOST" PORT="$PORT" HOME_DIR="$HOME_DIR" \
     NO_REVOCATION="$NO_REVOCATION" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys, threading, time
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_server
@@ -209,6 +212,7 @@ PYEOF
     set +e
     LIB_DIR="$LIB_DIR" INSTANCE_HAID="$INSTANCE_HAID" OWNER="$OWNER" \
     HOME_DIR="$HOME_DIR" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_auth
@@ -255,6 +259,7 @@ PYEOF
 
   status)
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_allowlist, cp_audit, cp_auth, cp_server, cp_state
@@ -293,6 +298,7 @@ PYEOF
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" ACTOR="$ACTOR" EVENT="$EVENT" \
     ACTION_TYPE="$ACTION_TYPE" SINCE="$SINCE" UNTIL="$UNTIL" EXPORT="$EXPORT" \
     "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_audit
@@ -324,6 +330,7 @@ PYEOF
     # Read-only view of every server-hosted job + its durable state (§4). The state is
     # replayed from the append-only log, the same view the running server serves.
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_jobstore
@@ -363,6 +370,7 @@ PYEOF
     fi
     set +e
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JOB_ID="$JOB_ID" ACTOR="$ACTOR" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_jobstore
@@ -411,6 +419,7 @@ PYEOF
     # Read-only view of stored cron schedules (§6). Each fires its allowlisted dispatch
     # autonomously via the server's per-minute tick driver.
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_scheduler
@@ -441,6 +450,7 @@ PYEOF
     set +e
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" REPO="$REPO" CRON="$CRON" MAXN="$MAXN" \
     BUDGET_TOKENS="$BUDGET_TOKENS" DRY_RUN="$DRY_RUN" HAID="$HAID" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_allowlist, cp_auth, cp_scheduler
@@ -550,6 +560,7 @@ PYEOF
     # Read-only view of the pending owner-gate queue (§7): irreversible dispatches
     # waiting on an owner approve/reject. Read-only — never decides.
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_approval
@@ -573,6 +584,7 @@ PYEOF
     TARGET_HAID="$(resolve_haid)"
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JSON="$JSON" TARGET_HAID="$TARGET_HAID" \
     "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_notify
@@ -596,6 +608,7 @@ PYEOF
     [ -n "$JSON" ] && DASH_ARGS+=(--json)
     [ -n "$HOME_DIR" ] && DASH_ARGS+=(--home "$HOME_DIR")
     LIB_DIR="$LIB_DIR" "$PY" - "${DASH_ARGS[@]}" <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_dashboard
@@ -610,6 +623,7 @@ PYEOF
     # iff a CRITICAL check fails so a wrapping script can gate on a sane control plane.
     set +e
     LIB_DIR="$LIB_DIR" HOME_DIR="$HOME_DIR" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["LIB_DIR"])
 import cp_selfcheck

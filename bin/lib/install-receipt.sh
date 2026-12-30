@@ -130,7 +130,7 @@ _hmd_ir_lock() {
   case "${HMD_SKILLS_CONSENT_BASIS:-}" in
     auto-legacy|prompt|allowlist|yes-flag|explicit|unblock) args+=("--consent=$HMD_SKILLS_CONSENT_BASIS") ;;
   esac
-  out="$(python3 -I "$tool" "${args[@]}" 2>&1)" || rc=$?
+  out="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$tool" "${args[@]}" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf '  ⚠ hmd: could not record %s in the skills lock (%s): %s\n' "$(_hmd_ir_clean "$id" 64)" "$scope" "$(_hmd_ir_clean "$(_hmd_ir_detail "$out" "$rc" "skills_lock.py record")" 200)" >&2
   fi

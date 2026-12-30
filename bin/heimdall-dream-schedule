@@ -296,7 +296,7 @@ PYTHON_FALLBACKS="/opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/pyth
 python_runs() {
   local py="${1:-}"
   [ -n "$py" ] && [ -x "$py" ] || return 1
-  /usr/bin/env -i HOME="${HOME:-/}" PATH="$LAUNCHD_PATH" "$py" -c 'import sys' >/dev/null 2>&1
+  /usr/bin/env -i HOME="${HOME:-/}" PATH="$LAUNCHD_PATH" "$py" -I -c 'import sys' >/dev/null 2>&1
 }
 
 # resolve_python — print an ABSOLUTE, VERIFIED python3, or return 1.

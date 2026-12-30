@@ -54,6 +54,8 @@
 # degrade to an honest own-only / file-level result.
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 LIB="$(cd "$(dirname "$SELF")/lib" && pwd)/branch_context.py"
@@ -115,6 +117,7 @@ fi
 case "$CMD" in
   own)
     REPO="$REPO" PRINT="$PRINT" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import branch_context as B
@@ -133,6 +136,7 @@ PYEOF
   query)
     REPO="$REPO" TARGET="$TARGET" WITH_SYMBOLS="$WITH_SYMBOLS" \
     WITH_ATTEST="$WITH_ATTEST" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import branch_context as B
@@ -152,6 +156,7 @@ PYEOF
 
   branches)
     REPO="$REPO" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import branch_context as B
@@ -166,6 +171,7 @@ PYEOF
 
   current)
     REPO="$REPO" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import branch_context as B

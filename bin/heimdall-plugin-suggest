@@ -44,7 +44,7 @@ segment_refresh() {
   case "${HMD_BACKEND:-}" in [Ll][Oo][Cc][Aa][Ll]) seg=plugin-segment-local.d ;; *) [ -z "${HMD_LOCAL_SESSION_URL+set}${HMD_LOCAL_SESSION_SETTINGS+set}" ] || seg=plugin-segment-local.d ;; esac
   seg="${STATE%/*}/$seg/$name"
   if [ ! -e "$seg" ] || [ "$LIB_DIR/../../.claude-plugin/marketplace.json" -nt "$seg" ] || [ "${HOME:-}/.claude/settings.json" -nt "$seg" ]; then
-    find_py && "$PY" -I "$LIB_DIR/plugin_suggest.py" segment "$dir" >/dev/null 2>&1 </dev/null
+    find_py && "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$LIB_DIR/plugin_suggest.py" segment "$dir" >/dev/null 2>&1 </dev/null
   fi
   return 0
 }
@@ -71,5 +71,5 @@ if [ -f "$STATE" ]; then
 fi
 
 find_py || exit 0
-printf '%s' "$INPUT" | "$PY" -I "$LIB_DIR/plugin_suggest.py" hook "$PPID"
+printf '%s' "$INPUT" | "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$LIB_DIR/plugin_suggest.py" hook "$PPID"
 exit 0

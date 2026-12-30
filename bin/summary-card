@@ -77,7 +77,7 @@ DASH="—"
 read_state_json() {
   [ -f "$STATE_JSON" ] || { echo "- - - - -"; return; }
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$STATE_JSON" <<'PY' 2>/dev/null && return
+    python3 -I - "$STATE_JSON" <<'PY' 2>/dev/null && return
 import json, sys
 try:
     s = json.load(open(sys.argv[1]))
@@ -381,7 +381,7 @@ render_installs() {
     f="${HEIMDALL_HOME:-$HOME/.heimdall}/receipts/installs-${rid}.ndjson"
   fi
   [ -n "$f" ] && [ -f "$f" ] && [ -n "$_PY_RCPT" ] || return 0
-  out="$("$_PY_RCPT" -c '
+  out="$("$_PY_RCPT" -I -c '
 import json, sys
 def a(v):
     return str(v).encode("ascii", "replace").decode().replace("\t", " ").strip() or "-"
@@ -468,7 +468,7 @@ render_receipt() {
   fi
   local swarm_raw=""
   if [ -n "$pool_json" ] && [ -n "$_PY_RCPT" ]; then
-    swarm_raw="$(printf '%s' "$pool_json" | "$_PY_RCPT" -c '
+    swarm_raw="$(printf '%s' "$pool_json" | "$_PY_RCPT" -I -c '
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print("0|"); sys.exit(0)
@@ -508,7 +508,7 @@ print(str(len(ag))+"|"+",".join("%s:%s"%(t,roles[t]) for t in order))
   local oradir="${HEIMDALL_RECEIPT_ORACLE_DIR:-$ROOT/evals/oracles}"
   local f_seg_p="" f_col="" f_pass=0 f_tot=0
   if [ -n "$_PY_RCPT" ] && [ -d "$oradir" ]; then
-    local fr; fr="$("$_PY_RCPT" -c '
+    local fr; fr="$("$_PY_RCPT" -I -c '
 import json,sys,glob,os
 d=sys.argv[1]; p=t=0
 for r in sorted(glob.glob(os.path.join(d,"*","report.json"))):
@@ -565,7 +565,7 @@ print("%d %d"%(p,t))
   fi
   local nf_seg_p="" nf_col="" nf_parsed=""
   if [ -n "$sgate_json" ] && [ -n "$_PY_RCPT" ]; then
-    nf_parsed="$(printf '%s' "$sgate_json" | "$_PY_RCPT" -c '
+    nf_parsed="$(printf '%s' "$sgate_json" | "$_PY_RCPT" -I -c '
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(1)
@@ -630,7 +630,7 @@ print("%s %s"%(d.get("warnings",-1), d.get("verdict","")))
   fi
   local loc_seg=""
   if [ -n "$pony" ] && [ -f "$pony" ] && [ -n "$_PY_RCPT" ]; then
-    local pct; pct="$("$_PY_RCPT" -c '
+    local pct; pct="$("$_PY_RCPT" -I -c '
 import json,sys
 on=[];off=[]
 for line in open(sys.argv[1]):
@@ -658,7 +658,7 @@ print("NA")
   if [ -d "$reuse_dir" ] && [ -n "$_PY_RCPT" ]; then
     local rnew; rnew="$(ls -t "$reuse_dir"/*.json 2>/dev/null | head -1)"
     if [ -n "$rnew" ]; then
-      local rp; rp="$("$_PY_RCPT" -c '
+      local rp; rp="$("$_PY_RCPT" -I -c '
 import json,sys
 try: v=json.load(open(sys.argv[1])).get("reuse_pct")
 except Exception: v=None
@@ -696,7 +696,7 @@ print(("%g"%v) if isinstance(v,(int,float)) else "NA")
   fi
   local cc_src="none" cc_rendered="—"
   if [ -n "$hjson" ] && [ -n "$_PY_RCPT" ]; then
-    local hparsed; hparsed="$(printf '%s' "$hjson" | "$_PY_RCPT" -c '
+    local hparsed; hparsed="$(printf '%s' "$hjson" | "$_PY_RCPT" -I -c '
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(1)

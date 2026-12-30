@@ -68,7 +68,7 @@ if [ -n "$REPORT" ] && [ -f "$REPORT" ]; then
     STEP="$(jq -r '.first_divergence.step // empty' "$REPORT" 2>/dev/null || true)"
     FIX="$(jq -r '.fix_hint // empty' "$REPORT" 2>/dev/null || true)"
   elif command -v python3 >/dev/null 2>&1; then
-    read -r GATE_ID STATUS <<<"$(python3 - "$REPORT" <<'PY' 2>/dev/null
+    read -r GATE_ID STATUS <<<"$(python3 -I - "$REPORT" <<'PY' 2>/dev/null
 import json,sys
 try: s=json.load(open(sys.argv[1]))
 except Exception: print(" "); sys.exit()

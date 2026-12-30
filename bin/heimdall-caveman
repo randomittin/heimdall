@@ -407,7 +407,7 @@ _last_measurement_summary() {
   local raw
   raw="$(_safe_cat_capped "$LAST_MEASURE_FILE" "$LAST_MEASURE_BYTES_CAP")"
   [ -n "$raw" ] || return 0
-  python3 -c '
+  python3 -I -c '
 import json, os, sys, time
 
 try:

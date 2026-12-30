@@ -290,7 +290,7 @@ _use_case_receipt_verdict() {
   local repo="$1" lib="$HMD_STATE_SELF_DIR/lib/hmd_use_case_receipt.py"
   if [ ! -r "$lib" ]; then echo "it cannot be verified: bin/lib/hmd_use_case_receipt.py is missing next to heimdall-state"; return 1; fi
   if ! command -v python3 >/dev/null 2>&1; then echo "it cannot be verified: python3 is not on PATH"; return 1; fi
-  python3 -I -S "$lib" status --repo "$repo" 2>&1 || return 1
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$lib" status --repo "$repo" 2>&1 || return 1
 }
 
 cmd_check_quality_gates() {

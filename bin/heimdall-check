@@ -31,6 +31,8 @@
 #   2  usage error.
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 BINDIR="$(dirname "$SELF")"
@@ -89,7 +91,7 @@ fi
 # authors    = {path: last-touch author} for each pre_file (drives max-tier
 #              cross-author dedup) + the sentinel "" = the change author.
 build_maps() {
-  REPO="$REPO" BASE="$BASE" TIER="$TIER" "$PY" - <<'PYEOF'
+  REPO="$REPO" BASE="$BASE" TIER="$TIER" "$PY" -I - <<'PYEOF'
 import json, os, subprocess
 
 repo = os.environ["REPO"]
@@ -189,6 +191,7 @@ build_maps > "$MAPS_TMP"
 set +e
 CHECKER_LIB="$CHECKER_LIB" TIER="$TIER" POLICY="$POLICY" REC_FILE="$REC_FILE" \
 "$PY" - "$MAPS_TMP" <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["CHECKER_LIB"]))
 import checker

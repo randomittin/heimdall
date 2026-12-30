@@ -102,7 +102,7 @@ resolve_cp() {
     default_cp="$(. "$consent_lib"; printf '%s' "$HEIMDALL_DEFAULT_CP_URL")"
   fi
   [ -n "$default_cp" ] || { printf 'live-verify: cannot resolve the default control-plane URL (%s missing/unreadable) — pass $HEIMDALL_LV_CP\n' "$consent_lib" >&2; return 1; }
-  LV_CFG="${HOME:-}/.heimdall/cp-endpoint.json" LV_DEFAULT_CP="$default_cp" "$PY" - <<'PYEOF'
+  LV_CFG="${HOME:-}/.heimdall/cp-endpoint.json" LV_DEFAULT_CP="$default_cp" "$PY" -I - <<'PYEOF'
 import json, os, sys
 cfg = os.environ.get("LV_CFG", "")
 url = ""
@@ -131,7 +131,7 @@ if [ -z "$PROJECT" ]; then
   echo "error: could not derive a project slug (no remote.origin.url); set HEIMDALL_LV_PROJECT" >&2
   exit 2
 fi
-PROJECT_Q="$(LV_P="$PROJECT" "$PY" -c 'import os,urllib.parse,sys; sys.stdout.write(urllib.parse.quote(os.environ["LV_P"], safe=""))')"
+PROJECT_Q="$(LV_P="$PROJECT" "$PY" -I -c 'import os,urllib.parse,sys; sys.stdout.write(urllib.parse.quote(os.environ["LV_P"], safe=""))')"
 
 WORKDIR="$(mktemp -d)"; trap 'rm -rf "$WORKDIR"' EXIT
 RESULTS="$WORKDIR/results.ndjson"; : > "$RESULTS"
@@ -142,7 +142,7 @@ say() { [ "$QUIET" = "1" ] || printf '%b\n' "$1"; }
 
 # ── JSON field read from a response body: prints compact JSON of the value, or __MISSING__.
 lv_jget() {
-  LV_F="$1" LV_K="$2" "$PY" - <<'PYEOF'
+  LV_F="$1" LV_K="$2" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     d = json.load(open(os.environ["LV_F"]))
@@ -160,7 +160,7 @@ PYEOF
 # receipt — defeating the whole point of a diff-detectable artifact. Non-JSON captures nothing;
 # for those checks the status code is the evidence.
 lv_body() {
-  LV_F="$1" "$PY" - <<'PYEOF'
+  LV_F="$1" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     raw = open(os.environ["LV_F"], "rb").read(4096).decode("utf-8", "replace").strip()
@@ -174,7 +174,7 @@ PYEOF
 # ── append one result record (python3 does the escaping; values ride the env, never the shell).
 lv_record() {
   LV_ID="$1" LV_LABEL="$2" LV_COMMAND="$3" LV_EXPECTED="$4" LV_OBSERVED="$5" \
-  LV_RESULT="$6" LV_BODY="$7" "$PY" - >> "$RESULTS" <<'PYEOF'
+  LV_RESULT="$6" LV_BODY="$7" "$PY" -I - >> "$RESULTS" <<'PYEOF'
 import json, os, sys
 rec = {k: os.environ["LV_" + k.upper()]
        for k in ("id", "label", "command", "expected", "observed", "result", "body")}
@@ -256,7 +256,7 @@ lv_http corpus-unsigned "POST /corpus unsigned — PKI chokepoint refuses an uns
 lv_http roster-team-no-secret "GET /roster-team with NO team secret — outsider denied" \
   GET "$CP/roster-team?project=$PROJECT_Q" "" 403 error '"team_secret_required"'
 
-RAND_SECRET="$("$PY" -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(32))')"
+RAND_SECRET="$("$PY" -I -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(32))')"
 lv_http roster-team-random-secret "GET /roster-team with a RANDOM secret — hashes to an empty partition, leaks no other tenant" \
   GET "$CP/roster-team?project=$PROJECT_Q" "X-Heimdall-Team-Secret: $RAND_SECRET" 200 online '[]'
 
@@ -303,8 +303,8 @@ GIT_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || printf 'unknown')"
 # git_dirty answers "was the VERIFIED CODE modified at run time?", so the receipt's own output
 # directory is excluded. Counting it would make the flag structurally always-true (writing the
 # receipt dirties the tree), which would render it meaningless as a trust signal.
-OUT_REL="$(LV_R="$ROOT" LV_O="$OUT_DIR" "$PY" -c 'import os,sys; sys.stdout.write(os.path.relpath(os.environ["LV_O"], os.environ["LV_R"]))')"
-GIT_DIRTY="$(git -C "$ROOT" status --porcelain 2>/dev/null | LV_PREFIX="$OUT_REL" "$PY" - <<'PYEOF'
+OUT_REL="$(LV_R="$ROOT" LV_O="$OUT_DIR" "$PY" -I -c 'import os,sys; sys.stdout.write(os.path.relpath(os.environ["LV_O"], os.environ["LV_R"]))')"
+GIT_DIRTY="$(git -C "$ROOT" status --porcelain 2>/dev/null | LV_PREFIX="$OUT_REL" "$PY" -I - <<'PYEOF'
 import os, sys
 prefix = os.environ["LV_PREFIX"].rstrip("/") + "/"
 for line in sys.stdin:
@@ -317,7 +317,7 @@ else:
     sys.stdout.write("false")
 PYEOF
 )"
-RUN_UTC="$("$PY" -c 'import datetime,sys; sys.stdout.write(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+RUN_UTC="$("$PY" -I -c 'import datetime,sys; sys.stdout.write(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
 
 if   [ "$N_FAIL"    -gt 0 ]; then VERDICT="FAIL";        EXIT_CODE=1
 elif [ "$N_UNREACH" -gt 0 ]; then VERDICT="UNREACHABLE"; EXIT_CODE=3
@@ -334,7 +334,7 @@ LV_RESULTS="$RESULTS" LV_OUT="$OUT_DIR" LV_RUN_UTC="$RUN_UTC" LV_GIT_SHA="$GIT_S
 LV_GIT_DIRTY="$GIT_DIRTY" LV_CP="$CP" LV_SITE="$SITE" LV_PROJECT="$PROJECT" \
 LV_ROUTES="$ROUTES" LV_BACKEND="$BACKEND" LV_BACKEND_READY="$BACKEND_READY" \
 LV_VERDICT="$VERDICT" LV_NPASS="$N_PASS" LV_NFAIL="$N_FAIL" LV_NUNREACH="$N_UNREACH" \
-LV_EMIT_JSON="$EMIT_JSON" "$PY" - <<'PYEOF'
+LV_EMIT_JSON="$EMIT_JSON" "$PY" -I - <<'PYEOF'
 import json, os, sys
 
 env = os.environ
@@ -369,7 +369,7 @@ UNRUN = [{
     "operator_command": (
         "cd <repo>\n"
         "bin/heimdall-presence beat\n"
-        "bin/heimdall-presence roster --json | python3 -c \"\n"
+        "bin/heimdall-presence roster --json | python3 -I -c \"\n"
         "import json,sys\n"
         "d = json.load(sys.stdin)\n"
         "haids = [e.get('haid') for e in d.get('online', [])]\n"

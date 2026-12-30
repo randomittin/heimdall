@@ -296,7 +296,7 @@ cmd_record() {
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
   local rec_summary="" write_ok=0
-  rec_summary="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
+  rec_summary="$("$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
     "$detect_out" "${QS_EPHEMERAL:-false}" "$QS_BRANCH" "$QS_HEAD" "$QS_BASE" \
     "$QS_MERGE_BASE" "${QS_AHEAD:-0}" "${QS_UNCOMMITTED_COUNT:-0}" "$files_json" \
     "$session_id" "$backend" "$agent_resume_json" "$hmd_home_global" <<'PY'
@@ -546,7 +546,7 @@ cmd_claim_wake() {
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
-  "$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$unres_backoff" "$unres_attempts" <<'PY'
+  "$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$unres_backoff" "$unres_attempts" <<'PY'
 import hashlib
 import json
 import math
@@ -887,7 +887,7 @@ cmd_clear() {
   ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
 
   if [ ! -e "$state" ] && [ ! -L "$state" ] && [ ! -L "$planning" ] && [ ! -L "$lock_file" ]; then
-    "$QS_PY" - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
+    "$QS_PY" -I - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
 import hashlib, os, sys
 repo_real = os.path.realpath(sys.argv[1])
 prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
@@ -901,7 +901,7 @@ PY
   fi
 
   local clr_res
-  clr_res="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$hmd_home_global" "$ts" <<'PY'
+  clr_res="$("$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$hmd_home_global" "$ts" <<'PY'
 import hashlib
 import os
 import sys

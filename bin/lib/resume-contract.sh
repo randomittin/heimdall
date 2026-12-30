@@ -91,7 +91,7 @@ rc_digest() {
   elif command -v sha256sum >/dev/null 2>&1; then
     out="$(printf '%s' "$norm" | sha256sum 2>/dev/null | cut -d' ' -f1)"
   elif command -v python3 >/dev/null 2>&1; then
-    out="$(printf '%s' "$norm" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)"
+    out="$(printf '%s' "$norm" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null)"
   else
     return 1
   fi

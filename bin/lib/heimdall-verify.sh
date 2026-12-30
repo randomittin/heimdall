@@ -25,6 +25,8 @@
 #   heimdall_verify_reason <rc>          → a human-readable one-liner for logs/messages
 #
 # Backend override (test seam): HEIMDALL_VERIFY_BACKEND=auto|minisign|python (default auto).
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 _hv_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 
@@ -45,6 +47,7 @@ _hv_have_python_crypto() {
   local py; py="$(command -v python3 || command -v python || true)"
   [ -n "$py" ] || return 1
   "$py" - <<'PY' >/dev/null 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 import sys
 ok = False
 try:

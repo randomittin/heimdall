@@ -120,7 +120,7 @@ assemble_capsule() {
   tmp="$(mktemp)"
   REPO_DIR="$repo_dir" REPO_REF="$repo_ref" MAX_BYTES="$max_bytes" \
   GOAL_TXT="$goal" GITLOG_TXT="$gitlog" COMPREHEND_TXT="$comprehend" \
-  OUT_TMP="$tmp" "$PY" - <<'PYEOF'
+  OUT_TMP="$tmp" "$PY" -I - <<'PYEOF'
 import os, re, io
 
 repo_dir   = os.environ["REPO_DIR"]

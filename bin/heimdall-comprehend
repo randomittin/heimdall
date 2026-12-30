@@ -148,7 +148,7 @@ case "$CMD" in
   comprehend)
     mkdir -p "$HOME_DIR" 2>/dev/null || true
     REPO="$REPO" CAPSULE="$CAPSULE" TS="$TS" FORCE="$FORCE" PRINT="$PRINT" LIB="$LIB" \
-    "$PY" - <<'PYEOF'
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import comprehension as C
@@ -212,7 +212,7 @@ PYEOF
 
   load)
     REPO="$REPO" CAPSULE="$CAPSULE" PRINT="$PRINT" LIB="$LIB" \
-    "$PY" - <<'PYEOF'
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import comprehension as C
@@ -253,7 +253,7 @@ PYEOF
 
   status)
     REPO="$REPO" CAPSULE="$CAPSULE" LIB="$LIB" \
-    "$PY" - <<'PYEOF'
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import comprehension as C
@@ -265,7 +265,7 @@ PYEOF
 
   fingerprint)
     REPO="$REPO" LIB="$LIB" \
-    "$PY" - <<'PYEOF'
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import comprehension as C

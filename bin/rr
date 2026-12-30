@@ -65,6 +65,8 @@
 #
 # Exit status: 0 ok · 2 usage error · 1 fail-closed (no remote / missing tool).
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 BINDIR="$(dirname "$SELF")"
@@ -158,7 +160,7 @@ load_remote() {
   [ -f "$REMOTE_JSON" ] || return 1
   [ -n "$PY" ] || die "python3 required to read $REMOTE_JSON"
   local vals
-  vals="$("$PY" - "$REMOTE_JSON" <<'PYEOF'
+  vals="$("$PY" -I - "$REMOTE_JSON" <<'PYEOF'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -225,7 +227,7 @@ do_setup() {
 
   mkdir -p "$HOME/.heimdall"; chmod 700 "$HOME/.heimdall" 2>/dev/null || true
   VM="$VM_OVERRIDE" ZONE="$ZONE_OVERRIDE" PROJECT="$PROJECT_OVERRIDE" \
-  REPO="$repo" MODE="$mode" DEST="$REMOTE_JSON" "$PY" - <<'PYEOF'
+  REPO="$repo" MODE="$mode" DEST="$REMOTE_JSON" "$PY" -I - <<'PYEOF'
 import json, os
 dest = os.environ["DEST"]
 cfg = {
@@ -271,7 +273,7 @@ do_setup_cp() {
   fi
 
   mkdir -p "$HOME/.heimdall"; chmod 700 "$HOME/.heimdall" 2>/dev/null || true
-  REPO="$repo" DEST="$REMOTE_JSON" "$PY" - <<'PYEOF'
+  REPO="$repo" DEST="$REMOTE_JSON" "$PY" -I - <<'PYEOF'
 import json, os
 cfg = {"vm": "", "zone": "", "project": "",
        "repo": os.environ.get("REPO") or "", "mode": "control-plane"}
@@ -284,7 +286,7 @@ PYEOF
 
   if [ -n "$endpoint" ]; then
     # MERGE {url, enroll_token?} into the shared CP config, preserving other keys.
-    CP_URL="$endpoint" CP_TOKEN="$tok" DEST="$CP_ENDPOINT_JSON" "$PY" - <<'PYEOF'
+    CP_URL="$endpoint" CP_TOKEN="$tok" DEST="$CP_ENDPOINT_JSON" "$PY" -I - <<'PYEOF'
 import json, os
 dest = os.environ["DEST"]
 try:
@@ -341,7 +343,7 @@ _Filed by \`rr\` (remote-run) for the cloud maintainer. The bot opens the PR; a 
   local existing listing
   listing="$(gh issue list --repo "$CFG_REPO" --label maintainer --state open \
              --json number,title --limit 100 2>/dev/null || echo '[]')"
-  existing="$(RR_TITLE="$title" RR_LISTING="$listing" "$PY" - <<'PYEOF'
+  existing="$(RR_TITLE="$title" RR_LISTING="$listing" "$PY" -I - <<'PYEOF'
 import json, os, sys
 raw = os.environ.get("RR_LISTING", "")
 try:
@@ -430,7 +432,7 @@ resolve_cp_wire() {
   # URL precedence: --endpoint > $HEIMDALL_CP_URL/$BASE_URL > cp-endpoint.json .url > default.
   local cfg_url=""
   if [ -n "$PY" ] && [ -f "$CP_ENDPOINT_JSON" ]; then
-    cfg_url="$("$PY" - "$CP_ENDPOINT_JSON" 2>/dev/null <<'PYEOF' || true
+    cfg_url="$("$PY" -I - "$CP_ENDPOINT_JSON" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     print((json.load(open(sys.argv[1])).get("url") or ""))
@@ -554,6 +556,7 @@ dispatch_cp() {
 cp_client_py() {
   LIB="$LIB" CP_URL="$CP_URL" CP_HAID="$CP_HAID" CP_SEED_FILE="$CP_SEED_FILE" \
   "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, secrets, sys, time
 import urllib.error, urllib.request
 
@@ -773,7 +776,7 @@ do_connect() {
 # token on success, or NOTHING (empty) when zero / junk / ambiguous — so the caller refuses.
 # Nothing of the token is otherwise emitted (no log/echo/repr).
 cp_extract_token_py() {
-  LIB="$LIB" "$PY" - <<'PYEOF'
+  LIB="$LIB" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 import claude_cred
@@ -786,6 +789,7 @@ PYEOF
 cp_register_py() {
   LIB="$LIB" CP_URL="$CP_URL" CP_HAID="$CP_HAID" CP_SEED_FILE="$CP_SEED_FILE" \
   "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, secrets, sys, time
 import urllib.error, urllib.request
 

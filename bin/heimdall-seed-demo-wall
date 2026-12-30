@@ -61,6 +61,8 @@
 #       heimdall-seed-demo-wall --live --count 5
 #
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -137,6 +139,7 @@ PY="$(command -v python3 || command -v python || true)"
 # emitted at 2x and displayed at 1x, which hides the resulting aliasing.
 if [ -n "$EMIT_GIF" ]; then
   EMIT_GIF="$EMIT_GIF" "$PY" - <<'PYEOF' || die "fallback GIF generation failed" 4
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os
 import sys
 
@@ -250,7 +253,7 @@ if [ "$LIVE" -eq 1 ]; then
   TEAM_SECRET="${HEIMDALL_DEMO_TEAM_SECRET:-}"
   [ -n "$TEAM_SECRET" ] || die "live seeding needs \$HEIMDALL_DEMO_TEAM_SECRET (the demo team's secret)" 3
 else
-  TEAM_SECRET="$("$PY" -c 'import secrets;print(secrets.token_urlsafe(32))')"
+  TEAM_SECRET="$("$PY" -I -c 'import secrets;print(secrets.token_urlsafe(32))')"
 fi
 
 ROSTER_JSON="$SANDBOX/roster.json"
@@ -307,6 +310,7 @@ else
   DEMO_HANDLE_PREFIX="$DEMO_HANDLE_PREFIX" LIB="$LIB" \
   HEIMDALL_HOME="$SANDBOX_HOME/.heimdall" HEIMDALL_PUBLIC_SURFACE=1 \
   "$PY" - > "$ROSTER_JSON" <<'PYEOF' || die "dry-run seeding failed" 4
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 
 sys.path.insert(0, os.environ["LIB"])
@@ -357,7 +361,7 @@ fi
 # Refuse to hand back a roster this script cannot label. If a row ever appears
 # without the demo prefix, the embed's demo detection would miss it and that row
 # would render as a real teammate — so fail loudly instead of emitting it.
-UNLABELLED="$(DEMO_HANDLE_PREFIX="$DEMO_HANDLE_PREFIX" "$PY" - "$ROSTER_JSON" <<'PYEOF'
+UNLABELLED="$(DEMO_HANDLE_PREFIX="$DEMO_HANDLE_PREFIX" "$PY" -I - "$ROSTER_JSON" <<'PYEOF'
 import json, os, sys
 
 prefix = os.environ["DEMO_HANDLE_PREFIX"]
@@ -380,7 +384,7 @@ if [ "$AS_JSON" -eq 1 ]; then
   exit 0
 fi
 
-ONLINE_N="$("$PY" -c 'import json,sys;print(len((json.load(open(sys.argv[1])).get("online") or [])))' "$ROSTER_JSON")"
+ONLINE_N="$("$PY" -I -c 'import json,sys;print(len((json.load(open(sys.argv[1])).get("online") or [])))' "$ROSTER_JSON")"
 
 cat <<EOF
 heimdall-seed-demo-wall
@@ -394,7 +398,7 @@ heimdall-seed-demo-wall
   VISIBLE demo banner off that prefix, so this roster cannot render unlabelled.
 
 EOF
-"$PY" - "$ROSTER_JSON" <<'PYEOF'
+"$PY" -I - "$ROSTER_JSON" <<'PYEOF'
 import json, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:

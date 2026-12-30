@@ -69,6 +69,8 @@ BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
 HOOKS_DIR = os.path.join(PLUGIN_ROOT, "hooks")
 LIB_DIR = os.path.join(BIN_DIR, "lib")
 
+if os.environ.get("PYTHONDONTWRITEBYTECODE"):
+    sys.dont_write_bytecode = True   # -E, which the Antigravity command passes, drops the variable
 if LIB_DIR not in sys.path:
     sys.path.append(LIB_DIR)
 

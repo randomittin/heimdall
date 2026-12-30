@@ -59,7 +59,7 @@ heimdall_real_user_home() {
   fi
   h=""
   if command -v python3 >/dev/null 2>&1; then
-    h="$(python3 -c 'import pwd,os;print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
+    h="$(python3 -I -c 'import pwd,os;print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
   fi
   if [ -z "$h" ] && command -v dscl >/dev/null 2>&1; then
     user="$(id -un 2>/dev/null || true)"

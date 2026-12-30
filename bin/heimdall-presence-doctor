@@ -45,6 +45,8 @@
 # be worse than the disease).
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRESENCE="$SELF_DIR/heimdall-presence"   # REUSE its beat/roster/status (never re-implemented).
@@ -113,7 +115,7 @@ if [ -z "$HANDLE" ] && [ -x "$IDENTITY_CLI" ]; then HANDLE="$("$IDENTITY_CLI" --
 # SAME python the beat uses, so there is no jq dependency on this path.
 CFG_URL=""; CFG_TOKEN=""
 if [ -n "$PY" ] && [ -n "${HOME:-}" ] && [ -f "$CONFIG_FILE" ]; then
-  CFG_OUT="$("$PY" - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || true
+  CFG_OUT="$("$PY" -I - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -148,7 +150,7 @@ TEAM_FILE="$TEAM_DIR/team.json"
 SHARED_FILE="$TEAM_DIR/team.shared.json"
 TEAM_SECRET=""
 if [ -n "$PY" ]; then
-  TEAM_SECRET="$(HMD_TEAM_DIR_R="$TEAM_DIR" HMD_TEAM_FILE_R="$TEAM_FILE" HMD_TEAM_SHARED_R="$SHARED_FILE" "$PY" - 2>/dev/null <<'PYEOF' || true
+  TEAM_SECRET="$(HMD_TEAM_DIR_R="$TEAM_DIR" HMD_TEAM_FILE_R="$TEAM_FILE" HMD_TEAM_SHARED_R="$SHARED_FILE" "$PY" -I - 2>/dev/null <<'PYEOF' || true
 import json, os, secrets, sys, time
 team_dir = os.environ["HMD_TEAM_DIR_R"]
 path = os.environ["HMD_TEAM_FILE_R"]
@@ -231,6 +233,7 @@ _pres_off() {
 _crypto_available() {
   [ -n "$PY" ] || return 1
   LIB="$LIB" "$PY" - <<'PYEOF' >/dev/null 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 import cp_auth
@@ -242,14 +245,16 @@ PYEOF
 # plain --user first, then --break-system-packages for a PEP-668 externally-managed interpreter.
 # Best-effort; pip's exit is NOT trusted — _crypto_available re-checks. HMD_DOCTOR_PIP_CMD is a
 # TEST SEAM (injects a harmless command in place of the real network install).
+# pip as `-m pip` runs it, without the current directory (any opened repository) on sys.path.
+_pip() { "$PY" -c 'import sys; sys.path[:] = [p for p in sys.path if p]; import runpy; runpy.run_module("pip", run_name="__main__", alter_sys=True)' "$@"; }
 _install_crypto() {
   [ -n "$PY" ] || return 0
   if [ -n "${HMD_DOCTOR_PIP_CMD:-}" ]; then
     eval "$HMD_DOCTOR_PIP_CMD" >/dev/null 2>&1 || true
     return 0
   fi
-  "$PY" -m pip install --user --quiet cryptography >/dev/null 2>&1 \
-    || "$PY" -m pip install --user --break-system-packages --quiet cryptography >/dev/null 2>&1 \
+  _pip install --user --quiet cryptography >/dev/null 2>&1 \
+    || _pip install --user --break-system-packages --quiet cryptography >/dev/null 2>&1 \
     || true
 }
 
@@ -259,7 +264,7 @@ persist_diag() {
   [ -n "$DOCTOR_DIAG" ] && [ -n "$PY" ] || return 0
   mkdir -p "$(dirname "$DOCTOR_DIAG")" 2>/dev/null || true
   D_STATE="$1" D_REASON="$2" D_DETAIL="${3:-}" D_INTERP="$PY" \
-    "$PY" - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || true
+    "$PY" -I - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || true
 import json, os, sys, time
 p = sys.argv[1]
 d = {"state": os.environ.get("D_STATE"),
@@ -281,6 +286,7 @@ _do_enroll() {
   LIB="$LIB" PRES_URL="$URL" PRES_HAID="$HAID" PRES_ENROLL_TOKEN="$ENROLL_TOKEN" \
   PRES_TEAM_SECRET="$TEAM_SECRET" PRES_HANDLE="$HANDLE" PRES_SEED_FILE="$SEED_FILE" \
   "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys, urllib.error, urllib.request
 sys.path.insert(0, os.environ["LIB"])
 import cp_auth as K  # REUSE the shipped Ed25519 keygen.
@@ -370,7 +376,7 @@ _map_enroll_reason() {
 _verify_roster() {
   [ -n "$PY" ] || return 1
   local out; out="$("$PRESENCE" roster --json 2>/dev/null || printf '[]')"
-  printf '%s' "$out" | HAID="$HAID" "$PY" -c '
+  printf '%s' "$out" | HAID="$HAID" "$PY" -I -c '
 import json, os, sys
 try:
     rows = json.load(sys.stdin)
@@ -567,7 +573,7 @@ _show_status() {
     printf 'presence-doctor: no diagnosis recorded yet (run: heimdall-presence doctor)\n'
     return 0
   fi
-  "$PY" - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || printf 'presence-doctor: diagnosis unreadable\n'
+  "$PY" -I - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || printf 'presence-doctor: diagnosis unreadable\n'
 import json, sys, time
 d = json.load(open(sys.argv[1]))
 print("presence-doctor — last diagnosis")

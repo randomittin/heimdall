@@ -3,6 +3,7 @@
   "description": "Monitors active Antigravity CLI sessions for exit sweeps (SessionEnd parity) and paired companion wakes.",
   "command": "python3",
   "args": [
+    "-E",
     "bin/heimdall-agy-sidecar",
     "daemon"
   ],

@@ -248,7 +248,7 @@ extract_summary() {
   # first changed file. This is identity + location ONLY — never code.
   # The SI-2 record is passed via env (ATTEST_RAW), NOT stdin: a heredoc-fed python
   # already owns stdin, so the record must travel out-of-band.
-  ATTEST_RAW="$raw" "$PY" - <<'PYEOF'
+  ATTEST_RAW="$raw" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     rec = json.loads(os.environ.get("ATTEST_RAW", ""))

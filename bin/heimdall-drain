@@ -92,7 +92,7 @@ fi
 
 # jq-free JSON field reader over stdin.
 jget() {
-  "$PY" -c 'import json,sys
+  "$PY" -I -c 'import json,sys
 try:
     d=json.load(sys.stdin)
 except Exception:

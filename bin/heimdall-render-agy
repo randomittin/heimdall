@@ -66,7 +66,7 @@ def render_plugin_json(repo_dir):
 def render_hooks_json():
     # Antigravity executes plugin hooks with cwd = plugin root; `./bin/heimdall-agy-hook`
     # avoids relying on `$PLUGIN_ROOT` expansion in older agy builds.
-    hook_cmd = "python3 ./bin/heimdall-agy-hook"
+    hook_cmd = "python3 -E ./bin/heimdall-agy-hook"
     payload = {
         "heimdall": {
             "enabled": True,
@@ -151,7 +151,7 @@ def render_sidecar_json():
         "display_name": "Heimdall Lifecycle Watchman",
         "description": "Monitors active Antigravity CLI sessions for exit sweeps (SessionEnd parity) and paired companion wakes.",
         "command": "python3",
-        "args": ["bin/heimdall-agy-sidecar", "daemon"],
+        "args": ["-E", "bin/heimdall-agy-sidecar", "daemon"],
         "restart_policy": "on-failure",
     }
     return json.dumps(payload, indent=2) + "\n"

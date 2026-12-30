@@ -45,6 +45,8 @@
 #                   but a Cloud Run --no-allow-unauthenticated edge will 403 without it.
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -171,6 +173,7 @@ GOD_LIB="$LIB" GOD_URL="$URL" GOD_HAID="$HAID" GOD_SEED_FILE="$SEED_FILE" \
 GOD_ID_TOKEN="$ID_TOKEN" GOD_SUB="$SUB" GOD_KIND="$KIND" GOD_LIMIT="$LIMIT" \
 GOD_JSON="$AS_JSON" \
 "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json
 import os
 import sys
