@@ -20,7 +20,10 @@ reuse_pct = (count of changed/added code units that CALL, IMPORT, or EXTEND a
             ÷ (total changed/added code units)
 ```
 
-Computed per task, over the git diff the task produced.
+Computed per task, over the git diff the task produced. A unit counts only if the
+task **added or rewrote** it: an untouched neighbour in an edited file, a unit
+moved byte for byte to another file, and anything that was already in the working
+tree before the task started (committed or not) are not the task's work.
 
 - **Reuse** — a new code unit *depends on / invokes* pre-existing repo code
   (calls a function, imports a module/symbol, extends a class/component, renders
@@ -49,6 +52,11 @@ exact rules per language (implemented in `bin/lib/reuse_analyzer.py`):
 
 Rules that apply across languages:
 
+- **hmd's own state (`.heimdall/`, `.planning/`) is never measured**, neither as
+  changed code nor as pre-existing symbols.
+- **A file without an extension is code only if it says so**: a `#!` line naming a
+  shell, Python or Node, or (with no `#!`) at least one shell function. `LICENSE`,
+  `Makefile` and the like are not units.
 - **Anonymous / inline closures are not their own units** — they fold into the
   enclosing named unit.
 - **Nested named definitions are their own units** (a nested `def`, an inner
@@ -78,10 +86,16 @@ Levenshtein distance — ≤2 edits and ≤25% of the longer name, for names ≥
 **and** the new unit never references that symbol. That pre-existing symbol is the
 suspected duplicate.
 
+Only an **introduced** unit can be reinventing. A rewritten unit was already there,
+so it is never a duplicate (and is never a copy of itself). The pre-existing symbol
+must still exist after the task: a renamed function or file duplicates nothing. A
+name the language dictates (`__init__` and other dunders, `constructor`, `main`) is
+never a duplicated capability.
+
 ### The pre-change symbol table
 
 Reuse is resolved against the repo **as it was before the change**. The analyzer
-builds a symbol table from every tracked source file at the base commit
+builds a symbol table from every source file in the base commit or tree
 (`git ls-tree -r <base>`), collecting function/class/component names plus module
 basenames (so an import of a pre-existing file resolves). A unit that references a
 *sibling* unit added in the same changeset is **not** counted as reuse — that is
@@ -156,17 +170,21 @@ required field, `reuse_pct: null`, and a `reason`:
 
 ## Edge cases
 
-- **New file vs. modified file** — both count; deletions do not (nothing to
-  analyze). The analyzer reads the *after* side of each changed/added file (the
+- **New file vs. modified file** — in a new file every unit counts; in a modified
+  file only the units that were added or rewritten. Deletions add no units. The analyzer reads the *after* side of each changed/added file (the
   working-tree contents, the staged blob with `--staged`, or the after-commit
   blob with `--range A..B`).
 - **Untracked new files** — a real task writes new files that are not yet
   committed. The working-tree path folds in untracked-but-not-ignored files
   (`git ls-files --others --exclude-standard`) so newly authored code is
   measured.
-- **Commits made during the run** — the per-run base is the HEAD snapshot taken
-  *before* the task launched, so commits the task makes during the run are diffed
-  against the pre-run state, not against themselves.
+- **Commits made during the run** — the per-run base is taken *before* the task
+  launched, so commits the task makes during the run are diffed against the pre-run
+  state, not against themselves.
+- **Files already in the tree** — that base is `heimdall-reuse-metric --snapshot`:
+  a git tree of the working tree (uncommitted and untracked source included, built
+  in a private index; the real index is not touched). Only what differs from it is
+  measured. If no snapshot can be taken, the base is the pre-run HEAD.
 - **Renaming an existing symbol** — if the renamed unit still calls into
   pre-existing code it counts as reuse; if it re-implements and drops the call it
   surfaces as a suspected duplicate.
@@ -181,8 +199,8 @@ required field, `reuse_pct: null`, and a `reason`:
 - **Standalone**: `bin/heimdall-reuse-metric --repo <dir> --base <ref>
   [--task <s>] [--print]`. Engine: `bin/lib/reuse_analyzer.py` (a pure function of
   `{changed_files, pre_symbols}` — it never shells out to git itself).
-- **Per-run emission**: `bin/heimdall`'s `hmd "task"` completion handler snapshots
-  HEAD before the run and calls the metric after the run returns. This is
+- **Per-run emission**: `bin/heimdall`'s `hmd "task"` path snapshots the working
+  tree before the run and calls the metric after the run returns. This is
   **fail-open**: emission never aborts or changes the task's exit status, and it
   can be disabled with `HEIMDALL_NO_REUSE_METRIC=1`. There is no SI-2 attestation
   record in the codebase yet (grepped for SI-2/attestation — none present), so the
@@ -210,13 +228,16 @@ record.
 After a task run emits its reuse record, `check_reuse_halt` (in `bin/heimdall`)
 evaluates `reuse_pct` against the floor **`REUSE_HALT_THRESHOLD` (default 0.30)**:
 
-- `reuse_pct < 0.30` (a genuine low-reuse measurement) → **hard-warn + block
+- `reuse_pct < 0.30` **and at least one `suspected_duplicates` entry** (a genuine
+  low-reuse measurement of a reinvention) → **hard-warn + block
   auto-continue** with an honest signal naming the `suspected_duplicates`:
   *"Low reuse (X%) — likely reinventing existing code: [...]. Inspect before
   proceeding."* (advisory exit code 7). This is a hard-warn, **not** a destructive
   mid-completion halt — by the time reuse is measured the work exists; the right
   move is to surface it loudly and require an explicit acknowledgement, not to
   discard the run.
+- no suspected duplicate (novel code, or edits of existing code, however little
+  they reuse) → **do NOT fire**.
 - `--force` (or `HEIMDALL_FORCE=1`) → acknowledge and proceed.
 - `reuse_pct = null` (unsupported language / no signal) → **do NOT fire**
   (absence of signal ≠ low reuse).
