@@ -27,6 +27,7 @@
 # budget: 60 -- ~35 s solo: about thirty launcher runs, most of them under a real pty (python3 pty), each a few hundred ms of launcher setup before the stub claude
 # Usage:  bash test/launcher-supervised.test.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$REPO/test/lib/net-default-guard.sh"

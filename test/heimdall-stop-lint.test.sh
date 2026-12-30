@@ -62,6 +62,7 @@
 # cannot change what the default-severity cases see; each case sets it itself.
 
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 unset HMD_STOP_LINT_SEVERITY
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

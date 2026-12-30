@@ -23,6 +23,7 @@
 # Exit 0 = every assertion passed. Non-zero = a regression.
 
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

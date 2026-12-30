@@ -16,6 +16,7 @@
 # plus the static checks below. Acceptance 7's "hmd ui lists the device and revoke removes it" is NOT here: that is CP4, which
 # this tree does not have (see the cases file's header).
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CASES="$REPO/test/lib/app_pair_confirm_cases.py"

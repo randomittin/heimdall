@@ -17,6 +17,7 @@
 #
 # budget: 60 -- ~25 s solo: a swap waits for a real gate (idle settle, two answers) and real processes; the scenes run in parallel.
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "supervise-switch"
 command -v python3 >/dev/null 2>&1 || { echo "  FAIL python3 is required"; exit 1; }

@@ -50,6 +50,7 @@
 # real binary but only ever against a throwaway sandbox repo (`--repo`) with a
 # sandboxed HEIMDALL_HOME, NEVER the operator's own `.heimdall/fallback.json`.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HMD="$REPO/bin/heimdall"

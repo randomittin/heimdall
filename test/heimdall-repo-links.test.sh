@@ -3,6 +3,7 @@
 # repository (.gitignore, heimdall-state.json), never leaves the repository through a link: the file, a parent directory
 # and the temp name included. HMD_ROOT points the same scenarios at another tree.
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="${HMD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HEIMDALL_HOME="$T/home/.heimdall" GIT_CONFIG_NOSYSTEM=1 HEIMDALL_FORCE_VISIBILITY=public

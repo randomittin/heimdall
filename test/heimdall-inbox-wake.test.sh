@@ -12,6 +12,7 @@
 # followed the wake's typed prompt (a mark the wake writes, read by the deliver hook), via prompt for every other one.
 # Exit 0 = every proof holds. Own-file run only.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"

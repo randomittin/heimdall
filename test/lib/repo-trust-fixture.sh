@@ -8,7 +8,9 @@
 W="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/hmd-repo-trust.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$W"' EXIT INT TERM
 
-for _v in $(env | grep -oE '^(HMD|HEIMDALL|GIT|CLAUDE|ANTHROPIC|OMNIROUTE|CLIPROXYAPI)_[A-Z0-9_]*') CLAUDECODE DATA_DIR; do unset "$_v"; done
+for _v in $(env | grep -oE '^(HMD|HEIMDALL|GIT|CLAUDE|ANTHROPIC|OMNIROUTE|CLIPROXYAPI)_[A-Z0-9_]*') CLAUDECODE DATA_DIR; do
+  case "$_v" in HMD_TEST_CANONICAL_HOME) ;; *) unset "$_v" ;; esac      # that one is the stand-in for the account's own home (own-home.sh)
+done
 export HOME="$W/home" HEIMDALL_HOME="$W/hmd" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$W/gitconfig"
 export HEIMDALL_NO_TEAM_AUTOSHARE=1 HMD_AUTO_TEAM_DISABLE=1 HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1
 # shellcheck source=net-default-guard.sh

@@ -39,6 +39,7 @@
 # unset, every server is reaped on EXIT, every wait is a bounded poll. Secret-shaped strings are assembled at RUNTIME.
 
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UI="$REPO/bin/heimdall-ui"

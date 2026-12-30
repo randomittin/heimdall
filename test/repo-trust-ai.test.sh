@@ -3,6 +3,7 @@
 # than the one chosen for this computer takes the person's yes. `local` does not: it keeps everything on this computer.
 # budget: 40  (why: five real launcher starts, four of them at a terminal)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

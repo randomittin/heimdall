@@ -61,6 +61,7 @@
 #
 # Usage:  bash test/heimdall-metric-hook.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 # Started from inside `hmd local` this would inherit its markers, and every row would read as local work, not the tier asserted here.
 unset HMD_LOCAL_SESSION_URL HMD_BACKEND HMD_LOCAL_STRATEGY_FILE 2>/dev/null || true

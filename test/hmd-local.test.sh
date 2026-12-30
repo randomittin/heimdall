@@ -9,6 +9,7 @@
 # pairing on the local backend (verbs, what it leaves running, the model runs the phone starts, its messages). Every safety check is
 # also run against a copy with the check removed, and has to fail there.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"

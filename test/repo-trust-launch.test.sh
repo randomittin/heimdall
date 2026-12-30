@@ -2,6 +2,7 @@
 # test/repo-trust-launch.test.sh: what the launcher puts into a session from the repository's files, before and after the person trusts it, and how it asks.
 # budget: 60  (why: fifteen real launcher starts, eleven of them at a terminal)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

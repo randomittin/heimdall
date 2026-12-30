@@ -4,6 +4,7 @@
 # The repository here carries bin/heimdall-agents and bin/heimdall-deadcode of its own. A stand-in plugin folder holds the real claim check next to two recording
 # tools, so each case can say which copy was started and what it was told.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

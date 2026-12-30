@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test/repo-trust-fallback.test.sh: .heimdall/fallback.json decides where a session's requests go, so it counts only in a repository the person trusts.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

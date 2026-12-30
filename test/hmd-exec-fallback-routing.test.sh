@@ -19,6 +19,7 @@
 # PATH-shadowed or fixture-copied. No real gateway, no real fallback config, no
 # network call, is ever reachable from this file.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHIM="$REPO_ROOT/bin/lib/hmd-route-claude"

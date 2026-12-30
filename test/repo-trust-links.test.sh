@@ -2,6 +2,7 @@
 # test/repo-trust-links.test.sh: hmd init and hmd wrap edit AGENTS.md and .gitignore of a repository, trusted or not. When the repository ships one of them as a link
 # that leads out of it (or into its git directory), what the link points to is left alone. A .gitignore is not written through any link: git does not read one either.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

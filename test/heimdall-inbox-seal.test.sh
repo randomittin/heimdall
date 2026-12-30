@@ -2,6 +2,7 @@
 # A line reaches the session as the person's message only when hmd queued it on this machine, for this repository, and
 # has not delivered it before. HMD_ROOT points the same scenarios at another tree.
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="${HMD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HEIMDALL_HOME="$T/home/.heimdall" GIT_CONFIG_NOSYSTEM=1

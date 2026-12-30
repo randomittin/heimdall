@@ -2,6 +2,7 @@
 # test/repo-trust.test.sh: bin/lib/hmd_repo_trust (one answer, trusted or not, for the open repository), `hmd trust`, and the stop linter behind it.
 # budget: 30  (why: three real launcher starts at a terminal and four stop-lint runs)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
 . "$ROOT/test/lib/repo-trust-fixture.sh"

@@ -10,6 +10,7 @@
 #   6. bin/heimdall-tokens + hooks/heimdall-429-detect.sh on Antigravity/Gemini transcript shapes
 #   7. Hermetic isolation: live ~/.gemini/antigravity-cli/settings.json and ~/.claude/settings.json untouched.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"

@@ -40,6 +40,7 @@
 # parent then reads those names back from files, never from its own scope.
 # shellcheck disable=SC2030,SC2031
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

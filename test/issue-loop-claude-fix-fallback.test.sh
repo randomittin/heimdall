@@ -47,6 +47,7 @@
 #                                       (output_tail, the .fallback note, or on
 #                                       stderr) instead of [REDACTED].
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIB="$ROOT/bin/lib/issue_loop.py"

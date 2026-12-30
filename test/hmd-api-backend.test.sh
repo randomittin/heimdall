@@ -36,6 +36,7 @@
 #   H5: surfaces overload/error text as if it were the real answer once the fixture
 #       recovers, or does not retry the correct number of times.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXEC="$ROOT/bin/hmd-exec"
