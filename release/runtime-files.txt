@@ -499,6 +499,7 @@ bin/lib/memory_codec.py
 bin/lib/minisign_verify.py
 bin/lib/module_preflight.sh
 bin/lib/paste_secret_filter.py
+bin/lib/person_settings.py
 bin/lib/persona_store.py
 bin/lib/phone_deny_risk.py
 bin/lib/planning.sh

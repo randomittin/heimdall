@@ -437,14 +437,28 @@ ensure_path_on_profile() {
 #   registered  — wrote/refreshed our statusLine
 #   current     — already the canonical value; nothing written
 #   kept-custom — user has a non-heimdall statusLine; left untouched
-#   skipped     — python3 unavailable or the write failed; nothing written
+#   skipped     — python3 unavailable; nothing written
+#   unchanged   — the file is the person's own and could not be read as a JSON object, is read-only or could not be written: it is left
+#                 byte for byte and one line on stderr names it
+_statusline_left() {   # $1=exit status of the program below (3 unreadable, 4 read-only, 5 unwritable)  $2=settings.json
+  local why
+  case "$1" in
+    3) why="is not a JSON object this can read" ;;
+    4) why="is read-only" ;;
+    5) why="could not be written" ;;
+    *) printf 'skipped'; return 0 ;;
+  esac
+  printf '[heimdall] statusline not registered: %s %s, so it was left unchanged\n' "$2" "$why" >&2
+  printf 'unchanged'
+}
+
 ensure_statusline_registered() {
   local plugin_dir="$1"
   command -v python3 >/dev/null 2>&1 || { printf 'skipped'; return 0; }
   local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   mkdir -p "$cfg" 2>/dev/null || true
   HMD_SL_PLUGIN="$plugin_dir" HMD_SL_SETTINGS="$cfg/settings.json" \
-    python3 - <<'PY' 2>/dev/null || { printf 'skipped'; return 0; }
+    python3 - <<'PY' 2>/dev/null || { _statusline_left "$?" "$cfg/settings.json"; return 0; }
 import json, os, sys, tempfile
 
 plugin = os.environ["HMD_SL_PLUGIN"]
@@ -463,13 +477,17 @@ WANT = {
                            "value": {"type": "command", "command": cmd("hooks/subagent-statusline.sh")}},
 }
 
+# Rewrite only a file that was read as a JSON object (or is absent or empty): anything else is the person's and stays.
 try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
+    with open(path, encoding="utf-8-sig") as fh:
+        text = fh.read()
+    data = json.loads(text) if text.strip() else {}
+except FileNotFoundError:
     data = {}
+except (OSError, ValueError, RecursionError):
+    data = None
+if not isinstance(data, dict):
+    sys.exit(3)
 
 wrote = custom = False
 for key, spec in WANT.items():
@@ -483,17 +501,23 @@ for key, spec in WANT.items():
         wrote = True
 
 if wrote:
-    d = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".settings.", suffix=".tmp")
+    target = os.path.realpath(path)   # a symlinked settings.json stays a link
+    mode = os.stat(target).st_mode if os.path.exists(target) else None
+    if mode is not None and not (mode & 0o222 and os.access(target, os.W_OK)):
+        sys.exit(4)
+    tmp = ""
     try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".settings.", suffix=".tmp")
         with os.fdopen(fd, "w") as fh:
             json.dump(data, fh, indent=2)
             fh.write("\n")
-        os.replace(tmp, path)
+        if mode is not None:
+            os.chmod(tmp, mode & 0o7777)
+        os.replace(tmp, target)
     except Exception:
-        try: os.unlink(tmp)
-        except OSError: pass
-        print("skipped"); sys.exit(0)
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+        sys.exit(5)
 
 sl = data.get("statusLine")
 if isinstance(sl, dict) and WANT["statusLine"]["marker"] in (sl.get("command") or ""):
@@ -522,7 +546,11 @@ ensure_cursor_statusline_registered() {
   local avail
   avail="$("$aisel" detect 2>/dev/null | jq -r '[.[] | select(.id=="cursor-cli")] | .[0].available // false' 2>/dev/null || echo false)"
   [ "$avail" = "true" ] || { printf 'not-applicable'; return 0; }
-  "$reg" register 2>/dev/null || printf 'skipped'
+  # The registrar is vendored and would rewrite a cli-config.json it cannot parse (it holds the Cursor login) from nothing: it runs behind
+  # bin/lib/person_settings.py, which leaves such a file alone and says so in one line.
+  local guard="$plugin_dir/bin/lib/person_settings.py"
+  [ -f "$guard" ] && command -v python3 >/dev/null 2>&1 || { printf 'skipped'; return 0; }
+  python3 -I "$guard" cursor --quiet "$reg" register || true
 }
 
 # Antigravity CLI (`agy`) sibling — gated on `agy` being detected via heimdall-ai-select.
@@ -535,7 +563,7 @@ ensure_agy_statusline_registered() {
   local avail
   avail="$("$aisel" detect 2>/dev/null | jq -r '[.[] | select(.id=="agy")] | .[0].available // false' 2>/dev/null || echo false)"
   [ "$avail" = "true" ] || { printf 'not-applicable'; return 0; }
-  "$reg" register 2>/dev/null || printf 'skipped'
+  "$reg" register --quiet || true
 }
 
 # Drop the per-dev control-plane endpoint config so SERVER-SYNCED TEAM PRESENCE
@@ -1198,14 +1226,14 @@ if not (isinstance(receipt, dict) and receipt.get("verdict") == "green"
         and receipt.get("lean_prompt_sha256") == hashlib.sha256(prompt).hexdigest()):
     say("not-green")
 try:
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         raw = fh.read()
 except FileNotFoundError:
     raw = None
 except (OSError, UnicodeDecodeError):
     say("skipped")
 data = {}
-if raw is not None:
+if raw is not None and raw.strip():
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError):
@@ -1217,6 +1245,8 @@ if current == AGENT:
     say("current")
 if current is not None and current not in OURS:
     say("kept-custom")
+if raw is not None and not (os.stat(path).st_mode & 0o222 and os.access(path, os.W_OK)):
+    say("skipped")
 data["agent"] = AGENT
 indent = "  "
 for line in (raw or "").splitlines():
@@ -1321,7 +1351,7 @@ lean_reset() {
     kept-custom) printf '   6/8 lean prompt: skipped, the user settings already name another agent (kept)\n' ;;
     not-green)   printf '   6/8 lean prompt: skipped, this release has no green prompt-parity receipt for it\n' ;;
     no-prompt)   printf '   6/8 lean prompt: skipped, this release ships no lean prompt\n' ;;
-    *)           printf '   6/8 lean prompt: skipped, the user settings could not be updated\n' ;;
+    *)           printf '   6/8 lean prompt: skipped, %s could not be updated and was left unchanged\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ;;
   esac
 
   # 7/8 Headroom off, for the NEXT session only: the Headroom CLI's own `off --next-session` (what `hmd headroom off --next-session` execs; called by path
@@ -2149,13 +2179,14 @@ main() {
   # ensure_statusline_registered returns a state word and always exits 0.
   local SL_T0; SL_T0="$(_tele_now_ms)"
   _tele_install_step "$TELE_BIN" "$TELE_RUN_ID" statusline started
+  local SL_STATE; SL_STATE="$(ensure_statusline_registered "$PLUGIN_DIR")"   # before the step line, so a refusal gets a line of its own
   step_begin "Activating statusline HUD"
-  local SL_STATE; SL_STATE="$(ensure_statusline_registered "$PLUGIN_DIR")"
   _tele_install_step "$TELE_BIN" "$TELE_RUN_ID" statusline succeeded "$SL_T0"
   case "$SL_STATE" in
     registered)  step_ok "Activating statusline HUD" "registered" ;;
     current)     step_ok "Activating statusline HUD" "active" ;;
     kept-custom) step_ok "Activating statusline HUD" "kept your custom line" ;;
+    unchanged)   step_ok "Activating statusline HUD" "skipped, settings.json left unchanged" ;;
     *)           step_ok "Activating statusline HUD" "skipped (needs python3)" ;;
   esac
 
@@ -2501,7 +2532,10 @@ main() {
     local VAL_T0; VAL_T0="$(_tele_now_ms)"
     _tele_install_step "$TELE_BIN" "$TELE_RUN_ID" validate started
     # Bound the headless first-run (default 30s; HEIMDALL_CC_VERIFY_TIMEOUT overrides).
-    if HMD_DOCTOR_PLUGIN_DIR="$PLUGIN_DIR" "$DOC_BIN" --cc-verify \
+    # A settings.json the statusline step had to leave alone is not put in front of a headless claude run, whose SessionStart hooks write there.
+    local SKIP_CC="${HEIMDALL_SKIP_CC_VERIFY:-}"
+    [ "${SL_STATE:-}" != unchanged ] || SKIP_CC=1
+    if HEIMDALL_SKIP_CC_VERIFY="$SKIP_CC" HMD_DOCTOR_PLUGIN_DIR="$PLUGIN_DIR" "$DOC_BIN" --cc-verify \
          --plugin-dir "$PLUGIN_DIR" --timeout "${HEIMDALL_CC_VERIFY_TIMEOUT:-30}"; then
       VALIDATED=1
       _tele_install_step "$TELE_BIN" "$TELE_RUN_ID" validate succeeded "$VAL_T0"
