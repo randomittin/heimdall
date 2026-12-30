@@ -157,6 +157,7 @@ _LONG_RX = re.compile(r"[A-Za-z0-9_\-+/=.]{32,}")
 _NEAR_RX = re.compile(r"pass(?:word|wd|phrase|code)?|pwd|secret|token|key|credential|auth", re.I)
 _SSH_BEFORE_RX = re.compile(r"(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9]+)[ \t]+$")
 _UUID_RX = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_PUBLIC_ID_RX = re.compile(r"(?:req|msg|chatcmpl|resp|run|step|thread|asst|toolu|call|file|batch|evt|trace|span)[\-_]")     # ids an API returns
 _ARN_RX = re.compile(r"\barn:[a-z\-]*:[^\s\"']+")
 
 
@@ -465,11 +466,13 @@ def _in_public_key(view, at):
 
 
 def _plainly_public(view, start, run):
-    """A long run that is a hash, an id, an address, a path, a URL part or a public key."""
+    """A long run that is a hash, an id, an address, a path, a link, a name ending in a hex id, or a public key."""
     before = view[max(0, start - 40):start]
     return bool(
         _UUID_RX.fullmatch(run) or re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|0x[0-9a-fA-F]{40}|[0-9a-f]+(?:-[0-9a-f]+)+", run)
-        or re.search(r"(?i)(?:sha-?(?:1|256|384|512)|md5)[:=][ \t]?$", before)
+        or re.search(r"(?i)(?:sha-?(?:1|256|384|512)|md5|h1)[:=][ \t]?$", before)
+        or _PUBLIC_ID_RX.match(run) or re.fullmatch(r"(?:[a-z]+[\-_./])+[0-9a-f]{7,40}", run)     # a branch, a container, a build
+        or re.match(r"(?:[a-z0-9\-]+\.)+[a-z]{2,}/", run)                                          # a link without its scheme
         or (re.fullmatch(r"[0-9a-fA-F]{32}", run) and re.search(r"(?i)hash|md5|\bid\b|etag|sha", before))
         or run.startswith(("/", "./", "../", "sha1-", "sha256-", "sha384-", "sha512-"))
         or ("/" in run and (re.search(r"\.[A-Za-z0-9]{1,8}$", run) or run == run.lower()))

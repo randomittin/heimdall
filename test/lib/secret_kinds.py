@@ -304,6 +304,12 @@ ORDINARY = [
     "const cacheKey = 'userProfileV2Cache'",
     "sortKey: 'createdAtV2Index' and the api key header",
     "const token = String(rawToken)",
+    "the auth fix is on branch worktree-agent-%s" % hexa(17),
+    "the token job runs in container build-runner-%s" % hexa(20),
+    "usage tokens for chatcmpl-%s looked wrong" % mixed(30),
+    "request req_%s returned a key error" % mixed(32),
+    "the token docs are at docs.google.com/document/d/1%s/edit" % mixed(40),
+    "go.sum pins the jwt key library: h1:%s=" % mixed(43),
     "secret: clientSecret, token: accessToken",
 ]
 wrong = [(t, [s for s, _ in psf.detect(t)]) for t in ORDINARY if psf.detect(t)]
