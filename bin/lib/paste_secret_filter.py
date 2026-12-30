@@ -15,6 +15,7 @@ references people already use keep working.
 import base64
 import json
 import os
+import signal
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,9 +104,43 @@ def refusal(found) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _OutOfTime(Exception):
+    pass
+
+
+def scan_limit() -> float:
+    """Seconds one scan may take. The scan is linear, so only an enormous paste comes near it."""
+    try:
+        return min(30.0, max(0.001, float(os.environ.get("HMD_SECRET_SCAN_LIMIT_S", "") or 5)))
+    except ValueError:
+        return 5.0
+
+
+def _in_time(text):
+    """findings(text), or _OutOfTime: a text that cannot be checked is never taken for a clean one."""
+    def expire(*_):
+        raise _OutOfTime()
+    before = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, scan_limit())
+    try:
+        return findings(text)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _too_slow() -> int:
+    sys.stderr.write("BIFROST — Heimdall could not check this prompt for keys within %g seconds, so it was not sent.\n"
+                     "Send it in smaller parts. (HMD_SECRET_FILTER=off sends it unchecked.)\n" % scan_limit())
+    return REFUSED
+
+
 def cmd_check() -> int:
     """stdin -> nothing and 0, or the refusal on stderr and REFUSED."""
-    found = findings(_stdin_text())
+    try:
+        found = _in_time(_stdin_text())
+    except _OutOfTime:
+        return _too_slow()
     if not found:
         return 0
     sys.stderr.buffer.write(refusal(found).encode("utf-8"))

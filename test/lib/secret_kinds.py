@@ -16,6 +16,8 @@ import sys
 LIB, FILTER, TMP = sys.argv[1:4]
 sys.path.insert(0, LIB)
 import paste_secret_filter as psf  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from secret_prompts import EXAMPLES, PROMPTS  # noqa: E402
 
 RNG = random.Random(20261230)
 LOWER, UPPER, DIGIT, HEXL = "abcdefghjkmnpqrstuvwxyz", "ABCDEFGHJKMNPQRSTUVWXYZ", "23456789", "abcdef"
@@ -138,6 +140,15 @@ EXTRA = {
     "password starting with a slash": "AWS_SECRET_ACCESS_KEY=/%s" % mixed(39),
     "password starting with an escape in a URL": "postgres://app:%%40%s@db.internal/x" % dbpw,
     "a human password that names itself": "my password is %s" % ("MySecret" "Passphrase"),
+    "a password flag": "run the migrator with --password %s" % ("Summ" "er2024!"),
+    "a token flag": "deploy with --token %s" % mixed(30),
+    "a password in a tag": "<password>%s</password>" % ("Summ" "er2024!"),
+    "a subscript assignment": "cfg['password'] = '%s'" % ("Summ" "er2024!"),
+    "a setter call": 'user.setPassword("%s")' % ("Summ" "er2024!"),
+    "a setter with the user first": 'user.set_password(account, "%s")' % ("hunt" "er2"),
+    "an escaped bot token": "https://api.example.com/hook?t=%s" % KINDS["telegram"].replace(":", "%3A"),
+    "a user and password pair": "creds: bob:%s" % ("Summ" "er2024!"),
+    "a password on a remote database with a default": "postgres://postgres:postgres@db.prod.example.com:5432/app",
     "split key after a word ending in sk-": "this is a risk-based approach to keeping everything safe for all of our production users\n" + split(KINDS["openai-legacy"], "\n"),
 }
 
@@ -207,6 +218,46 @@ for label, text in HOSTILE.items():
     except subprocess.TimeoutExpired:
         slow.append(label)
 print("%s hostile input: the detector answers within 20 s%s" % ("FAIL" if slow else "PASS", ": " + "; ".join(slow) if slow else ""))
+
+# Code that only handles secrets passes. A fixed sample of this repository's own sources (read as data), with a ceiling on refusals.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "secret-code-windows.txt"), encoding="utf-8") as fh:
+    windows = fh.read().split("\n=== ")[1:]
+hit = [w.split("\n", 1)[0] for w in windows if psf.detect(w.split("\n", 1)[1])]
+print("%s code windows: at most 1 in 100 of %d forty-line windows that mention a cue word is refused (%d)%s"
+      % ("FAIL" if len(windows) < 150 or len(hit) * 100 > len(windows) else "PASS", len(windows), len(hit), ": " + ", ".join(hit) if len(hit) * 100 > len(windows) else ""))
+
+# The scan is linear: 200 KB of each of these takes under a second of CPU time (the quadratic versions took 8 to 26 s).
+def filled(unit):
+    return (unit * (200000 // len(unit) + 1))[:200000]
+
+
+LARGE = {
+    "an assignment over and over": filled('token="'), "a password line over and over": filled("password:\n"),
+    "a password line with a value": filled("password: " + "hunter" + "2x\n"), "a quoted value that never closes": filled('secret: "'),
+    "key pairs": filled("key:x "), "sentences about passwords": filled("my password is "), "a token prefix": filled("e" + "yJ"),
+    "a token prefix before one dot": "e" + "yJaaaaaaaa." + filled("e" + "yJ"), "URL openers": filled("a://a:"), "key headers": filled(HEAD + "\n"),
+    "setter calls": filled('set_password("'), "flags": filled("--password "), "cue words": filled("password for "), "dotted values": filled("token=" + "1." * 250 + "x "),
+}
+run = ("import sys, time; sys.path.insert(0, sys.argv[1]); import secret_shapes; text = open(sys.argv[2]).read(); start = time.process_time(); "
+       "secret_shapes.findings(text); print(time.process_time() - start)")
+heavy = []
+for label, text in LARGE.items():
+    path = os.path.join(TMP, "large.txt")
+    with open(path, "w") as fh:
+        fh.write(text)
+    try:
+        spent = float(subprocess.run([sys.executable, "-c", run, LIB, path], timeout=20, check=True, stdout=subprocess.PIPE).stdout)
+    except subprocess.TimeoutExpired:
+        spent = 20.0
+    if spent >= 1.0:
+        heavy.append("%s %.1f s" % (label, spent))
+print("%s large input: each of %d inputs of 200 KB is scanned in under 1 s%s" % ("FAIL" if heavy else "PASS", len(LARGE), ": " + "; ".join(heavy) if heavy else ""))
+
+# A scan that cannot finish refuses the prompt; it never lets it through.
+late = subprocess.run([FILTER, "check"], input=filled("my password is ").encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      env=dict(os.environ, HMD_SECRET_SCAN_LIMIT_S="0.001"), timeout=60)
+rc, out = late.returncode, late.stderr.decode()
+print("%s time limit: a prompt that cannot be checked in time is refused and says so" % ("PASS" if rc == 10 and "could not check" in out else "FAIL rc=%s %s" % (rc, out[:80])))
 
 # Random values as real tools make them (not every third character a digit), near a cue word and matched by no other rule.
 def uniform(alphabet, n):
@@ -314,5 +365,9 @@ ORDINARY = [
 ]
 wrong = [(t, [s for s, _ in psf.detect(t)]) for t in ORDINARY if psf.detect(t)]
 print("%s ordinary prompts: all %d pass%s" % ("FAIL" if wrong else "PASS", len(ORDINARY), ": REFUSED %d: %s" % (len(wrong), " | ".join("%s %s" % (t[:60], s) for t, s in wrong)) if wrong else ""))
+refused = [t for t in EXAMPLES if psf.detect(t) or hook(t, homes)[0] != 0]
+print("%s review examples: none of %d is refused%s" % ("FAIL" if refused else "PASS", len(EXAMPLES), ": " + " | ".join(t[:50] for t in refused) if refused else ""))
+daily = [t for t in PROMPTS if psf.detect(t)]
+print("%s everyday prompts: at most 2 of %d refused (%d)%s" % ("FAIL" if len(daily) > 2 else "PASS", len(PROMPTS), len(daily), ": " + " | ".join(t[:50] for t in daily) if daily else ""))
 blocked = [t for t in ORDINARY if hook(t, homes)[0] != 0]
 print("%s ordinary prompts: the hook passes every one%s" % ("FAIL" if blocked else "PASS", ": " + " | ".join(t[:60] for t in blocked[:10]) if blocked else ""))
