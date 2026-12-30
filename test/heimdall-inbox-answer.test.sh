@@ -56,6 +56,15 @@ TMP = os.path.realpath(tempfile.mkdtemp())
 PROJECTS = os.path.join(TMP, "projects")
 os.makedirs(PROJECTS)
 HOME_DIR = os.path.join(TMP, "hmd-home")   # $HEIMDALL_HOME: where the per-machine seal key lives, outside every repo
+# The hook loads the inbox library beside itself, never a repo's, so its inline fallback runs only in a copy of the plugin that
+# lacks bin/lib/companion_ui_inbox.py (every other helper linked).
+INLINE_LIB = os.path.join(TMP, "inline-plugin", "bin", "lib")
+os.makedirs(INLINE_LIB)
+for name in os.listdir(os.path.join(REPO, "bin", "lib")):
+    if name.endswith(".py") and name != "companion_ui_inbox.py":
+        os.symlink(os.path.join(REPO, "bin", "lib", name), os.path.join(INLINE_LIB, name))
+INLINE_HOOK = os.path.join(TMP, "inline-plugin", "bin", "heimdall-inbox-deliver")
+shutil.copy(HOOK, INLINE_HOOK)
 for name in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "SESSION_ID", "HMD_AGENT_TYPE", "HMD_JUDGMENT",
              "HMD_INBOX_GATED", "HMD_INBOX_WAIT_S", "HMD_TMUX_TARGET", "CLAUDE_CONFIG_DIR", "HEIMDALL_HOME"):
     os.environ.pop(name, None)
@@ -102,8 +111,8 @@ def entry(kind, text="", t=None, sidechain=False):
 
 
 class Project(object):
-    """A throwaway repo with its own Claude Code project dir; with_module ships bin/lib/companion_ui_inbox.py in it
-    (the hook then takes the shared-library path), without it the hook runs its inline fallback."""
+    """A throwaway repo with its own Claude Code project dir; with_module runs the hook with the plugin's inbox library,
+    without it a copy of the plugin lacking that library, so the hook runs its inline fallback."""
 
     def __init__(self, with_module=False, relay=True):
         self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -113,10 +122,7 @@ class Project(object):
             with open(os.path.join(self.root, ".heimdall", "app", "connect.json"), "w") as f:
                 json.dump({"mode": "relay", "pid_ui": os.getpid(), "pid_client": os.getpid(), "port": 1,
                            "relay": "x", "started_at": "t"}, f)
-        if with_module:
-            os.makedirs(os.path.join(self.root, "bin", "lib"))
-            for lib in ("companion_ui_inbox.py", "hmd_private_state.py"):   # the library vendors its link-safe helper with it
-                shutil.copy(os.path.join(REPO, "bin", "lib", lib), os.path.join(self.root, "bin", "lib"))
+        self.hook = HOOK if with_module else INLINE_HOOK
         self.sid = str(uuid.uuid4())
         pdir = os.path.join(PROJECTS, re.sub(r"[^A-Za-z0-9]", "-", self.root))
         os.makedirs(pdir)
@@ -171,7 +177,7 @@ def run_hook(p, mode, env=None):
     payload = {"session_id": p.sid, "transcript_path": p.tx, "cwd": p.root,
                "hook_event_name": EVENTS.get(mode, ""), "stop_hook_active": False}
     try:   # a delivery that never comes (stop holds for HMD_INBOX_WAIT_S) reads as no output, so it fails ITS check and nothing else
-        done = subprocess.run([HOOK, mode, "--repo", p.root], input=json.dumps(payload), capture_output=True, text=True,
+        done = subprocess.run([p.hook, mode, "--repo", p.root], input=json.dumps(payload), capture_output=True, text=True,
                               timeout=60, env=dict(os.environ, HMD_INBOX_WAIT_S="2", **(env or {})))
     except subprocess.TimeoutExpired:
         return ""
@@ -317,7 +323,7 @@ def episode_over(a, open_id):
             and a["id"] != open_id and re.fullmatch(r"a-[0-9a-f]{10}", a["id"] or "") is not None)
 
 
-for mode, vendored in (("prompt", False), ("stop", False), ("tool", True)):   # the tool run takes the shared library from the repo's own bin/lib
+for mode, vendored in (("prompt", False), ("stop", False), ("tool", True)):   # the tool run takes the plugin's library
     p = Project(with_module=vendored)
     p.ask()
     open_id = attention_id(p)
@@ -822,7 +828,7 @@ def hook(p, mode, wait="12"):
                "stop_hook_active": False, "last_assistant_message": "Done."}
     t0 = time.time()
     try:
-        done = subprocess.run([HOOK, mode, "--repo", p.root], input=json.dumps(payload), capture_output=True, text=True,
+        done = subprocess.run([p.hook, mode, "--repo", p.root], input=json.dumps(payload), capture_output=True, text=True,
                               timeout=40, env=dict(os.environ, HMD_INBOX_WAIT_S=wait))
     except subprocess.TimeoutExpired:
         return None, "", "", time.time() - t0

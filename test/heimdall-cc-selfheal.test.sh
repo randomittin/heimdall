@@ -186,6 +186,25 @@ printf '{"status":"install_failed","version_from":"2.1.227","version_to":null,"t
 runheal_wait bash "$HEAL" --force
 [ -f "$WORK/upd.json" ] && ok "unparseable timestamp -> fail closed (record kept)" || bad "deleted a record whose age could not be established"
 
+# 13) a ~/.claude.json that is not a JSON object is the person's: left byte for byte, and said so in one line. An unreadable file records no install method,
+#     so native is read from the binary path.
+fresh; touch "$WORK/updater-ok" "$WORK/has-conflict"; mkdir -p "$WORK/.local/bin"; ln -sf "$BIN/claude" "$WORK/.local/bin/claude"
+printf '{"installMethod": "native", "autoUpdates": false, "userID": "keepme",}' > "$WORK/claude.json"; cp "$WORK/claude.json" "$WORK/broken.orig"
+NATIVE_PATH="$WORK/.local/bin:$BIN:/usr/bin:/bin"
+ERR="$(runheal env PATH="$NATIVE_PATH" bash "$HEAL" --force 9>&1 2>&1 >/dev/null)"
+cmp -s "$WORK/claude.json" "$WORK/broken.orig" && ok "unreadable claude.json: byte for byte after a repair run" || bad "unreadable claude.json was rewritten"
+[ "$(printf '%s\n' "$ERR" | grep -cF "$WORK/claude.json is not a JSON object")" = 1 ] && ok "unreadable claude.json: check says so in one line naming it" || bad "check did not name the unreadable file: $ERR"
+[ "$(grep -cF "$WORK/claude.json is not a JSON object" "$WORK/.hmd/cc-selfheal.log" 2>/dev/null)" = 1 ] && ok "unreadable claude.json: the detached repair logs it too" || bad "the repair did not log the unreadable file"
+ST="$(runheal env PATH="$NATIVE_PATH" bash "$HEAL" status)"
+grep -qF "$WORK/claude.json is not a JSON object" <<<"$ST" && ! grep -q 'healthy' <<<"$ST" && ok "unreadable claude.json: status names it, never 'healthy'" || bad "status: $ST"
+# the write itself refuses too: the file can turn unreadable between the read of autoUpdates and the write.
+sed -n '/^set_autoupdates_true() {/,/^}/p' "$HEAL" > "$WORK/fn.sh"
+setauto(){ bash -c 'CLAUDE_JSON="$2"; . "$1"; set_autoupdates_true' _ "$WORK/fn.sh" "$1"; }
+setauto "$WORK/claude.json"; rc=$?
+[ "$rc" != 0 ] && cmp -s "$WORK/claude.json" "$WORK/broken.orig" && ok "the autoUpdates write leaves an unreadable file and fails" || bad "the autoUpdates write rewrote an unreadable file (rc=$rc): $(cat "$WORK/claude.json")"
+printf '{"autoUpdates": false, "userID": "keepme"}' > "$WORK/dot.json"; chmod 640 "$WORK/dot.json"; ln -sf dot.json "$WORK/link.json"; setauto "$WORK/link.json"
+[ -L "$WORK/link.json" ] && [ "$(python3 -c 'import json,os,sys; p=sys.argv[1]; d=json.load(open(p)); print("%o %s %s" % (os.stat(p).st_mode & 0o777, d["autoUpdates"], d["userID"]))' "$WORK/dot.json")" = "640 True keepme" ] && ok "the autoUpdates write goes through a symlink and keeps the mode" || bad "symlink or mode lost: $(ls -l "$WORK/link.json" "$WORK/dot.json")"
+
 echo "──────────────────────────────────────"
 echo "heimdall-cc-selfheal: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ] || exit 1

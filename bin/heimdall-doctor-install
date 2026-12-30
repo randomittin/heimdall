@@ -246,6 +246,15 @@ PY
 # ══════════════════════════════════════════════════════════════════════════════
 check_statusline() {
   local fix="run: $BIN_DIR/heimdall-statusline-register register"
+  # Never advise that command for a file it cannot read or may not write: it would rewrite it.
+  if [ -s "$SETTINGS" ] && [ -n "$PY" ] && ! "$PY" -c 'import json,sys
+t=open(sys.argv[1],encoding="utf-8-sig").read()
+sys.exit(0 if not t.strip() or isinstance(json.loads(t),dict) else 1)' "$SETTINGS" 2>/dev/null; then
+    record "statusline" fail "$SETTINGS is not a JSON object this can read, so it was left unchanged and the watchman HUD is not registered" \
+      "repair the JSON in $SETTINGS by hand, then re-run the installer"
+    return
+  fi
+  [ ! -f "$SETTINGS" ] || [ -w "$SETTINGS" ] || fix="make $SETTINGS writable, then re-run the installer"
   if [ ! -f "$SETTINGS" ]; then
     record "statusline" fail "no statusLine in $SETTINGS — the watchman HUD is unregistered (blank enter-box)" "$fix"
     return

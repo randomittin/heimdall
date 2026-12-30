@@ -83,8 +83,10 @@
 #
 # SUBCOMMANDS:
 #   heimdall-statusline-register-cursor [register]   idempotently wire `statusLine`
-#         into ~/.cursor/cli-config.json. Prints ONE state word, ALWAYS exits 0.
-#         Never clobbers a user's own custom statusLine.
+#         into ~/.cursor/cli-config.json. Prints ONE state word.
+#         Never clobbers a user's own custom statusLine. register and unregister exit 0,
+#         except when the config had to be left unchanged (below): exit 1 and one line
+#         naming it.
 #   heimdall-statusline-register-cursor status       read-only: print what it would do.
 #   heimdall-statusline-register-cursor unregister   remove OUR statusLine entry (leaves
 #         a foreign one untouched). Runs independently of opted_out()/ROOT resolution —
@@ -94,7 +96,7 @@
 #   registered     — wrote/refreshed our statusLine
 #   current        — already canonical; nothing written
 #   kept-custom    — the user has a non-heimdall statusLine; left untouched
-#   skipped        — python3 unavailable, no resolvable root, opted out, or write failed
+#   skipped        — python3 unavailable, no resolvable root, opted out, or left unchanged
 #   unregistered   — removed our statusLine entry (unregister only)
 #   not-registered — nothing to remove: no file, or no statusLine key (unregister only)
 #
@@ -116,7 +118,11 @@
 #     carry Cursor account auth state (authInfo: email/userId/authId); only the
 #     `statusLine` key is ever read or written, every sibling key round-trips as-is.
 #   * Atomic, key-preserving edit (tmp + os.replace) — every other config key survives.
-#   * Missing python3 / unresolvable root / write failure = clean no-op, exit 0.
+#   * A config that is not a JSON object this can read, is read-only or cannot be written
+#     is left byte for byte: exit 1, one line on stderr naming it. An absent or empty file
+#     is a fresh start, a UTF-8 byte-order mark is read, a symlink stays a link (its file
+#     is updated) and permissions are kept.
+#   * Missing python3 / unresolvable root = clean no-op, exit 0.
 #   * Opt out (either suppresses this registrar):
 #       - the SHARED marker, honored by both registrars:
 #         HEIMDALL_NO_STATUSLINE_REGISTER=1 or ${HOME}/.heimdall/no-statusline-register
@@ -166,15 +172,80 @@ resolve_root() {
 
 CFG="${HEIMDALL_CURSOR_CLI_CONFIG:-$HOME/.cursor/cli-config.json}"
 
+# The config is the person's own (it can hold their login). It is rewritten only when it was read as a JSON object (or is absent or empty), through
+# the link when it is a symlink, with the permissions it had, in one atomic replace. These functions are put in front of the programs below.
+read -r -d '' PY_SETTINGS <<'PY' || true
+import json, os, stat, sys, tempfile
+
+UNREADABLE, READ_ONLY, UNWRITABLE = 3, 4, 5  # exit codes the shell turns into one line naming the file
+
+def refuse(code):
+    print("skipped")
+    sys.exit(code)
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+def writable(path):
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return bool(mode & 0o222) and os.access(path, os.W_OK)
+
+def save(path, data, prefix):
+    if not writable(path):
+        refuse(READ_ONLY)
+    try:
+        target = os.path.realpath(path)
+        folder = os.path.dirname(target) or "."
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", newline="\n") as fh:
+                json.dump(data, fh, indent=2)
+                fh.write("\n")
+            if os.path.exists(target):
+                os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except OSError:
+        refuse(UNWRITABLE)
+PY
+settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | python3 -; }
+
+# left_unchanged <exit code of a program above> <what was not done>: when the config had to be left as it was, say which file and why, then exit 1
+left_unchanged() {
+  local why
+  case "$1" in
+    3) why="is not a JSON object this can read" ;;
+    4) why="is read-only" ;;
+    5) why="could not be written" ;;
+    *) return 0 ;;
+  esac
+  printf '[heimdall] cursor statusline not %s: %s %s, so it was left unchanged\n' "$2" "$CFG" "$why" >&2
+  exit 1
+}
+
 # unregister: removal must keep working even after the install that wrote the entry
 # is gone, or after the opt-out markers were set post-registration — so it runs
 # independently of opted_out()/ROOT, gated only on python3 (needed to safely touch
 # JSON at all).
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped'; exit 0; }
-  STATE="$(HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
-import json, os, sys, tempfile
-
+  STATE="$(HMD_SL_CFG="$CFG" settings_py <<'PY' 2>/dev/null
 path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
 
@@ -182,15 +253,9 @@ if not os.path.exists(path):
     print("not-registered")
     sys.exit(0)
 
-try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        print("skipped")
-        sys.exit(0)
-except Exception:
-    print("skipped")
-    sys.exit(0)
+data = load(path)
+if data is None:
+    refuse(UNREADABLE)
 
 cur = data.get("statusLine")
 if cur is None:
@@ -203,25 +268,14 @@ if not ours:
     sys.exit(0)
 
 del data["statusLine"]
-
-d = os.path.dirname(path) or "."
-try:
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".cli-config.", suffix=".tmp")
-    with os.fdopen(fd, "w") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
-except Exception:
-    try: os.unlink(tmp)
-    except Exception: pass
-    print("skipped")
-    sys.exit(0)
-
+save(path, data, ".cli-config.")
 print("unregistered")
 PY
-  )" || STATE="skipped"
-  [ -z "$STATE" ] && STATE="skipped"
+  )"
+  RC=$?
+  [ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
   printf '%s\n' "$STATE"
+  left_unchanged "$RC" removed
   if [ "$STATE" = unregistered ]; then
     printf '[heimdall] cursor statusline removed\n' >&2
   fi
@@ -237,20 +291,17 @@ if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
 fi
 
 if [ "$SUB" = status ]; then
-  HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped'
-import json, os
+  HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" settings_py <<'PY' 2>/dev/null || printf 'skipped'
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
 want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 3000}
-try:
-    data = json.load(open(path))
-    if not isinstance(data, dict): data = {}
-except Exception:
-    data = {}
+data = load(path)
+if data is None:
+    print("skipped"); raise SystemExit
 sl = data.get("statusLine")
 if isinstance(sl, dict) and MARKER not in (sl.get("command") or "") and sl.get("command"):
     print("kept-custom"); raise SystemExit
-print("current" if sl == want else "would-register")
+print("current" if sl == want else "would-register" if writable(path) else "skipped")
 PY
   echo
   exit 0
@@ -259,22 +310,16 @@ fi
 # ── register: idempotent, atomic, custom-preserving merge. Only the `statusLine`
 # key is ever read or written; every sibling key (including a live `authInfo`) is
 # round-tripped byte-for-byte via the same dict, never inspected or logged. ──
-STATE="$(HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
-import json, os, sys, tempfile
-
+STATE="$(HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" settings_py <<'PY' 2>/dev/null
 target = os.environ["HMD_SL_TARGET"]
 path   = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
 
 want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 3000}
 
-try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
-    data = {}
+data = load(path)
+if data is None:
+    refuse(UNREADABLE)
 
 cur = data.get("statusLine")
 ours = cur is None or (isinstance(cur, dict) and MARKER in (cur.get("command") or ""))
@@ -287,21 +332,7 @@ elif cur != want:
     wrote = True
 
 if wrote:
-    d = os.path.dirname(path) or "."
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception:
-        print("skipped"); sys.exit(0)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".cli-config.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(data, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except Exception:
-        try: os.unlink(tmp)
-        except OSError: pass
-        print("skipped"); sys.exit(0)
+    save(path, data, ".cli-config.")
 
 sl = data.get("statusLine")
 if isinstance(sl, dict) and MARKER in (sl.get("command") or ""):
@@ -311,9 +342,11 @@ elif custom:
 else:
     print("skipped")
 PY
-)" || STATE="skipped"
-[ -z "$STATE" ] && STATE="skipped"
+)"
+RC=$?
+[ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
 printf '%s\n' "$STATE"
+left_unchanged "$RC" registered
 if [ "$STATE" = registered ]; then
   printf '[heimdall] cursor statusline activated — visible next session\n' >&2
 fi

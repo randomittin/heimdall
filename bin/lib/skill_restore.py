@@ -44,15 +44,16 @@ the legacy rules answer: the legacy config stays authoritative in M1, so it is s
 a broken registry must never leave a launch without its skills. Nothing else changes: the restore
 file, the recovery of dead launches and the locking are the same whichever answers.
 
-Settings are written in place (as they always were), which keeps a symlinked settings.json
-symlinked. The restore file is written to a temp file and renamed, so a crash never leaves half of
-one. stdlib only.
+Settings and the restore file are each written to a temp file and renamed, so a crash never leaves
+half of one. A symlinked settings.json stays a link (its file is replaced) and keeps its permissions.
+One that is not a JSON object, or is read-only, is left byte for byte and one line names it. stdlib only.
 """
 import contextlib
 import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -86,10 +87,36 @@ def read_json(path):
         return json.load(handle)
 
 
+class Unusable(Exception):
+    """settings.json has to stay as it is; str() is the one line that says so."""
+
+
+def read_settings(path):
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            settings = json.load(handle)
+    except (OSError, ValueError, RecursionError):
+        settings = None
+    if not isinstance(settings, dict):
+        raise Unusable("%s is not a JSON object this can read, so it was left unchanged" % path)
+    return settings
+
+
 def write_settings(path, settings):
-    text = json.dumps(settings, indent=2) + "\n"
-    with open(path, "w") as handle:
-        handle.write(text)
+    target = os.path.realpath(path)
+    mode = os.stat(target).st_mode
+    if not (mode & 0o222 and os.access(target, os.W_OK)):
+        raise Unusable("%s is read-only, so it was left unchanged" % path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".settings.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(settings, indent=2) + "\n")
+        os.chmod(tmp, stat.S_IMODE(mode))
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def write_restore_file(path, record):
@@ -273,7 +300,7 @@ def activate(config_path, settings_path, project_dir, restore_file, state_dir):
         return None
 
     with locked(state_dir):
-        settings = read_json(settings_path)
+        settings = read_settings(settings_path)
         plugins = settings.get("enabledPlugins")
         if not isinstance(plugins, dict):
             return "OK|0|0||"
@@ -332,7 +359,7 @@ def restore(settings_path, restore_file, state_dir):
         if parsed is None:
             warn("%s is not a restore file; left in place" % restore_file)
             return 1
-        settings = read_json(settings_path)
+        settings = read_settings(settings_path)
         plugins = settings.get("enabledPlugins")
         if isinstance(plugins, dict) and revert(plugins, parsed[1]):
             write_settings(settings_path, settings)
@@ -351,6 +378,9 @@ def main(argv):
             return 0
         if mode == "restore" and len(argv) == 5:
             return restore(*argv[2:])
+    except Unusable as exc:
+        warn("%s; skills were %s" % (exc, "not paused" if mode == "activate" else "not put back"))
+        return 1
     except Exception as exc:  # reported with a non-zero status, never swallowed
         warn("%s failed: %s: %s" % (mode, type(exc).__name__, exc))
         return 1
