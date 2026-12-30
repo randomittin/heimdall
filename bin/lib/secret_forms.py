@@ -4,6 +4,7 @@
   a name field and then a value field   Kubernetes env, task definitions, XML <add key= value=>, CloudFormation, Terraform
   SQL                                   IDENTIFIED BY 'x', PASSWORD 'x', PASSWORD('x')
   a cue and then a quoted string        password "x", ENV DB_PASSWORD "x", client.password("x")
+  an ENV-style name and then its value  define('DB_PASSWORD', 'x'), setdefault("API_KEY", "x"), Dockerfile ENV DB_PASSWORD x
   quotes escaped inside a string        {\\"password\\":\\"x\\"}
 
 `form_findings(view)` and `escaped_findings(view)` yield (start, end, shape, env name). Stdlib only; every pattern is bounded.
@@ -41,6 +42,11 @@ _IDENTIFIED_RX = re.compile(r"(?<![A-Za-z0-9_])(?P<verb>identified)(?:[ \t]{1,8}
 _ACCOUNT_RX = re.compile(r"(?i)\b(?:create|alter|grant)\b")
 _CALLED_RX = re.compile(r"(?<![A-Za-z0-9_])(?P<noun>password|passwd|passphrase|secret|token|api_?key|secret_?key|access_?key|client_?secret)"
                         r"\([ \t]{0,8}(?:[bBeEnN](?=[\"']))?(?:\"(?P<dq>[^\"\n]{4,256})\"|'(?P<sq>[^'\n]{4,256})')", re.I)
+_ENV_STYLE = [
+    re.compile(r"[\"'](?P<name>[A-Z][A-Z0-9_]{0,60})[\"'][ \t]{0,8},[ \t]{0,8}(?:[bBeEnN](?=[\"']))?"
+               r"(?:\"(?P<dq>[^\"\s]{4,256})\"|'(?P<sq>[^'\s]{4,256})')"),
+    re.compile(r"(?m)^[ \t]{0,8}(?:ENV|ARG)[ \t]{1,8}(?P<name>[A-Z][A-Z0-9_]{0,60})[ \t]{1,8}(?P<bare>[^\s\"'`]{4,256})[ \t]{0,8}$"),
+]
 _TYPED_RX = re.compile(r"[0-9]|[!@#$%^&*]")
 _ESCAPED_QUOTE_RX = re.compile(r"\\{1,16}(?=[\"'])")
 
@@ -109,8 +115,21 @@ def _called(view):
             yield m.start(group), m.start(group) + len(text), "generic-assignment", env_name(noun, kind)
 
 
+def _env_style(view):
+    for rx in _ENV_STYLE:
+        for m in rx.finditer(view):
+            name = m.group("name")
+            kind = kind_of(name)
+            if not kind or FIXTURE_NAMES.intersection(words_of(name)):
+                continue
+            group, text = _taken(m)
+            # A digit or a mark is asked for: ("API_KEY", "DB_PASSWORD") lists names, get("DB_PASSWORD", "postgres") gives a default word.
+            if _TYPED_RX.search(text) and written_out(text, kind, True):
+                yield m.start(group), m.start(group) + len(text), "generic-assignment", env_name(name, kind)
+
+
 def form_findings(view):
-    for source in (_named, _then_quoted, _identified, _called):
+    for source in (_named, _then_quoted, _identified, _called, _env_style):
         yield from source(view)
 
 

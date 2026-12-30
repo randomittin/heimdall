@@ -199,6 +199,9 @@ WRITTEN = {
     "a python bytes value": "%s = b%s%s%s" % (PASSWORD_WORD, Q, tv, Q),
     "netrc line": "machine api.example.com login deploy %s %s" % (PASSWORD_WORD, tv),
     "env line with shell symbols": "%s=%s" % (DB_NAME, j("a<", "Bq9>(", "x)[", "z}{", ":?+&ab=", "*")),
+    "php define": "define( '%s', '%s' );" % (DB_NAME, tv),
+    "a name and value as two arguments": "os.environ.setdefault(%s%s%s, %s%s%s)" % (Q, DB_NAME, Q, Q, tv, Q),
+    "dockerfile ENV with a space": "FROM alpine\nENV %s %s\n" % (DB_NAME, tv),
 }
 EXTRA.update(WRITTEN)
 
