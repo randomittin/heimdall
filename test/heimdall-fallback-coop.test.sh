@@ -47,9 +47,15 @@ bad() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
 fb() { python3 "$CLI" "$@"; }
 
+# A repository the person trusts: in any other the config does not count (test/repo-trust-fallback.test.sh). The answer goes to a home of this suite's own.
+TRUST_HOME="$(mktemp -d "${TMPDIR:-/tmp}/hmd-fallback-coop-home.XXXXXX")"; trap 'rm -rf "$TRUST_HOME"' EXIT
+export HOME="$TRUST_HOME" HEIMDALL_HOME="$TRUST_HOME/.heimdall"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
 fresh_repo() {
   local d
   d="$(mktemp -d "${TMPDIR:-/tmp}/hmd-fallback-coop-test.XXXXXX")"
+  git -C "$d" init -q; trust_repo "$d"
   (cd "$d" && pwd)
 }
 

@@ -773,12 +773,16 @@ def _do_hook_toggle(root, fields, ctx):
 def fallback_mode(root):
     """The repo's fallback state (off|auto|switch|coop) as bin/heimdall-fallback's load_config reads it from
     <repo>/.heimdall/fallback.json: a missing, unreadable or unknown value (the retired `on` included) is `off`, the
-    fail-closed default. A file read, not `heimdall-fallback status` -- that runs the whole preflight, a loopback probe
+    fail-closed default, and so is every value in a repository that is not trusted (hmd_repo_trust.py), where the file does
+    not count. A file read, not `heimdall-fallback status` -- that runs the whole preflight, a loopback probe
     and two database reads, which is no way to answer a phone inside a 5 s bound. Only this one closed-set word is ever
     taken from the file (it is on hmd-ui's never-forward list for everything else it holds)."""
     data = _read_json(os.path.join(root, ".heimdall", "fallback.json"))
     state = data.get("state") if isinstance(data, dict) else None
-    return state if state in FALLBACK_MODES else "off"
+    if state not in FALLBACK_MODES or state == "off":
+        return "off"
+    trust = _sibling("hmd_repo_trust")
+    return state if trust is not None and trust.answer(root)[0] else "off"
 
 
 def _do_fallback_mode(root, fields, ctx):

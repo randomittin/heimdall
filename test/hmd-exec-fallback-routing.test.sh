@@ -414,6 +414,12 @@ printf '%s' '{
   "coop_roles": []
 }' > "$F_DECOY_AMBIENT/.heimdall/fallback.json"
 
+# Both are repositories the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh).
+export HEIMDALL_HOME="$WORK/trust-home"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO_ROOT/test/lib/trust-repo.sh"
+for F_REPO in "$F_SANDBOX" "$F_DECOY_AMBIENT"; do git -C "$F_REPO" init -q; trust_repo "$F_REPO"; done
+
 F_OLDPWD="$(pwd)"
 F_OLDPATH="$PATH"
 export PATH="$REPO_ROOT/bin:$PATH"

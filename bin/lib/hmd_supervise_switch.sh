@@ -116,8 +116,10 @@ _hmd_sw_setup() {
   fi
 }
 
-# would a claude started now be sent to a third party?
-_hmd_sw_routed() { [ "$_HMD_SW_CLOUD" = third-party ] || [ "$(_hmd_sv_json_str "$PWD/.heimdall/fallback.json" state)" = switch ]; }
+# would a claude started now be sent to a third party? The routing file counts only in a repository the person trusts (hmd_repo_trust.sh, loaded by bin/heimdall).
+_hmd_sw_routed() {
+  [ "$_HMD_SW_CLOUD" = third-party ] || { [ "$(_hmd_sv_json_str "$PWD/.heimdall/fallback.json" state)" = switch ] && hmd_repo_trusted "$PWD" 2>/dev/null; }
+}
 
 # what the command of the running child gives claude for option $1, empty when nothing
 _hmd_sw_given() {
