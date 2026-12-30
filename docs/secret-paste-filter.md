@@ -115,12 +115,29 @@ NOTHING_BEFORE
 The blocked turn left no trace in the transmitted conversation. A secret caught by
 the filter is not leaked on the blocking turn *or* on any later turn of that session.
 
+### What stays on this machine, measured on Claude Code 2.1.358
+
+The real client, a scratch config, a fake model server on loopback, and a key-shaped value built at run time:
+
+| Hook answer | "Original prompt:" on screen | Files holding the text |
+|---|---|---|
+| stderr and exit 2 | yes | the session transcript |
+| JSON block, `suppressOriginalPrompt` at the top level only | yes | the session transcript |
+| JSON block, `suppressOriginalPrompt` inside `hookSpecificOutput` | no | interactive: none, prompt history included, whether typed when idle or during a reply |
+
+`claude -p` records the text in the transcript (a `queue-operation` entry) whatever the hook answers. A resumed session sent the model none
+of it. The interactive client puts the refused text back into its input box, so the value is still on the screen until it is edited out.
+Heimdall never edits a transcript. Older clients may ignore the field, so the refusal says: if the original prompt shows, or this was
+`claude -p`, the text is in `~/.claude/projects`; rotate the key.
+
 ## The design this forces: BLOCK-AND-COACH
 
 Because (b) is impossible, seamless substitution cannot be built. The honest design is:
 
-1. Detect keys and passwords in the submitted prompt (`bin/lib/secret_shapes.py`).
-2. **Refuse the whole prompt** (exit 2). Nothing is sent, and nothing is stored.
+1. Detect keys and passwords in the submitted prompt (`bin/lib/secret_shapes.py`, `bin/lib/secret_values.py`).
+2. **Refuse the whole prompt.** Nothing is sent, and heimdall saves nothing. Claude Code's own hook (`heimdall-secret-filter claude-hook` in
+   `hooks/hooks.json`) answers with a JSON block that suppresses the prompt's echo; every other caller, and a block that cannot be built,
+   gets stderr and exit 2.
 3. Say what to do instead: save the value in `.env` (`hmd secret set NAME`, or by hand) and send again with `$NAME`.
 
 Less seamless than substitution, but it genuinely prevents transmission — which
@@ -135,14 +152,23 @@ file any more. `heimdall-secret-filter list`, `get` and `exec` still serve one t
   DigitalOcean, Vercel, GitHub, AWS, Google, JWT and more), also glued to other words, written over several lines or with spaces, as joined
   strings, with invisible characters inside, or base64-encoded.
 - Passwords inside connection URLs (`scheme://user:password@host`), private-key blocks (also cut off), Bearer and Basic headers,
-  `curl -u`, `mysql -p`, `sshpass -p`.
-- A value given to a password, token, secret or key name, in code or in prose ("the password is ...", "use token ..."), short human
-  passwords included.
+  `curl -u`, `mysql -p`, `sshpass -p`, `user:password` pairs after "creds" or "login", URL-escaped keys.
+- In a sentence ("the password is ...", "use token ...", "... is the password"): a value given to a password, token, secret or key word,
+  short human passwords included.
+- In code and config (an assignment, a comparison, `--password X`, `<password>X</password>`, `cfg['password'] = 'X'`, `setPassword("X")`):
+  only a value written out that looks like a credential. Identifiers, calls, member access, types and keywords are code, not values.
 - A long random value near a cue word.
 
-In doubt next to a cue, it refuses. Ordinary text passes: env lookups, `$NAME`, placeholders, hashes, UUIDs, paths, code, and prose such as
-"the password field is required". The same detector checks phone messages, quick-ask and dashboard questions, `hmd "task"`, `hmd --team`,
-`hmd local` and `hmd send`.
+In doubt, a sentence is refused and a piece of code is not. Ordinary text passes: env lookups, `$NAME`, placeholders, hashes, UUIDs, paths,
+code that handles a secret, local development defaults pointed at this machine (`postgres://postgres:postgres@localhost`, `mysql -uroot
+-proot`), and prose such as "the password field is required". The same detector checks phone messages, quick-ask and dashboard questions,
+`hmd "task"`, `hmd --team`, `hmd local` and `hmd send`.
+
+The scan is linear: 200 KB takes under a second. A scan that passes 5 seconds (`HMD_SECRET_SCAN_LIMIT_S`) refuses the prompt.
+
+Measured on this repository's own `bin/`, `relay/` and `test/`: of 7,419 forty-line windows that mention a cue word, 0.92% are refused
+(0.49% leaving out windows that hold a key of a known format), from 7.67% before. `test/fixtures/secret-code-windows.txt` keeps a fixed
+sample of 150 with a ceiling of 1 in 100.
 
 ## Keeping a key out of the chat: `hmd secret`
 
@@ -165,9 +191,10 @@ hmd secret run X -- sh -c 'printf %s "$X" | docker login -u USER --password-stdi
 hmd secret run X -- sh -c 'printf %s "$X" | kubectl create secret generic app --from-file=X=/dev/stdin'
 ```
 
-No command prints a value, and `secret-read-guard` still blocks reading `.env`, also behind `hmd secret run … -- cat .env`. Masking cannot catch
-a command that transforms a value before printing it (reverses or encrypts it) or sends it somewhere itself, and `run` gives the command pipes,
-not a terminal, for its output.
+No command prints a value, and `secret-read-guard` still blocks reading `.env`, also behind `hmd secret run … -- cat .env`. Masking covers
+only what the command prints. It cannot mask a file the command writes (`run X -- sh -c 'echo "$X" > out'` leaves the value in `out`), nor a
+transformed value (reversed, encrypted, split, hashed, or any encoding other than the four above), nor what the command sends somewhere
+itself. `run` gives the command pipes, not a terminal, for its output.
 
 ## Limitations — read this before trusting the filter
 
@@ -178,8 +205,11 @@ not a terminal, for its output.
 - **A detector never catches every secret.** Known misses:
   - a password with no cue word near it, or with a cue in another language,
   - a PIN (the word is not a cue), and digit-only values under six digits,
-  - a password that is one ordinary English word ending like "-ing" or "-ed",
-  - a 40 or 64 character hex value with no "is", ":" or "=" tying it to a name (it reads as a commit or a hash),
+  - a password that is one ordinary English word ending like "-ing" or "-ed", or several unquoted words ("the password is correct horse"),
+  - in code: a password that is one unquoted word and reads as a variable's name (`password = correcthorse`; an upper-case `.env` line or a
+    config line with nothing else on it is still refused), a password passed as a plain function argument (`login("admin", "...")`), a
+    token or secret shorter than 8 characters or made of ordinary words, and a value that calls itself fake, dummy, sample, example or mock,
+  - a 40, 64 or longer hex value with no "is", ":" or "=" tying it to a name (it reads as a commit, a hash or data),
   - a few in a hundred random values that stand near a cue word with no name and no known shape,
   - a key broken up by punctuation or across two messages, or written in another encoding.
 - **Only typed text is checked.** Images, attached or `@`-mentioned files, files a tool reads, and what commands print reach the model

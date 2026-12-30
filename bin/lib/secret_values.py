@@ -71,7 +71,7 @@ _MESSAGE_WORDS = {"or", "and", "missing", "invalid", "expired", "required", "not
 _TECH_WORDS = {"base64", "sha1", "sha256", "sha512", "md5", "oauth", "oauth2", "ed25519", "rsa2048", "rsa4096", "utf-8", "es256", "hs256", "rs256", "x509"}
 # A made-up value in a test or a sample says so. Only looked for in code and near-cue values, never in what a sentence states.
 _FIXTURE_RX = re.compile(r"(?<![A-Za-z])(?:(?i:fake|dummy|mock|sample|example|sentinel|not[_\-]?a[_\-]?real|notreal|do[_\-]not[_\-](?:leak|log|commit|clobber|use)"
-                         r"|never[_\-]commit)(?![a-z])|(?i:test(?:ing)?)[_\-])")
+                         r"|never[_\-]commit)(?![a-z])|(?i:test(?:ing)?)[_\-](?=[a-z0-9_\-]*$))")      # "test-..." only as a slug
 
 # ── code ──
 _CALL_OR_MEMBER_RX = re.compile(r"[A-Za-z_$@][\w$]{0,80}(?:\(|\[|<[A-Za-z]|(?:\?\.|\.|::|->)[A-Za-z_$\[(])")
@@ -288,14 +288,21 @@ def _config_line(view, start, end):
     before = view[max(0, start - 100):start]
     before = before[before.rfind("\n") + 1:]
     after = view[end:end + 100].split("\n", 1)[0]
-    return bool(re.fullmatch(r"[ \t]*(?:-[ \t]{1,4})?[\"']?", before)) and not after.strip(" \t\r\"'")
+    return bool(re.fullmatch(r"[ \t]*(?:(?:-|export)[ \t]{1,4})?[\"']?", before)) and not after.strip(" \t\r\"'")
 
 
-def _env_line(view, m):
-    """`NAME=value`, upper case and no spaces: an .env line or a shell assignment, where a bare word is the value."""
-    name = m.group(1)
-    return (m.group(2) == "=" and name == name.upper() and view[m.end(1):m.end(1) + 1] == "="
-            and view[m.end():m.end() + 1] not in (" ", "\t"))
+def _word_is_a_value(view, m, start, text):
+    """Where an unquoted word is the value and not a variable's name: `NAME=word` in upper case (.env, shell), a lower-case word that
+    is all there is on a config line (`password: word`, `password=word`), a URL query (`?password=word`)."""
+    name, connector = m.group(1), m.group(2)
+    tight = connector == "=" and view[m.end(1):m.end(1) + 1] == "=" and view[m.end():m.end() + 1] not in (" ", "\t")
+    if tight and name == name.upper():
+        return True
+    if not re.fullmatch(r"[a-z]{6,}", text) or text in _PLAIN_WORDS:
+        return False
+    if tight and view[max(0, m.start(1) - 1):m.start(1)] in ("?", "&"):
+        return True
+    return (tight or connector == ":") and _config_line(view, m.start(1), start + len(text))
 
 
 def _assigned(view):
@@ -327,8 +334,7 @@ def _assigned(view):
             continue                                           # "sk-..-" + rest: the first half of a value made at run time
         if not text:
             continue
-        bare_words = _env_line(view, m) or (connector == ":" and re.fullmatch(r"[a-z]{6,}", text) is not None and text not in _PLAIN_WORDS
-                                            and _config_line(view, m.start(1), value.start(group) + len(text)))
+        bare_words = group == "bare" and _word_is_a_value(view, m, value.start(group), text)
         if _written_out(text, kind, group != "bare", bare_words, "phrase" in cue.lower()):
             yield value.start(group), value.start(group) + len(text), "generic-assignment", _env_name(cue, kind)
 

@@ -23,7 +23,8 @@ USAGE = """usage: hmd secret set NAME
 Keep a key in the project's .env and use it by NAME, so its value never has to be pasted into a chat.
   set   type or paste the value at this terminal (hidden). Writes .env at the git root, mode 0600, and makes git ignore it.
   list  the names in .env, never the values.
-  run   COMMAND gets the named values in its environment; they are masked in what it prints.
+  run   COMMAND gets the named values in its environment; they are masked in what it prints, not in a file it writes nor after it
+        transforms them.
   push  copy one entry to a server over ssh stdin (never as an argument); the remote file is 0600, the line updated, not repeated.
 Editing .env by hand works too.
 
