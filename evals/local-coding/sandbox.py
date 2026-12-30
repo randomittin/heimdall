@@ -2,7 +2,7 @@
 """One task's repository: making it, replaying a script on it, and grading what is there afterwards. Python 3.7+, stdlib only.
 
 A task is a dict:
-  name, split ("dev" or "held"), kind, lang
+  name, split ("dev", "held" or "fresh"), kind, lang
   prompt    what the session is asked
   files     {path: text} the repository starts with
   allow     patterns (fnmatch) of the files the task may change; anything else that changed is an unwanted edit
