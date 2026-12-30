@@ -152,7 +152,12 @@ file any more. `heimdall-secret-filter list`, `get` and `exec` still serve one t
   DigitalOcean, Vercel, GitHub, AWS, Google, JWT and more), also glued to other words, written over several lines or with spaces, as joined
   strings, with invisible characters inside, or base64-encoded.
 - Passwords inside connection URLs (`scheme://user:password@host`), private-key blocks (also cut off), Bearer and Basic headers,
-  `curl -u`, `mysql -p`, `sshpass -p`, `user:password` pairs after "creds" or "login", URL-escaped keys.
+  `curl -u`, `user:password` pairs after "creds" or "login", URL-escaped keys.
+- Passwords given to a command, quoted or not: `mysql -p`, `sshpass -p`, `redis-cli -a`, `docker login -p`, `unzip -P`, `-storepass`,
+  `--pass`, a password piped into `--password-stdin` or `chpasswd`, and the rest of the list in `bin/lib/secret_commands.py`.
+- A name in one place and its value in the next: Kubernetes env and task definitions (`name:` then `value:`), XML `<add key= value=>`,
+  CloudFormation, Terraform, `define('DB_PASSWORD', '...')`, `ENV DB_PASSWORD ...`, SQL `PASSWORD '...'` and `IDENTIFIED BY`, and JSON
+  escaped inside a string.
 - In a sentence ("the password is ...", "use token ...", "... is the password"): a value given to a password, token, secret or key word,
   short human passwords included.
 - In code and config (an assignment, a comparison, `--password X`, `<password>X</password>`, `cfg['password'] = 'X'`, `setPassword("X")`):
@@ -162,13 +167,15 @@ file any more. `heimdall-secret-filter list`, `get` and `exec` still serve one t
 In doubt, a sentence is refused and a piece of code is not. Ordinary text passes: env lookups, `$NAME`, placeholders, hashes, UUIDs, paths,
 code that handles a secret, local development defaults pointed at this machine (`postgres://postgres:postgres@localhost`, `mysql -uroot
 -proot`), and prose such as "the password field is required". The same detector checks phone messages, quick-ask and dashboard questions,
-`hmd "task"`, `hmd --team`, `hmd local` and `hmd send`.
+`hmd "task"`, `hmd --team`, `hmd local`, `hmd send`, every argument of `hmd-exec run` and a word typed where a `hmd` command goes. A
+prompt event whose prompt cannot be read is refused.
 
 The scan is linear: 200 KB takes under a second. A scan that passes 5 seconds (`HMD_SECRET_SCAN_LIMIT_S`) refuses the prompt.
 
-Measured on this repository's own `bin/`, `relay/` and `test/`: of 7,419 forty-line windows that mention a cue word, 0.92% are refused
-(0.49% leaving out windows that hold a key of a known format), from 7.67% before. `test/fixtures/secret-code-windows.txt` keeps a fixed
-sample of 150 with a ceiling of 1 in 100.
+Measured on this repository's own `bin/`, `relay/` and `test/`: of 7,439 forty-line windows that mention a cue word, 0.94% are refused
+(0.50% leaving out windows that hold a key of a known format), from 7.67% before. `test/fixtures/secret-code-windows.txt` keeps a fixed
+sample of 150 with a ceiling of 1 in 100. A generated password using Terraform's default symbols (`!@#$%&*()-_=+[]{}<>:?`) is missed about
+1 time in 100, when it happens to read as code or as a variable.
 
 ## Keeping a key out of the chat: `hmd secret`
 
@@ -211,7 +218,9 @@ itself. `run` gives the command pipes, not a terminal, for its output.
     token or secret shorter than 8 characters or made of ordinary words, and a value that calls itself fake, dummy, sample, example or mock,
   - a 40, 64 or longer hex value with no "is", ":" or "=" tying it to a name (it reads as a commit, a hash or data),
   - a few in a hundred random values that stand near a cue word with no name and no known shape,
-  - a key broken up by punctuation or across two messages, or written in another encoding.
+  - a key broken up by punctuation or across two messages, or written in another encoding,
+  - a value written before its name (`value:` then `name:`), and a value in a Markdown table cell,
+  - a prompt piped to `hmd-exec run` on stdin (its arguments are checked).
 - **Only typed text is checked.** Images, attached or `@`-mentioned files, files a tool reads, and what commands print reach the model
   without passing this filter.
 - **False positives** happen, mostly right next to a cue word. The refusal holds no part of the value; reword it, or use `$NAME`.

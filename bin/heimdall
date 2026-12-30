@@ -6410,7 +6410,13 @@ _hmd_closest_command() {
 # been meant to be), then exit 2. Everything goes to stderr; never returns.
 hmd_reject_unknown_command() {
   local word="$1" near=""
+  # A key typed where a command goes is not repeated: one the detector finds is answered with the steps for saving it (its own words,
+  # exit 2), and any NAME=value word is shown by its name only.
+  if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "$word" || exit $?
+  fi
   near="$(_hmd_closest_command "$word" 2>/dev/null || true)"
+  case "$word" in *=*) word="${word%%=*}=..." ;; esac
   echo "error: unknown command: $word" >&2
   [ -z "$near" ] || echo "did you mean '$near'?" >&2
   echo "run '$ENTRY_NAME --help' for the commands, or '$ENTRY_NAME -- $word' to run it as a task prompt" >&2

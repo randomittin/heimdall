@@ -25,7 +25,10 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.append(HERE)          # loaded by path, or run with -I: the sibling module is not on sys.path by itself
-from secret_values import DEV_DEFAULTS, cue_findings, near_a_cue, placeholder, reference, shannon_entropy  # noqa: E402,F401
+from secret_code import placeholder, reference  # noqa: E402
+from secret_commands import command_findings  # noqa: E402
+from secret_forms import escaped_findings, form_findings  # noqa: E402
+from secret_values import DEV_DEFAULTS, cue_findings, near_a_cue, shannon_entropy  # noqa: E402,F401
 
 # ── vendor shapes: (shape, env name, pattern). Recognised on shape alone, with no left boundary, so a key glued to words is found. ──
 VENDORS = [
@@ -101,8 +104,6 @@ _PEM_CUT_RX = re.compile(r"(?:\s|\\[rn])*[A-Za-z0-9+/=]{16,}(?:(?:\s|\\[rn])+[A-
 _BEARER_RX = re.compile(r"\b[Bb]earer[ \t]{1,8}([A-Za-z0-9._~+/\-]{12,}={0,2})")
 _BASIC_RX = re.compile(r"\b[Bb]asic[ \t]{1,8}([A-Za-z0-9+/]{8,}={0,2})")
 _CURL_RX = re.compile(r"\bcurl\b[^\n]{0,300}?[ \t](?:-u|--user)(?:[ \t]{1,8}|=)[\"']?[^\s:\"']{1,128}:([^\s\"']{3,256})")
-_MYSQL_RX = re.compile(r"\b(?:mysql|mariadb|mysqldump)\b[^\n]{0,300}?[ \t]-p([^\s\"'\-][^\s\"']{2,255})")
-_SSHPASS_RX = re.compile(r"\bsshpass[ \t]{1,8}-p[ \t]{0,8}[\"']?([^\s\"']{3,256})")
 _CREDS_RX = re.compile(r"\b(?:[Cc]reds?|[Cc]redentials?|[Ll]og[ \-]?in)(?![\w\-.])(?:[ \t]{0,8}(?:are|is|:|=)[ \t]{0,8}|[ \t]{1,8})[\"']?"
                        r"[^\s/:\"',]{1,64}(?:[ \t]{1,8}/[ \t]{1,8}|:)(?=[^\s\"',]{0,200}?[0-9!@#$%^&*])([^\s\"',]{3,256})")
 _URL_HOSTS_RX = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,30}://(?:[^\s/@\"'`]{0,128}@)?(\[[0-9A-Fa-f:]{2,45}\]|[^\s/:?#\"'`,\[\]]{1,255})")
@@ -237,11 +238,11 @@ def _private_keys(view):
             yield head.start(), body.end(), "private-key-pem", None
 
 
-def _default_at_home(view, m, client):
+def _default_at_home(view, start, end, value, client):
     """A published development default given to a client that is pointed at this machine."""
-    if m.group(1).lower() not in DEV_DEFAULTS:
+    if value.lower() not in DEV_DEFAULTS:
         return False
-    line = _line_around(view, m.start(), m.end())
+    line = _line_around(view, start, end)
     if client == "curl":
         hosts = _URL_HOSTS_RX.findall(line) or re.findall(r"(?<![\w.\-])(localhost|127\.0\.0\.1)(?![\w\-])", line)
         return bool(hosts) and all(_local(h) for h in hosts)
@@ -258,7 +259,7 @@ def _headers_and_commands(view):
         _user, colon, password = _decoded(m.group(1)).partition(":")
         if colon and len(password) >= 3 and not placeholder(password):
             yield m.start(1), m.end(1), "basic-auth-password", None
-    for rx, client in ((_CURL_RX, "curl"), (_MYSQL_RX, "database"), (_SSHPASS_RX, None), (_CREDS_RX, None)):
+    for rx, client in ((_CURL_RX, "curl"), (_CREDS_RX, None)):
         for m in rx.finditer(view):
             value = m.group(1)
             if reference(value) or not set(value) - set("*xX.") or placeholder(value):
@@ -266,9 +267,15 @@ def _headers_and_commands(view):
             if rx is _CREDS_RX and (value.startswith("//") or value.split("@")[0].lower() in _PLACEHOLDER_URL_PASSWORDS
                                     or re.search(r"\\[sSdDwWbB]|\][*+{?]", value)):
                 continue                                       # the form of a URL, or a pattern: "(user:pass@host)", "\\s*\\S{16,}"
-            if client and _default_at_home(view, m, client):
+            if client and _default_at_home(view, m.start(), m.end(), value, client):
                 continue
             yield m.start(1), m.end(1), "command-line-password", None
+    for start, end, client, value in command_findings(view):
+        if len(value) < 3 or reference(value) or not set(value) - set("*xX.") or placeholder(value):
+            continue
+        if client and _default_at_home(view, start, end, value, client):
+            continue
+        yield start, end, "command-line-password", None
 
 
 def _normalize(text):
@@ -303,7 +310,7 @@ def findings(text):
     ranked = []
     # A lower rank wins an overlap; within a rank the longer match wins (a whole key block over a key-shaped run inside it).
     for rank, source in enumerate(((_vendor_hits, _in_pieces, _private_keys, _percent_encoded), (_url_passwords,), (_encoded,),
-                                   (_headers_and_commands,), (cue_findings,), (near_a_cue,))):
+                                   (_headers_and_commands,), (cue_findings, form_findings, escaped_findings), (near_a_cue,))):
         for scan in source:
             for start, end, shape, name in scan(view):
                 if rank >= 4 and _inside(arns, arn_starts, start, end):

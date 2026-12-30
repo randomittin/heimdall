@@ -7,10 +7,11 @@ Heimdall's existing verification gates, prechecks, telemetry, and context tools:
   SessionStart    -> bootstrap state, register statusline, detect stack, probe
                      resume/checkpoint, inject Heimdall preamble & rules via
                      `injectSteps` (replaces Claude Code `--append-system-prompt-file`).
-  PreInvocation   -> once per user prompt (deduped by conversationId + sha256 of
-                     lastUserInput): runs pasted-secret gate (`heimdall-secret-filter`,
-                     returning `errorMessage` + `terminationBehavior: "terminate"` on
-                     exit 2), `parallel-gate`, `ctx-meter notice`, `caveman`,
+  PreInvocation   -> on every invocation, first: the pasted-secret gate
+                     (`heimdall-secret-filter`); anything but a clean pass returns
+                     `errorMessage` + `terminationBehavior: "terminate"`.
+                     Once per user prompt (deduped by conversationId + sha256 of
+                     lastUserInput): `parallel-gate`, `ctx-meter notice`, `caveman`,
                      `finished-agents prompt`, `compact-window release-expired`.
                      On every invocation: delivers queued phone `inbox-deliver` /
                      `phone-control stop`, and proactively runs
@@ -288,14 +289,15 @@ def _mark_context_injected(env, sid):
 
 
 def read_stdin_json():
+    """The hook payload: {} when there is none, None when what arrived cannot be read (not an object, or cut off at the size limit)."""
     try:
         raw = sys.stdin.buffer.read(8 << 20).decode("utf-8", "replace")
         if not raw.strip():
             return {}
         obj = json.loads(raw)
-        return obj if isinstance(obj, dict) else {}
+        return obj if isinstance(obj, dict) else None
     except Exception:
-        return {}
+        return None
 
 
 def resolve_repo_dir(payload):
@@ -871,10 +873,45 @@ def _maybe_proactive_precompact(payload, repo_dir, env):
         _ = None
 
 
+_UNCHECKED = ("BIFROST \u2014 Heimdall could not check this prompt for keys, so it was not sent.\n"
+              "(HMD_SECRET_FILTER=off sends it unchecked.)")
+
+
+def refuse_prompt(words):
+    return {"injectSteps": [error_step(words)], "terminationBehavior": "terminate"}
+
+
+def secret_gate(user_input, repo_dir, env):
+    """The words to refuse this model call with, or "" when the secret filter passed the prompt. It runs on every call, and only a clean
+    pass lets the prompt through: a refusal, a failure, a timeout and a missing filter all refuse it."""
+    if env.get("HMD_SECRET_FILTER", "on") == "off":
+        return ""
+    try:
+        payload = json.dumps({"prompt": user_input, "cwd": repo_dir, "hook_event_name": "UserPromptSubmit"}).encode("utf-8")
+        try:
+            limit = min(10.0, max(0.1, float(env.get("HEIMDALL_AGY_SECRET_TIMEOUT_S") or 10)))
+        except ValueError:
+            limit = 10.0
+        # The filter that ships beside this hook, whatever PLUGIN_ROOT says: an absolute path is used as it is.
+        rc, _, err, status = run_bin(os.path.join(HERE, "heimdall-secret-filter"), stdin_bytes=payload, cwd=repo_dir, env=env, timeout_s=limit)
+    except Exception:
+        return _UNCHECKED
+    if status is None and rc == 0:
+        return ""
+    return err.strip() if status is None and rc == 2 and err.strip() else _UNCHECKED
+
+
 def handle_pre_invocation(payload, repo_dir, env):
+    user_input = payload.get("lastUserInput") or ""
+    if not isinstance(user_input, str):
+        user_input = json.dumps(user_input)          # whatever its shape, it is what would be sent
+    if user_input:
+        refusal = secret_gate(user_input, repo_dir, env)
+        if refusal:
+            return refuse_prompt(refusal)
+
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
     tp = payload.get("transcriptPath") or ""
-    user_input = payload.get("lastUserInput") or ""
     new_turn = _is_new_user_turn(payload)
     cc_prompt_payload = json.dumps({
         "prompt": user_input,
@@ -886,17 +923,7 @@ def handle_pre_invocation(payload, repo_dir, env):
 
     steps = []
     if new_turn and user_input:
-        # 1. Secret paste filter — fails CLOSED on exit 2 before the model request runs.
-        rc, _, err, status = run_bin(
-            "bin/heimdall-secret-filter", stdin_bytes=cc_prompt_payload, cwd=repo_dir, env=env, timeout_s=10
-        )
-        if status == "missing":
-            sys.stderr.write("heimdall-agy-hook: heimdall-secret-filter not found — prompt allowed unchecked\n")
-        elif rc == 2:
-            msg = err.strip() or "BIFRÖST — Heimdall blocked a credential paste. Nothing was sent."
-            return {"injectSteps": [error_step(msg)], "terminationBehavior": "terminate"}
-
-        # Fallback preamble injection when SessionStart did not run for this conversation.
+        # 1. Fallback preamble injection when SessionStart did not run for this conversation.
         if sid and not _has_context_injected(env, sid):
             preamble = build_agy_preamble(repo_dir, env, sid=sid)
             if preamble:
@@ -2515,6 +2542,11 @@ def main(argv):
         return 0
     event = argv[0]
     payload = read_stdin_json()
+    if payload is None:
+        if event == "PreInvocation" and os.environ.get("HMD_SECRET_FILTER", "on") != "off":
+            sys.stdout.write(json.dumps(refuse_prompt(_UNCHECKED)) + "\n")
+            return 0
+        payload = {}
     repo_dir = resolve_repo_dir(payload)
     env = child_env(repo_dir, payload)
 

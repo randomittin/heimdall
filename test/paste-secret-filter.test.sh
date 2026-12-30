@@ -289,6 +289,19 @@ if command -v jq >/dev/null 2>&1; then
   printf '%s' "$PAYLOAD" | HMD_SECRET_FILTER=off HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>&1
   [ $? = 0 ] && ok "HMD_SECRET_FILTER=off bypasses the filter as documented" \
     || bad "HMD_SECRET_FILTER=off did not bypass"
+
+  # A prompt event whose prompt cannot be read is refused: what cannot be read cannot be checked.
+  for EVENT in '{"hook_event_name":"UserPromptSubmit"}' '{"hook_event_name":"UserPromptSubmit","prompt":["a","b"]}' '{"session_id":"s1"}'; do
+    printf '%s' "$EVENT" | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/noprompt.txt"
+    RC=$?
+    { [ "$RC" = 2 ] && grep -q 'could not check' "$TMP/noprompt.txt"; } && ok "refused, no readable prompt: $EVENT" || bad "passed with no readable prompt (exit $RC): $EVENT"
+  done
+  for EVENT in '{"hook_event_name":"SessionStart"}' '{"hook_event_name":"UserPromptSubmit","prompt":""}'; do
+    printf '%s' "$EVENT" | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>&1
+    [ $? = 0 ] && ok "passes, nothing to check: $EVENT" || bad "refused although there is nothing to check: $EVENT"
+  done
+  printf '%s' '{"hook_event_name":"UserPromptSubmit"}' | HEIMDALL_HOME="$V3" "$FILTER" claude-hook 2>/dev/null | jq -e '.decision == "block"' >/dev/null 2>&1 \
+    && ok "claude-hook blocks a prompt event it cannot read" || bad "claude-hook passed a prompt event it cannot read"
 else
   bad "jq is required for the end-to-end hook test"
 fi
@@ -331,6 +344,25 @@ if command -v jq >/dev/null 2>&1; then
 else
   bad "jq is required for the claude-hook test"
 fi
+
+# ── 5d. A KEY TYPED WHERE A HMD COMMAND GOES is not repeated back in the "unknown command" error ──
+echo ""
+echo "[5d] a key typed as a hmd command word is not repeated"
+H4="$TMP/home4"; mkdir -p "$H4/.heimdall" "$TMP/work4" "$TMP/stubs4"; touch "$H4/.heimdall/setup-done"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/stubs4/claude"; chmod +x "$TMP/stubs4/claude"
+typed() {  # typed WORD: hmd with that one argument, in a throwaway home; sets RC, both outputs in $TMP/typed.txt
+  ( cd "$TMP/work4" && env -i PATH="$TMP/stubs4:$PATH" HOME="$H4" HEIMDALL_HOME="$H4/.heimdall" TERM=dumb HEIMDALL_NO_INTRO=1 \
+      HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 "$REPO/bin/hmd" "$1" </dev/null >"$TMP/typed.txt" 2>&1 )
+  RC=$?
+}
+typed "DB_PASSWORD=$F_DB_PASS"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_DB_PASS" "$TMP/typed.txt" && grep -q 'hmd secret set DB_PASSWORD' "$TMP/typed.txt"; } \
+  && ok "hmd NAME=<password> is refused with the .env steps, the value not repeated" || bad "hmd NAME=<password>: exit $RC, or no steps, or the value was repeated"
+typed "$F_ANTHROPIC"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_ANTHROPIC" "$TMP/typed.txt"; } && ok "hmd <a key> is refused and not repeated" || bad "hmd <a key>: exit $RC, or the key was repeated"
+typed "FOO=$F_DB_PASS"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_DB_PASS" "$TMP/typed.txt" && grep -qF 'unknown command: FOO=...' "$TMP/typed.txt"; } \
+  && ok "any NAME=value word is shown by its name only" || bad "hmd NAME=<value>: exit $RC, or the value was repeated"
 
 # ── 5c. KINDS x POSITIONS, AND THE PROMPTS THAT MUST PASS ──
 echo ""
