@@ -27,7 +27,7 @@
       "id": "secret-paste-filter",
       "description": "REFUSES a prompt carrying a pasted credential so the value is never transmitted (heimdall-secret-filter).",
       "matcher": "",
-      "fingerprint": "615eec9f6ece60e21620adccf87ca355a2dc952162428a51622bd50359efce55",
+      "fingerprint": "319a1b54c66c4e4eb2abb010508e87606c8253e6e90173ee097f9d8dec1f5a1b",
       "locked": true,
       "remote_toggle": false
     },
