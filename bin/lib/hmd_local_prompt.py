@@ -2,13 +2,18 @@
 """What a local session tells its model before the task: `lean` (the default) or `full`, exactly what a cloud session gets. Python 3.7+, stdlib only.
 
 The full prompt makes the model an orchestrator: it plans waves of parallel agents, picks cloud models for them, installs skills and asks a
-reviewer. On one model with one slot none of that exists, and it takes about 37,000 tokens. `lean` tells the same model to do the work itself.
+reviewer. On one model with one slot none of that exists, and it takes about 37,000 tokens. `lean` tells the same model to do the work itself. It also
+gets the notes the full agent keeps about the project, and nothing that asks it to set a /goal again, which is off on local.
 
 Only the command that `hmd_local_session.run` starts is changed, and only when it is hmd's own session (--agent heimdall). bin/heimdall builds the same
 command for every backend, so a cloud session, or a local one switched to the cloud, never sees any of this. Every hook and guard runs as before.
 """
 import json
 import os
+import re
+import sys
+
+import hmd_agy_context
 
 MAIN_AGENTS = ("heimdall", "hmd:heimdall")  # what bin/heimdall starts a session as
 AGENT = "hmd-local"
@@ -20,6 +25,17 @@ PROMPT_FLAG = "--append-system-prompt-file"
 SETTINGS = {"enabledPlugins": {"superpowers@claude-plugins-official": False}, "attribution": {"commit": "", "pr": ""}}
 
 IDENTITY = "You are hmd, a coding agent in a terminal, working alone in one repository. You do the work yourself, to the end, then report."
+
+# The full agent (agents/heimdall.md: `memory: project`) keeps its notes here: Claude Code names the directory after the plugin's agent, hmd:heimdall. That
+# field on the lean agent would bring pages of instructions with it, so the prompt gets one line on the notes and their index.
+NOTES = ".claude/agent-memory/hmd-heimdall"
+NOTES_MAX = 6000  # characters of the index, about 1,500 tokens
+NOTES_LINE = ("\n# Notes from earlier sessions\nThe user's rules and facts about this project are kept in %s, listed in its MEMORY.md (shown below if it "
+              "has any): follow them. To add one, write a file there and a line `- [Title](file.md) - summary` in MEMORY.md.")
+# Goal mode is off on local, so nothing handed over may ask for the goal to be set again: the block of a resumed launch (bin/heimdall), and the line a
+# checkpoint ends with, "restore it with `/goal <condition>`".
+GOAL_ASKED = re.compile(r"^RESTORE GOAL:[\s\S]*?^Then continue working from the checkpoint and handoff below\.\n"
+                        r"|^[^\n]*\brestore\b[^\n]*`/goal\b[^\n]*\n?", re.M)
 
 LEAN = """The model answering runs on this machine: its context is small, so spend it on the task.
 
@@ -60,17 +76,32 @@ It sees only what you send and cannot open files. Check its answer with the test
 
 
 def handed_over(preamble):
-    """The part of bin/heimdall's preamble that is about this project: its settings and the last checkpoint. A fresh launch puts them after the first
-    `---` line, behind the orchestrator's rules; a resumed one writes nothing else."""
-    if not preamble.startswith("PROJECT: "):
-        return preamble.strip()
-    return preamble.partition("\n---\n")[2].strip()
+    """The part of bin/heimdall's preamble that is about this project: its settings and the last checkpoint, without what asks to set a /goal again. A fresh
+    launch puts them after the first `---` line, behind the orchestrator's rules; a resumed one writes nothing else."""
+    if preamble.startswith("PROJECT: "):
+        preamble = preamble.partition("\n---\n")[2]
+    return GOAL_ASKED.sub("", preamble).strip()
+
+
+def notes(project):
+    """The block on the full agent's notes: where they are, how to add one, and their index, at most NOTES_MAX characters in whole lines."""
+    directory = os.path.join(project, NOTES)
+    # As hmd_agy_context reads project memory: nothing is read through a link, which a cloned repository could point anywhere.
+    path = hmd_agy_context._safe_join_nofollow(project, NOTES + "/MEMORY.md")
+    index = hmd_agy_context._read_regular_file(path, max_bytes=65536).strip()
+    if path is None and os.path.lexists(os.path.join(directory, "MEMORY.md")):
+        sys.stderr.write("hmd local: %s/MEMORY.md is a link or not a plain file: this session does not get these notes\n" % directory)
+    if len(index) > NOTES_MAX:
+        end = index.rfind("\n", 0, NOTES_MAX + 1)
+        index = index[:end if end > 0 else NOTES_MAX] + "\n(Not all of it is shown: read MEMORY.md.)"
+    return NOTES_LINE % directory + ("\n" + index if index else "")
 
 
 def render(project, plugin_root, context="", consult=False):
     parts = [LEAN, "\n# Project\n%s\nWrite files only there, never in hmd's own directory (%s)." % (project, plugin_root)]
     if consult:
         parts.append(CONSULT % os.path.join(plugin_root, "bin", "heimdall-local"))
+    parts.append(notes(project))
     if context:
         parts.append("\n" + context)
     return "\n".join(parts) + "\n"

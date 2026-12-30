@@ -24,7 +24,9 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
   each, no coding tasks, and 26 of them had been seen while its arithmetic check was written.
   prompt: what a session (hmd via local) tells the model. lean (default): a first request of about 5,000 tokens, written for one model that
   does the work itself and lists the edge cases before it edits; no subagents, no skills list (a /command you type works), no MCP servers,
-  and the superpowers plugin is off. full: what a cloud session gets, about 37,000 tokens, written for an orchestrator with parallel agents.
+  and the superpowers plugin is off. It gets the index of the notes cloud sessions keep (.claude/agent-memory/hmd-heimdall/MEMORY.md, up to
+  about 1,500 tokens more) and is not asked to set a /goal again. full: what a cloud session gets, about 37,000 tokens, written for an
+  orchestrator with parallel agents.
   hmd's hooks and guards are the same in both. HMD_LOCAL_PROMPT=lean|full overrides it. Measured 2026-12-30 with the fast model on 8 coding
   tasks, twice each: lean passed 15 of 16, median 82 s; full 10 of 16, 365 s (one model, few tasks, a busy machine).
   consult (lean only, default false): tell the model it may ask the strong model once when a test still fails after its second fix.

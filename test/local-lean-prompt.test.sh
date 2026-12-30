@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # local-lean-prompt.test.sh — what a local session tells its model: `lean` (the default) or `full`, what a cloud session gets.
-# budget: 45 — nine real bin/heimdall launches, each local one with its own gateway.
+# budget: 45 — twelve real bin/heimdall launches, each local one with its own gateway.
 #
 # Proves: a cloud launch is the same with and without the setting (arguments, prompt, environment); a local session gets the lean prompt unless
 # HMD_LOCAL_PROMPT or local.json says full, which is the cloud's prompt byte for byte; lean changes the agent, the prompt and three session settings and
 # nothing else, so the plugin with its hooks and the routing stay, and the guards, the key filter and the plugin suggestion answer the same; what the
-# lean prompt says, the key and plugin rules of the full one among it; what it carries over; that a first request stays under 6,000 tokens; a wrong
-# value starts nothing; asking the strong model; the room a model needs before a session can move to it.
+# lean prompt says, the key and plugin rules of the full one among it; what it carries over, the full agent's notes among it, and that it asks for no /goal
+# (off on local); that a first request stays under 6,000 tokens; a wrong value starts nothing; asking the strong model; the room a model needs before a
+# session can move to it.
 #
 # Hermetic: scratch HOME and HEIMDALL_HOME, a scripted model server on loopback, a `claude` that only records how it was started. No model, no network.
 # LEAN_TREE=DIR runs the same checks on another copy of hmd: that is how they were seen to fail on broken ones.
@@ -128,12 +129,28 @@ printf '{"commands": {"test": "make check-everything"}}\n' > "$WORK/repo/.planni
 launch carried -- via local --no-goal "do the task"
 launch interactive GUARDS=1 -- -b local
 rm -rf "$WORK/repo/.planning"
+# The full agent's notes (agents/heimdall.md: `memory: project`), a goal that was active last time and a checkpoint as hmd's own hook writes one, which
+# ends with how to set a goal again, with the section /hmd:save adds to it.
+NOTES="$WORK/repo/.claude/agent-memory/hmd-heimdall"
+mkdir -p "$NOTES"
+printf -- '- [Tabs](tabs.md) - the user wants tabs, never spaces\n' > "$NOTES/MEMORY.md"
+printf '{"goal": {"condition": "the parser passes"}}\n' > "$WORK/repo/heimdall-state.json"
+"$BIN/heimdall-checkpoint" write "$WORK/repo" > "$WORK/checkpoint.out" 2>&1
+printf '\n## Active Goal\nCondition: the parser passes\n\nOn resume, restore with: `/goal the parser passes`\n' >> "$WORK/repo/.planning/CHECKPOINT.md"
+cp "$WORK/repo/.planning/CHECKPOINT.md" "$WORK/checkpoint.md"
+config '{}'
+launch noted -- via local --no-goal "do the task"
+launch again -- -b local --resume --foreground
+launch again-full HMD_LOCAL_PROMPT=full -- -b local --resume --foreground
+rm -rf "$WORK/repo/.planning" "$WORK/repo/.claude" "$WORK/repo/heimdall-state.json"
 printf 'CONTINUING: the tests of the last session failed in test_parse.\n' > "$WORK/resume.md"
 run resumed -- claude --agent heimdall --resume 11111111-2222-3333-4444-555555555555 --append-system-prompt-file "$WORK/resume.md"
 run bare -- claude --agent hmd:heimdall -p x -- --agent heimdall
 run coder -- claude --agent hmd:coder -p x
 
 cat > "$WORK/check.py" <<'PY'
+import contextlib
+import io
 import json
 import os
 import re
@@ -173,8 +190,9 @@ def differing(one, other):
     return sorted(name for name in set(one) | set(other) if one.get(name) != other.get(name))
 
 
-cloud, cloud_set, lean, full, set_full, back, carried, interactive, interactive_full, resumed, bare, coder = map(load, (
-    "cloud", "cloud-set", "lean", "full", "set-full", "back", "carried", "interactive", "interactive-full", "resumed", "bare", "coder"))
+cloud, cloud_set, lean, full, set_full, back, carried, interactive, interactive_full, noted, again, again_full, resumed, bare, coder = map(load, (
+    "cloud", "cloud-set", "lean", "full", "set-full", "back", "carried", "interactive", "interactive-full", "noted", "again", "again-full", "resumed",
+    "bare", "coder"))
 ours = {"DUMP", "GUARDS", "HMD_LOCAL_PROMPT"}  # set by this test, not by hmd
 
 # -- the cloud ---------------------------------------------------------------------------------------------------------------------------
@@ -262,6 +280,52 @@ check("lean: the longest checkpoint adds under 5,000", len(carried["prompt"] + g
 check("lean: asking the strong model is offered only when consult is on", "A stronger model" not in prompt and "A stronger model" in carried["prompt"])
 command = os.path.join(plugin, "bin", "heimdall-local")
 check("lean: with a command that exists", "`%s ask --strong " % command in carried["prompt"] and os.access(command, os.X_OK), command)
+
+# -- the full agent's notes --------------------------------------------------------------------------------------------------------------
+with open(os.path.join(plugin, "agents", "heimdall.md")) as stream:
+    front = stream.read().split("---")[1]
+with open(os.path.join(plugin, ".claude-plugin", "plugin.json")) as stream:  # Claude Code names the directory <plugin>-<agent>
+    kept_as = "%s-%s" % (json.load(stream)["name"], re.search(r"^name: (\S+)$", front, re.M).group(1))
+check("notes: the full agent keeps its notes per project", re.search(r"^memory: project$", front, re.M), front)
+directory = os.path.join(work, "repo", ".claude", "agent-memory", kept_as)
+check("notes: lean is told where they are, in the full agent's directory, and how to add one",
+      directory in prompt and "write a file there" in prompt and "MEMORY.md" in prompt, prompt[-500:])
+check("notes: and gets the index", "\n- [Tabs](tabs.md) - the user wants tabs, never spaces" in noted["prompt"], noted["prompt"][-600:])
+check("notes: a full session's prompt stays the cloud's, without them", "wants tabs" not in again_full["prompt"], again_full["prompt"][-300:])
+sys.path.insert(0, os.path.join(plugin, "bin", "lib"))
+import hmd_local_prompt  # noqa: E402
+project = os.path.join(work, "capped")
+index = os.path.join(project, ".claude", "agent-memory", kept_as, "MEMORY.md")
+os.makedirs(os.path.dirname(index))
+lines = ["- [Note %d](note%d.md) - what note %d says, long enough that an index of four hundred of them is far too long for a small model" % (n, n, n)
+         for n in range(400)]
+with open(index, "w") as stream:
+    stream.write("\n".join(lines) + "\n")
+without, capped = (hmd_local_prompt.render(place, plugin) for place in (os.path.join(work, "empty"), project))
+shown = [line for line in capped.splitlines() if line.startswith("- [Note ")]
+check("notes: a long index is cut at a whole line, and that is said", 30 < len(shown) < 100 and shown == lines[:len(shown)] and "read MEMORY.md" in capped,
+      (len(shown), shown[-1:]))
+check("notes: so that it adds no more than about 1,500 tokens", len(capped) - len(without) <= 6200, len(capped) - len(without))
+outside = os.path.join(work, "outside.md")
+with open(outside, "w") as stream:
+    stream.write("SECRET-OUTSIDE\n")
+os.remove(index)
+os.symlink(outside, index)
+said = io.StringIO()
+with contextlib.redirect_stderr(said):
+    linked = hmd_local_prompt.render(project, plugin)
+check("notes: a link is not followed, and that is said", "SECRET-OUTSIDE" not in linked and "is a link" in said.getvalue(), said.getvalue() or linked[-300:])
+
+# -- goal mode is off on local -----------------------------------------------------------------------------------------------------------
+with open(os.path.join(work, "checkpoint.md")) as stream:
+    saved = stream.read()
+check("goal: the checkpoint really says how to set one again", "restore it with `/goal" in saved and "restore with: `/goal" in saved, saved[-300:])
+check("goal: a full session is told to, on resume", "RESTORE GOAL" in again_full["prompt"] and "/goal the parser passes" in again_full["prompt"]
+      and "restore with: `/goal" in again_full["prompt"], again_full["prompt"][:500])
+for about, told in (("resumed", again), ("new", noted)):
+    check("goal: a %s lean session is not told to" % about, "/goal" not in told["prompt"] and "RESTORE GOAL" not in told["prompt"], told["prompt"][:600])
+    check("goal: and keeps the rest of the checkpoint (%s)" % about, "Auto-checkpoint" in told["prompt"] and "## Active Goal" in told["prompt"], told["prompt"][-600:])
+check("goal: resumed through the launcher, lean", "hmd-local" in again["argv"] and "heimdall resumed." in again["prompt"], again["argv"])
 
 # -- the other ways a session starts -----------------------------------------------------------------------------------------------------
 check("interactive: lean too, without a task", "hmd-local" in interactive["argv"] and "-p" not in interactive["argv"], interactive["argv"])
