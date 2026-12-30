@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# heimdall-plugin-suggest -- the UserPromptSubmit hook that offers at most one plugin (bin/lib/plugin_suggest.py).
+#
+# It runs on every prompt, so the cheap answers come first and in the shell: the off switch, a session nobody is typing into
+# (CI, headless, a sub-agent), then a word list (bin/lib/plugin_intents.txt) over the hook's JSON. Python starts only for a
+# prompt that mentions something a plugin serves. It reads local files only, sends nothing, installs nothing, and is silent
+# and successful on every failure: it can never block or change a prompt.
+#
+# Off: HMD_PLUGIN_SUGGEST=off, `hmd plugins off`, or `hmd hooks disable plugin-suggest`.
+set -u
+
+case "${HMD_PLUGIN_SUGGEST:-}" in off|0|false|no) exit 0 ;; esac
+case "${CI:-}" in ""|0|false) ;; *) exit 0 ;; esac
+case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in sdk-cli|sdk-ts|sdk-py|mcp|claude-code-github-action) exit 0 ;; esac
+[ -z "${HMD_AGENT_TYPE:-}${CLAUDE_CODE_CHILD_SESSION:-}" ] || exit 0
+case "${HMD_JUDGMENT:-}" in ""|0|false) ;; *) exit 0 ;; esac
+
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  LINK="$(readlink "$SELF")" || exit 0
+  case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+done
+LIB_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib"
+STATE="${HEIMDALL_HOME:-${HOME:-}/.heimdall}/plugin-suggest.json"
+if [ -f "$STATE" ]; then
+  grep -q '"off": *true' "$STATE" 2>/dev/null && exit 0
+fi
+find_py() {
+  PY=""
+  # shellcheck source=lib/hmd-python.sh disable=SC1091
+  [ -r "$LIB_DIR/hmd-python.sh" ] && . "$LIB_DIR/hmd-python.sh" && PY="$(hmd_python 2>/dev/null)"
+  [ -n "$PY" ] || PY="$(command -v python3 2>/dev/null)"
+  [ -n "$PY" ]
+}
+# The status line's state file (bin/lib/plugin_segment.py, whose file name this builds): written for a session already running when
+# there is none for the project, or the marketplace or the installed plugins changed since. Builtin tests only until then.
+segment_refresh() {
+  local dir name seg LC_ALL=C
+  dir="$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null && pwd -P)" || return 0
+  name="${dir//\//%}"
+  [ "${#name}" -le 200 ] || name="${name:$((${#name} - 200))}"
+  # A local session's files are apart (plugin_segment.local_marks reads the same variables).
+  seg=plugin-segment.d
+  case "${HMD_BACKEND:-}" in [Ll][Oo][Cc][Aa][Ll]) seg=plugin-segment-local.d ;; *) [ -z "${HMD_LOCAL_SESSION_URL+set}${HMD_LOCAL_SESSION_SETTINGS+set}" ] || seg=plugin-segment-local.d ;; esac
+  seg="${STATE%/*}/$seg/$name"
+  if [ ! -e "$seg" ] || [ "$LIB_DIR/../../.claude-plugin/marketplace.json" -nt "$seg" ] || [ "${HOME:-}/.claude/settings.json" -nt "$seg" ]; then
+    find_py && "$PY" -I "$LIB_DIR/plugin_suggest.py" segment "$dir" >/dev/null 2>&1 </dev/null
+  fi
+  return 0
+}
+segment_refresh
+
+WORDS=""
+while IFS=$'\t' read -r _intent alternation; do
+  [ -n "$alternation" ] && WORDS="${WORDS:+$WORDS|}$alternation"
+done 2>/dev/null < "$LIB_DIR/plugin_intents.txt"
+[ -n "$WORDS" ] || exit 0
+
+INPUT="$(cat 2>/dev/null)" || exit 0
+# Only the head of the payload is filtered: python reads 4000 characters of the prompt, and a pasted log must not cost more.
+HEAD="${INPUT:0:12000}"
+# A word starts the text, follows anything that is not a letter or digit, or follows a JSON-escaped newline or tab.
+printf '%s' "$HEAD" | LC_ALL=C grep -qiE "(^|[^A-Za-z0-9]|\\\\[nrt])($WORDS)(\$|[^A-Za-z0-9])" || exit 0
+
+# "This session already had its one" is answered here too, without starting python (the off switch was, above).
+if [ -f "$STATE" ]; then
+  SESSION_RE='"session_id": ?"([A-Za-z0-9_-]{1,128})"'
+  if [[ $HEAD =~ $SESSION_RE ]]; then
+    grep -qF "\"${BASH_REMATCH[1]}\"" "$STATE" 2>/dev/null && exit 0
+  fi
+fi
+
+find_py || exit 0
+printf '%s' "$INPUT" | "$PY" -I "$LIB_DIR/plugin_suggest.py" hook "$PPID"
+exit 0

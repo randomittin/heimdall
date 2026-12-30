@@ -411,6 +411,10 @@ hmd_skills_consent_init() {
   _heimdall_home_ensure || return 0
   if [ -f "$SETUP_MARKER" ]; then flag=--marker-present; fi
   python3 -I "$tool" init "$flag" || true
+  # A new install installs what a blocked task needs without asking (`hmd plugins install --unblock`); an older one is asked once.
+  if [ "$flag" = --marker-absent ]; then
+    python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
+  fi
 }
 
 # MIGRATE a pre-existing legacy marker to the user home so an ALREADY-set-up
@@ -2228,7 +2232,7 @@ _hmd_resolve_backend_runtime() {
     else
       case "$subcmd" in
         local|secret) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -3492,8 +3496,8 @@ EOF
     fi
     echo "error: heimdall-hooks not found at $_hk" >&2; exit 2
     ;;
-  skills)
-    # `hmd skills list|why|lock|suggest|install|consent|allow`: what hmd installs for you, and why (3.x M1, T6.3 of
+  skills|plugins)
+    # `hmd skills list|why|lock|suggest|install|consent|allow|no|on|off` (`hmd plugins` is the same command): what hmd installs for you, and why (3.x M1, T6.3 of
     # docs/superpowers/plans/2026-11-12-3x-m1-skill-registry.md). Pass-through to bin/heimdall-skills, which picks the
     # module that owns the command (bin/lib/skills_cli_read.py, bin/lib/skills_cli_install.py). `hmd skills list` is
     # two words, so without this arm it fell through to the task-prompt path below and started a Claude run with
@@ -5261,6 +5265,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --no-autocommit  Disable auto git commits for this project"
   echo "  heimdall --autocommit     Re-enable auto git commits"
   echo "  heimdall --skills         Manage skills + plugins (auto per-project)"
+  echo "  heimdall plugins suggest [\"task\"]  Which plugin fits (also: install ID, no ID, off, on)"
   echo "  heimdall --update         Pull latest heimdall from GitHub"
   echo "  heimdall --setup          Re-run first-time plugin setup"
   echo "  heimdall --team N \"task\"  Spawn N parallel Claude workers in tmux"
@@ -5502,6 +5507,7 @@ PYEOF
 
   echo ""
   echo "  Commands:"
+  echo "    heimdall plugins suggest [\"task\"]     Which plugin fits this project or task"
   echo "    heimdall --skills                    List installed & available skills"
   echo "    heimdall --skills install <name>     Install from registry"
   echo "    heimdall --skills install owner/repo Install from GitHub"
@@ -6511,9 +6517,25 @@ PYEOF
 )" || return 0
   case "$n" in ''|*[!0-9]*|0) return 0 ;; esac
   printf '  \033[38;2;0;212;255m▸\033[0m %s recommended skill%s not installed - hmd skills suggest\n\n' "$n" "$([ "$n" = 1 ] || echo s)"
+  HMD_SKILLS_NUDGED=1
   { _heimdall_home_ensure && printf '%s\n' "$today" >"$stamp"; } 2>/dev/null || true
 }
 hmd_skills_nudge
+
+# ── Important plugin still missing (bin/lib/plugin_suggest.py `launch` decides and writes the status line's state file) ──
+# ONE line at launch, for a person at a terminal; nothing on a restart's relaunch, with the off switch, or once it is installed or refused.
+# test/plugin-suggest.test.sh cuts this function out of this file to run it alone.
+hmd_plugin_nudge() {
+  local line=""
+  [ "${HMD_RELAUNCH_QUIET:-0}" != 1 ] || return 0
+  type _hmd_sc_interactive >/dev/null 2>&1 || return 0
+  _hmd_sc_interactive || return 0
+  line="$(python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
+  [ "${HMD_SKILLS_NUDGED:-}" != 1 ] || return 0      # one line per launch: the daily count stood
+  [ -n "$line" ] || return 0
+  printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"
+}
+hmd_plugin_nudge
 load_checkpoint_context
 if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
   _hmd_handoff_query

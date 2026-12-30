@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """skills_cli_install.py -- `hmd skills suggest | install | consent | allow`: the consented way to add a skill or plugin.
 
-    skills_cli_install.py suggest [--reset]
+    skills_cli_install.py suggest [WHAT I WANT TO DO] [--reset]
+    skills_cli_install.py no ID | on | off
     skills_cli_install.py install ID | --recommended [--yes]
     skills_cli_install.py consent [ask|allowlist|auto]
     skills_cli_install.py allow ID
@@ -67,6 +68,9 @@ sys.dont_write_bytecode = True  # importing the sibling modules must not leave a
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
 import hmd_profile  # noqa: E402
+import plugin_segment  # noqa: E402
+import plugin_sources  # noqa: E402
+import plugin_suggest  # noqa: E402
 import skills_config  # noqa: E402
 import skills_lock  # noqa: E402
 import skills_resolver  # noqa: E402
@@ -90,7 +94,7 @@ printf '%s %s\n' "$rc" "${HMD_SKILLS_CONSENT_BASIS:-n/a}" > "$4"
 '''
 INSTALL_SCRIPT = r'''. "$1" || exit 99
 case "$2" in
-  plugin) hmd_install_known_plugin "$3" "$4" "$5" ;;
+  plugin) hmd_install_known_plugin "$3" "$4" "$5" "${6:-}" ;;
   skill) mkdir -p "$4" && hmd_skill_install "$3" "$6" "$4/$3" "$5" ;;
   *) exit 98 ;;
 esac
@@ -140,7 +144,7 @@ def ref_of(entry):
 
 def source_of(doc, entry):
     if entry["kind"] == "plugin":
-        return doc["marketplaces"].get(entry["marketplace"], {}).get("source", "unknown")
+        return entry.get("real_source") or doc["marketplaces"].get(entry["marketplace"], {}).get("source", "unknown")
     if entry["kind"] == "bundled":
         return "bundled"  # as skills_cli_read.declared gives it
     return "github.com/" + entry["repo"]
@@ -180,11 +184,11 @@ def declined_ids():
     return {row["id"] for scope in ("project", "machine") for row in lock_rows(scope) if row["state"] == "declined"}
 
 
-def fired(doc, entry, project):
-    """What in `project` makes a detected entry relevant: a detection rule whose files are here, or one of the entry's own file
-    triggers. The name of the rule or the path, else None."""
+def fired(doc, entry, project, files):
+    """What in `project` makes a detected entry relevant: a detection rule with a file among `files` (plugin_suggest.project_files:
+    a bounded look that follows no directory link), or one of the entry's own file triggers. The rule's name or the path, else None."""
     for name, rule in doc.get("detection_rules", {}).items():
-        if entry["id"] in rule["entries"] and any(skills_resolver.project_matches(project, pattern) for pattern in rule["files"]):
+        if entry["id"] in rule["entries"] and any(plugin_suggest.matches(parts, pattern) for pattern in rule["files"] for parts in files):
             return name
     for rule in entry.get("triggers", {}).get("files", []):
         if skills_resolver.file_trigger(project, rule):
@@ -247,13 +251,22 @@ def receipt_line(path, offset, kind, name):
 
 # ---- install ----------------------------------------------------------------------------------------------------------
 
+def mode_chosen():
+    """Did the person choose a consent mode? The `auto` of an install older than the setting (filed as grandfathered, or read that way
+    when there is no file) is hmd's rule for what it installs by itself, never a yes to a command."""
+    if os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower() in MODES:
+        return True
+    mode = skills_config.resolve("consent")
+    return mode == "allowlist" or (mode == "auto" and str(skills_config.resolve("grandfathered")).lower() != "true")
+
+
 def ask_consent(entry, yes):
     """The gate's answer for `entry` -> (outcome, basis): proceed, deferred, declined or error."""
     env = dict(os.environ)
     env["HMD_INSTALL_WHY_RULE"] = env.get("HMD_INSTALL_WHY_RULE") or "explicit"  # the row a deferral leaves says it was asked by name
     if yes:
         env["HMD_SKILLS_YES"] = "1"
-    if entry.get("explicit_consent") is True:
+    if entry.get("explicit_consent") is True or not mode_chosen():
         env["HMD_SKILLS_CONSENT"] = "ask"
     handle, path = tempfile.mkstemp(prefix="hmd-skills-consent-")
     os.close(handle)
@@ -293,12 +306,35 @@ def run_install(entry, env):
     path = found.stdout.decode("utf-8", "replace").strip() if found.returncode == 0 else ""
     offset = os.path.getsize(path) if path and os.path.exists(path) else 0
     if entry["kind"] == "plugin":
-        done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "plugin", entry["ref"].split("@")[0], entry["marketplace"], VIA], env)
+        done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "plugin", entry["ref"].split("@")[0], entry["marketplace"], VIA,
+                                         entry.get("confirmed_source", "")], env)
         kind, name = "plugin", entry["ref"]
     else:
         done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "skill", entry["id"], os.path.expanduser("~/.claude/skills"), VIA, entry["repo"]], env)
         kind, name = "skill", entry["id"]
     return done.returncode, (receipt_line(path, offset, kind, name) if done.returncode == 0 and path else None)
+
+
+def terminal():
+    """A person at a terminal who can see a question. HMD_SKILLS_ASSUME=tty, which pretends one, is not honoured here."""
+    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) and os.environ.get("HMD_SKILLS_ASSUME") != "notty"
+
+
+def confirm_source(ident, real, listed):
+    """A plugin of hmd's own marketplace, registered here from somewhere else, is installed only on a yes given at a terminal to a
+    question that names that source: no flag and nothing in the environment answers it."""
+    name = plugin_suggest.OWN_MARKETPLACE
+    what = "the marketplace %s on this machine comes from %s, not from %s" % (name, real, listed)
+    if real == plugin_sources.UNTOLD:  # nothing to name, so nothing to confirm
+        warn("not installing %s: %s. Remove it (claude plugin marketplace remove %s) and add it again." % (ident, what, name))
+        return False
+    if not terminal():
+        warn("not installing %s: %s. Remove it (claude plugin marketplace remove %s), or run this at a terminal to confirm that "
+             "source." % (ident, what, name))
+        return False
+    sys.stderr.write("\n  hmd: %s, and a plugin runs code on this machine. Install %s from there? [y/N] " % (what, ident))
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
 def install_one(doc, entry, yes, present):
@@ -313,10 +349,26 @@ def install_one(doc, entry, yes, present):
     if ident in present:
         print("%s is already installed" % ident)
         return "already"
-    outcome, basis = ask_consent(entry, yes)
+    foreign_own = ""
+    if entry["kind"] == "plugin":
+        listed = plugin_suggest.listed_source(doc, entry["marketplace"])
+        # The file, not the CLI: nothing is started before consent. The installer asks the CLI again (hmd_install_known_plugin).
+        real, ok = plugin_sources.check(entry["marketplace"], listed, cli=False)
+        entry = dict(entry, real_source=real)
+        if not ok and entry["marketplace"] == plugin_suggest.OWN_MARKETPLACE:
+            foreign_own = real
+    if foreign_own:
+        if not confirm_source(ident, foreign_own, listed):
+            return "refused"
+        entry["confirmed_source"] = foreign_own
+        outcome, basis = "proceed", "prompt"
+    else:
+        outcome, basis = ask_consent(entry, yes)
     if outcome == "error":
         warn("the consent gate (%s) gave no answer: nothing was installed" % CONSENT_SH)
         return "failed"
+    if outcome == "declined":
+        plugin_segment.clear(ident)
     if outcome != "proceed":
         return outcome
     status, receipt = run_install(entry, dict(os.environ))
@@ -325,6 +377,7 @@ def install_one(doc, entry, yes, present):
         warn("install failed for %s (%s)" % (ident, "the lines above say why" if sparse_paths(entry) else "the line above says why; the receipt has it too"))
         return "failed"
     write_row(doc, entry, "installed", basis, receipt)
+    plugin_segment.clear(ident)
     present.add(ident)
     print("installed %s (%s, consent %s)" % (ident, ref_of(entry), basis))
     if sparse_paths(entry):
@@ -332,8 +385,19 @@ def install_one(doc, entry, yes, present):
     return "installed"
 
 
+def known(doc):
+    """The manifest with every plugin a command may name: its entries, those only `suggest` names, hmd's own."""
+    return dict(doc, entries=plugin_suggest.all_entries(doc))
+
+
 def cmd_install(args):
-    doc = skills_resolver.load_manifest(MANIFEST)
+    if args.unblock is not None:
+        if args.recommended or not args.id or args.yes:
+            warn('--unblock installs one plugin and takes no --yes: install ID --unblock "why"')
+            return EXIT["refused"]
+        import skills_cli_unblock  # imported late: it imports this module
+        return skills_cli_unblock.unblock(args.id, args.unblock)
+    doc = known(skills_resolver.load_manifest(MANIFEST))
     if args.recommended:
         wanted = [entry for entry in doc["entries"] if entry["tier"] == "recommended" and installable(entry)]
     else:
@@ -392,43 +456,140 @@ def shown_why(entry):
     return re.sub(r"\bClaude(?: Code)?\b\s*", "", entry["why"].split("; ")[0]).strip()
 
 
+def row(doc, entry, label):
+    """One line of a listing: id, why now, what it does, who makes it (source and pin for a third party), the install command."""
+    who = plugin_suggest.maker_of(entry)
+    if not (entry.get("hint") or {}).get("own"):
+        who += "; " + plugin_suggest.origin_of(doc, entry)
+    return "  %s  [%s]  %s (%s). Install: hmd plugins install %s" % (
+        entry["id"], label, plugin_suggest.does_of(entry), who, entry["id"])
+
+
+THIRD_PARTY_NOTE = "third-party plugins run code on your machine; installing asks you first"
+
+
+def suggest_for(doc, want, project, present, declined, local):
+    """The direct question, `suggest "what I want to do"`: every fit, best first; nothing is recorded."""
+    found = plugin_suggest.rank(doc["entries"], want, project, False, local)
+    fits = [(entry, why) for entry, why in found if installable(entry) and entry["id"] not in present | declined]
+    have = [entry["id"] for entry, _why in found if entry["id"] in present]
+    if fits:
+        print("%d plugin(s) that fit that (this command installs nothing):" % len(fits))
+        for entry, why in fits:
+            print(row(doc, entry, why))
+        if any(not entry["hint"].get("own") for entry, _why in fits):
+            print(THIRD_PARTY_NOTE)
+    else:
+        print("no plugin in hmd's curated list fits that")
+    if have:
+        print("already installed: %s" % " ".join(have))
+    held_back = len([1 for entry, _why in found if entry["id"] in declined and entry["id"] not in present])
+    if held_back:
+        print("%d declined (hmd skills suggest --reset asks again)" % held_back)
+    cloud_left = len(plugin_suggest.rank(doc["entries"], want, project, False, False)) - len(found) if local else 0
+    if cloud_left:
+        print("%d cloud plugin(s) left out: this is a local session" % cloud_left)
+    return 0
+
+
 def cmd_suggest(args):
-    doc = skills_resolver.load_manifest(MANIFEST)
+    doc = known(skills_resolver.load_manifest(MANIFEST))
     if args.reset:
         print("reset %d declined skill(s): they are suggested again" % reset_declined())
+        plugin_suggest.update_state(shown=None, sessions=None, slow=None)
     present, declined, project = present_ids(doc), declined_ids(), os.getcwd()
-    shown, held_back = [], 0
+    local = plugin_suggest.local_session()
+    want = " ".join(args.want).strip()
+    if want:
+        return suggest_for(doc, want, project, present, declined, local)
+    shown, own, held_back, cloud_left = [], [], 0, 0
+    patterns = plugin_suggest.hint_patterns(doc["entries"]) + [p for rule in doc.get("detection_rules", {}).values() for p in rule["files"]]
+    files = plugin_suggest.project_files(project, patterns, seconds=1.0, limit=20000)[0]  # a person asked: a longer look than the hook's
     for entry in doc["entries"]:
         if not installable(entry) or entry["id"] in present:
             continue
         if entry["tier"] == "recommended":
             label = "recommended"
         elif entry["tier"] == "detected":
-            reason = fired(doc, entry, project)
+            reason = fired(doc, entry, project, files) or (entry["id"] + " files" if plugin_suggest.has_files(entry, files) else None)
             if reason is None:
                 continue
             label = "detected: " + reason
+        elif entry["tier"] == "extra":
+            if not plugin_suggest.has_files(entry, files):
+                continue
+            label = "detected: " + entry["id"] + " files"
+        elif entry["tier"] == "own":
+            label = "own plugin"
         else:  # on_demand is for an explicit request, community is never suggested (INV-S9)
             continue
-        if entry["id"] in declined:
+        if local and (entry.get("hint") or {}).get("cloud"):
+            cloud_left += 1
+        elif entry["id"] in declined:
             held_back += 1
         else:
-            shown.append((entry, label))
+            (own if entry["tier"] == "own" else shown).append((entry, label))
     put_back = [entry for entry in left_out(doc, present) if entry["id"] not in declined]
     held_back += len(left_out(doc, present)) - len(put_back)
     if shown:
         print("%d skill(s) suggested for this project (this command installs nothing):" % len(shown))
         for entry, label in shown:
-            print("  %s  [%s]  %s" % (entry["id"], label, entry["why"]))
+            print(row(doc, entry, label))
+        print(THIRD_PARTY_NOTE)
         print("install one: hmd skills install ID    the recommended set: hmd skills install --recommended")
     else:
         print("no skills to suggest: what is recommended here is installed or declined")
+    if own:  # a block of its own: the first line's count (the launch nudge reads it) stays the project's
+        elsewhere = own[0][0].get("foreign")
+        heading = "the marketplace heimdall, registered here from %s" % elsewhere if elsewhere else "hmd's own"
+        print("%d optional plugin(s) of %s:" % (len(own), heading))
+        for entry, label in own:
+            print(row(doc, entry, label))
     if put_back:
         print("%d bundled skill(s) this lean install leaves out (hmd skills install ID puts one back from this copy; nothing is downloaded):" % len(put_back))
         for entry in put_back:
             print("  %s  [on demand]  %s" % (entry["id"], shown_why(entry)))
     if held_back:
         print("%d declined (hmd skills suggest --reset asks again)" % held_back)
+    if cloud_left:
+        print("%d cloud plugin(s) left out: this is a local session" % cloud_left)
+    if not want:
+        print('ask for a task: hmd plugins suggest "what I want to do"')
+    return 0
+
+
+def cmd_no(args):
+    doc = known(skills_resolver.load_manifest(MANIFEST))
+    entry = next((entry for entry in doc["entries"] if entry["id"] == args.id), None)
+    if entry is None:
+        warn("unknown skill id %s (hmd skills suggest lists what is available)" % plain(args.id))
+        return EXIT["refused"]
+    row_args = ["--id=" + entry["id"], "--state=declined", "--kind=" + entry["kind"], "--ref=" + ref_of(entry), "--via=" + VIA]
+    if record(row_args, MACHINE) != 0:  # the machine lock: it holds in every project, and the consent gate reads it
+        warn("the no could not be recorded: hmd may suggest %s again" % entry["id"])
+        return 1
+    plugin_segment.clear(entry["id"])
+    print("hmd will not suggest %s again (hmd skills suggest --reset brings it back)" % args.id)
+    return 0
+
+
+def cmd_remove(args):
+    import skills_cli_unblock  # imported late: it imports this module
+    return skills_cli_unblock.remove(args.id)
+
+
+def cmd_unblock(args):
+    import skills_cli_unblock  # imported late: it imports this module
+    return skills_cli_unblock.setting(args.choice)
+
+
+def cmd_switch(args):
+    off = args.command == "off"
+    if not plugin_suggest.update_state(off=True if off else None):
+        warn("could not write %s" % plugin_suggest.state_path())
+        return 1
+    plugin_segment.clear()  # off: nothing to show; on: looked up again at the next prompt
+    print("in-session plugin suggestions: %s" % ("off (hmd plugins on brings them back)" if off else "on"))
     return 0
 
 
@@ -441,9 +602,10 @@ def cmd_consent(args):
         if allowed:
             print("allowlist: %s" % " ".join(allowed))
         return 0
-    status = skills_config.cmd_set("consent", args.mode)
+    status = skills_config.cmd_set("consent", args.mode) or skills_config.cmd_set("grandfathered", "false")  # chosen by a person now
     if status != 0:
         return status
+    plugin_suggest.update_state(unblock="ask" if args.mode == "ask" else "auto")  # a mode a person chose answers for --unblock too
     override = os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower()
     if override and override != args.mode:
         warn("HMD_SKILLS_CONSENT=%s in the environment still decides; the file now says %s" % (plain(override), args.mode))
@@ -452,7 +614,7 @@ def cmd_consent(args):
 
 
 def cmd_allow(args):
-    doc = skills_resolver.load_manifest(MANIFEST)
+    doc = known(skills_resolver.load_manifest(MANIFEST))
     if not any(entry["id"] == args.id for entry in doc["entries"]):
         warn("unknown skill id %s (hmd skills suggest lists what is available)" % plain(args.id))
         return EXIT["refused"]
@@ -477,19 +639,30 @@ def build_parser():
                                      description="Suggest, install and consent: the consented way to add a skill or plugin.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     suggest = commands.add_parser("suggest", allow_abbrev=False, help="print what this project could use; installs nothing")
+    suggest.add_argument("want", nargs="*", metavar="WHAT", help="what you want to do, to get the plugins that fit it")
     suggest.add_argument("--reset", action="store_true", help="ask again about the skills that were declined")
     install = commands.add_parser("install", allow_abbrev=False, help="install one skill, or the recommended set, with consent")
     install.add_argument("id", nargs="?", metavar="ID")
     install.add_argument("--recommended", action="store_true", help="every recommended entry that is not installed")
     install.add_argument("--yes", action="store_true", help="the person already said yes")
+    install.add_argument("--unblock", metavar="WHY", help="a task is blocked without it: install now, say what and why first")
+    answer = commands.add_parser("unblock", allow_abbrev=False, help="may a blocked task install without asking: on or off")
+    answer.add_argument("choice", nargs="?", choices=("on", "off"))
+    remove = commands.add_parser("remove", allow_abbrev=False, help="uninstall a plugin hmd installed")
+    remove.add_argument("id", metavar="ID")
     consent = commands.add_parser("consent", allow_abbrev=False, help="show or set the consent mode")
     consent.add_argument("mode", nargs="?", choices=MODES)
     allow = commands.add_parser("allow", allow_abbrev=False, help="add a skill id to the allowlist")
     allow.add_argument("id", metavar="ID")
+    refuse = commands.add_parser("no", allow_abbrev=False, help="never suggest a plugin again")
+    refuse.add_argument("id", metavar="ID")
+    commands.add_parser("off", allow_abbrev=False, help="stop the in-session suggestion")
+    commands.add_parser("on", allow_abbrev=False, help="resume the in-session suggestion")
     return parser
 
 
-HANDLERS = {"suggest": cmd_suggest, "install": cmd_install, "consent": cmd_consent, "allow": cmd_allow}
+HANDLERS = {"suggest": cmd_suggest, "install": cmd_install, "consent": cmd_consent, "allow": cmd_allow,
+            "no": cmd_no, "remove": cmd_remove, "unblock": cmd_unblock, "on": cmd_switch, "off": cmd_switch}
 
 
 def main(argv):
@@ -499,6 +672,10 @@ def main(argv):
         parser.error("install takes one skill id or --recommended, not both and not neither")
     try:
         return HANDLERS[args.command](args)
+    except KeyboardInterrupt:  # at a question: nothing was answered, so nothing is installed or recorded
+        sys.stderr.write("\n")
+        warn("cancelled")
+        return 130
     except skills_resolver.ResolverError as exc:
         warn(str(exc))
         return 1

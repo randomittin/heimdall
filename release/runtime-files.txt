@@ -1,4 +1,5 @@
 .antigravity-plugin/plugin.json
+.claude-plugin/marketplace.json
 .claude-plugin/plugin.json
 .github/workflows/public-repo-no-secrets.yml
 .github/workflows/receipts-worker-ci.yml
@@ -192,6 +193,7 @@ bin/heimdall-phone-control
 bin/heimdall-phone-deny
 bin/heimdall-plan-slice
 bin/heimdall-plan-verify
+bin/heimdall-plugin-suggest
 bin/heimdall-ponytail-ab
 bin/heimdall-portable-brief
 bin/heimdall-precheck-agent
@@ -499,6 +501,10 @@ bin/lib/paste_secret_filter.py
 bin/lib/persona_store.py
 bin/lib/phone_deny_risk.py
 bin/lib/planning.sh
+bin/lib/plugin_intents.txt
+bin/lib/plugin_segment.py
+bin/lib/plugin_sources.py
+bin/lib/plugin_suggest.py
 bin/lib/pmr_corpus.py
 bin/lib/pressure_control.py
 bin/lib/project-dir.sh
@@ -532,6 +538,7 @@ bin/lib/skill_restore.py
 bin/lib/skills_checklist.py
 bin/lib/skills_cli_install.py
 bin/lib/skills_cli_read.py
+bin/lib/skills_cli_unblock.py
 bin/lib/skills_config.py
 bin/lib/skills_consent.sh
 bin/lib/skills_lock.py

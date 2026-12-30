@@ -4,7 +4,9 @@
 #
 # Usage:
 #   hmd skills list [--json] | why <id> | lock [--verify]     the read side    (bin/lib/skills_cli_read.py)
-#   hmd skills suggest | install | consent | allow            the install side (bin/lib/skills_cli_install.py)
+#   hmd skills suggest | install | remove | unblock | consent | allow | no | on | off
+#                                                              the install side (bin/lib/skills_cli_install.py)
+#   hmd plugins ...                                            the same command under the name people look for
 #   hmd skills help | --help                                   the usage
 #
 # A dispatcher and nothing more. Each module owns its arguments, its output and its exit code; this script picks the
@@ -30,14 +32,20 @@ usage() {
   cat <<'EOF'
 hmd skills -- what hmd installs for you, and why
 
-Usage: hmd skills <command> [options]
+Usage: hmd skills <command> [options]      (hmd plugins <command> is the same)
 
   list [--json]                  every manifest entry: tier, installed here?, source, consent, lock state
   why <id>                       why an id is on this machine: its lock row, the manifest's pointers, the receipts
   lock [--verify]                adopt what is installed into the lock; --verify reports drift and writes nothing
-  suggest [--reset]              what this project could use; prints, never installs
+  suggest ["what I want to do"]  what this project (or that request) could use; prints, never installs
+  suggest --reset                ask again about everything declined
+  no <id>                        never suggest that plugin again
+  off | on                       stop or resume the in-session suggestion (at most one per session)
   install <id> | --recommended [--yes]
                                  the consented install path
+  install <id> --unblock "why"   a task is blocked without it: hmd's own and commit-pinned plugins only, said first
+  remove <id>                    uninstall a plugin hmd installed (and do not install it again)
+  unblock [on|off]               may a blocked task install without asking? show or answer
   consent [ask|allowlist|auto]   show or set how installs are agreed to
   allow <id>                     add a manifest id to the allowlist (used in allowlist mode)
   help                           this usage
@@ -51,7 +59,7 @@ EOF
 case "${1:-}" in
   ""|help|-h|--help) usage; exit 0 ;;
   list|why|lock) MODULE="$LIB_DIR/skills_cli_read.py" ;;
-  suggest|install|consent|allow) MODULE="$LIB_DIR/skills_cli_install.py" ;;
+  suggest|install|remove|unblock|consent|allow|no|on|off) MODULE="$LIB_DIR/skills_cli_install.py" ;;
   *)
     # The word is typed by a person (or an agent): shown printable, so an escape sequence in it cannot reach the terminal.
     shown="$(printf '%s' "$1" | LC_ALL=C tr -c ' -~' '?' | cut -c1-64)"

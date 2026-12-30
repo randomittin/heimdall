@@ -27,6 +27,27 @@ real history is in git:
   - **Measured 2026-12-30, right answers and mean/median seconds.** 26 questions of the 2026-12-28 benchmark: waterfall 26/26, 22.0/13.4 (the strong model never asked); ensemble 26/26, 110.9/54.4 and fast 25/26, 31.4/15.5 are that benchmark's runs, not repeated, on a slower day (the same fast model took 21.3 s on average this time). 16 new questions: waterfall 16/16, 61.3/46.6 (strong model asked 3 times, the draft was right each time, one of them had a real slip in its sum); ensemble 16/16, 94.6/66.5; fast 15/16, 69.3/31.8 (its miss ran to 16384 tokens with no answer, 347 s).
   - **Limits.** 42 questions, one run each, no coding tasks. The 26 older questions had been seen while the arithmetic check was written, and it catches the one the fast model had missed there. `bin/lib/hmd_local_stream.py`, `bin/lib/hmd_local_checks.py`, proof `test/hmd-local-failover.test.sh`.
 
+- **hmd suggests a plugin when it fits.** When a request asks for something a plugin serves (a browser, UI design, a database, Slack, an MCP server), a session
+  shows at most one line: what the plugin does, why now, who makes it, and the install command. Once per plugin per project, never again in any project after
+  `hmd plugins no <id>` or "Never ask again", and never in headless, `-p`, CI or sub-agent runs. It installs nothing: `hmd plugins install <id>` goes through the same consent gate as
+  before. Words are matched on your machine, nothing is sent, and no prompt text is stored (`$HEIMDALL_HOME/plugin-suggest.json` holds plugin ids, a hash of the
+  project path and session ids). Turn it off with `hmd plugins off` or `HMD_PLUGIN_SUGGEST=off`.
+- `hmd plugins` is the same command as `hmd skills`; `hmd plugins suggest "what I want to do"` answers a direct question. hmd's own optional plugins are read from
+  its marketplace file, so a new one appears by itself. Third-party entries come only from `skills.manifest.json` (newly curated: `supabase`, `duckdb-skills`),
+  shown with source and pin; a plugin that sends data to a cloud service is left out of `hmd via local` sessions, and so is an own plugin not tagged `local`.
+- **A missing important plugin is named** (what this project's files call for, hmd's own, the recommended set): first setup asks about it in its one question, a
+  launch prints one line, and a running session shows `plugin: <id> -> hmd plugins install <id>` in the status line until it is installed or refused. Same off switch.
+- **Install to unblock.** `hmd plugins install <id> --unblock "why"` installs without asking when a task cannot go on without it: hmd's own plugins and curated
+  ones pinned to a commit only (no curated entry is pinned today), one line first, a receipt and a lock row (`consent: unblock`), undone with
+  `hmd plugins remove <id>`. It installs only from the source hmd lists (not merely a marketplace of that name), and asks when you chose `ask`, the id is not
+  on your allowlist or suggestions are off. An older install is asked once ("install what a blocked task needs without asking?"; `hmd plugins unblock on|off`).
+  It never installs a cloud plugin in a local session, or one you refused or removed, and no environment variable makes it looser.
+  Every listing, question, receipt and lock row names the source a marketplace really has; hmd's own plugin from any other source installs only
+  after a yes at a terminal to a question that names it (`--yes` does not answer it).
+- An own plugin whose name contains `hmd` or `heimdall` fails manifest validation and is never offered.
+- `hmd plugins install` and `hmd skills install` now ask unless you chose a consent mode yourself (`hmd skills consent auto`): the `auto` of an older install
+  no longer counts as a yes to a command. What hmd installs by itself at first launch is unchanged.
+
 ### Changed
 
 - **If you installed with `install.sh`, read this: session-start pairing codes and account sync are now ON.** On those installs (`~/.heimdall` is a git clone) both were silently off until now. From this
