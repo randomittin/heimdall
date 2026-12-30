@@ -455,6 +455,7 @@ bin/lib/hmd_repo_checks.py
 bin/lib/hmd_repo_receipt.py
 bin/lib/hmd_restart_gate.py
 bin/lib/hmd_secret.py
+bin/lib/hmd_secret_read.py
 bin/lib/hmd_send.py
 bin/lib/hmd_session_code.py
 bin/lib/hmd_session_handoff.py
