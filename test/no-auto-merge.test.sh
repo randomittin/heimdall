@@ -376,6 +376,8 @@ ALLOW = [
       "docstring row for one risk class the PHONE may veto: this table decides what gets held for a human, it runs nothing"),
     A("bin/lib/phone_deny_risk.py", ("kubectl-mutate", "iac-apply"), "terraform apply, kubectl delete, helm upgrade", "DATA",
       "docstring row for the deploy risk class the PHONE may veto: classifier text, it runs nothing"),
+    A("bin/lib/hmd_secret.py", "kubectl-mutate", "kubectl create secret generic app --from-file=X=/dev/stdin", "DOC",
+      "help text of `hmd secret`: an example a person types to hand their own secret to their own cluster on stdin; hmd_secret.py never runs kubectl"),
     A("conformance/INDEX.json", "git-push", "Hook PreToolUse Bash on git push", "DATA",
       "a conformance-matrix row naming the PreToolUse push gate; data, not a command"),
     A("bin/lib/funnel.py", "git-tag-create", "resolved from the git tag / manifest", "DOC",
