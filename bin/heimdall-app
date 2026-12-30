@@ -286,8 +286,12 @@
 #                              -- its record and the push registrations only it made are
 #                              removed, and every other phone, the pair window and the ui
 #                              are left alone. Exit 1 for a name no paired phone has, 2
-#                              for one that fits several (use the id). Plain `disconnect`
-#                              keeps its meaning: everything, every phone included.
+#                              for one that fits several (use the id). The phone is looked
+#                              up once, first; one that goes while this runs (the pair
+#                              window revokes a phone it refuses) counts as disconnected
+#                              only when its relay session is confirmed revoked, else
+#                              exit 1. Plain `disconnect` keeps its meaning: everything,
+#                              every phone included.
 #   hmd app disconnect [--repo DIR] [--device LABEL|ID] --forget-local
 #                              The explicit way out of a stored login whose relay revoke can never be confirmed (a login stuck
 #                              `revoking`, a relay that stays down or refuses it). Without the flag such a revoke is a loud failure that
@@ -987,6 +991,17 @@ _funnel_stop_and_verify() {
   fi
   printf '%s: FUNNEL STILL PUBLIC -- stop ran (exit %d) but the funnel is still reachable -- run: HMD_FUNNEL_FORCE_RESET=1 hmd app disconnect\n' "$prefix" "$rc" >&2
   return 8
+}
+
+# _pid_ends PID -- 0 once PID is gone, waiting up to 5 s: a process that is ending still takes kill -0 but shows no command line any more, so for
+# that moment it reads as no client of ours.
+_pid_ends() {
+  local waited=0
+  while kill -0 "$1" 2>/dev/null; do
+    [ "$waited" -lt 50 ] || return 1
+    sleep 0.1
+    waited=$((waited + 1))
+  done
 }
 
 # Relay analogue of _funnel_stop_and_verify above: SIGTERM the relay client
@@ -2914,18 +2929,12 @@ _acct_forget_denials() {
   esac
 }
 
-# _acct_deny_device REPO WANTED -- before `disconnect --device` removes the phone's record: the app install it named may not sign back in until
-# `connect` or `add-device`; one that named none (QR, an older app) cannot be listed, so the repo is marked and only the QR is offered. 0 when the
-# windows offering codes are to be renewed, 1 when there is nothing to renew them for (no such phone, or nothing can be recorded here).
+# _acct_deny_device REPO INSTALL_FP -- before `disconnect --device` removes the phone's record: the app install it named (INSTALL_FP, as
+# _phone_lookup read it) may not sign back in until `connect` or `add-device`; one that named none (QR, an older app) cannot be listed, so the repo is
+# marked and only the QR is offered. 0 when the windows offering codes are to be renewed, 1 when there is nothing to renew them for (nothing can be
+# recorded here).
 _acct_deny_device() {
-  local repo="$1" wanted="$2" found rc id fp
-  [ -n "$PY3" ] && [ -n "$wanted" ] || return 1
-  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --repo "$repo" "$wanted" 2>/dev/null)"
-  rc=$?
-  if [ "$rc" -eq 1 ]; then found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --dead --repo "$repo" "$wanted" 2>/dev/null)" && rc=0; fi
-  [ "$rc" -eq 0 ] || return 1  # none, or a name that fits several: the disconnect says so
-  id="${found%% *}"
-  fp="$("$PY3" "$LIB_DIR/hmd_devices.py" install-fp --repo "$repo" "$id" 2>/dev/null)" || fp=""
+  local repo="$1" fp="$2"
   if [ -z "$fp" ]; then  # a list of fingerprints cannot hold it: nothing automatic or typed is offered here until connect
     _acct block "$repo"
     case $? in
@@ -4241,40 +4250,74 @@ _stop_recorded_ui() {
   return 0
 }
 
-# _disconnect_gone_device REPO WANTED -- `hmd app disconnect --device` for a phone no running client serves. A client that crashed took its
-# relay session token with it -- the token lives in that client's memory, never on disk -- so that session cannot be revoked from here, and
-# this says so and exits 1 rather than let a local cleanup pass for a revoke. The phone's record and push registrations ARE removed
-# (hmd_devices.py forget), so it stops being listed and notified. 1 as well for a name no phone has, 2 for one that fits several.
-_disconnect_gone_device() {
-  local repo="$1" wanted="$2" found rc id
-  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --dead --repo "$repo" "$wanted" 2>/dev/null)"
+# _phone_lookup REPO WANTED -- the ONE lookup of the phone WANTED names (its label, any case, or its id, as `hmd app status` lists them), made before
+# anything can end it: what ends a phone is not only this disconnect -- the pair window revokes a phone the deny list names, and the deny comes first
+# -- so everything after acts on what is printed here, "<id> <had-login> <install_fp>" (had-login: true when its client runs and a login for its relay
+# session is stored; install_fp empty when it named none). 1 for no such phone, 2 for a name that fits several.
+_phone_lookup() {
+  local repo="$1" wanted="$2" found rc id fp had_login=false running=true
+  if [ -z "$wanted" ]; then
+    echo "hmd app disconnect: --device needs a device label or id (hmd app status lists them)" >&2
+    return 2
+  fi
+  [ -n "$PY3" ] || { echo "hmd app disconnect: --device needs python3" >&2; return 2; }
+  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --repo "$repo" "$wanted" 2>/dev/null)"
   rc=$?
+  if [ "$rc" -eq 1 ]; then  # no running client serves it: the record a gone one left, if any
+    running=false
+    found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --dead --repo "$repo" "$wanted" 2>/dev/null)"
+    rc=$?
+  fi
   case "$rc" in
     0) ;;
-    2) echo "hmd app disconnect: more than one paired device is called '$(_clean_text "$wanted")' -- name one by its id" >&2; return 2 ;;
+    2) echo "hmd app disconnect: more than one paired device is called '$(_clean_text "$wanted")' -- name one by its id (hmd app status lists them)" >&2; return 2 ;;
     *) echo "hmd app disconnect: no paired device '$(_clean_text "$wanted")' -- hmd app status lists the paired ones" >&2; return 1 ;;
   esac
   id="${found%% *}"
-  # The login its client stored when the phone bound (bin/lib/hmd_session_login.py) revokes the relay session from here, with no client
-  # left to ask. 0 confirmed, 3 nothing stored for it (a client older than the stored logins: the old outcome below), else not confirmed.
-  local lrc=0
+  fp="$("$PY3" "$LIB_DIR/hmd_devices.py" install-fp --repo "$repo" "$id" 2>/dev/null)" || fp=""
+  # a login that is gone later proves a revoke only if the client ran: a stopped client's login can also age out unrevoked (HMD_SESSION_RESUME_H)
+  [ "$running" = true ] && "$PY3" "$LIB_DIR/hmd_session_login.py" list --repo "$repo" 2>/dev/null \
+    | jq -e --arg id "$id" 'any(.[]; .device_id == $id)' >/dev/null 2>&1 && had_login=true
+  printf '%s %s %s' "$id" "$had_login" "$fp"
+}
+
+# _phone_pid REPO ID [--dead] -- the pid in the record of the phone ID itself (not of one that merely has ID as its label): served by a running
+# client, or with --dead left by one that is gone. 1 when it has no such record.
+_phone_pid() {
+  local found
+  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve ${3:+"$3"} --repo "$1" "$2" 2>/dev/null)" || return 1
+  [ "${found%% *}" = "$2" ] || return 1
+  printf '%s' "${found##* }"
+}
+
+# _disconnect_gone_device REPO ID WANTED HAD_LOGIN -- the phone ID is served by no running client: its client crashed, or it went while it was being
+# disconnected. The session token lived in that client's memory, so only the stored login ends the relay session from here: revoked now, or -- a running
+# client's login, there at the lookup (HAD_LOGIN) and gone now -- revoked meanwhile (it is removed only once the relay ended that session,
+# --forget-local aside). With neither, this says so and exits 1 rather than let a local cleanup pass for a revoke. The phone's record and push
+# registrations are removed (hmd_devices.py forget), so it stops being listed and notified.
+_disconnect_gone_device() {
+  local repo="$1" id="$2" wanted="$3" had_login="$4" lrc=0
+  # 0 confirmed, 3 nothing stored for it now, else not confirmed
   "$PY3" "$LIB_DIR/hmd_session_login.py" revoke --repo "$repo" --device-id "$id" ${FORGET_LOCAL:+--forget-local} || lrc=$?
   case "$lrc" in
-    0|4)  # 4: --forget-local dropped the login with the relay NOT told (said above): the phone is forgotten here, never reported as revoked
-      if "$PY3" "$LIB_DIR/hmd_devices.py" forget --repo "$repo" "$id" >/dev/null 2>&1; then
-        if [ "$lrc" -eq 4 ]; then
-          echo "hmd app disconnect: forgot device $id ($(_clean_text "$wanted")) locally (--forget-local) -- the relay was NOT told, see the warning above; the other devices stay connected"
-        else
-          echo "hmd app disconnect: revoked device $id ($(_clean_text "$wanted")) through its stored login -- its client was not running; the other devices stay connected"
+    0|3|4)  # 4: --forget-local dropped the login with the relay NOT told (said above): the phone is forgotten here, never reported as revoked
+      if [ "$lrc" -ne 3 ] || [ "$had_login" = true ]; then
+        if "$PY3" "$LIB_DIR/hmd_devices.py" forget --repo "$repo" "$id" >/dev/null 2>&1; then
+          if [ "$lrc" -eq 4 ]; then
+            echo "hmd app disconnect: forgot device $id ($(_clean_text "$wanted")) locally (--forget-local) -- the relay was NOT told, see the warning above; the other devices stay connected"
+          elif [ "$lrc" -eq 3 ]; then
+            echo "hmd app disconnect: revoked device $id ($(_clean_text "$wanted")) -- it was revoked while this ran; the other devices stay connected"
+          else
+            echo "hmd app disconnect: revoked device $id ($(_clean_text "$wanted")) through its stored login -- its client was not running; the other devices stay connected"
+          fi
+          return 0
         fi
-        return 0
+        echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): revoked at the relay, but its push registrations could not be removed, so it may still be notified and its record is kept -- run this again" >&2
+        return 1
       fi
-      echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): revoked at the relay, but its push registrations could not be removed, so it may still be notified and its record is kept -- run this again" >&2
-      return 1
       ;;
-    3) ;;
     *)
-      echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): its relay session could NOT be confirmed revoked -- its record and login are kept; run this again once the relay is reachable (hmd app identity revoke signs every phone out)" >&2
+      echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): its relay session could NOT be confirmed revoked -- its login is kept; run this again once the relay is reachable, or hmd app disconnect if the phone is no longer listed (hmd app identity revoke signs every phone out)" >&2
       return 1
       ;;
   esac
@@ -4286,44 +4329,30 @@ _disconnect_gone_device() {
   return 1
 }
 
-# _disconnect_device REPO WANTED -- `hmd app disconnect --device`: revoke ONE phone. WANTED is its label (any case) or its id, as `hmd app
-# status` lists them. The relay client serving that phone is asked (SIGUSR1) to revoke its relay session -- which invalidates that phone's
-# token at the relay -- and to end; its record and the push registrations only it held go with it. Every other phone's client, the
-# window and the ui are left alone. 1 for no such device, 2 for a name that fits several (name one by its id).
-_disconnect_device() {
-  local repo="$1" wanted="$2" found rc id pid repo_real sig
-  if [ -z "$wanted" ]; then
-    echo "hmd app disconnect: --device needs a device label or id (hmd app status lists them)" >&2
-    return 2
-  fi
-  [ -n "$PY3" ] || { echo "hmd app disconnect: --device needs python3" >&2; return 2; }
-  found="$("$PY3" "$LIB_DIR/hmd_devices.py" resolve --repo "$repo" "$wanted" 2>/dev/null)"
-  rc=$?
-  case "$rc" in
-    0) ;;
-    2) echo "hmd app disconnect: more than one paired device is called '$(_clean_text "$wanted")' -- name one by its id (hmd app status lists them)" >&2; return 2 ;;
-    *) _disconnect_gone_device "$repo" "$wanted"; return $? ;;
-  esac
-  id="${found%% *}"
-  pid="${found##* }"
+# _disconnect_phone REPO ID WANTED HAD_LOGIN -- revoke the ONE phone ID, which _phone_lookup found (and told HAD_LOGIN of), whatever became of it since;
+# WANTED is what the person called it. The relay client serving it is ended, its relay session -- and so the phone's token -- revoked at the relay,
+# its record and the push registrations only it held removed. Every other phone's client, the window and the ui are left alone. It is reported
+# disconnected only when its relay session is confirmed revoked: through its stored login, or -- with no login -- by its client's own revoke on the
+# stop, and a client that keeps its record says the relay did not confirm that one.
+_disconnect_phone() {
+  local repo="$1" id="$2" wanted="$3" had_login="$4" rc=0 pid repo_real sig
+  # no running client any more: the pair window revoked it, its client ended, or it was gone already -- the stored login decides
+  pid="$(_phone_pid "$repo" "$id")" || { _disconnect_gone_device "$repo" "$id" "$wanted" "$had_login"; return $?; }
   # The login this phone's client stored when it bound revokes the relay session from here: a signal is no revoke any more (SIGUSR1 is
   # ignored, and a TERM only stops a client). 0 confirmed, 3 nothing stored (a client older than the stored logins -- it revokes on the
   # signal below, as it always did), else not confirmed: loud, and nothing is removed so that this can be run again.
   local lrc=0
-  "$PY3" "$LIB_DIR/hmd_session_login.py" mark --repo "$repo" --device-id "$id" >/dev/null || true  # marked FIRST: nothing resumes it from now on, and its client ends itself if the stop below misses it
+  "$PY3" "$LIB_DIR/hmd_session_login.py" mark --repo "$repo" --device-id "$id" >/dev/null && had_login=true  # marked FIRST: nothing resumes it from now on, and its client ends itself if the stop below misses it
   # TERM, always: SIGUSR1 is no revoke any more (a new client ignores it). A client older than the stored logins revokes on TERM, and so does
   # a new one that keeps no login (it could not store one, or it is gone) -- through the revoke it makes itself; one that was revoked above is
   # only stopped (it ends on the relay's session_ended too).
   sig=TERM
   repo_real="$(_real_dir "$repo")"
-  rc=0
   # A14: verify identity before signaling -- a recycled pid must never take an unrelated process down with it.
   if _pid_is_relay_client "$pid" "$repo_real"; then
     _relay_stop_client "$pid" "$sig"
     rc=$?
-  elif ! kill -0 "$pid" 2>/dev/null; then
-    rc=0  # it already ended (on the relay's own session_ended, or by itself once its login was marked)
-  else
+  elif ! _pid_ends "$pid"; then  # it may have ended already, or be ending (the relay's session_ended, its marked login, another revoke): wait for that
     echo "hmd app disconnect: pid $pid of device $id is not a heimdall-relay-client process of this repo -- not signalling it" >&2
     rc=1
   fi
@@ -4331,6 +4360,13 @@ _disconnect_device() {
   "$PY3" "$LIB_DIR/hmd_session_login.py" revoke --repo "$repo" --device-id "$id" ${FORGET_LOCAL:+--forget-local} || lrc=$?
   if [ "$lrc" -ne 0 ] && [ "$lrc" -ne 3 ] && [ "$lrc" -ne 4 ]; then
     echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): its client was stopped, but its relay session could NOT be confirmed revoked -- its record and login are kept; run this again once the relay is reachable" >&2
+    return 1
+  fi
+  # no stored login, then or now: only the client's own revoke on its stop ended the session, and one that could not confirm it kept its record.
+  # A client older than the records (`signal` says TERM) never removes one, so its record says nothing
+  if [ "$rc" -eq 0 ] && [ "$lrc" -eq 3 ] && [ "$had_login" != true ] && _phone_pid "$repo" "$id" --dead >/dev/null \
+      && [ "$("$PY3" "$LIB_DIR/hmd_devices.py" signal --repo "$repo" "$id" 2>/dev/null)" != TERM ]; then
+    echo "hmd app disconnect: device $id ($(_clean_text "$wanted")): its client was stopped, but its relay session could NOT be confirmed revoked and no login is stored for it -- its record is kept (hmd app identity revoke signs every phone out)" >&2
     return 1
   fi
   # the push registrations go before success is reported: a revoke that left them would keep notifying the phone it revoked
@@ -4347,6 +4383,15 @@ _disconnect_device() {
     return 0
   fi
   echo "hmd app disconnect: revoked device $id ($(_clean_text "$wanted")) -- the other devices stay connected"
+}
+
+# _disconnect_device REPO WANTED -- look WANTED up and revoke that phone: the pair window's own revokes (a refused phone, another GitHub account, a
+# silent one evicted). 1 for no such device or a revoke not confirmed, 2 for a name that fits several (name one by its id).
+_disconnect_device() {
+  local identity id had_login
+  identity="$(_phone_lookup "$1" "$2")" || return $?
+  read -r id had_login _ <<<"$identity"
+  _disconnect_phone "$1" "$id" "$2" "$had_login"
 }
 
 cmd_disconnect() {
@@ -4371,13 +4416,16 @@ cmd_disconnect() {
   # the one explicit way to end a pairing leaves its mark in the app log, so a phone that went is never a mystery
   _app_note "$REPO" "hmd app disconnect (pid $$) in $REPO$([ "$DEVICE_GIVEN" = true ] && printf ' for device %s' "$(_clean_text "$DEVICE")"): the explicit end of a pairing -- stored logins are marked revoking, windows and clients stopped, each relay session revoked"
   if [ "$DEVICE_GIVEN" = true ]; then
-    # deny first (the record, and so the install fingerprint, goes with the revoke), then take down the window still offering the old list, THEN revoke: a
-    # phone revoked while that window is up comes straight back through it
-    if _acct_deny_device "$REPO" "$DEVICE" && ! _pw_withdraw "$REPO"; then
+    # look the phone up ONCE, before anything can end it, and act on its id from here. Then deny first (its record, and so its install fingerprint,
+    # goes with any revoke), take down the window still offering the old list, THEN revoke: a phone revoked while that window is up comes straight
+    # back through it
+    local identity id had_login fp drc=0
+    identity="$(_phone_lookup "$REPO" "$DEVICE")" || return $?
+    read -r id had_login fp <<<"$identity"
+    if _acct_deny_device "$REPO" "$fp" && ! _pw_withdraw "$REPO"; then
       echo "hmd app disconnect: a client still offering the old list is running after 10 s -- this phone may sign back in until it ends (hmd app status)" >&2
     fi
-    local drc=0
-    _disconnect_device "$REPO" "$DEVICE" || drc=$?
+    _disconnect_phone "$REPO" "$id" "$DEVICE" "$had_login" || drc=$?
     return "$drc"
   fi
   local connect_doc repo_real vrc pw_stopped devs=""
