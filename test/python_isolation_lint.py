@@ -9,7 +9,8 @@ THE RULE: the current directory never reaches sys.path.
     needs -E, or the GUARD line earlier in the same script: an empty or relative PYTHONPATH entry is the current directory
     again, and python imports sitecustomize from it before any code of ours. -m has no place for a prelude: -I, or runpy
     from -c after PRELUDE.
-  * A plugin file is run by its absolute path (its own directory goes on sys.path, never the current one).
+  * A plugin file is run by its absolute path (its own directory goes on sys.path, never the current one). A script
+    generated in a temporary directory runs with -I: that directory is shared, and is no plugin's.
   * PYTHONPATH is never built with an empty entry, and a script that keeps the caller's entries carries the GUARD line.
   * Python that starts python (argv lists, shell strings) follows the same rule.
 """
@@ -95,7 +96,7 @@ def invocation(before, rest):
         elif w == '"$@"':
             return ("forwarded", flags, [])
         else:
-            return None
+            return ("file", flags, [w])
         k += 1
     if re.search(r"(?<!\|)\|\s*(?:[A-Za-z_]\w*=\S*\s+)*[\"']?$", before):
         return ("stdin", flags, [])
@@ -138,6 +139,8 @@ def shell_findings(text, base=0):
     lines = text.split("\n")
     guarded = next((i for i, x in enumerate(lines) if x.strip().startswith(GUARD)), len(lines))
     token = token_re(set(ASSIGNED.findall(text)) - {"PY", "py"})
+    made = re.findall(r'\b([A-Za-z_]\w*)="?\$\((?:command )?mktemp\b', text)
+    temporary = re.compile("|".join([r"\$\{?TMPDIR\b", r"^[\"']?/tmp/"] + [r"\$\{?%s\b" % v for v in made]))
     for number, line, last in logical_lines(text):
         for m in token.finditer(line):
             if handed_over(token, line[:m.start()]):
@@ -146,7 +149,11 @@ def shell_findings(text, base=0):
             if got is None:
                 continue
             mode, flags, after = got
-            if mode == "relative":
+            if mode == "file":
+                if "I" in flags or not temporary.search(after[0]):
+                    continue
+                why = "runs a generated script from a temporary directory without -I"
+            elif mode == "relative":
                 why = "runs a script by a path relative to the current directory"
             elif mode == "forwarded":
                 why = "forwards unknown arguments to python; isolate here"

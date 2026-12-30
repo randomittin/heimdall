@@ -47,6 +47,7 @@ reported "-E -c without the prelude"        a.sh "$SH"$'\n''python3 -E -c "impor
 reported "prelude without -E or the guard"  a.sh "$SH"$'\n'"python3 -c '$P; import json'"
 reported "an interpreter under any name"    a.sh "$SH"$'\n''"$1" -c pass'
 reported "a relative script path"           a.sh "$SH"$'\n''python3 bin/tool.py'
+reported "a generated script in TMPDIR"     a.sh "$SH"$'\n''f="$(mktemp)"'$'\n''python3 "$f"'
 reported "an empty PYTHONPATH entry"        a.sh "$SH"$'\n'"$G"$'\n''PYTHONPATH="$L:${PYTHONPATH:-}" "$PY" "$LIB"'
 reported "a kept PYTHONPATH, no guard"      a.sh "$SH"$'\n''PYTHONPATH="$L${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$LIB"'
 reported "python starting python -c"        a.py $'import subprocess, sys\nsubprocess.run([sys.executable, "-c", "import json"])'
@@ -59,6 +60,7 @@ accepted "-I -c"                            a.sh "$SH"$'\n''python3 -I -c "impor
 accepted "-I on stdin"                      a.sh "$SH"$'\n''"$PY" -I - <<'\''PY'\'''$'\n''import json'$'\n''PY'
 accepted "-E with the prelude"              a.sh "$SH"$'\n'"python3 -E -c '$P; import json'"
 accepted "guard, then the prelude"          a.sh "$SH"$'\n'"$G"$'\n''"$PY" - <<'\''PY'\'''$'\n'"$P"$'\n''PY'
+accepted "a generated script with -I"       a.sh "$SH"$'\n''f="$(mktemp)"'$'\n''python3 -I "$f"'
 accepted "a plugin file"                    a.sh "$SH"$'\n''"$PY" "$LIB_DIR/tool.py" "$X_PY" "$@"'
 accepted "guard and a safe PYTHONPATH"      a.sh "$SH"$'\n'"$G"$'\n''PYTHONPATH="$L${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$LIB"'
 accepted "mentions that start nothing"      a.sh "$SH"$'\n''command -v python3 >/dev/null 2>&1 || echo "python3 not found"'

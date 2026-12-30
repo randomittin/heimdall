@@ -6269,7 +6269,7 @@ finally:
         except Exception:
             sys.stderr.write("")
 PYEOF
-    CAPFILE="$capfile" python3 "$pyf"
+    CAPFILE="$capfile" python3 -I "$pyf"
     rm -f "$pyf" 2>/dev/null || true
   else
     # No python3: tee raw NDJSON to both the capture file and the user.
