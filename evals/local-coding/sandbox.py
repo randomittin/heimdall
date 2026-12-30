@@ -67,6 +67,8 @@ def script_for(steps, repo):
 
 def replay(steps, repo):
     """Do what the script's tool calls would do, without a session."""
+    # All of it happens within a second, so a file edited to the same length would still look like the one Python compiled before the edit.
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     for step in script_for(steps, repo):
         for call in step.get("tools") or ([step] if "tool" in step else []):
             given = call["input"]
@@ -81,7 +83,7 @@ def replay(steps, repo):
                 with open(given["file_path"], "w", encoding="utf-8") as stream:
                     stream.write(text.replace(given["old_string"], given["new_string"]))
             elif call["tool"] == "Bash":
-                subprocess.run(["bash", "-c", given["command"]], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                subprocess.run(["bash", "-c", given["command"]], cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=120)
 
 
