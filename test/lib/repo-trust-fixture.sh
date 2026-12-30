@@ -14,6 +14,21 @@ export HEIMDALL_NO_TEAM_AUTOSHARE=1 HMD_AUTO_TEAM_DISABLE=1 HEIMDALL_NO_INTRO=1 
 mkdir -p "$HOME" "$HEIMDALL_HOME"
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n' > "$GIT_CONFIG_GLOBAL"
 
+# No suite here may reach a real assistant: every CLI hmd can launch is a stand-in that writes down its arguments and the prompt file it was given.
+STUBS="$W/stubs"; CLAUDE_LOG="$W/claude.log"; PROMPT_SEEN="$W/prompt.seen"; mkdir -p "$STUBS"; : > "$CLAUDE_LOG"
+cat > "$STUBS/claude" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$(basename "\$0") \$*" >> "$CLAUDE_LOG"
+case "\$*" in --version) echo '2.9.9 (Claude Code)' ;; esac
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = --append-system-prompt-file ]; then cat "\$2" > "$PROMPT_SEEN"; env | grep -E '^(ANTHROPIC|HMD_RUN_ID)' > "$W/claude.env"; fi
+  shift
+done
+exit 0
+STUB
+chmod +x "$STUBS/claude"; for _v in agy codex cursor-agent cursor gemini grok aider gh; do cp "$STUBS/claude" "$STUBS/$_v"; done
+export PATH="$STUBS:$PATH"
+
 RAN="$W/ran"; : > "$RAN"
 ran() { grep -qxF -- "$1" "$RAN" 2>/dev/null; }
 ran_reset() { : > "$RAN"; }

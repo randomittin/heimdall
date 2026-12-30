@@ -76,6 +76,8 @@ bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
 
 TMPROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPROOT"' EXIT
+# stop-lint asks whether the repository is trusted before it starts js/ts checkers: that question is answered from here, never from the operator's own home.
+export HOME="$TMPROOT/home" HEIMDALL_HOME="$TMPROOT/hmdhome"; mkdir -p "$HOME" "$HEIMDALL_HOME"
 
 echo "heimdall-stop-lint"
 
@@ -105,6 +107,8 @@ track() {
 # run_lint <case> [args...] → rc; stderr in $TMPROOT/err, stdout in $TMPROOT/out
 run_lint() {
   local d="$1"; shift
+  # Every case's repository is a trusted one: these cases are about what the checkers report. What an untrusted one gets is test/repo-trust.test.sh's subject.
+  printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$(cd "$d/repo" && pwd -P)" > "$HOME/.claude.json"
   TMPDIR="$d/tmp" CLAUDE_CODE_SESSION_ID="stoplint-$(basename "$d")" \
     HEIMDALL_STATE_FILE="$d/repo/heimdall-state.json" \
     "$LINT" --repo "$d/repo" "$@" 2>"$TMPROOT/err" 1>"$TMPROOT/out"

@@ -262,6 +262,11 @@ REPO="$(cd "$REPO" 2>/dev/null && pwd -P || echo "$REPO")"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 [ -z "$TRACKER" ] && TRACKER="$HERE/edit-tracker"
 STATE_TOOL="$HERE/heimdall-state"
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$HERE/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+fi
 
 # repo_relpath <abs-file> → prints the path relative to $REPO and returns 0 when
 # the file is a lint target of THIS repo; returns 1 otherwise. The directory is
@@ -629,9 +634,15 @@ for f in "${PY_FILES[@]:-}"; do
 done
 
 # --- js / ts -----------------------------------------------------------------
+# These checkers are the repository's own code: the binaries come from its node_modules, and an eslint configuration is a program whichever eslint reads it. They
+# start only in a repository the person trusts. Until then its js/ts files count as not checked, and a run that left files unchecked never earns lint_clean.
+UNTRUSTED=0
 if [ "${#JS_FILES[@]}" -gt 0 ]; then
   if [ -z "$BIOME" ] && [ -z "$ESLINT" ] && [ -z "$TSC" ]; then
     say "no js/ts linter found in $(rel "$REPO") (${#JS_FILES[@]} edited file(s) skipped; looked for biome, eslint, tsc — nothing installed)"
+  elif ! hmd_repo_trusted "$REPO"; then
+    UNTRUSTED=${#JS_FILES[@]}
+    hmd_repo_trust_note "$REPO"
   else
     TSC_OUT=""; TSC_STATE=""; TSC_RC=0
     if [ -n "$TSC" ] && budget_left; then
@@ -681,6 +692,7 @@ COMPLETE=true
 [ "$TIMEOUTS" -gt 0 ] && COMPLETE=false
 [ "$TOOL_ERRORS" -gt 0 ] && COMPLETE=false
 [ "$ENUM_FAILED" -eq 1 ] && COMPLETE=false
+[ "$UNTRUSTED" -gt 0 ] && COMPLETE=false
 
 if [ "$CHECKED" -gt 0 ] || [ "$SKIPPED_BUDGET" -gt 0 ] || [ "$MODE" = since-push ]; then
   verdict="clean"
@@ -689,6 +701,7 @@ if [ "$CHECKED" -gt 0 ] || [ "$SKIPPED_BUDGET" -gt 0 ] || [ "$MODE" = since-push
   extra=""; [ "$SKIPPED_BUDGET" -gt 0 ] && extra=", $SKIPPED_BUDGET skipped (budget ${BUDGET}s exhausted)"
   [ "$TIMEOUTS" -gt 0 ] && extra="$extra, $TIMEOUTS checker call(s) timed out (per-call cap ${PER_CALL}s) — verdict incomplete"
   [ "$TOOL_ERRORS" -gt 0 ] && extra="$extra, $TOOL_ERRORS checker call(s) failed to run (tool error, not lint findings) — verdict incomplete, lint_clean set false (reason tool-error)"
+  [ "$UNTRUSTED" -gt 0 ] && extra="$extra, $UNTRUSTED js/ts file(s) not checked: this repository is not trusted (hmd trust) — verdict incomplete"
   if [ "$SKIPPED_BUDGET" -gt 0 ] && [ "$MODE" = since-push ]; then extra="$extra; re-run with a larger --budget (the push gate refuses an incomplete lint run)"; fi
   say "${MODE_NOTE}$CHECKED file(s) checked, $verdict$extra"
 fi
@@ -701,7 +714,7 @@ if [ -z "$STATE" ]; then
 fi
 
 if [ -n "$STATE" ] && [ -f "$STATE" ] && [ -x "$STATE_TOOL" ] && command -v jq >/dev/null 2>&1 \
-   && { [ "$CHECKED" -gt 0 ] || [ "$SKIPPED_BUDGET" -gt 0 ] || [ "$MODE" = since-push ]; }; then
+   && { [ "$CHECKED" -gt 0 ] || [ "$SKIPPED_BUDGET" -gt 0 ] || [ "$UNTRUSTED" -gt 0 ] || [ "$MODE" = since-push ]; }; then
   tools_json="$(printf '%s\n' "${TOOLS_USED[@]:-}" | grep -v '^$' | jq -R . | jq -sc .)"
   paths_json="$(printf '%s\n' "${CHECKED_PATHS[@]:-}" | grep -v '^$' | jq -R . | jq -sc .)"
   scope_json=null
@@ -724,6 +737,7 @@ if [ -n "$STATE" ] && [ -f "$STATE" ] && [ -x "$STATE_TOOL" ] && command -v jq >
     --argjson tool_errors "$TOOL_ERRORS" \
     --argjson skipped "$SKIPPED_BUDGET" \
     --argjson excluded "$EXCLUDED" \
+    --argjson untrusted "$UNTRUSTED" \
     --arg shellcheck_severity "$SEVERITY" \
     --argjson paths "$paths_json" \
     --argjson scope "$scope_json" \
@@ -731,12 +745,12 @@ if [ -n "$STATE" ] && [ -f "$STATE" ] && [ -x "$STATE_TOOL" ] && command -v jq >
     --arg base_sha "$BASE_SHA" \
     --arg base_ref "$BASE_REF" \
     --arg reason "$REASON" \
-    '{at:$at, files:$files, checked:$checked, findings:$findings, tools:$tools, complete:$complete, timeouts:$timeouts, tool_errors:$tool_errors, skipped:$skipped, excluded:$excluded, shellcheck_severity:$shellcheck_severity, reason:$reason, paths:$paths, mode:$mode, base_sha:(if $base_sha == "" then null else $base_sha end), base_ref:(if $base_ref == "" then null else $base_ref end), scope:$scope, source:"heimdall-stop-lint"}')"
+    '{at:$at, files:$files, checked:$checked, findings:$findings, tools:$tools, complete:$complete, timeouts:$timeouts, tool_errors:$tool_errors, skipped:$skipped, excluded:$excluded, untrusted:$untrusted, shellcheck_severity:$shellcheck_severity, reason:$reason, paths:$paths, mode:$mode, base_sha:(if $base_sha == "" then null else $base_sha end), base_ref:(if $base_ref == "" then null else $base_ref end), scope:$scope, source:"heimdall-stop-lint"}')"
   # Never let a state-tool hiccup (lock contention, malformed file) escape.
   HEIMDALL_STATE_FILE="$STATE" "$STATE_TOOL" set '.quality_gates.lint_last_run' "$receipt" >/dev/null 2>&1 || true
   # lint_clean is EARNED by a complete run with no findings and set false by every other
-  # outcome: a finding, a checker that failed to run (reason tool-error), a timeout or an
-  # exhausted budget (reason incomplete). Leaving it as it was on those let an earlier
+  # outcome: a finding, a checker that failed to run (reason tool-error), a timeout, an
+  # exhausted budget or checkers left out because the repository is not trusted (reason incomplete). Leaving it as it was on those let an earlier
   # true survive a run that reached no verdict, and the push gate passed on it.
   if [ "$REASON" = clean ]; then LINT_CLEAN=true; else LINT_CLEAN=false; fi
   HEIMDALL_STATE_FILE="$STATE" "$STATE_TOOL" set '.quality_gates.lint_clean' "$LINT_CLEAN" >/dev/null 2>&1 || true

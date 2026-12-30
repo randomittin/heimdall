@@ -271,6 +271,15 @@ _hmd_agy_ensure_plugin() {
   return 0
 }
 
+# Is the open repository trusted (bin/lib/hmd_repo_trust.py says what that means)? Without the library nobody can have said yes, and nothing is asked.
+if ! { [ -r "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" ] && . "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh"; } 2>/dev/null; then
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+  hmd_repo_trust_fence() { return 0; }
+  hmd_repo_trust_ask() { return 0; }
+  hmd_repo_trust_cmd() { echo "  Error: hmd trust: bin/lib/hmd_repo_trust.sh is missing from $PLUGIN_DIR" >&2; return 1; }
+fi
+
 # Arrow-key selection menu helper (bin/lib/select.sh) — powers every interactive
 # prompt (the persona pick, the uninstall/reinstall confirms) with ↑/↓ + Enter
 # selection, j/k aliases, clean Ctrl-C abort (always restores the terminal), and
@@ -2232,7 +2241,7 @@ _hmd_resolve_backend_runtime() {
     else
       case "$subcmd" in
         local|secret) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|trust|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -3064,6 +3073,13 @@ case "${1:-}" in
     if [ -n "$_HMD_ENV_EXEC_BACKEND" ]; then export HMD_EXEC_BACKEND="$_HMD_ENV_EXEC_BACKEND"; else unset HMD_EXEC_BACKEND; fi
     HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
       exec "$NEW_BIN" "$@"
+    ;;
+  trust)
+    # hmd trust | --revoke | --status: the person's answer for this repository (bin/lib/hmd_repo_trust.sh). A yes needs a terminal.
+    shift
+    _hmd_trust_rc=0
+    hmd_repo_trust_cmd "$@" || _hmd_trust_rc=$?
+    exit "$_hmd_trust_rc"
     ;;
   rename)
     shift
@@ -5246,6 +5262,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall                  Interactive Claude session with heimdall powers"
   echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
+  echo "  heimdall trust [--revoke|--status]  May hmd use this repository's own linters, hooks, checks and planning notes?"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
