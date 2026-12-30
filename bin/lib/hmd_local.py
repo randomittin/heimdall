@@ -23,7 +23,8 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
 
 FAILOVER  In every strategy, a model that errors, hangs, gives no first token within first_token_seconds, is unloaded or crashes,
   answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it; the
-  takeover is noted on stderr (in a session: after claude exits). When the other one cannot take the request (hmd's own session
+  takeover is noted on stderr (in a session: after claude exits). The model asked last is not timed: a server busy elsewhere makes a
+  request slow, not failed. When the other one cannot take the request (hmd's own session
   prompts do not fit a 32K model), the reply is passed on as it comes, untimed and unchecked; when it takes over and does no better, the
   first reply is passed on as it came. Time spent queued behind your own requests is not counted. A tool session's text and tool input
   are held until 240 characters have arrived, so that a bad call after a short preamble can still be replaced; thinking is shown at

@@ -208,12 +208,13 @@ class Answer(object):
 class Guard(object):
     """One call of one model. open() reads the start of its stream; read1() and close() then stand for the http response's.
 
-    `limit`: the seconds it may take to its first token, and between tokens. None: no other model could take over, so it is waited
-    for as long as the server takes.
+    `limit`: the seconds it may take to its first token, and between tokens. None: it is waited for as long as the server takes.
+    `give_up`: asked when the first token is overdue whether this call may be given up on (None: it may).
     """
 
-    def __init__(self, turns, model, body, limit, stop=None):
+    def __init__(self, turns, model, body, limit, stop=None, give_up=None):
         self.model, self.body, self.limit = model, body, limit
+        self._give_up = give_up
         self.line = Stop(stop)
         self.late = False  # the first token did not come in time
         self.answer = Answer()
@@ -235,6 +236,9 @@ class Guard(object):
                 continue
             since = since or time.monotonic()
             if time.monotonic() - since >= self.limit:
+                if self._give_up is not None and not self._give_up():
+                    self.limit = None  # it is the one waited for: neither its start nor a pause in it is timed
+                    return
                 self.late = True
                 self.line.stop()
                 return

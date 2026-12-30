@@ -104,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         if how == "queue":
             LOCKS[model].acquire()
             time.sleep(0.3)
+        if how == "late":  # another process holds the slot longer than the limit, then it answers
+            time.sleep(1.2)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -525,6 +527,27 @@ started = time.time()
 reply, notes, error = run(eng, body("go"))
 check("an answer nobody read does not leave the next request untimed", said(reply) == "muse answer=7" and time.time() - started < 2,
       (said(reply), error, time.time() - started))
+
+# -- slow is not broken: the model asked last is waited for ------------------------
+for label, strategy, made in (("a session", "fast", body("go", tools=True)), ("a waterfall draft", "waterfall", body("go"))):
+    reset(qwen="late", muse="late")
+    reply, notes, error = run(engine(strategy), made)
+    check("both slots held past the limit: %s is answered, late" % label, error is None and said(reply) == "muse answer=7"
+          and called() == ["qwen", "muse"], (error, said(reply), called()))
+reset(qwen="late", muse="late")
+stream, notes, error = run(engine("fast"), body("go", tools=True), stream=True)
+check("both slots held past the limit: a streamed session is answered, late", error is None and "muse a" in str(stream), (error, stream))
+reset(qwen="late", muse="late")
+reply, notes, error = run(engine("ensemble"), body("HARD go"))
+check("ensemble, both slots held: one draft is given up on, never both", error is None and said(reply) in ("qwen answer=7", "muse answer=7"),
+      (error, said(reply), called()))
+reset(qwen="error", muse="late")
+reply, notes, error = run(engine("ensemble"), body("HARD go"))
+check("ensemble, a draft fails: the other is waited for", error is None and said(reply) == "muse answer=7", (error, said(reply), called()))
+reset(qwen="late", muse="hang")
+reply, notes, error = run(engine("fast"), body("go"))
+check("the last model's connection is closed on it: a clear error, not a time limit",
+      error is not None and "so did muse" in error.message and "stopped answering" in error.message, error)
 
 # -- only what a takeover could use is held ----------------------------------------
 def arrives(eng, made, marker):

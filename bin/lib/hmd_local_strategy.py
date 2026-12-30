@@ -340,8 +340,8 @@ class Engine(object):
         first = failure.reply if isinstance(failure, Unusable) else None
         ready = first_token if first is None else session if is_tool_request(body) else plain
         payload = at_effort(body, other, True, effort) if effort else prepared(body, other, True)
-        try:
-            return other, self._call(other, body, stream, payload, ready)
+        try:  # the last model asked is not timed: a server busy with other requests makes it slow, not failed
+            return other, self._call(other, body, stream, payload, ready, timed=False)
         except LocalError as exc:
             if first is not None:
                 self._say(notes, "%s did no better (%s); %s's reply is passed on as it came" % (other, exc.message, model))
@@ -353,14 +353,14 @@ class Engine(object):
                 raise
             raise LocalError("%s failed (%s) and so did %s (%s)" % (model, failure.message, other, exc.message), failure.status, failure.kind)
 
-    def _call(self, model, body, stream, payload, ready):
+    def _call(self, model, body, stream, payload, ready, timed=True, give_up=None):
         """("stream", (response, connection)) or ("message", dict): one model's answer to `payload`. `ready` says when a stream may be
         shown; None: no other model could take over, so nothing is held, timed or checked."""
         stop = getattr(self._request, "stop", None)
         if stop is not None and stop.stopped:
             raise LocalError("the client went away")
-        limit = None if ready is None else self.config["first_token_seconds"]
-        guard = Guard(self._turns, model, body, limit, stop).send(self.client, payload)
+        limit = self.config["first_token_seconds"] if timed and ready is not None else None
+        guard = Guard(self._turns, model, body, limit, stop, give_up).send(self.client, payload)
         try:
             if stream:
                 if ready is not None:
@@ -377,9 +377,9 @@ class Engine(object):
         guard.connection.close()
         return "message", guard.answer.readable()
 
-    def _complete(self, model, body, payload=None):
+    def _complete(self, model, body, payload=None, give_up=None):
         """The model's whole answer, read as a stream so that a hang or a crash is seen while it can still be replaced."""
-        return self._call(model, body, False, payload or prepared(body, model, True), whole)[1]
+        return self._call(model, body, False, payload or prepared(body, model, True), whole, give_up=give_up)[1]
 
     def handle(self, body, stream, notes, stop=None):
         """("message", dict) or ("stream", (response, connection)). `notes` collects what happened, for the person at a terminal.
@@ -452,15 +452,17 @@ class Engine(object):
         """Each model's complete answer, asked in parallel: ({model: message}, {model: error})."""
         drafts, failures = {}, {}
         stop = getattr(self._request, "stop", None)
+        spare = threading.Lock()  # taken by the first draft to fail or be overdue: only that one may be given up on
 
         def ask(model):
             self._request.stop = stop
             try:
-                message = self._complete(model, body)
+                message = self._complete(model, body, give_up=lambda: spare.acquire(False))
                 if not answer_text(message):
                     raise LocalError("%r gave no answer text (stop reason %r)" % (model, message.get("stop_reason")))
                 drafts[model] = message
             except LocalError as exc:
+                spare.acquire(False)  # the other draft is all there is now
                 failures[model] = exc
 
         workers = [threading.Thread(target=ask, args=(model,), daemon=True) for model in models]
