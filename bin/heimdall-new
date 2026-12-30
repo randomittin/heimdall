@@ -184,17 +184,52 @@ fi
 
 # Everything that can stop the session is asked BEFORE a directory exists, so a refusal leaves nothing behind.
 if [ -n "$START" ]; then
-  if ! command -v "$CLI" >/dev/null 2>&1; then
-    case "${HMD_BACKEND:-claude-code}" in
-      agy)        GET="https://antigravity.google/download (or set HMD_AGY_BIN)" ;;
-      cursor-cli) GET="https://cursor.com/cli (or set HMD_CURSOR_BIN)" ;;
-      codex)      GET="npm install -g @openai/codex (or set HMD_CODEX_BIN)" ;;
-      grok)       GET="xAI's Grok CLI from https://x.ai (or set HMD_GROK_BIN)" ;;
-      *)          GET="npm install -g @anthropic-ai/claude-code" ;;
+  # A bare `hmd` on claude goes through heimdall-wrap, which opens the wrap default: what is checked, and what can take a task, is that tool.
+  CHECK="${HMD_BACKEND:-claude-code}"
+  RAW=""  # the tool the wrap starts as it is, without this launcher
+  if [ "$START" = session ] && [ "$EXPLICIT" != 1 ] && [ "$CHECK" = claude-code ]; then
+    TOOL="$(cd / && "$BIN_DIR/heimdall-wrap" default 2>/dev/null || true)"
+    case "$TOOL" in
+      ''|claude) ;;
+      agy) CHECK=agy; CLI="${HMD_AGY_BIN:-agy}" ;;  # the wrap brings agy back through this launcher
+      *)  # every other tool is started as it is
+        RAW="$TOOL"
+        case "$TOOL" in
+          cursor) NAMES="cursor cursor-agent agent" ;;  # the names heimdall-wrap looks for
+          codex)  NAMES="codex openai" ;;
+          *)      NAMES="$TOOL" ;;
+        esac
+        CHECK="$TOOL"; CLI="$TOOL"
+        for candidate in $NAMES; do
+          if command -v "$candidate" >/dev/null 2>&1; then CLI="$candidate"; break; fi
+        done
+        ;;
     esac
-    printf "  Error: the %s CLI ('%s') is not installed, so no project was created.\n" "${HMD_BACKEND:-claude-code}" "$CLI" >&2
+  fi
+  if ! command -v "$CLI" >/dev/null 2>&1; then
+    case "$CHECK" in
+      agy)               GET="https://antigravity.google/download (or set HMD_AGY_BIN)" ;;
+      cursor-cli|cursor) GET="https://cursor.com/cli (or set HMD_CURSOR_BIN)" ;;
+      codex)             GET="npm install -g @openai/codex (or set HMD_CODEX_BIN)" ;;
+      grok)              GET="xAI's Grok CLI from https://x.ai (or set HMD_GROK_BIN)" ;;
+      claude-code|local) GET="npm install -g @anthropic-ai/claude-code" ;;
+      *)                 GET="install $CHECK, or pick another tool: hmd wrap claude --default" ;;
+    esac
+    printf "  Error: the %s CLI ('%s') is not installed, so no project was created.\n" "$CHECK" "$CLI" >&2
     printf '  Get it: %s\n  Or only create the project: hmd new --no-open\n' "$GET" >&2
     exit 1
+  fi
+  # heimdall-wrap hands a task to the tools whose prompt argument hmd knows (the same list is in its launch_tool); for any other, say so now.
+  if [ -n "$TASK" ] && [ -n "$RAW" ]; then
+    case "$RAW:${CLI##*/}" in
+      codex:codex|grok:grok|cursor:cursor-agent|cursor:agent) ;;
+      *)
+        case "$RAW" in codex|cursor) VIA="$RAW" ;; *) VIA=claude ;; esac
+        printf '  Error: a bare hmd here opens %s itself (your hmd wrap default), and hmd cannot hand it a task, so no project was created.\n' "$RAW" >&2
+        printf '  Run: hmd via %s new ... "your task"   (or leave the task out)\n' "$VIA" >&2
+        exit 1
+        ;;
+    esac
   fi
   # local also needs a model server: one that answers, or one hmd knows how to start.
   if [ "${HMD_BACKEND:-}" = local ] && ! SERVER="$("$BIN_DIR/heimdall-local" status 2>/dev/null)"; then
@@ -224,6 +259,20 @@ if [ "$RAW_PHYS" = "/" ]; then
   printf "  Note: cannot create project in '/'; using fallback base: %s\n" "$BASE"
 fi
 
+# A run that cannot finish leaves no half-made project: the folder it made goes if it holds only what `git init` and `heimdall-init` put there.
+abandon() {
+  local others
+  echo "  Error: $1 failed in $TARGET" >&2
+  others="$(ls -A "$TARGET" | grep -vxE '\.git|\.heimdall|\.gitignore|AGENTS\.md' | tr '\n' ' ' || true)"
+  if [ -z "$others" ]; then
+    rm -rf "$TARGET"
+    echo "  The unfinished folder was removed: run the same command again." >&2
+  else
+    printf '  The folder is kept: it holds files this run did not make (%s).\n  To finish it: cd "%s" && git init && hmd init\n' "${others% }" "$TARGET" >&2
+  fi
+  exit 1
+}
+
 TARGET=""
 IS_DEFAULT=0
 if [ "$HAS_NAME" -eq 1 ]; then
@@ -232,7 +281,7 @@ if [ "$HAS_NAME" -eq 1 ]; then
     echo "  Error: target already exists: $TARGET" >&2
     exit 1
   fi
-  mkdir -p "$TARGET" || { echo "  Error: could not create directory: $TARGET" >&2; exit 1; }
+  mkdir "$TARGET" || { echo "  Error: could not create directory: $TARGET" >&2; exit 1; }  # no -p: only this run can have made it
   TARGET="$(hmd_phys_dir "$TARGET" 2>/dev/null || printf '%s' "$TARGET")"
 else
   IS_DEFAULT=1
@@ -242,20 +291,14 @@ else
   }
 fi
 
-if ! git -C "$TARGET" init -q; then
-  echo "  Error: git init failed in $TARGET" >&2
-  exit 1
-fi
+git -C "$TARGET" init -q || abandon "git init"
 
 if [ "$IS_DEFAULT" -eq 1 ]; then
   hmd_mark_pending_rename "$TARGET" "$(basename "$TARGET")" || true
 fi
 
 if [ -x "$INIT_BIN" ]; then
-  ( cd "$TARGET" && "$INIT_BIN" ) || {
-    echo "  Error: heimdall-init failed in $TARGET" >&2
-    exit 1
-  }
+  ( cd "$TARGET" && "$INIT_BIN" ) || abandon "heimdall-init"
 fi
 
 printf '  Created project: %s\n' "$TARGET"

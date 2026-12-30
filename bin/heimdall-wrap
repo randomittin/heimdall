@@ -37,6 +37,10 @@
 # broken pipelines without turning any single non-zero into an unwind.
 set -uo pipefail
 
+# the task `hmd new` hands its session: out of the environment before anything is started here (git, headroom); only bin/heimdall gets it back
+NEW_TASK="${HMD_NEW_SESSION_TASK:-}"
+unset HMD_NEW_SESSION_TASK
+
 SELF="$0"
 if command -v readlink >/dev/null 2>&1; then
   SELF="$(readlink -f "$0" 2>/dev/null || readlink "$0" 2>/dev/null || echo "$0")"
@@ -322,8 +326,8 @@ launch_tool() {
 
   if [ -x "$BIN_DIR/heimdall" ]; then
     case "$tool" in
-      claude) HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall" ;;
-      agy)    HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall" --backend agy ;;
+      claude) HMD_NEW_SESSION_TASK="$NEW_TASK" HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall" ;;
+      agy)    HMD_NEW_SESSION_TASK="$NEW_TASK" HEIMDALL_WRAP_LAUNCHED=1 exec "$BIN_DIR/heimdall" --backend agy ;;
     esac
   fi
   local real; real="$(real_binary "$tool")"
@@ -335,6 +339,15 @@ launch_tool() {
   # cursor/codex/gemini/aider instead — so setting it would not guard anything,
   # it would only plant HEIMDALL_WRAP_LAUNCHED=1 in that tool's environ and in
   # every descendant, disarming bare `hmd` for the rest of the session.
+  if [ -n "$NEW_TASK" ]; then
+    case "$tool:${real##*/}" in  # one prompt argument each; bin/heimdall-new refuses a task for any other tool before it creates anything
+      codex:codex|grok:grok|cursor:cursor-agent|cursor:agent)
+        case "$NEW_TASK" in -*) NEW_TASK=" $NEW_TASK" ;; esac  # a prompt, never an option
+        exec "$real" "$NEW_TASK"
+        ;;
+    esac
+    printf 'hmd: %s was not given the task (hmd does not know how to hand it one)\n' "$tool" >&2
+  fi
   exec "$real"
 }
 

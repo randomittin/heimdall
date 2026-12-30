@@ -241,14 +241,8 @@ _hmd_sv_allowed() {
   return 1
 }
 
-# The task `hmd new` was given (HMD_NEW_SESSION_TASK, exported by bin/heimdall-new) is the first prompt of the FIRST session this launcher starts, in that
-# backend's own form, and of no other. It is taken out of the environment here, so the session, its hooks and a relaunched launcher never see it, and it is
-# kept out of _HMD_SV_ARGS, which restarts, retargets and switches reuse.
-_hmd_sv_take_task() {
-  _HMD_SV_TASK=${HMD_NEW_SESSION_TASK:-}
-  unset HMD_NEW_SESSION_TASK
-}
-
+# The task `hmd new` was given (_HMD_SV_TASK, which bin/heimdall takes out of the environment as it starts) is the first prompt of the FIRST session this
+# launcher starts, in that backend's own form, and of no other: it is kept out of _HMD_SV_ARGS, which restarts, retargets and switches reuse.
 # _HMD_SV_FIRST: the arguments of the next start -- _HMD_SV_ARGS, with the task added the one time there is one
 _hmd_sv_first_args() {
   local task=${_HMD_SV_TASK:-} last preamble=""
@@ -469,7 +463,6 @@ hmd_supervised_launch() {
   _HMD_SV_BACKEND=${backend:-claude-code}
   _HMD_SV_BIN=$bin
   _HMD_SV_ARGS=("$@")
-  _hmd_sv_take_task
   _hmd_sv_carried
   if [ "$(_hmd_sv_lc "${HMD_AUTO_RESTART:-}")" = off ] || [ "${HMD_SUPERVISED:-}" != 1 ] || ! _hmd_sv_setup; then
     _hmd_sv_allowed "$_HMD_SV_BIN" "$@" || return 1

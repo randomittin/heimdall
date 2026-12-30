@@ -47,7 +47,8 @@ case "${1:-}" in --version|-v|version|plugins|plugin|mcp) exit 0 ;; esac
 {
   printf '== LAUNCH %s\n' "${0##*/}"
   printf 'CWD<%s>\nPWD<%s>\nTOP<%s>\n' "$(pwd -P)" "$PWD" "$(git rev-parse --show-toplevel 2>/dev/null)"
-  printf 'ROOT<%s>\nPROJECT<%s>\nTASKENV<%s>\n' "${HEIMDALL_REPO_ROOT:-}" "${HMD_PROJECT:-}" "${HMD_NEW_SESSION_TASK:-}"
+  printf 'ROOT<%s>\nPROJECT<%s>\nTASKENV<%s>\n' "${HEIMDALL_REPO_ROOT:-}" "${HMD_PROJECT:-}" "${HMD_NEW_SESSION_TASK-unset}"
+  env | grep -E '^(HMD|HEIMDALL|SUPERX|CLAUDE_PROJECT|ANTHROPIC_BASE)' | grep -vE '^[A-Z_]*(RUN_ID|_PID|RESTART|PREAMBLE|RUN_COUNTED)[A-Z_]*=' | sort | sed 's/.*/ENV<&>/'
   for a in "$@"; do printf 'ARG<%s>\n' "$a"; done
   printf '== END\n'
 } >> "$STUB_LOG"
@@ -55,7 +56,25 @@ for a in "$@"; do [ "$a" != -p ] || printf '{"type":"result","result":"stub done
 exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$STUBS/claude"
-for n in agy cursor-agent codex grok; do cp "$STUBS/claude" "$STUBS/$n"; done
+for n in agy cursor-agent codex grok aider; do cp "$STUBS/claude" "$STUBS/$n"; done
+
+# git as the launcher finds it: it records any call that still sees the task, and fails `git init` on demand
+REAL_GIT="$(command -v git)"
+cat > "$STUBS/git" <<EOF
+#!/usr/bin/env bash
+[ -z "\${HMD_NEW_SESSION_TASK+x}" ] || printf 'git %s\n' "\$*" >> "$T/leaks"
+case " \$* " in *" init -q "*) [ -z "\${FAIL_GIT_INIT:-}" ] || exit 1 ;; esac
+exec "$REAL_GIT" "\$@"
+EOF
+cat > "$PLUG/bin/heimdall-agy-sidecar" <<EOF
+#!/usr/bin/env bash
+[ -z "\${HMD_NEW_SESSION_TASK+x}" ] || printf 'sidecar %s\n' "\$*" >> "$T/leaks"
+printf 'sidecar %s\n' "\$*" >> "$T/sidecar-calls"
+EOF
+chmod +x "$STUBS/git" "$PLUG/bin/heimdall-agy-sidecar"
+: > "$T/leaks"; : > "$T/sidecar-calls"
+# no run may reach a real local model server: a closed port, until the local journeys name the fake one
+printf '{"base_url": "http://127.0.0.1:1"}\n' > "$HOME_DIR/.heimdall/local.json"
 
 # the pty runner: the launcher gets a real tty on stdin, stdout and stderr
 cat > "$T/pty-run.py" <<'EOF'
@@ -144,7 +163,7 @@ has "the task is agy's interactive first prompt" "$S" $'ARG<-i>\nARG<build a tod
 hasnt "interactive, not one-shot" "$S" "ARG<-p>"
 has "HEIMDALL_REPO_ROOT points at the new project" "$S" "ROOT<$W/shop2>"
 has "a stale HMD_PROJECT is dropped" "$S" "PROJECT<>"
-has "the task does not stay in the session's environment" "$S" "TASKENV<>"
+has "the task does not stay in the session's environment" "$S" "TASKENV<unset>"
 
 echo "== one argument with spaces is a task, not a name =="
 W3="$T/w3"; mkdir -p "$W3"
@@ -265,12 +284,75 @@ expect "no session for a rejected name" "$(launches)" 0
 
 echo "== the task goes to the first start only =="
 got="$(bash -c '. "$1"
-  _HMD_SV_BACKEND=claude-code; _HMD_SV_ARGS=(--agent heimdall); HMD_NEW_SESSION_TASK="build it"
-  _hmd_sv_take_task; echo "env=[${HMD_NEW_SESSION_TASK:-}]"
+  _HMD_SV_BACKEND=claude-code; _HMD_SV_ARGS=(--agent heimdall); _HMD_SV_TASK="build it"
   _hmd_sv_first_args; printf "%s|" "${_HMD_SV_FIRST[@]}"; echo
   _hmd_sv_first_args; printf "%s|" "${_HMD_SV_FIRST[@]}"; echo
   printf "%s|" "${_HMD_SV_ARGS[@]}"; echo' _ "$REPO/bin/lib/hmd_supervise.sh" 2>&1)"
-expect "a restart or a switch reuses the arguments without it" "$got" $'env=[]\n--agent|heimdall|--|build it|\n--agent|heimdall|\n--agent|heimdall|'
+expect "a restart or a switch reuses the arguments without it" "$got" $'--agent|heimdall|--|build it|\n--agent|heimdall|\n--agent|heimdall|'
+
+echo "== the old project's saved backend does not follow into the new one =="
+mkdir -p "$T/rw2/old/.planning"; git -C "$T/rw2/old" init -q
+printf '{"ai_backend":{"selected":"grok"}}\n' > "$T/rw2/old/.planning/settings.json"
+rm -f "$HOME_DIR/.heimdall/ai-backend" "$HOME_DIR/.heimdall/wrap-default"  # no global default at all
+run tty "$T/rw2/old" -- new matchx
+hasnt "the new Claude session has no HMD_EXEC_BACKEND" "$(blocks claude)" "ENV<HMD_EXEC_BACKEND="
+expect "no grok session" "$(blocks grok)" ""
+has "claude opened in the new project" "$(blocks claude)" "CWD<$T/rw2/matchx>"
+A="$(blocks claude | grep '^ENV<')"
+run tty "$T/rw2/matchx" --
+B="$(blocks claude | grep '^ENV<')"
+expect "the session hmd new opens has the environment of cd x && hmd" "$A" "$B"
+run tty "$T/rw2/old" HMD_EXEC_BACKEND=codex -- new keepexec
+has "an HMD_EXEC_BACKEND the user set is kept" "$(blocks claude)" "ENV<HMD_EXEC_BACKEND=codex>"
+
+echo "== a grok wrap default, no saved backend: the task reaches grok =="
+rm -f "$HOME_DIR/.heimdall/ai-backend"
+printf 'grok\n' > "$HOME_DIR/.heimdall/wrap-default"
+run tty "$W" -- new wrapped "$TASK"
+S="$(blocks grok)"
+expect "exit 0" "$RC" 0
+has "grok opened in the new project" "$S" "CWD<$W/wrapped>"
+has "with the task as its prompt" "$S" "ARG<build a todo app>"
+has "and HMD_NEW_SESSION_TASK unset in its environment" "$S" "TASKENV<unset>"
+expect "cd line once" "$(cd_lines "$W/wrapped")" 1
+run tty "$W" -- new wrapped-bare
+S="$(blocks grok)"
+has "without a task grok opens in the new project, as cd x && hmd does" "$S" "CWD<$W/wrapped-bare>"
+hasnt "with no prompt" "$S" "ARG<"
+mv "$STUBS/grok" "$T/grok.stub"
+run tty "$W" PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" -- new wrapped-gone
+if [ "$RC" -ne 0 ] && [ ! -e "$W/wrapped-gone" ]; then ok "a wrap default that is not installed: nothing left behind"; else bad "a wrap default that is not installed: nothing left behind" "$(out)"; fi
+mv "$T/grok.stub" "$STUBS/grok"
+printf 'aider\n' > "$HOME_DIR/.heimdall/wrap-default"
+run tty "$W" -- new unfed "$TASK"
+if [ "$RC" -ne 0 ] && [ ! -e "$W/unfed" ]; then ok "a tool hmd cannot hand a task: refused before anything is created"; else bad "a tool hmd cannot hand a task: refused before anything is created" "$(out)"; fi
+expect "no session" "$(launches)" 0
+has "it says how to give the task anyway" "$(out)" "hmd via claude new"
+rm -f "$HOME_DIR/.heimdall/wrap-default"
+
+echo "== a task stays out of everything the launcher starts =="
+run tty "$W" HEIMDALL_NO_AGY_SIDECAR=0 -- via agy new quiet-env "$TASK"
+has "the agy sidecar ran" "$(cat "$T/sidecar-calls")" "sidecar"
+run tty "$W" -- new quiet-wrap "$TASK"
+has "through the wrap, claude still gets the task" "$(blocks claude)" $'ARG<-->\nARG<build a todo app>'
+expect "no git call and no sidecar saw the task, in any journey" "$(head -5 "$T/leaks")" ""
+
+echo "== a creation that fails takes back only what it made =="
+cp "$PLUG/bin/heimdall-init" "$T/init.real"
+printf '#!/usr/bin/env bash\nmkdir -p .heimdall && : > .heimdall/half && : > AGENTS.md\nexit 1\n' > "$PLUG/bin/heimdall-init"
+run plain "$W" -- new halfway
+expect "a failed init is an error" "$RC" 1
+if [ ! -e "$W/halfway" ]; then ok "the half-made folder is gone"; else bad "the half-made folder is gone" "$(out)"; fi
+printf '#!/usr/bin/env bash\n: > notes.txt\nexit 1\n' > "$PLUG/bin/heimdall-init"
+run plain "$W" -- new keeps
+if [ -f "$W/keeps/notes.txt" ]; then ok "a folder holding other files is kept"; else bad "a folder holding other files is kept" "$(out)"; fi
+has "with how to continue" "$(out)" "hmd init"
+cp "$T/init.real" "$PLUG/bin/heimdall-init"
+run plain "$W" -- new halfway
+expect "the retry works" "$RC" 0
+expect "a fresh project holds nothing a failed run could not take back" "$(ls -A "$W/halfway" | grep -vxE '\.git|\.heimdall|\.gitignore|AGENTS\.md')" ""
+run plain "$W" FAIL_GIT_INIT=1 -- new nogit
+if [ "$RC" -eq 1 ] && [ ! -e "$W/nogit" ]; then ok "a failed git init leaves nothing"; else bad "a failed git init leaves nothing" "$(out)"; fi
 
 echo "== help =="
 run plain "$W" -- new --help
