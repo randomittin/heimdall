@@ -2220,7 +2220,7 @@ _hmd_resolve_backend_runtime() {
     else
       case "$subcmd" in
         local) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -3470,8 +3470,8 @@ EOF
     fi
     echo "error: heimdall-hooks not found at $_hk" >&2; exit 2
     ;;
-  skills)
-    # `hmd skills list|why|lock|suggest|install|consent|allow`: what hmd installs for you, and why (3.x M1, T6.3 of
+  skills|plugins)
+    # `hmd skills list|why|lock|suggest|install|consent|allow|no|on|off` (`hmd plugins` is the same command): what hmd installs for you, and why (3.x M1, T6.3 of
     # docs/superpowers/plans/2026-11-12-3x-m1-skill-registry.md). Pass-through to bin/heimdall-skills, which picks the
     # module that owns the command (bin/lib/skills_cli_read.py, bin/lib/skills_cli_install.py). `hmd skills list` is
     # two words, so without this arm it fell through to the task-prompt path below and started a Claude run with
@@ -5475,6 +5475,7 @@ PYEOF
 
   echo ""
   echo "  Commands:"
+  echo "    heimdall plugins suggest [\"task\"]     Which plugin fits this project or task"
   echo "    heimdall --skills                    List installed & available skills"
   echo "    heimdall --skills install <name>     Install from registry"
   echo "    heimdall --skills install owner/repo Install from GitHub"

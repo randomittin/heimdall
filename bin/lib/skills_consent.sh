@@ -75,7 +75,7 @@ _HMD_SC_PY_USABLE='import json, sys
 sys.exit(0 if isinstance(json.load(open(sys.argv[1], encoding="utf-8")), dict) else 1)'
 
 # The manifest's words about one id: kind, ref, source, why -- four lines, printable ASCII, empty when it does not say.
-_HMD_SC_PY_LOOKUP='import json, re, sys
+_HMD_SC_PY_LOOKUP='import json, os, re, sys
 
 def clean(value, cap):
     return re.sub(r"[^ -~]", "?", value).strip()[:cap] if isinstance(value, str) else ""
@@ -93,6 +93,16 @@ try:
                 source = "github.com/" + repo if repo else None
             rows = [entry["kind"], entry.get("ref") or repo, source, entry.get("why")]
             break
+    if not rows:  # a plugin the entries do not list: named by the `suggest` block, or one of hmd own marketplace
+        for item in doc.get("suggest", []):
+            if item["id"] == sys.argv[2] and "ref" in item:
+                rows = ["plugin", item["ref"], doc["marketplaces"][item["marketplace"]]["source"], item["does"]]
+        own = os.path.join(os.path.dirname(sys.argv[1]), ".claude-plugin", "marketplace.json")
+        if not rows and sys.argv[2] != "hmd" and os.path.isfile(own):
+            with open(own, encoding="utf-8") as handle:
+                for item in json.load(handle)["plugins"]:
+                    if item["name"] == sys.argv[2]:
+                        rows = ["plugin", item["name"] + "@heimdall", doc["marketplaces"]["heimdall"]["source"], item.get("description")]
 except Exception as exc:
     sys.exit("skills-consent: cannot read the manifest %s: %s" % (sys.argv[1], type(exc).__name__))
 for value in rows:

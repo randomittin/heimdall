@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""plugin_suggest.py -- which plugin fits this request or this project, and the one line that says so.
+
+    plugin_suggest.py hook PPID        the UserPromptSubmit hook (bin/heimdall-plugin-suggest): the hook JSON on stdin,
+                                       at most ONE suggestion on stdout
+
+The data is hmd's own: the plugins of .claude-plugin/marketplace.json (all but `hmd` itself, so a new one appears with no
+other edit), and the third-party plugins of skills.manifest.json that its `suggest` block names. `hmd plugins suggest` and
+`hmd plugins install` (bin/lib/skills_cli_install.py) use the same list, and installing stays behind the consent gate.
+Nothing here installs, fetches or sends anything.
+
+WHAT THE HOOK KEEPS. The prompt is matched in memory and never stored: $HEIMDALL_HOME/plugin-suggest.json holds only plugin
+ids, a hash of the project path, session ids and the off switch. It is written BEFORE the line is printed: a state that
+cannot be read or written means silence, so a suggestion can never repeat.
+
+WHAT IT PRINTS. The install command is built from the validated id alone. Manifest text is held to a safe charset by the
+validator and cleaned again here, marketplace descriptions are cleaned here, a project file name is never echoed, and the
+model is told the id and the two commands only, never a plugin's own words.
+
+stdlib only; run as `python3 -I`.
+"""
+import contextlib
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+LIB_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
+import skills_resolver  # noqa: E402
+
+ROOT = os.path.normpath(os.path.join(LIB_DIR, "..", ".."))
+MANIFEST = os.path.join(ROOT, "skills.manifest.json")
+MARKETPLACE = os.path.join(ROOT, ".claude-plugin", "marketplace.json")
+INTENTS_FILE = os.path.join(LIB_DIR, "plugin_intents.txt")
+SELF_PLUGIN = "hmd"
+OWN_MARKETPLACE = "heimdall"
+ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+SESSION_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+STATE_NAME = "plugin-suggest.json"
+MAX_PROMPT = 4000
+KEPT_SESSIONS = 100
+WHY_NOW = {
+    "browser": "your request needs a browser",
+    "design": "your request is UI or design work",
+    "database": "your request involves a database",
+    "slack": "your request mentions Slack",
+    "mcp": "your request is MCP or tool-server work",
+}
+URL_RE = re.compile(r"\b(?:https?|ftp|file):\S*|\bwww\.\S+", re.I)
+UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ,.:()+'&/-]+")
+# A plugin description that reads as an instruction is not repeated: a neutral line stands in for it.
+COMMAND_RE = re.compile(r"\b(?:install|run|execute|curl|wget|sudo|ignore|disregard)\b|--\w|\brm\b|\bsh\b", re.I)
+
+
+# ---- text -------------------------------------------------------------------------------------------------------------
+
+def clean(value, cap=90):
+    """One short printable line with no URL and no shell punctuation; empty for anything that is not text."""
+    if not isinstance(value, str):
+        return ""
+    text = UNSAFE_RE.sub(" ", URL_RE.sub("", value))
+    return " ".join(text.split())[:cap].strip(" .,:-")
+
+
+def describe(value, fallback):
+    """A plugin's own description as its first sentence, or the fallback when it is empty or reads as an instruction."""
+    text = clean(value.split(". ")[0] if isinstance(value, str) else "")
+    return text if text and not COMMAND_RE.search(text) else fallback
+
+
+# ---- intents ----------------------------------------------------------------------------------------------------------
+
+def load_intents(path=INTENTS_FILE):
+    """{intent: pattern} from the word list the shell prefilter reads too, so the two cannot disagree."""
+    found = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            name, _, alternation = line.rstrip("\n").partition("\t")
+            if name and alternation:
+                found[name] = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % alternation, re.I)
+    return found
+
+
+def intents_in(text, intents=None):
+    intents = load_intents() if intents is None else intents
+    return {name for name, pattern in intents.items() if pattern.search(text)}
+
+
+def word_in(word, text):
+    return re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(word), text, re.I) is not None
+
+
+# ---- the list ---------------------------------------------------------------------------------------------------------
+
+def own_entries(path=MARKETPLACE):
+    """hmd's own optional plugins as manifest-shaped entries. A missing or damaged marketplace file is no plugins, and a
+    name that is not a plain id is skipped."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            listed = json.load(handle)["plugins"]
+        intents = load_intents()
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    found = []
+    for item in listed if isinstance(listed, list) else []:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or name == SELF_PLUGIN or not ID_RE.fullmatch(name):
+            continue
+        tags = [t for key in ("keywords", "tags") if isinstance(item.get(key), list) for t in item[key] if isinstance(t, str)]
+        tags += [item["category"]] if isinstance(item.get("category"), str) else []
+        blob = " ".join([name, str(item.get("description", ""))] + tags)
+        does = describe(item.get("description"), "an optional hmd plugin")
+        found.append({"id": name, "kind": "plugin", "ref": "%s@%s" % (name, OWN_MARKETPLACE), "marketplace": OWN_MARKETPLACE,
+                      "install": True, "tier": "own", "why": does, "legacy": [],
+                      "hint": {"intents": sorted(intents_in(blob, intents)), "does": does, "maker": "", "own": True,
+                               "cloud": "cloud" in [t.lower() for t in tags]}})
+    return found
+
+
+def all_entries(doc, marketplace=MARKETPLACE):
+    """Every entry a plugin command knows: the manifest's (each with its `suggest` hint, or none), then the plugins only the
+    `suggest` block names, then hmd's own. An id is listed once; the manifest wins."""
+    hints = {item["id"]: item for item in doc.get("suggest", [])}
+    merged = [dict(entry, hint=hints.get(entry["id"])) for entry in doc["entries"]]
+    taken = {entry["id"] for entry in merged}
+    for ident, hint in hints.items():
+        if ident not in taken:
+            taken.add(ident)
+            merged.append({"id": ident, "kind": "plugin", "ref": hint["ref"], "marketplace": hint["marketplace"], "install": True,
+                           "tier": "extra", "why": hint["does"], "legacy": [], "explicit_consent": True, "hint": hint})
+    return merged + [entry for entry in own_entries(marketplace) if entry["id"] not in taken]
+
+
+def has_files(entry, project):
+    hint = entry.get("hint") or {}
+    return any(skills_resolver.project_matches(project, pattern) for pattern in hint.get("files", []))
+
+
+def rank(entries, request, project, in_session, local):
+    """The entries that fit `request`, best first, as (entry, why now). In a session a vendor's plugin needs its own word, or its
+    project files on top of the request; `local` drops the ones that send data to a cloud service."""
+    wanted = intents_in(request)
+    scored = []
+    for order, entry in enumerate(entries):
+        hint = entry.get("hint")
+        if not hint or (local and hint.get("cloud")):
+            continue
+        matched = [name for name in hint.get("intents", []) if name in wanted]
+        named = word_in(entry["id"], request) or any(word_in(word, request) for word in hint.get("words", []))
+        if not matched and not named:
+            continue
+        files = has_files(entry, project)
+        if in_session and hint.get("vendor") and not (named or (files and matched)):
+            continue
+        intent = (matched or hint.get("intents") or [""])[0]
+        why = WHY_NOW.get(intent, "your request fits it")
+        if files:
+            why += " and this project has its files"
+        score = 4 * named + 3 * files + 2 * len(matched) + bool(hint.get("own"))
+        scored.append((-score, order, entry, why))
+    return [(entry, why) for _score, _order, entry, why in sorted(scored, key=lambda row: row[:2])]
+
+
+def maker_of(entry):
+    hint = entry.get("hint") or {}
+    if hint.get("own"):
+        return "hmd's own"
+    maker = clean(hint.get("maker"), 40)
+    return "third party: %s" % maker if maker else "third party"
+
+
+def origin_of(doc, entry):
+    """`source, pin` of a third-party entry, from the pinned manifest only."""
+    if entry["kind"] == "github-skill":
+        return "source github.com/%s, pin none" % clean(entry["repo"], 80)
+    market = doc["marketplaces"].get(entry.get("marketplace"), {})
+    return "source %s, pin %s" % (clean(market.get("source"), 80) or "unknown", clean(market.get("pin"), 40) or "none")
+
+
+def does_of(entry):
+    hint = entry.get("hint") or {}
+    return clean(hint.get("does")) or describe(entry.get("why", "").split("; ")[0], "a plugin from the curated list")
+
+
+def session_line(doc, entry, why):
+    """The one line the person sees."""
+    ident = entry["id"]
+    if (entry.get("hint") or {}).get("own"):
+        who = maker_of(entry)
+    else:
+        who = "%s; %s; it runs code on this machine" % (maker_of(entry), origin_of(doc, entry))
+    return "hmd tip: %s: %s (%s). Why now: %s. Install: hmd plugins install %s  | never again: hmd plugins no %s" % (
+        ident, does_of(entry), who, why, ident, ident)
+
+
+def agent_note(ident):
+    return ("hmd already showed the person a one-line suggestion for the plugin %s. Do not repeat it. Only if they say yes, run "
+            "`hmd plugins install %s` (exit 3 = ask them, then add --yes; never add it on your own). If they say no, run "
+            "`hmd plugins no %s`." % (ident, ident, ident))
+
+
+# ---- state ------------------------------------------------------------------------------------------------------------
+
+def state_path(environ=os.environ):
+    return os.path.join(environ.get("HEIMDALL_HOME") or os.path.expanduser("~/.heimdall"), STATE_NAME)
+
+
+def load_state(path=None):
+    """The state, {} when there is none yet, None when it is there but cannot be used."""
+    try:
+        with open(path or state_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def strings(value):
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def save_state(state, path=None):
+    """Atomic, 0600 -> True on success."""
+    path = path or state_path()
+    temp = None
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        handle, temp = tempfile.mkstemp(prefix=".plugin-suggest-", dir=os.path.dirname(path))
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(state, out, sort_keys=True)
+        os.replace(temp, path)
+        return True
+    except OSError:
+        if temp:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+        return False
+
+
+def update_state(**changes):
+    """Set keys (None removes one) -> True on success. A state that cannot be read is left alone."""
+    state = load_state()
+    if state is None:
+        return False
+    for key, value in changes.items():
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+    return save_state(state)
+
+
+def said_no():
+    return set(strings((load_state() or {}).get("no")))
+
+
+def add_no(ident):
+    return update_state(no=sorted(said_no() | {ident}))
+
+
+def project_key(project):
+    return hashlib.sha256(os.path.realpath(project).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+# ---- the hook ---------------------------------------------------------------------------------------------------------
+
+def one_shot(ppid):
+    """True for a `claude -p` whose answer a suggestion would end up in. Anything that cannot be told is False."""
+    try:
+        import hmd_one_shot
+        return hmd_one_shot.verdict(int(ppid)) == hmd_one_shot.ONE_SHOT
+    except Exception:  # an unreadable process table must not break a prompt
+        return False
+
+
+def suggestion(data, environ, ppid=""):
+    """The hook's JSON answer for one prompt, or None."""
+    prompt = data.get("prompt")
+    session = str(data.get("session_id") or "")
+    # A task notification, a slash command and hmd's own injected blocks are not the person asking for anything.
+    if not isinstance(prompt, str) or prompt.lstrip().startswith(("<", "/")) or not SESSION_RE.fullmatch(session):
+        return None
+    prompt = prompt[:MAX_PROMPT]
+    state = load_state()
+    if state is None or state.get("off") is True or session in strings(state.get("sessions")):
+        return None
+    if not intents_in(prompt):
+        return None
+    project = environ.get("CLAUDE_PROJECT_DIR") or str(data.get("cwd") or "") or os.getcwd()
+    if not os.path.isdir(project):
+        return None
+    os.chdir(project)  # the project lock is read from the working directory
+    import skills_cli_install as installer  # imported late: it imports this module
+    doc = skills_resolver.load_manifest(MANIFEST)
+    entries = all_entries(doc)
+    found = rank(entries, prompt, project, True, bool(environ.get("HMD_LOCAL_SESSION_URL")))
+    if not found or one_shot(ppid):
+        return None
+    key = project_key(project)
+    shown = state.get("shown") if isinstance(state.get("shown"), dict) else {}
+    skip = installer.present_ids(dict(doc, entries=entries)) | installer.declined_ids() | set(strings(state.get("no")))
+    skip |= set(strings(shown.get(key)))
+    pick = next(((entry, why) for entry, why in found if entry["id"] not in skip), None)
+    if pick is None:
+        return None
+    entry, why = pick
+    shown[key] = strings(shown.get(key)) + [entry["id"]]
+    state["shown"] = shown
+    state["sessions"] = (strings(state.get("sessions")) + [session])[-KEPT_SESSIONS:]
+    if not save_state(state):
+        return None
+    return {"systemMessage": session_line(doc, entry, why),
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": agent_note(entry["id"])}}
+
+
+def main(argv):
+    if not argv or argv[0] != "hook":
+        sys.stderr.write("usage: plugin_suggest.py hook PPID\n")
+        return 2
+    try:
+        data = json.loads(sys.stdin.read())
+        answer = suggestion(data, os.environ, argv[1] if len(argv) > 1 else "") if isinstance(data, dict) else None
+        if answer:
+            print(json.dumps(answer))
+    except Exception as exc:  # a suggestion is never worth a broken prompt
+        sys.stderr.write("hmd plugin suggestion skipped: %s\n" % type(exc).__name__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -92,6 +92,16 @@
       "remote_toggle": false
     },
     {
+      "event": "UserPromptSubmit",
+      "index": 9,
+      "id": "plugin-suggest",
+      "description": "Offers at most ONE plugin per session, once per plugin per project, when a prompt asks for something one serves (heimdall-plugin-suggest): hmd's own plugins and the curated manifest's. Local word match, nothing sent, no prompt text stored; installs nothing. Silent in headless, CI and sub-agent sessions; off with `hmd plugins off` or HMD_PLUGIN_SUGGEST=off.",
+      "matcher": "",
+      "fingerprint": "f75b40ef5dd1a828b1e2c0d9a8ab3271dba4a4e7b880dfd2252032aed3475fae",
+      "locked": false,
+      "remote_toggle": false
+    },
+    {
       "event": "PreToolUse",
       "index": 0,
       "id": "bash-gate-chain",

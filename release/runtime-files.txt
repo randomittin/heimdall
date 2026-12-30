@@ -192,6 +192,7 @@ bin/heimdall-phone-control
 bin/heimdall-phone-deny
 bin/heimdall-plan-slice
 bin/heimdall-plan-verify
+bin/heimdall-plugin-suggest
 bin/heimdall-ponytail-ab
 bin/heimdall-portable-brief
 bin/heimdall-precheck-agent
@@ -495,6 +496,8 @@ bin/lib/paste_secret_filter.py
 bin/lib/persona_store.py
 bin/lib/phone_deny_risk.py
 bin/lib/planning.sh
+bin/lib/plugin_intents.txt
+bin/lib/plugin_suggest.py
 bin/lib/pmr_corpus.py
 bin/lib/pressure_control.py
 bin/lib/project-dir.sh

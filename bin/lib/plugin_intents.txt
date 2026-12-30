@@ -1,0 +1,5 @@
+browser	browsers?|headless chrome|playwright|e2e tests?|end.to.end tests?|scrap(e|ing|er)|crawl(er|ing)?|take (a |some )?screenshots?|screenshot (the|this|of)|(open|visit|load|browse to|navigate to) (the |this |a |my )?(web ?page|web ?site|website|url)|click (on )?(the|a) (button|link)
+design	ui|ux|css|tailwind|figma|front.?end|responsive|mockups?|wireframes?|landing page|(ui|visual|graphic|screen|page) design|design (a|an|the|this) (ui|page|screen|layout|button|form|dashboard)
+database	databases?|db schema|sql|postgres(ql)?|mysql|sqlite|mongodb|supabase|duckdb|parquet|(database|schema|db) migrations?
+slack	slack
+mcp	mcp|tool.?server|model context protocol

@@ -171,6 +171,7 @@ hmd_marketplace_source() {
   case "${1:-}" in
     claude-plugins-official) printf '%s' "anthropics/claude-plugins-official" ;;
     heimdall-marketplace)    printf '%s' "randomittin/heimdall-marketplace" ;;
+    heimdall)                printf '%s' "randomittin/heimdall" ;;
     *)                       return 1 ;;
   esac
 }

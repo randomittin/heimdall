@@ -45,6 +45,13 @@ When a domain need isn't covered by any installed skill, install the plugin **th
 
 **CRITICAL: Install BEFORE spawning agents.** If a coder agent needs frontend-design skills but they're not installed, the agent runs without them and produces worse output. Install first, spawn second — and a consent question still open counts as not installed, so ask it before the spawn.
 
+## Asking what fits
+
+`hmd plugins suggest "what the person wants to do"` prints what fits from hmd's own plugins and the curated manifest, with the
+install command, the source and the pin. Use it instead of naming a plugin from memory; offer one at most. A no is recorded with
+`hmd plugins no <id>` and it is never suggested again. hmd may already have shown the person a one-line suggestion this session:
+do not repeat it.
+
 ## Mid-Task Plugin Discovery
 
 Plugin needs aren't always obvious from the initial prompt. During execution, if you encounter ANY of these signals, **stop and get the relevant plugin installed through the same consent gate immediately**:
