@@ -115,7 +115,6 @@ import secrets
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -336,6 +335,11 @@ def set_enabled(root, enabled):
         _private().remove(root, rel, name)
         return
     _private().write(root, rel, name, (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n").encode("ascii"))
+
+
+# -- audit ------------------------------------------------------------------------------------------------------
+_AUDIT_OFF = set()
+_LAST_CACHE = {}
 
 
 def _iso(t):

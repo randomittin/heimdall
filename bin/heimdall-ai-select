@@ -173,6 +173,7 @@ persist_selection() {
   local id="$1" source="$2" dir="${3:-.}"
   local planning="$dir/.planning" plain=0
   # The repository's settings file is touched only when neither it nor .planning is a link.
+  mkdir -p "$dir" 2>/dev/null   # the caller's own directory; only what is below it belongs to the repository
   python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")/lib/hmd_nofollow_write.py" check "$dir" .planning/ .planning/settings.json && plain=1
   [ "$plain" = 1 ] && mkdir -p "$planning"
   local f="$planning/settings.json"

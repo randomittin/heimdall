@@ -406,7 +406,7 @@ def cmd_task(args):
             else:
                 _append(path, raw)
             wrote += 1
-        except OSError as exc:
+        except (OSError, ImportError) as exc:   # a missing writer library is a failed write, never a crash
             last_exc = exc
 
     if wrote == 0:
