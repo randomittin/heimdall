@@ -28,6 +28,9 @@
 #
 # Bash 3.2 / POSIX-sh compatible: no arrays, no [[ ]], no mapfile.
 
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
+
 [ -n "${_HMD_HOOK_ENABLED_SH:-}" ] && return 0 2>/dev/null || true
 _HMD_HOOK_ENABLED_SH=1
 

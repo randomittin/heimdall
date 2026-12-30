@@ -53,7 +53,8 @@ MODE = re.compile(r"-([bBdEiIOPqsSuvx]*)([cm])$")
 
 def token_re(extra):
     names = "".join(r"|\$\{?%s\}?" % re.escape(n) for n in sorted(extra))
-    return re.compile(r"(?<![\w$.{/-])(?:%s|%s|\$\(hmd_python(?:_cached)?\)%s)(?![\w])[\"']?" % (WORD, NAMED, names))
+    probe = r"\"\$\{?\w+\}?\"(?=\s+(?:-[bBEIsS]+\s+)*-[bBEIsS]*c\s+[\"']?(?:pass|import|from)\b)"    # an interpreter under any name
+    return re.compile(r"(?<![\w$.{/-])(?:%s|%s|%s|\$\(hmd_python(?:_cached)?\)%s)(?![\w])[\"']?" % (WORD, NAMED, probe, names))
 
 
 def words_after(rest):

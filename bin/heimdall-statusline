@@ -33,6 +33,9 @@
 # the fallback only after confirming the primary produced nothing usable. Every
 # branch ends in `exit 0`.
 
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WATCHMAN="$HERE/../sentinels/hmd-statusline.py"
 FACE_BIN="$HERE/heimdall-face"

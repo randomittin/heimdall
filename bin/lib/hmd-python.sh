@@ -44,7 +44,7 @@ _hmd_python_cache_file() {
 
 # _hmd_python_works <path> — does it exist, and does it actually execute?
 _hmd_python_works() {
-  [ -n "$1" ] && [ -x "$1" ] && "$1" -c pass >/dev/null 2>&1
+  [ -n "$1" ] && [ -x "$1" ] && "$1" -I -c pass >/dev/null 2>&1
 }
 
 # hmd_python — print the interpreter path, or nothing.
