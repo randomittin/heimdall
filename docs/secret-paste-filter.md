@@ -115,52 +115,115 @@ NOTHING_BEFORE
 The blocked turn left no trace in the transmitted conversation. A secret caught by
 the filter is not leaked on the blocking turn *or* on any later turn of that session.
 
+### What stays on this machine, measured on Claude Code 2.1.358
+
+The real client, a scratch config, a fake model server on loopback, and a key-shaped value built at run time:
+
+| Hook answer | "Original prompt:" on screen | Files holding the text |
+|---|---|---|
+| stderr and exit 2 | yes | the session transcript |
+| JSON block, `suppressOriginalPrompt` at the top level only | yes | the session transcript |
+| JSON block, `suppressOriginalPrompt` inside `hookSpecificOutput` | no | interactive: none, prompt history included, whether typed when idle or during a reply |
+
+`claude -p` records the text in the transcript (a `queue-operation` entry) whatever the hook answers. A resumed session sent the model none
+of it. The interactive client puts the refused text back into its input box, so the value is still on the screen until it is edited out.
+Heimdall never edits a transcript. Older clients may ignore the field, so the refusal says: if the original prompt shows, or this was
+`claude -p`, the text is in `~/.claude/projects`; rotate the key.
+
 ## The design this forces: BLOCK-AND-COACH
 
 Because (b) is impossible, seamless substitution cannot be built. The honest design is:
 
-1. Detect credential shapes in the submitted prompt.
-2. Store each value locally, `0600`, gitignored, and mint a reference
-   `{{HMD_SECRET_N}}`.
-3. **Refuse the prompt** (exit 2) and tell the user which references were minted.
-4. The user re-sends using the reference instead of the value.
+1. Detect keys and passwords in the submitted prompt (`bin/lib/secret_shapes.py`, `bin/lib/secret_values.py`).
+2. **Refuse the whole prompt.** Nothing is sent, and heimdall saves nothing. Claude Code's own hook (`heimdall-secret-filter claude-hook` in
+   `hooks/hooks.json`) answers with a JSON block that suppresses the prompt's echo; every other caller, and a block that cannot be built,
+   gets stderr and exit 2.
+3. Say what to do instead: save the value in `.env` (`hmd secret set NAME`, or by hand) and send again with `$NAME`.
 
 Less seamless than substitution, but it genuinely prevents transmission — which
 substitution-by-hook cannot do at all, because it does not exist.
 
+Earlier versions also kept the value in `.heimdall/secret-vault.ndjson` and handed out `{{HMD_SECRET_N}}` references. Nothing adds to that
+file any more. `heimdall-secret-filter list`, `get` and `exec` still serve one that exists; delete it once its values are in `.env`.
+
+## What is refused
+
+- Known key shapes (Anthropic, OpenAI, OpenRouter, Stripe, Razorpay, Hugging Face, npm, GitLab, SendGrid, Twilio, Slack, Discord, Telegram,
+  DigitalOcean, Vercel, GitHub, AWS, Google, JWT and more), also glued to other words, written over several lines or with spaces, as joined
+  strings, with invisible characters inside, or base64-encoded.
+- Passwords inside connection URLs (`scheme://user:password@host`), private-key blocks (also cut off), Bearer and Basic headers,
+  `curl -u`, `mysql -p`, `sshpass -p`, `user:password` pairs after "creds" or "login", URL-escaped keys.
+- In a sentence ("the password is ...", "use token ...", "... is the password"): a value given to a password, token, secret or key word,
+  short human passwords included.
+- In code and config (an assignment, a comparison, `--password X`, `<password>X</password>`, `cfg['password'] = 'X'`, `setPassword("X")`):
+  only a value written out that looks like a credential. Identifiers, calls, member access, types and keywords are code, not values.
+- A long random value near a cue word.
+
+In doubt, a sentence is refused and a piece of code is not. Ordinary text passes: env lookups, `$NAME`, placeholders, hashes, UUIDs, paths,
+code that handles a secret, local development defaults pointed at this machine (`postgres://postgres:postgres@localhost`, `mysql -uroot
+-proot`), and prose such as "the password field is required". The same detector checks phone messages, quick-ask and dashboard questions,
+`hmd "task"`, `hmd --team`, `hmd local` and `hmd send`.
+
+The scan is linear: 200 KB takes under a second. A scan that passes 5 seconds (`HMD_SECRET_SCAN_LIMIT_S`) refuses the prompt.
+
+Measured on this repository's own `bin/`, `relay/` and `test/`: of 7,419 forty-line windows that mention a cue word, 0.92% are refused
+(0.49% leaving out windows that hold a key of a known format), from 7.67% before. `test/fixtures/secret-code-windows.txt` keeps a fixed
+sample of 150 with a ceiling of 1 in 100.
+
+## Keeping a key out of the chat: `hmd secret`
+
+The safe way is to never paste the value: keep it in the project's `.env` and refer to it by name.
+
+| Command | What it does |
+|---|---|
+| `hmd secret set NAME` | You type or paste the value at your own terminal (hidden). Writes `.env` at the git root with mode 0600, makes git ignore it, refuses when `.env` is tracked, updates an existing NAME. Editing `.env` by hand works too. |
+| `hmd secret list` | The names in `.env`, never the values. |
+| `hmd secret run NAME[,NAME2] -- command` | Puts the values in that one command's environment and masks them (also base64, hex, percent and JSON forms) in what it prints. |
+| `hmd secret push NAME user@host:/path/.env` | Sends the value over ssh stdin, never as an argument; the remote file is 0600 and the line is updated, not repeated. |
+
+For a tool that reads a secret from stdin, go through `run` (`printf` is a shell builtin, so the value is in no process's arguments):
+
+```
+hmd secret run X -- sh -c 'printf %s "$X" | gh secret set X'
+hmd secret run X -- sh -c 'printf %s "$X" | wrangler secret put X'
+hmd secret run X -- sh -c 'printf %s "$X" | vercel env add X production'
+hmd secret run X -- sh -c 'printf %s "$X" | docker login -u USER --password-stdin'
+hmd secret run X -- sh -c 'printf %s "$X" | kubectl create secret generic app --from-file=X=/dev/stdin'
+```
+
+No command prints a value, and `secret-read-guard` still blocks reading `.env`, also behind `hmd secret run … -- cat .env`. Masking covers
+only what the command prints. It cannot mask a file the command writes (`run X -- sh -c 'echo "$X" > out'` leaves the value in `out`), nor a
+transformed value (reversed, encrypted, split, hashed, or any encoding other than the four above), nor what the command sends somewhere
+itself. `run` gives the command pipes, not a terminal, for its output.
+
 ## Limitations — read this before trusting the filter
 
 - **Nothing client-side can un-send a value already transmitted.** If a secret was
-  pasted before this filter existed, or while it was disabled, or in a shape the
+  pasted before this filter existed, or while it was disabled, or in a form the
   detector does not know, it is on the wire and must be **rotated**. Treat rotation,
   not this filter, as the remedy for an exposed key.
-- **A detector never catches every secret shape.** This one is tuned for *precision*
-  over recall on purpose (see below). Unknown-shaped credentials — an internal token
-  format, a bare password, a connection string with an unusual key name — pass through.
-- **Precision/recall trade, chosen deliberately.** False positives are the failure
-  mode that kills the feature: a filter that fires on ordinary code gets switched off,
-  and then it protects nothing. Known misses, accepted knowingly:
-  - values under 16 characters (`password=hunter2`),
-  - all-lowercase-alphabetic values (`password=correcthorsebatterystaple`),
-  - pure-hex values, excluded so git SHAs and hashes never trip it,
-  - UUIDs, excluded for the same reason.
-- **The vault is plaintext-equivalent.** It is protected by `0600` file permissions
-  and nothing more — the same threat model as `~/.aws/credentials` or `~/.ssh/id_rsa`.
-  Anyone who can read your user account can read it. It is not encrypted, because a
-  key to decrypt it would itself have to be stored somewhere on the same disk.
-- **Retrieval can leak if you use the wrong verb.** `get` prints the value to stdout.
-  If an agent runs that inside a Bash tool call, the value lands in the tool output —
-  which *is* transmitted. Use `exec` (env-injection into a child process, value never
-  printed) for anything an agent might run. This is the sharpest edge in the design.
-- **It only covers the prompt-submit path.** A secret read off disk by a tool, echoed
-  by a command, or included in a file the model reads is out of scope entirely.
+- **A detector never catches every secret.** Known misses:
+  - a password with no cue word near it, or with a cue in another language,
+  - a PIN (the word is not a cue), and digit-only values under six digits,
+  - a password that is one ordinary English word ending like "-ing" or "-ed", or several unquoted words ("the password is correct horse"),
+  - in code: a password that is one unquoted word and reads as a variable's name (`password = correcthorse`; an upper-case `.env` line or a
+    config line with nothing else on it is still refused), a password passed as a plain function argument (`login("admin", "...")`), a
+    token or secret shorter than 8 characters or made of ordinary words, and a value that calls itself fake, dummy, sample, example or mock,
+  - a 40, 64 or longer hex value with no "is", ":" or "=" tying it to a name (it reads as a commit, a hash or data),
+  - a few in a hundred random values that stand near a cue word with no name and no known shape,
+  - a key broken up by punctuation or across two messages, or written in another encoding.
+- **Only typed text is checked.** Images, attached or `@`-mentioned files, files a tool reads, and what commands print reach the model
+  without passing this filter.
+- **False positives** happen, mostly right next to a cue word. The refusal holds no part of the value; reword it, or use `$NAME`.
+- **An old vault is plaintext-equivalent** (`0600` and base64, not encryption). `get` prints a value: run by an agent, that output is sent to
+  the model, so use `exec`.
 - **`HMD_SECRET_FILTER=off` disables it,** and the block message says so. That is
   deliberate: a security control users cannot turn off gets worked around in worse
   ways. Turning it off transmits the secret.
 
 ## What it can guarantee
 
-Exactly one thing, and it holds firmly: **for a credential shape the detector
-recognizes, in a prompt you submit while the filter is enabled, the value is not
-transmitted** — proven by `input_tokens: 0` on the blocked turn, and by
-`NOTHING_BEFORE` on the following one.
+Exactly one thing, and it holds firmly: **for what the detector recognizes, in a
+prompt you submit while the filter is enabled, the value is not transmitted** —
+proven by `input_tokens: 0` on the blocked turn, and by `NOTHING_BEFORE` on the
+following one.

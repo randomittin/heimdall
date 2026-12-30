@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "P=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; F=\"$P/bin/heimdall-secret-filter\"; [ -x \"$F\" ] || { echo \"heimdall: secret-filter not found (CLAUDE_PLUGIN_ROOT unset or stale, and no install at ~/.heimdall; the session repo is never used) - prompt allowed UNCHECKED, the pasted-credential gate did not run\" >&2; exit 0; }; exec \"$F\""
+            "command": "P=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; F=\"$P/bin/heimdall-secret-filter\"; [ -x \"$F\" ] || { echo \"heimdall: secret-filter not found (CLAUDE_PLUGIN_ROOT unset or stale, and no install at ~/.heimdall; the session repo is never used) - prompt allowed UNCHECKED, the pasted-credential gate did not run\" >&2; exit 0; }; exec \"$F\" claude-hook"
           }
         ]
       },

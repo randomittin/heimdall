@@ -132,7 +132,7 @@ SHA7="$(git -C "$SRC" rev-parse --short=7 HEAD)"
 { printf '# Capacity plan for the sync service\n\n'; i=0
   while [ "$i" -lt 1200 ]; do printf 'Row %04d: the handoff doc body line used to push the document past the issue body cap.\n' "$i"; i=$((i + 1)); done; } > "$SRC/docs/big.md"
 printf '# Loose note\n\nNot in any repository.\n' > "$TMP/nogit/loose.md"
-head -c 12000 /dev/zero | tr '\0' a > "$SRC/docs/long.md"
+awk 'BEGIN { for (i = 0; i < 70000; i++) print "the token and the key are in the config file; see the logs" }' > "$SRC/docs/long.md"   # 4 MB: slow to scan
 printf '\377\376 not utf-8 \377\n' > "$SRC/docs/binary.md"
 
 # credential-shaped values, built from pieces
@@ -278,7 +278,7 @@ newlog; send docs/auth.md --to @madhavan --repo acme/frontend --note "use $GH_SH
 chk "secrets: a credential in --note is exit 1 and gh is never called" eval 'rc_is 1 && err_has "--note" && err_lacks "$P3" && no_gh'
 newlog; send docs/pem.md --to @madhavan --repo acme/frontend --yes
 chk "secrets: a multi-line private key block is caught as one (exit 1, nothing sent)" eval 'rc_is 1 && err_has "private-key-pem" && no_gh'
-newlog; HMD_SEND_SCAN_TIMEOUT_S=1 send docs/long.md --to @madhavan --repo acme/frontend --yes
+newlog; HMD_SEND_SCAN_TIMEOUT_S=0.1 send docs/long.md --to @madhavan --repo acme/frontend --yes
 chk "secrets: a scan that cannot finish in time is a refusal, not a pass" eval 'rc_is 1 && err_has "secret scan" && no_gh'
 
 # ============================================================================================================================================

@@ -852,6 +852,8 @@ Every commit uses a conventional prefix — `feat:`, `fix:`, `test:`, `docs:`, `
 
 → Branch naming (`feature/`, `release/`, `hotfix/`) and the semver bump rules are in `skills/heimdall/references/git-workflow.md`. **Read it when you are naming a branch, cutting a release, or choosing a version bump.** The pre-push gates in §7 above are not deferred — they block the push.
 
+**Keys and passwords never go in the chat.** Never ask for one. When one is needed, ask the person to run `hmd secret set NAME` in their own terminal, then use it by name: `hmd secret run NAME -- <command>`, and for a server or another machine `hmd secret push NAME user@host:/path/.env`. Never print, echo, commit or copy its value.
+
 ---
 
 ## 11. Communication Style
