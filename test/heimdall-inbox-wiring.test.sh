@@ -45,9 +45,6 @@ make_project() {
 # typing there mid-run would cut a wait a test is timing. Off everywhere except
 # test 12, which injects its own signal.
 export HMD_INBOX_TTY=off
-# `stop` gives an unattended session nothing (no wait, no delivery), so the cases below are pinned to an attended one:
-# a suite run from a headless `claude -p` session would otherwise switch off what they assert.
-export CLAUDE_CODE_ENTRYPOINT=cli
 
 echo "1. bin/heimdall inbox status -- runs + exits 0 on a temp repo with empty inbox:"
 D="$(make_project)"
@@ -153,7 +150,10 @@ rm -rf "$D"
 
 # A2: a connected companion (.heimdall/app/connect.json naming live processes)
 # is the implicit opt-in -- the wired hook must hold the idle session for a
-# phone message even with no inbox.wait marker and no '?'.
+# phone message even with no inbox.wait marker and no '?'. Pinned to an
+# attended session: a headless claude -p / SDK caller would otherwise (rightly)
+# switch the wait off.
+export CLAUDE_CODE_ENTRYPOINT=cli
 unset HMD_AGENT_TYPE HMD_JUDGMENT HMD_INBOX_GATED HMD_INBOX_WAIT_S
 STOP_CMD="$(jq -r '(.hooks.Stop[]?.hooks[]?) | select(.command | contains("inbox-deliver-stop")) | .command' "$HOOKS_JSON")"
 
