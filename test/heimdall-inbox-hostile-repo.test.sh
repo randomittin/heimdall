@@ -247,6 +247,15 @@ PY
   printf '%s' "$d/heimdall-inbox-deliver"
 }
 
+# The resume helper isolates its own python (-I) as well, so either layer alone keeps repo code out. The two resume mutants
+# below take the helper's away too: bare_helper SCRIPT puts such a copy beside the mutant.
+bare_helper() {
+  local d="${1%/*}"
+  rm -f "$d/heimdall-agent-resume"
+  sed -E 's/" -I( \$\{PYTHONDONTWRITEBYTECODE:\+-B\})? /" /g' "$REPO/bin/heimdall-agent-resume" > "$d/heimdall-agent-resume"
+  chmod +x "$d/heimdall-agent-resume"
+}
+
 # caught NAME PATH -- the mutant ran the repo's PATH.
 caught() {
   if grep -qF -- "$2" "$MARK" 2>/dev/null; then ok "mutant $1: caught, the repo's $2 ran"
@@ -286,11 +295,13 @@ if m="$(mutant attention 'return load_plugin_lib("companion_ui_attention.py")' \
 else bad "mutant attention: its target line is not in the script"; fi
 
 if m="$(mutant resume-cwd 'cwd=os.sep, ' '')"; then
+  bare_helper "$m"
   drive_quota "$m"
   caught "resume helpers run from the repo" "$H/json.py"
 else bad "mutant resume-cwd: its target line is not in the script"; fi
 
 if m="$(mutant resume-env 'if k not in ("PYTHONPATH", "PYTHONSTARTUP")' '')"; then
+  bare_helper "$m"
   drive_quota "$m"
   caught "resume helpers given PYTHONPATH" "$H/json.py"
 else bad "mutant resume-env: its target line is not in the script"; fi
