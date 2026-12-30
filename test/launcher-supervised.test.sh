@@ -60,7 +60,7 @@ OUT="$T/out"
 mkdir -p "$FAKE/bin/lib" "$FAKE/.claude-plugin" "$STUBS" "$HOME_DIR/.heimdall" "$WORK"
 cp "$HEIMDALL" "$FAKE/bin/heimdall"
 cp "$HEIMDALL" "$FAKE/bin/heimdall-rw"      # the copy a stub rewrites in place
-for f in hmd_supervise.sh hmd_restart_gate.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
+for f in hmd_supervise.sh hmd_restart_gate.py hmd_git_watcher.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
 for f in heimdall-restart-gate heimdall-update-pending; do cp "$REPO/bin/$f" "$FAKE/bin/" 2>/dev/null; done
 chmod +x "$FAKE/bin/"* 2>/dev/null
 printf '{"name": "heimdall", "version": "2.4.2"}\n' > "$FAKE/.claude-plugin/plugin.json"

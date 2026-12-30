@@ -89,6 +89,7 @@ export HMD_AGENT_HUNG_SECS=3600
 export HMD_AGENT_TASKDIR="$TASKDIR"
 export HMD_AGENT_PROJECTS_DIR="$PROJDIR"
 export HMD_AGENT_REAPED_FILE="$REAPED"
+export HEIMDALL_HOME="$WORK/hmd-home"      # the notification cache goes here, never into the operator's ~/.heimdall
 # World A: the owning session IS alive (its slug is in the live list).
 export HMD_AGENT_LIVE_SLUGS="$SLUG"
 
@@ -619,6 +620,69 @@ else
   bad "override unexpectedly created a cache file"
 fi
 case "$OV" in ''|*[!0-9]*) bad "count not numeric under override: '$OV'" ;; *) ok "count numeric under override ($OV)" ;; esac
+
+# ── (14) count --session: ONE session's subagents (what the restart/switch gate asks) ─
+# The plain count looks at the NEWEST tasks dir of the project, whoever's it is. The scoped one looks at every tasks dir of the project (the dir is named
+# after the id a claude STARTED with, not the conversation's once it was resumed) and attributes each subagent by where its transcript lives.
+SC="$WORK/sc"
+SC_CWD="$SC/repo"
+SC_SLUG="$(printf '%s' "$SC_CWD" | sed 's/[^A-Za-z0-9]/-/g')"
+SC_PROJ="$SC/projects"
+SC_MINE="11111111-1111-1111-1111-111111111111"   # the session asked about (resumed: its tasks dir has another id)
+SC_START="01010101-0000-0000-0000-000000000000"  # ... that other id
+SC_OTHER="99999999-9999-9999-9999-999999999999"  # another claude in the same repository
+SC_GONE="77777777-7777-7777-7777-777777777777"   # a conversation nobody claims
+mkdir -p "$SC_CWD" "$SC_PROJ" "$SC/tmp"
+export HMD_AGENT_SESSION_LIVE_SECS=900
+
+# sc_agent <conversation> <id> <listed-in tasks dir | -> <age_secs> <tool|end> [teammate]
+sc_agent() {
+  local conv="$1" id="$2" tasks="$3" age="$4" last="$5" kind="${6:-}" j
+  mkdir -p "$SC_PROJ/$SC_SLUG/$conv/subagents"
+  j="$SC_PROJ/$SC_SLUG/$conv/subagents/agent-$id.jsonl"
+  if [ "$last" = tool ]; then printf '%s\n' "$TOOL_USE_EV" > "$j"; else printf '%s\n' "$END_TURN_EV" > "$j"; fi
+  if [ -n "$kind" ]; then jq -n --arg n "$id" '{agentType:$n, name:$n, taskKind:"in_process_teammate"}' > "${j%.jsonl}.meta.json"
+  else jq -n '{agentType:"hmd:coder", model:"opus"}' > "${j%.jsonl}.meta.json"; fi
+  set_mtime "$j" $(( NOW - age ))
+  if [ "$tasks" != - ]; then
+    mkdir -p "$SC/tmp/claude-501/$SC_SLUG/$tasks/tasks"
+    ln -sf "$j" "$SC/tmp/claude-501/$SC_SLUG/$tasks/tasks/$id.output"
+  fi
+}
+# sc_mtime <listed-in> <age_secs>: a tasks dir's age (the plain count takes the newest one)
+sc_mtime() { set_mtime "$SC/tmp/claude-501/$SC_SLUG/$1/tasks" $(( NOW - $2 )); }
+sc_count() {
+  env -u HMD_AGENT_TASKDIR TMPDIR="$SC/tmp" HMD_AGENT_CWD="$SC_CWD" HMD_AGENT_PROJECTS_DIR="$SC_PROJ" HMD_AGENT_REAPED_FILE="$SC/reaped.json" \
+    HMD_AGENT_LIVE_SLUGS="" "$AGENTS" count "$@"
+}
+sc_is() { local want="$1" label="$2" got; shift 2; got="$(sc_count "$@")"; if [ "$got" = "$want" ]; then ok "$label"; else bad "$label: want $want, got '$got'"; fi; }
+
+sc_agent "$SC_MINE"  a0000000000000001 "$SC_START" 10 end   # mine, listed under the id I started with
+sc_agent "$SC_OTHER" a0000000000000002 "$SC_OTHER" 10 end   # the other claude's
+sc_agent "$SC_OTHER" a0000000000000003 "$SC_OTHER" 20 end
+sc_mtime "$SC_START" 500
+sc_mtime "$SC_OTHER" 10
+
+sc_is 2 "plain count is unchanged: the newest tasks dir of the project, whoever's" 
+sc_is 1 "count --session: only mine once the other conversation is another claude's" --session "$SC_MINE" --elsewhere "$SC_OTHER"
+sc_is 3 "count --session with no --elsewhere: nobody is provably another's, so all count" --session "$SC_MINE"
+sc_is 1 "count --session: an owner that is not elsewhere counts, whatever else is" --session "$SC_MINE" --elsewhere "$SC_OTHER" --elsewhere "$SC_MINE"
+sc_is 2 "count with a session id that is not one behaves as the plain count" --session "../x" --elsewhere "$SC_OTHER"
+sc_is 2 "count with --session and no value behaves as the plain count" --session
+
+sc_agent "$SC_GONE" a0000000000000004 "$SC_START" 10 end
+sc_is 2 "a subagent of a conversation nobody claims cannot be told apart, so it counts" --session "$SC_MINE" --elsewhere "$SC_OTHER"
+sc_agent "$SC_GONE" a0000000000000004 "$SC_START" 300 end
+sc_is 1 "--since: a subagent last written before the claude started is not its work" --session "$SC_MINE" --elsewhere "$SC_OTHER" --since $(( NOW - 120 ))
+sc_is 2 "--since: ... and one written after it still counts" --session "$SC_MINE" --elsewhere "$SC_OTHER" --since $(( NOW - 600 ))
+sc_is 2 "--since that is not a number is ignored" --session "$SC_MINE" --elsewhere "$SC_OTHER" --since soon
+
+# a teammate awaiting a tool result exists only in its conversation's subagents dir; another conversation's dir is newer
+sc_agent "$SC_MINE" amate-aaaaaaaaaaaaaaa5 - 1000 tool teammate
+set_mtime "$SC_PROJ/$SC_SLUG/$SC_MINE/subagents" $(( NOW - 500 ))
+sc_agent "$SC_OTHER" a0000000000000006 - 10 end
+set_mtime "$SC_PROJ/$SC_SLUG/$SC_OTHER/subagents" $(( NOW - 10 ))
+sc_is 3 "count --session finds the session's own teammate even when another conversation's subagents dir is newer" --session "$SC_MINE" --elsewhere "$SC_OTHER"
 
 echo
 echo "  ${PASS} passed, ${FAIL} failed"

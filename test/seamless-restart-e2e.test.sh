@@ -710,7 +710,7 @@ mk_install() {   # mk_install DIR: the files of an hmd install a launch reads, i
   mkdir -p "$d/bin/lib" "$d/hooks" "$d/.claude-plugin"
   cp "$REPO/bin/heimdall" "$d/bin/heimdall"
   for f in heimdall-restart-gate heimdall-update-pending heimdall-restart-request; do cp "$REPO/bin/$f" "$d/bin/$f"; done
-  for f in hmd_supervise.sh hmd_restart_gate.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py hook-enabled.sh; do cp "$REPO/bin/lib/$f" "$d/bin/lib/$f"; done
+  for f in hmd_supervise.sh hmd_restart_gate.py hmd_git_watcher.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py hook-enabled.sh; do cp "$REPO/bin/lib/$f" "$d/bin/lib/$f"; done
   cp "$REPO/hooks/hooks.json" "$REPO/hooks/hooks.metadata.json" "$d/hooks/"
   chmod +x "$d/bin/heimdall" "$d/bin/heimdall-restart-gate" "$d/bin/heimdall-update-pending" "$d/bin/heimdall-restart-request"
 }
