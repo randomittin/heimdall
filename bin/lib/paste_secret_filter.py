@@ -1,48 +1,33 @@
 #!/usr/bin/env python3
-"""paste_secret_filter — the verbs behind bin/heimdall-secret-filter, plus the local vault.
+"""paste_secret_filter — the verbs behind bin/heimdall-secret-filter.
 
-This is the classification half of `bin/heimdall-secret-filter`. The shell half runs a cheap pre-filter on every prompt and only invokes this
-module when something in the prompt could be a secret. What counts as one is bin/lib/secret_shapes.py.
+The shell half runs a cheap pre-filter on every prompt and only invokes this module when something in the prompt could be a secret. What
+counts as one is bin/lib/secret_shapes.py.
 
 DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code `UserPromptSubmit` hook CANNOT rewrite prompt text — measured against
 2.1.251, no such field exists. It can only block or append context. So the only way to keep a pasted credential off the wire is to refuse the
-whole prompt. This module therefore mints a reference, stores the value locally, and reports what to say instead; it never pretends a
-substitution happened.
+whole prompt.
 
-NEVER prints a stored value except via the explicit `get` / `exec` verbs. The `scan` and `list` verbs emit references, shapes and
-fingerprints only.
+A pasted value is never stored and never printed. `list`, `get` and `exec` only serve a vault written by an earlier version, so the
+references people already use keep working.
 """
 
 import base64
-import hashlib
 import json
 import os
 import sys
-from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.append(HERE)          # loaded by path, or run with -I: the sibling module is not on sys.path by itself
-from secret_shapes import detect, shannon_entropy  # noqa: E402,F401  (shannon_entropy: the suite's entropy mutant uses it)
+from secret_shapes import detect, findings, shannon_entropy  # noqa: E402,F401  (shannon_entropy: the suite's entropy mutant uses it)
+
+REFUSED = 10                       # `check` found something and said so; any other non-zero exit means the text was not checked
 
 
-# ── Local vault ──────────────────────────────────────────────────────────────
-# NDJSON, one record per line, 0600, inside .heimdall/ (gitignored via the
-# `.heimdall/*` rule — verified with `git check-ignore`, not assumed).
-#
-# Values are stored base64-encoded. That is ENCODING, not encryption: it exists
-# so arbitrary bytes and embedded newlines (PEM keys) survive a line-oriented
-# format, and so no raw secret ever needs JSON escaping. The real protection is
-# the 0600 mode and nothing else — same threat model as ~/.aws/credentials.
-#
-# Nothing here ever passes a secret as a process ARGUMENT, which would expose it
-# in `ps` output to every user on the machine. Values arrive on stdin and leave
-# via the child process environment.
-
-
-def fingerprint(value: str) -> str:
-    """Stable, non-reversing id for a value, so `list` can show something useful."""
-    return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+# ── A vault from before ──────────────────────────────────────────────────────
+# NDJSON, one record per line, 0600, values base64-encoded (encoding, not encryption: the protection is the file mode). Nothing adds to it
+# any more. Nothing here ever passes a secret as a process ARGUMENT, which would expose it in `ps` output; `exec` uses the child environment.
 
 
 def vault_path() -> str:
@@ -66,36 +51,8 @@ def read_vault():
             try:
                 records.append(json.loads(line))
             except json.JSONDecodeError:
-                # A corrupt line must not destroy access to the rest of the
-                # vault, and must not crash the hook on a live prompt.
-                continue
+                continue               # a corrupt line must not take away access to the rest
     return records
-
-
-def store(shape: str, value: str) -> str:
-    """Persist a value and return its reference. Idempotent per distinct value."""
-    path = vault_path()
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-
-    records = read_vault()
-    fp = fingerprint(value)
-    for rec in records:
-        if rec.get("fp") == fp:
-            return rec["ref"]  # already vaulted — reuse the reference
-
-    ref = "{{HMD_SECRET_%d}}" % (len(records) + 1)
-    record = {
-        "ref": ref,
-        "shape": shape,
-        "fp": fp,
-        "created": datetime.now(timezone.utc).isoformat(),
-        "value_b64": base64.b64encode(value.encode("utf-8")).decode("ascii"),
-    }
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
-    os.chmod(path, 0o600)  # defensive: a pre-existing file may have looser mode
-    return ref
 
 
 def resolve(ref: str) -> str:
@@ -108,16 +65,38 @@ def resolve(ref: str) -> str:
 # ── Verbs ────────────────────────────────────────────────────────────────────
 
 
-def cmd_scan() -> int:
-    """stdin -> findings on stdout as `shape<TAB>ref<TAB>fingerprint`.
+def _stdin_text() -> str:
+    return sys.stdin.buffer.read().decode("utf-8", "replace")     # whatever the locale says: a decoding error must not decide anything
 
-    Emits references and fingerprints only. The value never reaches any stream.
-    """
-    findings = detect(sys.stdin.read())
-    if not findings:
+
+def refusal(found) -> str:
+    """What the person is told, from secret_shapes.findings. It holds no part of any value."""
+    shapes = [shape for shape, _value, _name in found]
+    kinds = ", ".join("%s x%d" % (s, shapes.count(s)) if shapes.count(s) > 1 else s for s in dict.fromkeys(shapes))
+    return ("BIFROST — Heimdall blocked a credential paste. Nothing was sent, and nothing was stored.\n"
+            "Found: %s.\n"
+            "Save it in .env instead (hmd secret set NAME), then refer to it as $NAME.\n"
+            "Bypass (SENDS the value): HMD_SECRET_FILTER=off\n" % kinds)
+
+
+def cmd_check() -> int:
+    """stdin -> nothing and 0, or the refusal on stderr and REFUSED."""
+    found = findings(_stdin_text())
+    if not found:
         return 0
-    for shape, value in findings:
-        sys.stdout.write("%s\t%s\t%s\n" % (shape, store(shape, value), fingerprint(value)))
+    sys.stderr.buffer.write(refusal(found).encode("utf-8"))
+    return REFUSED
+
+
+def cmd_scan() -> int:
+    """stdin -> one `shape<TAB>NAME` line per finding. Nothing is stored and no value is printed."""
+    text = _stdin_text()
+    found = detect(text)
+    if not found:
+        return 0
+    names = {value: name for _shape, value, name in findings(text)}
+    for shape, value in found:
+        sys.stdout.write("%s\t%s\n" % (shape, names.get(value, "API_KEY")))
     return 1
 
 
@@ -174,9 +153,11 @@ def cmd_exec(argv) -> int:
 
 def main(argv) -> int:
     if not argv:
-        sys.stderr.write("usage: paste_secret_filter.py {scan|list|get|exec} ...\n")
+        sys.stderr.write("usage: paste_secret_filter.py {check|scan|list|get|exec} ...\n")
         return 2
     verb, rest = argv[0], argv[1:]
+    if verb == "check":
+        return cmd_check()
     if verb == "scan":
         return cmd_scan()
     if verb == "list":

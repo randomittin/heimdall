@@ -66,31 +66,14 @@ hmd_guard_prompt_secrets() {
     return 0
   fi
 
-  local findings rc=0
-  findings="$(printf '%s' "$prompt_text" | "$filter" scan 2>/dev/null)" || rc=$?
-  [ "$rc" -eq 0 ] && return 0
-  if [ -z "$findings" ]; then
-    printf 'BIFROST — Heimdall could not check this task for keys, so it was not sent.\n' >&2
-    printf '(HMD_SECRET_FILTER=off sends it unchecked.)\n' >&2
-    return 2
-  fi
-
-  local first_ref count repo_root vault
-  count="$(printf '%s\n' "$findings" | wc -l | tr -d ' ')"
-  first_ref="$(printf '%s\n' "$findings" | head -1 | cut -f2)"
-  repo_root="${HEIMDALL_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-  vault="${HEIMDALL_HOME:-$repo_root/.heimdall}/secret-vault.ndjson"
-
-  {
-    printf 'BIFROST — Heimdall blocked a credential paste before dispatch. Nothing was sent.\n\n'
-    printf '%s credential-shaped value(s) detected in task prompt; stored locally (0600) in:\n  %s\n\n' "$count" "$vault"
-    printf '%s\n' "$findings" | awk -F'\t' '{ printf "  %-22s %-20s %s\n", $2, $1, $3 }'
-    printf '\nRe-run with %s in your prompt, or inject cleanly via:\n' "$first_ref"
-    printf "  bin/heimdall-secret-filter exec '%s' MY_ENV_VAR -- hmd ...\n" "$first_ref"
-    printf 'Better: save it in .env (hidden input) and name it in the task, never its value:\n'
-    printf '  hmd secret set NAME     then: hmd secret run NAME -- <command>\n'
-    printf '(Pass HMD_SECRET_FILTER=off only if you intentionally want raw transmission.)\n'
-  } >&2
+  local rc=0
+  printf '%s' "$prompt_text" | "$filter" check >/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10) return 2 ;;      # refused; the filter said why on stderr
+  esac
+  printf 'BIFROST — Heimdall could not check this task for keys, so it was not sent.\n' >&2
+  printf '(HMD_SECRET_FILTER=off sends it unchecked.)\n' >&2
   return 2
 }
 

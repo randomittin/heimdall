@@ -175,26 +175,34 @@ for fx in "$F_ANTHROPIC" "$F_OPENAI_PROJ" "$F_OPENAI_BARE" "$F_GITHUB" "$F_GITHU
 done
 [ "$superset_ok" = 1 ] && ok "every positive fixture is refused by the hook itself, pre-filter included"
 
-# ── 4. VAULT: 0600, GITIGNORED, AND THE VALUE IS RECOVERABLE ──
+# ── 4. NOTHING IS STORED; A VAULT FROM BEFORE STILL WORKS ──
 echo ""
-echo "[4] the local vault"
+echo "[4] nothing is stored; old vault references still work"
 V2="$TMP/vault2"; mkdir -p "$V2"
-printf '%s' "paste $F_ANTHROPIC here" | HEIMDALL_HOME="$V2" python3 "$LIB" scan >/dev/null 2>&1
-VFILE="$V2/secret-vault.ndjson"
-if [ -f "$VFILE" ]; then
-  ok "vault file is created on first detection"
-  MODE="$(stat -f '%Lp' "$VFILE" 2>/dev/null || stat -c '%a' "$VFILE" 2>/dev/null)"
-  [ "$MODE" = "600" ] && ok "vault file mode is 0600 (got $MODE)" || bad "vault mode is $MODE, expected 600"
-else
-  bad "vault file was not created at $VFILE"
-fi
+SCAN_OUT="$(printf '%s' "paste $F_ANTHROPIC here" | HEIMDALL_HOME="$V2" python3 "$LIB" scan 2>&1)"
+[ $? = 1 ] && ok "scan reports a finding" || bad "scan did not report the finding"
+[ -z "$(find "$V2" -type f 2>/dev/null)" ] && ok "a pasted value is not stored anywhere" || bad "scan wrote a file under HEIMDALL_HOME"
+case "$SCAN_OUT" in
+  *"$F_ANTHROPIC"*) bad "scan printed the value" ;;
+  *ANTHROPIC_API_KEY*) ok "scan names the .env variable to use and never the value" ;;
+  *) bad "scan did not suggest a name (got: $SCAN_OUT)" ;;
+esac
 
-# The real repo path must be ignored — verified against git, not assumed.
+# The real repo path of an old vault must stay ignored — verified against git, not assumed.
 if git -C "$REPO" check-ignore -q ".heimdall/secret-vault.ndjson"; then
   ok ".heimdall/secret-vault.ndjson is gitignored (git check-ignore agrees)"
 else
   bad ".heimdall/secret-vault.ndjson is NOT gitignored — the vault could be committed"
 fi
+
+# A vault written before (nothing writes one now): its references keep working.
+python3 - "$V2/secret-vault.ndjson" "$F_ANTHROPIC" <<'PY'
+import base64, json, sys
+record = {"ref": "{{HMD_SECRET_1}}", "shape": "anthropic-api-key", "fp": "sha256:000000000000", "created": "2026-01-01T00:00:00+00:00",
+          "value_b64": base64.b64encode(sys.argv[2].encode()).decode()}
+with open(sys.argv[1], "w") as fh:
+    fh.write(json.dumps(record) + "\n")
+PY
 
 # Round-trip: the reference resolves back to the exact value, locally.
 GOT="$(HEIMDALL_HOME="$V2" python3 "$LIB" get '{{HMD_SECRET_1}}' 2>/dev/null)"
@@ -230,18 +238,21 @@ if command -v jq >/dev/null 2>&1; then
     || ok "secret bytes absent from stdout"
   grep -qF -- "$F_ANTHROPIC" "$TMP/err.txt" && bad "SECRET LEAKED to stderr" \
     || ok "secret bytes absent from stderr"
-  grep -qF -- '{{HMD_SECRET_1}}' "$TMP/err.txt" \
-    && ok "block message names the reference to re-send with" \
-    || bad "block message does not name the reference"
+  grep -q 'Nothing was sent' "$TMP/err.txt" && ok "the refusal says nothing was sent" || bad "the refusal does not say nothing was sent"
+  grep -qF -- '{{HMD_SECRET' "$TMP/err.txt" && bad "the refusal still offers a stored reference" || ok "the refusal offers no stored reference"
+  [ -z "$(find "$V3" -type f 2>/dev/null)" ] && ok "the hook stored nothing" || bad "the hook wrote a file under HEIMDALL_HOME"
 
-  # Byte-absence across every file the hook touched, except the vault itself
-  # (which stores it base64-encoded, never in plaintext).
-  LEAKED=""
-  for f in $(find "$V3" -type f 2>/dev/null); do
-    grep -qF -- "$F_ANTHROPIC" "$f" && LEAKED="$LEAKED $f"
-  done
-  [ -z "$LEAKED" ] && ok "plaintext value appears in no file, not even the vault (stored base64)" \
-    || bad "plaintext value found in:$LEAKED"
+  # A classifier that crashes must not let the prompt through.
+  BROKEN="$TMP/broken/bin"; mkdir -p "$BROKEN/lib"
+  cp "$FILTER" "$BROKEN/heimdall-secret-filter"
+  printf 'raise RuntimeError("the classifier is broken")\n' > "$BROKEN/lib/paste_secret_filter.py"
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V3" "$BROKEN/heimdall-secret-filter" >/dev/null 2>"$TMP/broken-err.txt"
+  BRC=$?
+  if [ "$BRC" = 2 ] && grep -q 'not sent' "$TMP/broken-err.txt"; then
+    ok "a classifier that fails means the prompt is not sent"
+  else
+    bad "a failing classifier let the prompt through (exit $BRC)"
+  fi
 
   # A clean prompt must pass straight through.
   CLEAN="$(printf '%s' 'refactor the parser and add a test' | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}')"

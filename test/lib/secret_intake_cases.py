@@ -106,7 +106,7 @@ def stub_plugin(name, body):
     return plugin
 
 
-rc, err = guard(stub_plugin("sees-all", "printf 'demo-shape\\tREF\\tsha256:0\\n'; exit 1"), "no anchor word here at all")
+rc, err = guard(stub_plugin("sees-all", "[ \"$1\" = check ] || exit 1; echo 'blocked a credential paste' >&2; exit 10"), "no anchor word here at all")
 check(rc == 2 and "blocked a credential paste" in err, "the launcher guard asks the filter, with no pattern list of its own", "%s %s" % (rc, err))
 rc, err = guard(stub_plugin("broken", "exit 3"), ORDINARY)
 check(rc == 2 and "not sent" in err, "a filter that fails means the task is not sent", "%s %s" % (rc, err))
