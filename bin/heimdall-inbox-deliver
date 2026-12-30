@@ -464,7 +464,7 @@ if [ "$MODE" = tool ]; then
   # nothing extra.
   case "${CLAUDE_CODE_ENTRYPOINT:-cli}|${HMD_AGENT_TYPE:-}|${HMD_JUDGMENT:-}" in
     "cli||") ;;
-    *) python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/hmd_one_shot.py" "$PPID" 2>/dev/null && exit 0 ;;
+    *) python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$(dirname "${BASH_SOURCE[0]}")/lib/hmd_one_shot.py" "$PPID" 2>/dev/null && exit 0 ;;
   esac
 fi
 
@@ -1603,5 +1603,6 @@ sys.exit(0)
 PYEOF
 )
 
-printf '%s' "$INPUT" | python3 -I -c "$PY_SRC" "$MODE" "$REPO_EXPLICIT" "$DEFAULT_REPO" "$PPID" "${BASH_SOURCE[0]}"
+# -I drops every PYTHON* variable, so the person's PYTHONDONTWRITEBYTECODE is passed on as -B.
+printf '%s' "$INPUT" | python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -c "$PY_SRC" "$MODE" "$REPO_EXPLICIT" "$DEFAULT_REPO" "$PPID" "${BASH_SOURCE[0]}"
 exit 0

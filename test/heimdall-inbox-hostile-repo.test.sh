@@ -250,8 +250,22 @@ caught() {
   else bad "mutant $1: NOT caught: $(sed "s|$H/||" "$MARK" 2>/dev/null | sort -u | head -4 | tr '\n' ' ')"; fi
 }
 
+# -I ignores PYTHONDONTWRITEBYTECODE, so the script has to pass it on: with it set, a run leaves no cache beside the plugin.
+echo "python cache:"
+C="$T/cache-copy"
+mkdir -p "$C/bin"
+cp "$REPO/bin/heimdall-inbox-deliver" "$C/bin/"
+cp -R "$REPO/bin/lib" "$C/bin/lib"
+find "$C" -name __pycache__ -prune -exec rm -rf {} +
+reset; queue c1 "cache"
+out="$(export PYTHONDONTWRITEBYTECODE=1; run "$C/bin/heimdall-inbox-deliver" prompt "$(payload_prompt)" --repo .)"
+delivers "with PYTHONDONTWRITEBYTECODE set" "$out" "cache"
+left="$(find "$C" -name '*.pyc' | sed "s|$C/||" | tr '\n' ' ')"
+if [ -z "$left" ]; then ok "with PYTHONDONTWRITEBYTECODE set: no cache file written"
+else bad "with PYTHONDONTWRITEBYTECODE set: wrote $left"; fi
+
 echo "mutants: each old line back in makes repo code run, so the checks above can fail:"
-if m="$(mutant cwd 'python3 -I -c "$PY_SRC"' 'python3 -c "$PY_SRC"')"; then
+if m="$(mutant cwd 'python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -c "$PY_SRC"' 'python3 -c "$PY_SRC"')"; then
   reset; queue x1 "mutant"; run "$m" prompt "$(payload_prompt)" --repo . >/dev/null
   caught "python3 -c without -I" "$H/json.py"
 else bad "mutant cwd: its target line is not in the script"; fi
