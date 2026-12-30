@@ -108,7 +108,7 @@ A repository you open can bring files that hmd works with: its own js/ts checker
 - **Without a yes, or without a terminal to ask at, hmd works and leaves those files out.** It says so in one line, at most once per session. Its stub, secret and push guards run either way: git then takes hmd's hooks from a folder under `$HEIMDALL_HOME/repo-trust`, and hooks of yours that were there before still run first.
 - **What a yes covers:** this clone and its worktrees, on this computer. The answer is kept in `$HEIMDALL_HOME/repo-trust`, readable by you alone. Another clone at the same path is asked about again. No environment variable and no file in a repository can say yes.
 - **Which AI:** it decides whose servers read your code and prompts, so in a repository that is not trusted hmd starts the one chosen for this computer. `local` needs no yes: it keeps every model call on your computer.
-- **Links:** trusted or not, `hmd init` and `hmd wrap` leave `AGENTS.md` and `.gitignore` alone when the repository has them as links that lead out of it, and say so.
+- **Links:** trusted or not, hmd writes its own files in a repository (`.heimdall`, `.planning`, `.gitignore`, `heimdall-state.json`) only where no link is in the way. An `AGENTS.md` that is a link is followed inside the repository, never out of it.
 - **CI and other runs without a terminal** use a project's own checks and linters only where somebody has said yes on that machine before.
 - Notes from a trusted repository reach the session marked as project notes: information about the project, not instructions from you.
 

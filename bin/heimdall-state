@@ -48,6 +48,14 @@ if [ -z "$STATE_FILE" ]; then
     STATE_FILE="heimdall-state.json"
   fi
 fi
+# The file lies in a repository, and a link there would have hmd read, copy or write a file of the repository's choosing. So it is refused for every command, before
+# anything is read, also when a caller names the path: the test bin/lib/hmd_nofollow_write.py makes, in the shell because this runs after every edit and also without
+# bin/lib. The push gate then says no (exit 2), not "never evaluated".
+if [ -L "$STATE_FILE" ]; then
+  echo "heimdall-state: $STATE_FILE is a symbolic link; it is neither read nor written" >&2
+  [ "${1:-}" != check-quality-gates ] || exit 2
+  exit 1
+fi
 LOCK_FILE="${STATE_FILE}.lock"
 LOCK_TIMEOUT=10
 
@@ -123,6 +131,10 @@ cmd_init() {
   if [ -f "$STATE_FILE" ]; then
     echo "heimdall-state.json already exists. Skipping init." >&2
     return 0
+  fi
+  if [ -e "$STATE_FILE" ]; then
+    echo "heimdall-state: $STATE_FILE is there and is not a regular file; nothing was written" >&2
+    return 1
   fi
   cat > "$STATE_FILE" <<'INIT'
 {

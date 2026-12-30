@@ -345,7 +345,8 @@ team_no_commit() {
 # While commits are switched off, keep an UNTRACKED, un-ignored team.json out of every blanket
 # `git add -A` / `git add .` (a wip checkpoint, a human, an IDE): add it to THIS clone's
 # .git/info/exclude. Local only — the switch is personal, so its footprint is too; the shared,
-# committed .gitignore is never touched (contrast ensure_team_gitignored). `ls-files --others
+# committed .gitignore is never touched (contrast ensure_team_gitignored, which comes here only
+# when that file cannot be written). `ls-files --others
 # --exclude-standard` lists the file only when it is untracked AND not already ignored, and
 # hands back its repo-relative path, so this is a no-op for a tracked file (tracking overrides
 # ignore rules), an already-ignored one, or a team dir outside the repo. Best-effort, never fatal.
@@ -357,7 +358,7 @@ ensure_team_excluded() {
   ex="$(git -C "$root" rev-parse --git-path info/exclude 2>/dev/null || true)"; [ -n "$ex" ] || return 0
   case "$ex" in /*) ;; *) ex="$root/$ex" ;; esac
   mkdir -p "$(dirname "$ex")" 2>/dev/null || true
-  printf '# heimdall: team secret — commits switched off (HMD_TEAM_NO_COMMIT)\n%s\n' "$rel" >> "$ex" 2>/dev/null || true
+  printf '# heimdall: the team secret is never committed from this clone\n%s\n' "$rel" >> "$ex" 2>/dev/null || true
 }
 
 # Commit team.json (tracked). The caller MUST have verified the repo is PRIVATE.
@@ -391,15 +392,16 @@ ensure_team_gitignored() {
   # when the literal pattern line is already present so the block lands at most once,
   # regardless of the file's tracking state.
   local gi="$root/.gitignore"
-  if [ -f "$gi" ] && grep -qxF '.heimdall/team.json' "$gi" 2>/dev/null; then
+  if [ -f "$gi" ] && [ ! -L "$gi" ] && grep -qxF '.heimdall/team.json' "$gi" 2>/dev/null; then
     return 0
   fi
+  # Never through a link. Git does not read a .gitignore that is one, so the rule then goes into this clone's own exclude file.
   {
     printf '\n# heimdall team secret — gitignored on a PUBLIC/unverified repo: a bearer\n'
     printf '# secret must never be committed to a world-readable repo. Grow the team\n'
     printf "# out-of-band with \`hmd invite\`.\n"
     printf '.heimdall/team.json\n'
-  } >> "$gi" 2>/dev/null || true
+  } | "$PY" -I "$LIB_DIR/hmd_nofollow_write.py" append --root "$root" --name .gitignore --mode 666 2>/dev/null || ensure_team_excluded
 }
 
 log_auto() { # best-effort, secret-free

@@ -6671,7 +6671,7 @@ if [ "$_HMD_AUTO_GIT_INIT" = "1" ] || { [ ! -d "$WORK_DIR/.git" ] && ! git -C "$
   git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1 || git -C "$WORK_DIR" init -q
   if [ "$_HMD_AUTO_CREATED_SUBFOLDER" = "1" ]; then
     if [ ! -f "$WORK_DIR/.gitignore" ] || ! grep -qxF ".heimdall/pending-rename" "$WORK_DIR/.gitignore" 2>/dev/null; then
-      printf '.heimdall/pending-rename\n' >> "$WORK_DIR/.gitignore" 2>/dev/null || true
+      printf '.heimdall/pending-rename\n' | python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" append --root "$WORK_DIR" --name .gitignore --mode 666 2>/dev/null || true
     fi
   fi
   git -C "$WORK_DIR" add -A 2>/dev/null || true

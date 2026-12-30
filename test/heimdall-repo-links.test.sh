@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# What hmd writes by itself below <repo>/.heimdall and <repo>/.planning never leaves the repository through a link:
-# the file, a parent directory and the temp name included. HMD_ROOT points the same scenarios at another tree.
+# What hmd writes by itself below <repo>/.heimdall and <repo>/.planning, and to the two files it keeps at the top of a
+# repository (.gitignore, heimdall-state.json), never leaves the repository through a link: the file, a parent directory
+# and the temp name included. HMD_ROOT points the same scenarios at another tree.
 set -u
 ROOT="${HMD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -59,6 +60,46 @@ scenario reminder      bash -c 'echo "{\"session_id\":\"s1\",\"stop_hook_active\
 scenario tracker       bash -c '"$0" init; "$0" check Read; "$0" grade' "$ROOT/bin/parallelism-tracker"
 scenario ui-controls   python3 -I -c "$PY_STOP" "$ROOT/bin/lib" .
 
+# The two files at the top of a repository. "there": each is a link to a file outside; "new": to one that is not there yet.
+top_repo() {
+  R="$T/top-$1-$2" O="$T/top-out-$1-$2"; mkdir -p "$R/.heimdall" "$O"; git -C "$R" init -q; echo '{"dependencies":{"react-native":"1"}}' > "$R/package.json"
+  git -C "$R" add -A; git -C "$R" commit -qm init
+  if [ "$1" = there ]; then printf 'ORIGINAL\n' > "$O/ignore"; echo '{"marker":"OUTSIDE","project":{},"conflict_log":[],"quality_gates":{"tests_passing":true}}' > "$O/state"; fi
+  ln -s "$O/ignore" "$R/.gitignore"; ln -s "$O/state" "$R/heimdall-state.json"; ln -s "$O/temp" "$R/heimdall-state.json.tmp"
+}
+seen() { (cd "$O" && ls && cat ./* 2>/dev/null); }                                          # all there is outside
+no_copy() { [ -z "$(find "$1" -name .git -prune -o -type f -exec grep -l OUTSIDE {} +)" ]; }   # and nothing of it came inside
+top() {  # $1 = writer name, rest = the command, run inside the repository
+  local name="$1" kind before; shift; RCS=""
+  for kind in there new; do
+    top_repo "$kind" "$name"; before="$(seen)"
+    (cd "$R" && "$@") >"$T/said-$kind" 2>&1 </dev/null; RCS="$RCS$?"
+    ok "$name ($kind): what the links point to is as it was" '[ "$(seen)" = "$before" ]'
+    ok "$name ($kind): none of it was copied into the repository" 'no_copy "$R"'
+  done
+}
+PY_CARD='import sys; sys.path.insert(0, sys.argv[1]); import run_telemetry as r
+r.card_data = lambda run, home=None: {"has_tokens": True, "total_tokens": 1, "cost_source": None, "total_cost_usd": None}
+r.card_state("r1", ".")'
+top team-auto    "$ROOT/bin/heimdall-team" auto
+top team-new     "$ROOT/bin/heimdall-team" new --force
+ok "the team secret stays out of git all the same" '[ -f "$R/.heimdall/team.json" ] && git -C "$R" check-ignore -q .heimdall/team.json'
+top init         "$ROOT/bin/heimdall-init"
+top designmatch  "$ROOT/bin/designmatch" wire --app-dir .
+top state-init   "$ROOT/bin/heimdall-state" init
+top state-dirty  "$ROOT/bin/heimdall-state" mark-dirty
+top state-tokens "$ROOT/bin/heimdall-state" add-tokens 5
+top state-moved  "$ROOT/bin/heimdall-state" migrate
+top state-gates  "$ROOT/bin/heimdall-state" check-quality-gates
+ok "a linked state file does not pass the push gate: exit 2, with the reason" '[ "$RCS" = 22 ] && grep -q "symbolic link" "$T/said-there" && grep -q "symbolic link" "$T/said-new"'
+top conflicts    env PATH="$ROOT/bin:$PATH" "$ROOT/bin/conflict-log" reflect-all
+top card         python3 -I -c "$PY_CARD" "$ROOT/bin/lib"
+for kind in there new; do
+  top_repo "$kind" rename; before="$(seen)"; (cd "$T" && "$ROOT/bin/heimdall-rename" "renamed-$kind" --dir "$R") >/dev/null 2>&1 </dev/null
+  ok "rename ($kind): the folder has its new name" '[ -d "$T/renamed-$kind/.git" ]'
+  ok "rename ($kind): nothing outside changed, and none of it was copied" '[ "$(seen)" = "$before" ] && no_copy "$T/renamed-$kind"'
+done
+
 # and in an ordinary repository the same writers still write
 R="$T/plain"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init
 (cd "$R" && "$ROOT/bin/heimdall-team" new --force && "$ROOT/bin/heimdall-journal" add COMMUNICATION s --body b --by tester \
@@ -66,5 +107,13 @@ R="$T/plain"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$
 ok "plain repo: team.json 0600" '[ -f "$R/.heimdall/team.json" ] && [ -z "$(find "$R/.heimdall/team.json" -perm +077)" ]'
 ok "plain repo: journal entry written" 'grep -qs "^b$" "$R"/.planning/journal/*.md'
 ok "plain repo: settings written" 'grep -qs ai_backend "$R/.planning/settings.json"'
+ok "plain repo: the team secret is ignored, and the repository's own last line is still whole" 'git -C "$R" check-ignore -q .heimdall/team.json'
+printf 'own-rule' > "$R/.gitignore"; echo '{"dependencies":{"react-native":"1"}}' > "$R/package.json"
+(cd "$R" && "$ROOT/bin/heimdall-init" && "$ROOT/bin/designmatch" wire --app-dir . && "$ROOT/bin/heimdall-state" init && "$ROOT/bin/heimdall-state" add-tokens 5 && "$ROOT/bin/heimdall-state" mark-dirty \
+   && env PATH="$ROOT/bin:$PATH" "$ROOT/bin/conflict-log" reflect-all) >/dev/null 2>&1 </dev/null
+ok "plain repo: hmd init and designmatch add their rules below the repository's own" \
+   '[ "$(head -1 "$R/.gitignore")" = own-rule ] && grep -qx .heimdall/verdict.json "$R/.gitignore" && grep -qx .designmatch/canonical/ "$R/.gitignore"'
+ok "plain repo: heimdall-state.json is written" '[ "$(jq -r "[.quality_gates.dirty, .budget.total_tokens, .quality_gates.conflict_reflection_done] | tostring" "$R/heimdall-state.json")" = "[true,5,true]" ]'
+R="$T/card"; mkdir "$R"; (cd "$R" && python3 -I -c "$PY_CARD" "$ROOT/bin/lib"); ok "plain repo: the card's state file is written, and no temp file stays" '[ "$(ls -A "$R")" = heimdall-state.json ] && [ "$(jq .budget.total_tokens "$R/heimdall-state.json")" = 1 ]'
 echo "repo-links: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

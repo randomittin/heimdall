@@ -28,7 +28,7 @@ real history is in git:
   - **What changes for you:** a machine where nobody has said yes (CI, runs without a terminal) no longer runs a project's own oracles, linters or extra hooks: say `hmd trust` there once. `hmd fallback set`, `arm` and `coop add|remove` refuse in a repository that is not trusted. A repository's own `bin/heimdall-gate-run` is used only in hmd's checkout.
   - **Which AI starts** in a repository that is not trusted is your choice for this computer, also for the maintainer loop's fixes and the phone's model calls. `local` needs no yes: it keeps every model call on your computer.
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you.
-  - `hmd init` and `hmd wrap` write `AGENTS.md` and `.gitignore` inside the repository only: a link that leads out of it is left alone, and they say so.
+  - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so.
   - `hmd route` asks only the `heimdall-fallback` installed with it, never another one on `PATH`.
   - The end-of-turn checks start hmd's own `heimdall-agents` and `heimdall-deadcode`, never files of those names in the open repository.
 
@@ -58,6 +58,11 @@ real history is in git:
   no longer counts as a yes to a command. What hmd installs by itself at first launch is unchanged.
 
 ### Changed
+- **What hmd writes by itself in a repository never goes through a link.** Its files below `.heimdall` and `.planning`, `.gitignore` and `heimdall-state.json`
+  are written only when the name and every folder on the way to it are plain ones of that repository. A linked `heimdall-state.json` is not read either, and the
+  push gate says no there.
+  - **What changes for you:** if you keep `.heimdall`, `.planning` or one of these files as a link, hmd no longer writes there, even when the link stays inside the
+    repository: put a real folder or file in its place. The team secret stays out of git either way.
 
 - **If you installed with `install.sh`, read this: session-start pairing codes and account sync are now ON.** On those installs (`~/.heimdall` is a git clone) both were silently off until now. From this
   release, starting an attended Claude Code session in a repo, with `gh` signed in, no phone paired yet and the repo not switched off, registers a pairing code with the relay

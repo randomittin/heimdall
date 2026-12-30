@@ -568,18 +568,17 @@ git -C "$REPO" config core.hooksPath "$HOOKS_PATH"
 # BOTH rules: theirs stops matching and ours never starts. It also defeats the
 # grep -qxF dedupe below (a welded line is not a whole-line match), so every re-init
 # would append the pattern again.
+#
+# Written by hmd_nofollow_write.py, never through a link: git does not read a .gitignore that is one either.
 GI="$REPO/.gitignore"
-GI_LEADS_OUT=""
-if hmd_repo_holds "$REPO" "$GI"; then
-  if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | od -An -tx1 | tr -d '[:space:]')" != "0a" ]; then
-    printf '\n' >> "$GI" 2>/dev/null || true
-  fi
-  for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md" ".heimdall/pending-rename"; do
-    if [ -f "$GI" ] && grep -qxF "$pat" "$GI" 2>/dev/null; then continue; fi
-    printf '%s\n' "$pat" >> "$GI" 2>/dev/null || true
-  done
-else
-  GI_LEADS_OUT=1   # as with AGENTS.md: not written, and said so below
+GI_ADD="" GI_REFUSED=""
+for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md" ".heimdall/pending-rename"; do
+  if [ -f "$GI" ] && [ ! -L "$GI" ] && grep -qxF "$pat" "$GI" 2>/dev/null; then continue; fi
+  GI_ADD="$GI_ADD$pat"$'\n'
+done
+if [ -n "$GI_ADD" ]; then
+  if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | od -An -tx1 | tr -d '[:space:]')" != "0a" ]; then GI_ADD=$'\n'"$GI_ADD"; fi
+  GI_REFUSED="$(printf '%s' "$GI_ADD" | python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" append --root "$REPO" --name .gitignore --mode 666 2>&1)" && GI_REFUSED=""
 fi
 
 # ── make every coding agent Heimdall-aware (see the AGENTS.md section above) ────
@@ -656,7 +655,7 @@ if [ -n "$AGENTS_WROTE" ]; then
 else
   printf "  ${D}AGENTS.md not written — %s (hooks are installed and still enforce)${R}\n" "$(agents_fail_detail)" >&2
 fi
-[ -z "$GI_LEADS_OUT" ] || printf "  ${D}.gitignore not written — it is a link that leads out of this repository. What it points to was left untouched.${R}\n" >&2
+[ -z "$GI_REFUSED" ] || printf "  ${D}.gitignore not written — %s. git will show hmd's receipts as new files.${R}\n" "${GI_REFUSED#hmd_nofollow_write: }" >&2
 printf "  ${D}gates run on every commit; deny blocks it.${R}\n"
 printf "  ${D}escape once:${R} ${B}HMD_SKIP=1 git commit …${R} ${D}(logged, never silent)${R}\n"
 printf "  ${D}last verdict:${R} ${C}hmd verdict${R}\n"

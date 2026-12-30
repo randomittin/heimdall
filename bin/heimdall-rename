@@ -131,7 +131,7 @@ if [ -n "$TRUST_WAS" ] && type hmd_repo_trust_moved >/dev/null 2>&1; then hmd_re
 hmd_clear_pending_rename "$DST_DIR"
 
 STATE_FILE="$DST_DIR/heimdall-state.json"
-if [ -f "$STATE_FILE" ] && command -v jq >/dev/null 2>&1; then
+if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ] && command -v jq >/dev/null 2>&1; then
   CUR_NAME="$(jq -r '.project.name // empty' "$STATE_FILE" 2>/dev/null || true)"
   if [ -z "$CUR_NAME" ] || [ "$CUR_NAME" = "$OLD_BASE" ]; then
     TMP_STATE="$(mktemp "${TMPDIR:-/tmp}/hmd-state.XXXXXX" 2>/dev/null || true)"

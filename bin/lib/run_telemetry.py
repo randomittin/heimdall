@@ -45,6 +45,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_nofollow_write  # sibling: writes below a repository, never through a link
 import telemetry  # piece (a), on main — the ONE event surface. BIND, never rebuild.
 
 # The token meter we REUSE verbatim (§4: copy its JSON into the token event, never
@@ -217,12 +218,8 @@ def card_state(run_id, project, *, home=None, gates=None):
     if not state:
         return None  # nothing real to write — the card degrades to "—" (§8)
     try:
-        path = os.path.join(project, "heimdall-state.json")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, sort_keys=True, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)  # atomic publish (mirrors the issue_queue discipline)
+        body = json.dumps(state, sort_keys=True, indent=2) + "\n"
+        hmd_nofollow_write.write(project, "", "heimdall-state.json", body.encode("utf-8"), 0o666)
         return state
     except OSError:
         return None  # write fault degrades — never fails the run (§8)

@@ -198,14 +198,16 @@ do_app_side() {
   # Update .gitignore (idempotent).
   local gi="$app_dir/.gitignore"
   if [ ! -f "$gi" ] || ! grep -q '^\.designmatch/canonical' "$gi"; then
-    {
-      [ -f "$gi" ] && tail -c1 "$gi" | read -r _ || true
+    if {
       echo ""
       echo "# designmatch — canonical bundle + per-screen captures (regenerated)"
       echo ".designmatch/canonical/"
       echo ".designmatch/screens/"
-    } >> "$gi"
-    ok "updated .gitignore"
+    } | python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" append --root "$app_dir" --name .gitignore --mode 666; then   # never through a link
+      ok "updated .gitignore"
+    else
+      info ".gitignore not updated: git will show .designmatch/canonical/ and .designmatch/screens/ as new files"
+    fi
   fi
 }
 

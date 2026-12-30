@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test/repo-trust-links.test.sh: hmd init and hmd wrap edit AGENTS.md and .gitignore of a repository, trusted or not. When the repository ships one of them as a link
-# that leads out of it (or into its git directory), what the link points to is left alone.
+# that leads out of it (or into its git directory), what the link points to is left alone. A .gitignore is not written through any link: git does not read one either.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=test/lib/repo-trust-fixture.sh
@@ -21,7 +21,7 @@ for answer in "not trusted" trusted; do
   want    "init succeeds" test $? -eq 0
   want    "files outside the repository stay as they are" untouched
   want    "it says that AGENTS.md was not written, and why" grep -q 'AGENTS.md not written.*leads out of this repository' "$W/out"
-  want    "and the same of .gitignore" grep -q '\.gitignore not written.*leads out of this repository' "$W/out"
+  want    "and the same of .gitignore" grep -q '\.gitignore not written.*is a symbolic link' "$W/out"
   put AGENTS.md ../elsewhere/new; put .gitignore "$FAR/new-too"; init
   want    "none is created there" untouched
 done
@@ -54,4 +54,7 @@ begin; printf '# Notes\n' > "$R/CLAUDE.md"; put AGENTS.md CLAUDE.md; init
 want    "is followed, as before" grep -qF "$BLOCK" "$R/CLAUDE.md"
 want    "and stays a link" test -L "$R/AGENTS.md"
 want    "what was there is kept" test "$(head -n 1 "$R/CLAUDE.md")" = "# Notes"
+printf 'mine\n' > "$R/rules"; put .gitignore rules; init
+want    "a .gitignore that is one is left alone" test "$(cat "$R/rules")" = mine
+want    "and init says so" grep -q '\.gitignore not written.*is a symbolic link' "$W/out"
 finish
