@@ -290,6 +290,23 @@ reset; add_plugin browse "$BROWSE" local
 OUT="$(cd "$PROJ" && clean_env HMD_LOCAL_SESSION_URL=http://127.0.0.1:1 "$PLUG/bin/heimdall-skills" suggest </dev/null 2>&1)"
 has "G5: ... one tagged local is" "$OUT" "browse  [own plugin]"
 
+# 6. the plain listing takes the same bounded look, and reads patterns as the resolver's glob did
+reset; mkdir -p "$PROJ/src" "$PROJ/.github/workflows" "$PROJ/web/supabase"; ln -s . "$PROJ/src/a"; ln -s . "$PROJ/src/b"
+: > "$PROJ/.github/workflows/ci.yml"; : > "$PROJ/web/supabase/config.toml"
+START=$SECONDS
+OUT="$(cd "$PROJ" && ulimit -t 5 && clean_env "$PLUG/bin/heimdall-skills" suggest </dev/null 2>"$TMP/err")"
+[ $((SECONDS - START)) -le 3 ] && ok "G6: two symlink loops under src/ do not stall the plain listing" || bad "G6: the plain listing took $((SECONDS - START)) s"
+has "G6: ... a hidden folder a rule names is still read" "$OUT" "pr-review-toolkit  [detected: pr-workflow]"
+has "G6: ... and a hint's folder one level down" "$OUT" "supabase  [detected: supabase files]"
+reset; mkdir -p "$PROJ/.github/workflows" "$PROJ/svc/.github" "$PROJ/x/supabase" "$PROJ/src/a/b/c" "$PROJ/src/.cache" "$PROJ/deep/er" "$PROJ/.hid"
+: > "$PROJ/CLAUDE.md"; : > "$PROJ/.slack-x"; : > "$PROJ/.hidden.go"; : > "$PROJ/.github/CODEOWNERS"; : > "$PROJ/svc/.github/pull_request_template.md"
+: > "$PROJ/x/supabase/config.toml"; : > "$PROJ/src/a/b/c/t.spec.ts"; : > "$PROJ/src/.cache/y.py"; : > "$PROJ/deep/er/z.rs"; : > "$PROJ/.hid/w.rb"
+eq "G6: every manifest pattern gives the resolver's answer" "[]" "$(unit 'import json
+doc = json.load(open(sys.argv[1] + "/skills.manifest.json"))
+pats = [q for r in doc["detection_rules"].values() for q in r["files"]] + [q for h in doc["suggest"] for q in h.get("files", [])]
+files = p.project_files(sys.argv[2], pats)[0]
+print([q for q in pats if any(p.matches(f, q) for f in files) != p.skills_resolver.project_matches(sys.argv[2], q)])')"
+
 echo "F. wiring"
 has "F: the hook is in hooks.json" "$(cat "$REPO/hooks/hooks.json")" 'bin/heimdall-plugin-suggest'
 has "F: hmd plugins is hmd skills" "$(sed -n '/^  skills|plugins)$/,+3p' "$REPO/bin/heimdall")" "hmd plugins"

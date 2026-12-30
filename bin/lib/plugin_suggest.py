@@ -48,7 +48,7 @@ MAX_PROMPT = 4000
 # What one look at a project's files may cost. A look that is cut off is remembered, so it is never repeated.
 SCAN_SECONDS = 0.1
 SCAN_ENTRIES = 4000
-SCAN_DEPTH = 6
+SCAN_DEPTH = 12
 KEPT_SESSIONS = 100
 WHY_NOW = {
     "browser": "your request needs a browser",
@@ -144,11 +144,29 @@ def all_entries(doc, marketplace=MARKETPLACE):
     return merged + [entry for entry in own_entries(marketplace) if entry["id"] not in taken]
 
 
-def project_files(project, seconds=SCAN_SECONDS, limit=SCAN_ENTRIES):
-    """([path parts], complete): the files a hint's pattern may name -- at the project's top, one directory down and below src/.
-    No directory link is followed (two links to `.` would never end) and hidden names are skipped, as a glob skips them. Bounded in
-    entries, depth and time, shallow directories first; `complete` is False when the entries or the time ran out."""
+def _named(name, want):
+    """One path part against one pattern part, as a glob reads it: a wildcard never matches a hidden name."""
+    return (not name.startswith(".") or want.startswith(".")) and fnmatch.fnmatchcase(name, want)
+
+
+def _leads_on(below, wanted):
+    """Is the directory `below` worth opening? One directory down and anywhere below src/ (not hidden ones), and wherever a pattern's
+    own folders (`.github/workflows`, `supabase`) lead. A dependency tree is never opened."""
+    if below[-1] == "node_modules":
+        return False
+    if not below[-1].startswith(".") and (len(below) == 1 or below[0] == "src"):
+        return True
+    starts = range(len(below)) if below[0] == "src" else (0, 1)
+    return any(start < len(below) <= start + len(folders) and all(map(_named, below[start:], folders))
+               for folders in wanted for start in starts)
+
+
+def project_files(project, patterns=(), seconds=SCAN_SECONDS, limit=SCAN_ENTRIES):
+    """([path parts], complete): the paths a pattern of `patterns` may name -- at the project's top, one directory down and below
+    src/. No directory link is followed (two links to `.` would never end). Bounded in entries, depth and time, shallow directories
+    first; `complete` is False when the entries or the time ran out."""
     deadline = time.monotonic() + seconds
+    wanted = [pattern.split("/")[:-1] for pattern in patterns if "/" in pattern]
     found, left = [], limit
     pending = collections.deque([((), project)])
     while pending:
@@ -159,12 +177,9 @@ def project_files(project, seconds=SCAN_SECONDS, limit=SCAN_ENTRIES):
                     left -= 1
                     if left < 0 or time.monotonic() > deadline:
                         return found, False
-                    if item.name.startswith("."):
-                        continue
                     below = parts + (item.name,)
-                    if not item.is_dir(follow_symlinks=False):
-                        found.append(below)
-                    elif len(below) == 1 or (below[0] == "src" and len(below) <= SCAN_DEPTH):
+                    found.append(below)
+                    if len(below) <= SCAN_DEPTH and item.is_dir(follow_symlinks=False) and _leads_on(below, wanted):
                         pending.append((below, item.path))
         except OSError:
             continue
@@ -175,8 +190,12 @@ def matches(parts, pattern):
     """The resolver's reading of a pattern: at the top of the project, one directory down, or anywhere below src/."""
     want = pattern.split("/")
     prefix = parts[:-len(want)]
-    return (len(parts) >= len(want) and (len(prefix) <= 1 or prefix[0] == "src")
-            and all(fnmatch.fnmatchcase(name, part) for name, part in zip(parts[-len(want):], want)))
+    return (len(parts) >= len(want) and (len(prefix) <= 1 or prefix[0] == "src") and not any(p.startswith(".") for p in prefix)
+            and all(map(_named, parts[-len(want):], want)))
+
+
+def hint_patterns(entries):
+    return [pattern for entry in entries for pattern in (entry.get("hint") or {}).get("files", [])]
 
 
 def has_files(entry, files):
@@ -188,7 +207,7 @@ def rank(entries, request, project, in_session, local, files=None):
     """The entries that fit `request`, best first, as (entry, why now). In a session a vendor's plugin needs its own word, or its
     project files on top of the request; `local` drops the ones that send data to a cloud service."""
     wanted = intents_in(request)
-    files = project_files(project)[0] if files is None else files
+    files = project_files(project, hint_patterns(entries))[0] if files is None else files
     scored = []
     for order, entry in enumerate(entries):
         hint = entry.get("hint")
@@ -343,7 +362,7 @@ def suggestion(data, environ, ppid=""):
         state["slow"] = slow + [key]  # written BEFORE looking: a look that does not end must not happen twice
         if not save_state(state):
             return None
-        files, complete = project_files(project)
+        files, complete = project_files(project, hint_patterns(entries))
         if complete:
             state["slow"] = slow
             if not save_state(state):

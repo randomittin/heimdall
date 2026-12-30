@@ -182,11 +182,11 @@ def declined_ids():
     return {row["id"] for scope in ("project", "machine") for row in lock_rows(scope) if row["state"] == "declined"}
 
 
-def fired(doc, entry, project):
-    """What in `project` makes a detected entry relevant: a detection rule whose files are here, or one of the entry's own file
-    triggers. The name of the rule or the path, else None."""
+def fired(doc, entry, project, files):
+    """What in `project` makes a detected entry relevant: a detection rule with a file among `files` (plugin_suggest.project_files:
+    a bounded look that follows no directory link), or one of the entry's own file triggers. The rule's name or the path, else None."""
     for name, rule in doc.get("detection_rules", {}).items():
-        if entry["id"] in rule["entries"] and any(skills_resolver.project_matches(project, pattern) for pattern in rule["files"]):
+        if entry["id"] in rule["entries"] and any(plugin_suggest.matches(parts, pattern) for pattern in rule["files"] for parts in files):
             return name
     for rule in entry.get("triggers", {}).get("files", []):
         if skills_resolver.file_trigger(project, rule):
@@ -455,14 +455,15 @@ def cmd_suggest(args):
     if want:
         return suggest_for(doc, want, project, present, declined, local)
     shown, own, held_back, cloud_left = [], [], 0, 0
-    files = plugin_suggest.project_files(project)[0]
+    patterns = plugin_suggest.hint_patterns(doc["entries"]) + [p for rule in doc.get("detection_rules", {}).values() for p in rule["files"]]
+    files = plugin_suggest.project_files(project, patterns, seconds=1.0, limit=20000)[0]  # a person asked: a longer look than the hook's
     for entry in doc["entries"]:
         if not installable(entry) or entry["id"] in present:
             continue
         if entry["tier"] == "recommended":
             label = "recommended"
         elif entry["tier"] == "detected":
-            reason = fired(doc, entry, project) or (entry["id"] + " files" if plugin_suggest.has_files(entry, files) else None)
+            reason = fired(doc, entry, project, files) or (entry["id"] + " files" if plugin_suggest.has_files(entry, files) else None)
             if reason is None:
                 continue
             label = "detected: " + reason
