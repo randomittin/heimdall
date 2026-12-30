@@ -57,9 +57,10 @@
 #
 # FAIL-OPEN ON PLUMBING, FAIL-CLOSED ON THE MATCH
 # ----------------------------------------------
-# The ONLY exit 2 in this file follows a positive filename (or pyproject
-# section) match. Empty stdin, malformed JSON, no jq, an unknown tool_name,
-# an unreadable file -- every one of those exits 0 silently. A gate that can
+# Exit 2 follows a positive filename (or pyproject section) match, or a crash
+# of this script while it checked a call that names a protected config (see
+# on_crash). Empty stdin, malformed JSON, no jq, an unknown tool_name, an
+# unreadable file -- every one of those exits 0 silently. A gate that can
 # wedge a session over its own plumbing is a worse defect than the evasion it
 # blocks, and there is no plumbing failure here worth stopping work over.
 #
@@ -82,11 +83,12 @@
 # rule, tool migration), not for the agent making a red check pass.
 set -uo pipefail
 # No `set -e`, on purpose: see FAIL-OPEN above. Under -e a failed jq / awk /
-# grep on an odd payload would kill the script with THAT command's exit code,
-# and a nonzero exit from a PreToolUse hook reads to Claude Code as a deny.
-# The only deny this script may produce is the deliberate one in `deny`.
+# grep on an odd payload would kill the script with THAT command's exit code.
+# Only exit 2 blocks a PreToolUse hook: any other end lets the call through,
+# so a crash is caught by on_crash below. Every deny goes through `deny`.
 
-allow() { exit 0; }
+GUARD_DONE=""
+allow() { GUARD_DONE=1; exit 0; }
 
 if [ "${HMD_ALLOW_LINTCONFIG_EDIT:-}" = "1" ]; then
   printf 'heimdall-lintconfig-guard: HMD_ALLOW_LINTCONFIG_EDIT=1 -- operator override, lint/format/typecheck config edits allowed this session\n' >&2
@@ -167,7 +169,30 @@ deny() {
   fi
   printf '%s\n' "$json"
   printf '%s\n' "$reason" >&2
+  GUARD_DONE=1
   exit 2
+}
+
+# ---------------------------------------------------------------------------
+# A crash is not an allow. A shell error while parsing would let through the
+# very write being read (bash 3.2 did, on a blank segment). An end that is
+# neither allow nor deny refuses when the call names a protected config; any
+# other crash ends as it did before.
+# ---------------------------------------------------------------------------
+names_lintconfig() {
+  local text word
+  text="$(printf '%s' "$INPUT" | jq -r '.tool_input | [.command, .file_path] | map(strings) | join("\n")' 2>/dev/null)" || text=""
+  [ -n "$text" ] || text="$INPUT"
+  while IFS= read -r word; do
+    if lintconfig_protected_basename "$word" || [ "$word" = "pyproject.toml" ]; then return 0; fi
+  done <<< "$(printf '%s\n' "$text" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '\n')"
+  return 1
+}
+
+on_crash() {
+  local rc=$?
+  [ -z "$GUARD_DONE" ] && [ "$rc" != 2 ] && names_lintconfig || return 0
+  deny "$TOOL" "a lint config it names" "The guard itself failed (status $rc) while checking this call, so it is refused."
 }
 
 # ---------------------------------------------------------------------------
@@ -254,6 +279,13 @@ gate_bash() {
   cmd="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)" || cmd=""
   [ -n "$cmd" ] || allow
 
+  # bash joins a line ending in a lone backslash to the next one (`rm \` then
+  # `ruff.toml` removes it), so the joined text is read AS WELL AS the written
+  # one: in a comment or single quotes that backslash joins nothing.
+  if [[ "$cmd" == *"\\"$'\n'* ]]; then
+    cmd="$cmd"$'\n'"$(printf '%s\n' "$cmd" | awk '{ k = length($0); while (k > 0 && substr($0, k, 1) == "\\") k--; if ((length($0) - k) % 2) printf "%s", substr($0, 1, length($0) - 1); else print }')"
+  fi
+
   local bash_note_named="'%s' is linter/formatter/typechecker configuration; this command writes to it (redirect, tee, in-place edit, or remove/move/copy)."
   local bash_note_pyproject="a shell write into pyproject.toml cannot be checked section-by-section; use the Edit tool for its non-lint tables ([project], [build-system], ...), which this gate lets through."
 
@@ -290,6 +322,9 @@ gate_bash() {
     [ -n "$seg" ] || continue
     # shellcheck disable=SC2206
     tokens=($seg)
+    # A blank segment (`a && ` then a newline, a line of spaces) holds no word,
+    # and bash 3.2 under `set -u` dies on "${tokens[@]}" of an empty array.
+    [ "${#tokens[@]}" -gt 0 ] || continue
     word=""
     has_inplace=0
     local idx=0
@@ -328,6 +363,7 @@ gate_bash() {
   allow
 }
 
+trap on_crash EXIT
 case "$TOOL" in
   Write|Edit|MultiEdit) gate_file_tool ;;
   Bash) gate_bash ;;

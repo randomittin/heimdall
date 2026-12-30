@@ -229,5 +229,48 @@ assert_allowed "19c. Write a NEW pyproject.toml with no linter table is allowed"
 rc="$(run_guard "$(payload_bash "sed -i '' 's/88/400/' pyproject.toml")")"
 assert_denied "19d. Bash sed -i into pyproject.toml is denied (opaque shell write)" "$rc"
 
+# ── 20. line endings. A blank segment (bash 3.2 died on it, and only exit 2 blocks) or a continuation must not let a write through ──
+denied_bash()  { rc="$(run_guard "$(payload_bash "$2")")"; assert_denied "$1" "$rc"; }
+allowed_bash() { rc="$(run_guard "$(payload_bash "$2")")"; assert_allowed "$1" "$rc"; }
+denied_bash "20a. a line ending in && then rm"          $'echo a && \nrm ruff.toml'
+denied_bash "20b. a line ending in || then rm"          $'echo a || \nrm ruff.toml'
+denied_bash "20c. a line ending in | then rm"           $'echo a | \nrm ruff.toml'
+denied_bash "20d. a line ending in & then rm"           $'sleep 1 & \nrm ruff.toml'
+denied_bash "20e. a line ending in ; then rm"           $'true; \nrm ruff.toml'
+denied_bash "20f. a line of spaces before rm"           $'echo a\n   \nrm ruff.toml'
+denied_bash "20g. a tab after && before the newline"    $'echo a &&\t\nrm ruff.toml'
+denied_bash "20h. an empty segment between separators"  'echo a ;  ; rm ruff.toml'
+denied_bash "20i. a redirect continued with \\"         $'echo x > \\\nruff.toml'
+denied_bash "20j. rm continued with \\"                 $'rm \\\n  ruff.toml'
+denied_bash "20k. a name split by a continuation"       $'rm ru\\\nff.toml'
+denied_bash "20l. a comment ending in \\ joins nothing" $'# note \\\nrm ruff.toml'
+denied_bash "20m. two backslashes join nothing"         $'echo a\\\\\nrm ruff.toml'
+denied_bash "20n. an unclosed quote after the write"    $'rm ruff.toml\necho "unclosed'
+denied_bash "20o. an unclosed quote before a redirect"  $'echo \'open && \nx > ruff.toml'
+allowed_bash "20p. a line ending in && is not itself a write" $'echo a && \ncat ruff.toml'
+allowed_bash "20q. an unclosed quote ending in && is not a write" 'echo "unclosed && '
+allowed_bash "20r. a harmless continuation"             $'echo one \\\n  two'
+allowed_bash "20s. separators only"                     '; ; '
+
+# ── 21. a crash is not an allow: a copy of the guard with a shell error put into the named function ──
+crashing() {
+  awk -v f="$1() {" '{ print } $0 == f { print "  : \"$HMD_TEST_NEVER_SET\"" }' "$GUARD" > "$TMPROOT/crash-$1"
+  chmod +x "$TMPROOT/crash-$1"
+  grep -q HMD_TEST_NEVER_SET "$TMPROOT/crash-$1" || bad "21. no crash could be injected into $1"
+}
+not_denied() { if [ "$2" != 2 ]; then ok "$1"; else bad "$1 (rc=2 stdout=$(head -c 120 "$OUT"))"; fi; }
+crashing gate_bash
+crashing gate_file_tool
+rc="$(GUARD="$TMPROOT/crash-gate_bash" run_guard "$(payload_bash 'rm ruff.toml')")"
+assert_denied "21a. a crash on a command naming a lint config is refused" "$rc"
+rc="$(GUARD="$TMPROOT/crash-gate_bash" run_guard "$(payload_bash $'true\n cat ./pyproject.toml')")"
+assert_denied "21b. a crash on a command naming pyproject.toml is refused" "$rc"
+rc="$(GUARD="$TMPROOT/crash-gate_bash" run_guard "$(payload_bash 'echo notes-about-tsconfig.md')")"
+not_denied "21c. a crash on a command naming no lint config is not turned into a deny" "$rc"
+rc="$(GUARD="$TMPROOT/crash-gate_file_tool" run_guard "$(payload_write "$WORK/.eslintrc.json" x)")"
+assert_denied "21d. a crash on a Write to a lint config is refused" "$rc"
+rc="$(GUARD="$TMPROOT/crash-gate_file_tool" run_guard "$(payload_write "$WORK/src/app.py" x)")"
+not_denied "21e. a crash on a Write to ordinary source is not turned into a deny" "$rc"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
