@@ -19,7 +19,9 @@
 #   model         WHICH TIER ran it: haiku | sonnet | opus — the routing variable
 #                 (or the literal "unknown" at the CLI, recorded as null — an
 #                 honest carve-out for a caller with no live model signal, e.g.
-#                 a plain git hook; --model itself stays REQUIRED either way)
+#                 a plain git hook; --model itself stays REQUIRED either way).
+#                 In a local session it is no tier: the local model's name, or
+#                 "local" (LOCAL WORK below)
 #   effort        the effort level the tier ran at (slug, <=16 chars)
 #   outcome       pass | fail — did the acceptance criteria pass ON THE FIRST TRY
 #                 at this tier. THIS IS THE COMPARABLE SCALAR routing is graded on
@@ -79,6 +81,15 @@
 #     caller (e.g. a plain git hook) with no live model-tier signal at all,
 #     distinct from a typo'd/off-ladder value, which is still dropped as before.
 #
+#   * LOCAL WORK IS NEVER A TIER. In a session on local models (_local_session)
+#     what --model claims is not recorded: a local model asked to log its own work
+#     names a Claude tier as readily as anything, and self-improve would credit
+#     that tier. The row names the local model where the setup leaves one answer
+#     (_local_model), else "local"; --escalated-to reads "local". "unknown" claims
+#     nothing and stays null. So a `model` that is neither a tier nor null is
+#     always local work, and a reader counts only tiers towards a tier. Rows
+#     already written are not rewritten.
+#
 # Usage:
 #   heimdall-metric task --type SLUG --model haiku|sonnet|opus|unknown --outcome pass|fail
 #                        [--effort SLUG] [--final pass|fail] [--retries N]
@@ -100,9 +111,14 @@ SCHEMA_VERSION = 1
 # Membership-validated: an off-ladder tier is unroutable evidence, so it is dropped.
 TIERS = ("haiku", "sonnet", "opus")
 OUTCOMES = ("pass", "fail")
+LOCAL = "local"      # the model of local work that no one local model can be named for
+# A local model whose name holds one of these (a llama-server alias) is recorded as LOCAL: it must not read as Claude.
+CLAUDE_NAMES = ("claude", "fable") + TIERS
+LIB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
 
 TYPE_MAX = 32        # task_type slug cap — short enough that no prompt survives
 EFFORT_MAX = 16      # effort/source slug cap
+MODEL_MAX = 64       # a local model's name, from local.json
 RECORD_MAX = 1024    # hard byte cap; a single write() this small is never torn
 
 
@@ -110,8 +126,9 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _slug(value, cap):
+def _slug(value, cap, keep=""):
     """Lowercase, collapse every non [a-z0-9_-] run to a single '-', trim, cap.
+    `keep`: more characters to let through (the dot of a model's version).
 
     This is the ONLY door free text can come through, so it is also the privacy
     control: a prompt, a file path, or a secret offered as a task type leaves as
@@ -121,7 +138,7 @@ def _slug(value, cap):
     out = []
     prev_dash = False
     for ch in str(value).lower():
-        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_":
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_" or ch in keep:
             out.append(ch)
             prev_dash = False
         elif not prev_dash and out:
@@ -129,7 +146,7 @@ def _slug(value, cap):
             prev_dash = True
         if len(out) >= cap:
             break
-    return "".join(out).strip("-_")[:cap]
+    return "".join(out).strip("-_" + keep)[:cap]
 
 
 def _slug_warn(value, cap, field):
@@ -161,6 +178,34 @@ class Rejected(Exception):
     """Input the emitter refuses to record (would poison or leak the corpus)."""
 
 
+def _local_session():
+    """True when this process works on the local models, as hmd marks the process at hand (how its session began says nothing: the
+    phone switches a running one). HMD_LOCAL_SESSION_URL is on claude and all it starts inside `hmd local`'s gateway
+    (bin/lib/hmd_local_session.py). HMD_BACKEND=local is what bin/heimdall, and the phone's switch for each child it starts
+    (bin/lib/hmd_supervise_switch.sh), give as the backend. bin/lib/hmd-route-claude reads the same two."""
+    return bool(os.environ.get("HMD_LOCAL_SESSION_URL")) or os.environ.get("HMD_BACKEND") == "local"
+
+
+def _local_model():
+    """The local model the work ran on, when the setup leaves one answer: the `fast` strategy (the phone's choice, else local.json's;
+    bin/lib/hmd_local_strategy.py), or one model in both answering roles. Otherwise either may have answered, so it is LOCAL, as
+    it is when the setup cannot be read."""
+    try:
+        sys.path.insert(0, LIB)
+        import hmd_local_llama
+        import hmd_local_strategy
+        config = hmd_local_llama.load_config()
+        strategy = hmd_local_strategy.chosen_strategy() or config["strategy"]
+        roles = ("fast",) if strategy == "fast" else ("fast", "strong")
+        names = {_slug(config["roles"][role], MODEL_MAX, keep=".") for role in roles}
+    except Exception:
+        return LOCAL
+    name = names.pop() if len(names) == 1 else ""
+    if not name or any(claude in name for claude in CLAUDE_NAMES):
+        return LOCAL
+    return name
+
+
 def _metrics_path(repo):
     planning = os.environ.get("HEIMDALL_PLANNING_DIR")
     if not planning:
@@ -185,7 +230,7 @@ def _relocated_metrics_path(repo):
     if os.environ.get("HEIMDALL_PLANNING_DIR"):
         return None
     try:
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+        sys.path.insert(0, LIB)
         import dream_data
     except Exception:
         return None
@@ -244,9 +289,12 @@ def _build(args):
         if not task_type:
             raise Rejected("--type must contain [a-z0-9_-] when provided")
 
+    local = _local_session()
     model = _slug(args.model, EFFORT_MAX)
     if model == "unknown":
         model = None    # honest carve-out — caller genuinely cannot observe the tier
+    elif local:
+        model = _local_model()      # whatever tier or name --model claims
     elif model not in TIERS:
         raise Rejected("--model must be one of %s, got %r" % ("|".join(TIERS), args.model))
 
@@ -266,8 +314,8 @@ def _build(args):
 
     escalated_to = None
     if args.escalated_to is not None:
-        escalated_to = _slug(args.escalated_to, EFFORT_MAX)
-        if escalated_to not in TIERS:
+        escalated_to = LOCAL if local else _slug(args.escalated_to, EFFORT_MAX)   # a local session's next attempt is local too
+        if not local and escalated_to not in TIERS:
             raise Rejected("--escalated-to must be one of %s, got %r"
                            % ("|".join(TIERS), args.escalated_to))
 
@@ -399,7 +447,8 @@ def build_parser():
     t.add_argument("--model", required=True,
                    help="tier that ran it: %s — or the literal \"unknown\" when "
                         "genuinely unobservable (recorded as null, never the "
-                        "string \"unknown\"); the flag itself stays required" % "|".join(TIERS))
+                        "string \"unknown\"); the flag itself stays required. In a local "
+                        "session the row names the local model instead of a tier" % "|".join(TIERS))
     t.add_argument("--outcome", default=None,
                    help="pass|fail — acceptance criteria ON THE FIRST TRY at this tier; "
                         "omit when unknowable at emit time (recorded as null)")

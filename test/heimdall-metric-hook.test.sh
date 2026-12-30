@@ -62,6 +62,9 @@
 # Usage:  bash test/heimdall-metric-hook.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
 
+# Started from inside `hmd local` this would inherit its markers, and every row would read as local work, not the tier asserted here.
+unset HMD_LOCAL_SESSION_URL HMD_BACKEND HMD_LOCAL_STRATEGY_FILE 2>/dev/null || true
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
 HOOKS="$REPO/hooks/hooks.json"
