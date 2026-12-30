@@ -109,7 +109,7 @@ _default_out() {
   # PY is resolved further down the file, so pick an interpreter locally here.
   local py; py="$(command -v python3 || command -v python || true)"
   [ -n "$py" ] || return 0
-  "$py" -I - "$REPO" "$SIGIL_CORE_DIR" <<'PYOUT' 2>/dev/null
+  "$py" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$REPO" "$SIGIL_CORE_DIR" <<'PYOUT' 2>/dev/null
 import os, sys
 repo, sdir = sys.argv[1], sys.argv[2]
 if sdir:
@@ -185,7 +185,7 @@ HMD_REPO="$REPO" \
 HMD_OUT="$OUT" \
 HMD_NOW="$NOW" \
 HMD_PRINT="$PRINT" \
-"$PY" -I - <<'PYEOF'
+"$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import json, os, sys, contextlib
 
 SIGIL_DIR = os.environ.get("HMD_SIGIL_DIR", "")

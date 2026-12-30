@@ -410,10 +410,10 @@ hmd_skills_consent_init() {
   fi
   _heimdall_home_ensure || return 0
   if [ -f "$SETUP_MARKER" ]; then flag=--marker-present; fi
-  python3 -I "$tool" init "$flag" || true
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$tool" init "$flag" || true
   # A new install installs what a blocked task needs without asking (`hmd plugins install --unblock`); an older one is asked once.
   if [ "$flag" = --marker-absent ]; then
-    python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
+    python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
   fi
 }
 
@@ -4405,7 +4405,7 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
     exit 1
   fi
   # exec: this script is one of the files being replaced, and nothing more of it has to be read.
-  exec python3 -I "$_ri_tool"
+  exec python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$_ri_tool"
 fi
 
 # --uninstall: remove heimdall completely (legacy flag; `hmd uninstall` is canonical)
@@ -5708,7 +5708,7 @@ preinstall_plugins() {
   # exit) is said on stderr and the rules below run: the flag can never leave a launch without its plugins.
   if [ "$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get registry 2>/dev/null)" = on ]; then
     local refs ref rc=0
-    refs=$(printf '%s' "$prompt_lower" | python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" preinstall --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin --project "$WORK_DIR") || rc=$?
+    refs=$(printf '%s' "$prompt_lower" | python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" preinstall --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin --project "$WORK_DIR") || rc=$?
     if [ "$rc" -eq 0 ]; then
       # fd 3, not stdin: the install helpers (and the claude they run) keep the launcher's own stdin, as they do in the rules below
       while IFS= read -r -u 3 ref; do
@@ -5769,7 +5769,7 @@ discover_skills() {
   # said on stderr and the matcher below runs: the flag can never leave a launch without its skills.
   if [ "$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get registry 2>/dev/null)" = on ]; then
     local resolved rc=0
-    resolved=$(printf '%s' "$prompt_lower" | python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" keyword-match --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin) || rc=$?
+    resolved=$(printf '%s' "$prompt_lower" | python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" keyword-match --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin) || rc=$?
     if [ "$rc" -eq 0 ]; then
       while IFS='|' read -r -u 3 name repo; do
         [ -n "$name" ] || continue
@@ -6267,7 +6267,7 @@ finally:
         except Exception:
             sys.stderr.write("")
 PYEOF
-    CAPFILE="$capfile" python3 -I "$pyf"
+    CAPFILE="$capfile" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$pyf"
     rm -f "$pyf" 2>/dev/null || true
   else
     # No python3: tee raw NDJSON to both the capture file and the user.
@@ -6515,8 +6515,8 @@ hmd_skills_nudge() {
   mode="$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get consent 2>/dev/null)" || return 0
   case "$mode" in ask|allowlist) ;; *) return 0 ;; esac
   n="$(python3 -I - "$PLUGIN_DIR/bin/lib/skills_cli_install.py" 2>/dev/null <<'PYEOF'
-import re, subprocess, sys
-done = subprocess.run(["python3", "-I", sys.argv[1], "suggest"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3, check=True)
+import os, re, subprocess, sys
+done = subprocess.run(["python3", "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), sys.argv[1], "suggest"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3, check=True)
 found = re.match(r"(\d+) skill", done.stdout)
 print(int(found.group(1)) if found else 0)
 PYEOF
@@ -6536,7 +6536,7 @@ hmd_plugin_nudge() {
   [ "${HMD_RELAUNCH_QUIET:-0}" != 1 ] || return 0
   type _hmd_sc_interactive >/dev/null 2>&1 || return 0
   _hmd_sc_interactive || return 0
-  line="$(python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
+  line="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
   [ "${HMD_SKILLS_NUDGED:-}" != 1 ] || return 0      # one line per launch: the daily count stood
   [ -n "$line" ] || return 0
   printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"

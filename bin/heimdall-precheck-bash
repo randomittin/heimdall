@@ -233,7 +233,7 @@ esac
 case $GP_CI_NORM in
   *allow-empty*|*rerun*|*rerequest*|*dispatches*|*workflow*run*)
     GP_CI_RC=0
-    gp_guard_on ci-waste-guard && { GP_CI_WHY=$(python3 -I -S "$PLUGIN/bin/lib/hmd_ci_guard.py" <<<"$CMD" 2>/dev/null); GP_CI_RC=$?; }
+    gp_guard_on ci-waste-guard && { GP_CI_WHY=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_ci_guard.py" <<<"$CMD" 2>/dev/null); GP_CI_RC=$?; }
     case $GP_CI_RC in
       0) ;;
       3)
@@ -255,7 +255,7 @@ case ${HMD_LOCAL_SESSION_URL:-} in
     case $GP_LS_NORM in
       *[Cc][Ll][Aa][Uu][Dd][Ee]*)
         if [ -r "$PLUGIN/bin/lib/hmd_local_cloud_guard.py" ]; then
-          GP_LS_WHY=$(python3 -I -S "$PLUGIN/bin/lib/hmd_local_cloud_guard.py" <<<"$CMD" 2>/dev/null)
+          GP_LS_WHY=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_local_cloud_guard.py" <<<"$CMD" 2>/dev/null)
           GP_LS_RC=$?
           case $GP_LS_RC in
             0) ;;
@@ -322,7 +322,7 @@ case ${HMD_SWEEP_ALLOW:-} in
       *run-all*)
         if gp_guard_on sweep-guard && [ -r "$PLUGIN/bin/lib/hmd_sweep_guard.py" ]; then
           GP_SW_CWD=$(jq -r '.cwd // empty' <<<"$INPUT" 2>/dev/null)
-          GP_SW_WHY=$(python3 -I -S "$PLUGIN/bin/lib/hmd_sweep_guard.py" "$GP_SW_CWD" <<<"$CMD" 2>/dev/null)
+          GP_SW_WHY=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_sweep_guard.py" "$GP_SW_CWD" <<<"$CMD" 2>/dev/null)
           GP_SW_RC=$?
           case $GP_SW_RC in
             0) ;;
@@ -346,7 +346,7 @@ case ${HMD_WAIT_ALLOW:-} in
         if gp_guard_on wait-guard && [ -r "$PLUGIN/bin/lib/hmd_wait_guard.py" ]; then
           GP_WT_BG=$(jq -r '.tool_input.run_in_background // empty' <<<"$INPUT" 2>/dev/null)
           if [ "$GP_WT_BG" != true ]; then
-            GP_WT_WHY=$(python3 -I -S "$PLUGIN/bin/lib/hmd_wait_guard.py" <<<"$CMD" 2>/dev/null)
+            GP_WT_WHY=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_wait_guard.py" <<<"$CMD" 2>/dev/null)
             GP_WT_RC=$?
             case $GP_WT_RC in
               0) ;;
@@ -411,7 +411,7 @@ if printf '%s\n' "$CMD" | grep -qE "$GP_RE"; then
   # The payload's cwd (the shell's own) is where the resolver starts reading paths from; without one it is this process's cwd.
   PG_HOME="$PWD"
   PG_BASE=$(jq -r '.cwd // empty' <<<"$INPUT" 2>/dev/null)
-  PG_PLAN=$(python3 -I -S "$PLUGIN/bin/lib/hmd_push_target.py" "$PG_BASE" <<<"$CMD" 2>/dev/null)
+  PG_PLAN=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_push_target.py" "$PG_BASE" <<<"$CMD" 2>/dev/null)
   # no answer at all (python or the resolver missing, a hard kill): the strict gate on the session's cwd AND the payload's cwd, never on one of them.
   # (A resolver that fails while it runs prints its own strict rows for every directory it had reached, so this covers only what it could not even do.)
   case $PG_PLAN in
@@ -571,7 +571,7 @@ case ${HMD_SWEEP_ADVICE:-} in
           *git*|*gh*)
             if [ -r "$PLUGIN/bin/lib/hmd_sweep_advice.py" ] && gp_guard_on sweep-advice; then
               GP_SA_CWD=$(jq -r '.cwd // empty' <<<"$INPUT" 2>/dev/null)
-              GP_SA_OUT=$(python3 -I -S "$PLUGIN/bin/lib/hmd_sweep_advice.py" "$GP_SA_CWD" <<<"$CMD" 2>/dev/null)
+              GP_SA_OUT=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_sweep_advice.py" "$GP_SA_CWD" <<<"$CMD" 2>/dev/null)
               GP_SA_RC=$?
               case $GP_SA_RC in
                 0) ;;

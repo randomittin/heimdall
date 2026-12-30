@@ -83,7 +83,7 @@ receipt() { # <attempt|complete> [reached: yes|no] [detail] — never fatal, nev
 receipt attempt "" "weekly model re-validation started"
 
 LIB_DIR="$LIB_DIR" CONCURRENT="$CONCURRENT" ACTIVE_HOURS="$ACTIVE_HOURS" BEAT="$BEAT" \
-REFRESH="$REFRESH" ROSTER="$ROSTER" JSON="$JSON" "$PY" -I - <<'PYEOF'
+REFRESH="$REFRESH" ROSTER="$ROSTER" JSON="$JSON" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import json
 import os
 import sys

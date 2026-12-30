@@ -35,7 +35,7 @@ registry_answer() {
   local subcommand="$1" answer
   shift
   registry_on || return 1
-  if answer="$(python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" "$subcommand" --manifest "$MANIFEST" "$@" && printf x)"; then
+  if answer="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" "$subcommand" --manifest "$MANIFEST" "$@" && printf x)"; then
     printf '%s' "${answer%x}"
     return 0
   fi
@@ -103,7 +103,7 @@ PYEOF
 # manifest is read the way every reader of it reads it (bin/lib/skills_manifest.py: strict JSON, the whole contract checked). Fixed program text, NAME
 # and REPO reach it as argv; -I keeps the working directory off sys.path and no .pyc is left in the plugin directory.
 manifest_binds_repo() {
-  python3 -I -c '
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -c '
 import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])

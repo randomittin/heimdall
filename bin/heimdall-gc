@@ -532,7 +532,7 @@ gc_uis() {
       reaped\ *)  UI_REAPED=$((UI_REAPED + 1)); _report "ui" "$line" ;;
       would-reap\ *|SURVIVED\ *) _report "ui" "$line" ;;
     esac
-  done < <("$py" -I "$UI_HELPER" "${args[@]}" 2>/dev/null)
+  done < <("$py" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$UI_HELPER" "${args[@]}" 2>/dev/null)
   return 0
 }
 

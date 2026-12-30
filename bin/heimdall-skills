@@ -87,4 +87,4 @@ if [ -z "$PY3" ]; then
   exit 1
 fi
 
-exec "$PY3" -I "$MODULE" "$@"
+exec "$PY3" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$MODULE" "$@"

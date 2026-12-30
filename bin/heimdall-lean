@@ -87,12 +87,12 @@ def helper(argv, capture=False):
 
 def recorded_profile():
     """The profile hmd_profile.py reads from the runtime home (`full` when nothing is recorded), or None when it cannot be asked."""
-    status, out = helper([sys.executable, "-I", PROFILE_LIB, "get"], capture=True)
+    status, out = helper([sys.executable, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), PROFILE_LIB, "get"], capture=True)
     return out.strip() if status == 0 and out.strip() in CHOICES else None
 
 
 def record_profile(value):
-    return helper([sys.executable, "-I", PROFILE_LIB, "set", value])[0] == 0
+    return helper([sys.executable, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), PROFILE_LIB, "set", value])[0] == 0
 
 
 def apply_tree(value):
@@ -184,7 +184,7 @@ def cmd_on():
     if not apply_tree("lean"):
         restored = previous is not None and record_profile(previous)
         warn("lean was not applied%s" % ("; the recorded profile is %s again" % previous if restored else
-                                          ": put the recorded profile back by hand (python3 -I %s set lean|full)" % PROFILE_LIB))
+                                          ": put the recorded profile back by hand (python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} %s set lean|full)" % PROFILE_LIB))
         return 1
     show("heimdall-lean: lean is on (%s)" % ROOT, before)
     return 0
@@ -223,7 +223,7 @@ def drop_pending_record():
 
 def cmd_restore(directory):
     before = footprint()
-    status, _ = helper([sys.executable, "-I", BACKUP_LIB, "restore", directory])
+    status, _ = helper([sys.executable, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), BACKUP_LIB, "restore", directory])
     if status != 0:
         warn("%s was not restored: the reason is above, and this command left the tree and the profile record as they were "
              "(`heimdall-lean off` brings the full tree back without a backup)" % directory)

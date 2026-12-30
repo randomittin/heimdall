@@ -1,6 +1,6 @@
 """Drive every hook command of hooks/hooks.json, and both status lines, with a hostile repository as current directory.
 
-usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--plain] [--pythonpath VALUE] [--only SUBSTRING] [--skip SUBSTRING]
+usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--plain] [--pythonpath VALUE] [--only SUBSTRING] [--skip SUBSTRING] [--no-bytecode]
 
 --plain leaves the stand-ins out: the same repository for timing hooks before and after a change (HMD_HOOK_TIMES=FILE).
 
@@ -19,8 +19,8 @@ import sysconfig
 import time
 
 args = sys.argv[1:]
-serial, plain = "--serial" in args, "--plain" in args
-args = [a for a in args if a not in ("--serial", "--plain")]
+serial, plain, no_bytecode = "--serial" in args, "--plain" in args, "--no-bytecode" in args
+args = [a for a in args if a not in ("--serial", "--plain", "--no-bytecode")]
 pythonpath = only = skip = None
 for flag in ("--pythonpath", "--only", "--skip"):
     if flag in args:
@@ -136,7 +136,7 @@ def commands():
 
 def run(item):
     step, event, matcher, command = item
-    env = dict(environment(), HMD_STEP=step)
+    env = dict(environment(), HMD_STEP=step, **({"PYTHONDONTWRITEBYTECODE": "1"} if no_bytecode else {}))
     proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
     started = time.monotonic()

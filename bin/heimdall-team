@@ -682,7 +682,7 @@ gh_auto() { # $1 = loud|quiet
   local RES
   RES="$(HMD_URL="$URL" HMD_REPO="$SLUG" HMD_GH_USER="$GH_USER" HMD_GH_PROOF="$GH_PROOF" \
          HMD_HAID="$HAID" HMD_SEED_FILE="$SEED_FILE" HMD_LIB="$LIB_DIR" \
-         hmd_signed_exec "$PY" -E - <<'PYEOF'
+         hmd_signed_exec "$PY" -E ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 import secrets, time

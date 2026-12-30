@@ -120,7 +120,7 @@ TMPL="reuse-job.$(printf 'X%.0s' 1 2 3 4 5 6)"
 # only asked to read: no object is written and no index refreshed. A kill at the
 # deadline, an unresolvable tree or any other failure leaves no file.
 if [ -n "$SNAPSHOT" ]; then
-  { LIB="$LIB" REPO="$REPO" OUT_FILE="$SNAPSHOT" DEADLINE="$DEADLINE" "$PY" -I - <<'PYEOF' || true; } >/dev/null 2>&1
+  { LIB="$LIB" REPO="$REPO" OUT_FILE="$SNAPSHOT" DEADLINE="$DEADLINE" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF' || true; } >/dev/null 2>&1
 import json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
@@ -289,7 +289,7 @@ PYEOF
   # git to avoid shell-quoting source contents.
   set +e
   { LIB="$LIB" REPO="$TOP" BASE="$BASE" BEFORE="$BEFORE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" ENGINE="$ENGINE" DEADLINE="$DEADLINE" \
-    "$PY" -I - <<'PYEOF' > "$JOB_FILE" 2>"$JOB_ERRF"; } 2>/dev/null
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF' > "$JOB_FILE" 2>"$JOB_ERRF"; } 2>/dev/null
 import json, os, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))

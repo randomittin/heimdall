@@ -805,7 +805,7 @@ do_outshare() {
     exit 0
   fi
 
-  out="$("$py" -I -c '
+  out="$("$py" -I ${PYTHONDONTWRITEBYTECODE:+-B} -c '
 import json, os, sys
 
 proj_root, ledger_path, tokens_bin, json_out = sys.argv[1:5]

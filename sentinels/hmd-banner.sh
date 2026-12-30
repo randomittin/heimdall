@@ -34,7 +34,7 @@ PUBLIC_URL="${HEIMDALL_PUBLIC_URL:-https://runheimdall.dev}"
 
 # face <eye-rgb "r;g;b" or ""> [size]  — render the watchman sigil
 face() {
-  HMD_EYE="$1" HMD_SIZE="${2:-compact}" python3 -I - "$SEED" <<'PY'
+  HMD_EYE="$1" HMD_SIZE="${2:-compact}" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$SEED" <<'PY'
 import sys, os, importlib.util
 spec = importlib.util.spec_from_file_location("s", os.path.join(os.environ["HMD_SIGIL_DIR"], "hmd_sigil.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -63,7 +63,7 @@ PY
 # (medium shade), eye=██ (the bright glint). Trailing blanks are trimmed so the
 # block pastes clean into GitHub / HN with no ragged whitespace. NO escape codes.
 face_mono() {
-  python3 -I - "$SEED" <<'PY'
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$SEED" <<'PY'
 import sys, os, importlib.util
 spec = importlib.util.spec_from_file_location("s", os.path.join(os.environ["HMD_SIGIL_DIR"], "hmd_sigil.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)

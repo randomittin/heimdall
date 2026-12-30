@@ -69,7 +69,7 @@ parse_opts() {
 # The program arrives on stdin; the plugin's lib goes on sys.path as its first line (-I ignores PYTHONPATH).
 run_py() {
   { printf '%s\n' 'import os, sys; sys.path.insert(0, os.environ["HMD_PYLIB"])'; cat; } |
-    HMD_PYLIB="$LIB_DIR" HC_CONFIG="$CONFIG" HC_SINCE="$SINCE" "$PY" -I - "$@"
+    HMD_PYLIB="$LIB_DIR" HC_CONFIG="$CONFIG" HC_SINCE="$SINCE" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$@"
 }
 
 case "$CMD" in

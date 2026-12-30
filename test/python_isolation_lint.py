@@ -61,6 +61,47 @@ ASSIGNED = re.compile(r"(?:^|[\s;&(])(?:local\s+|export\s+)?([A-Za-z_]\w*)=\"?(?
 ENDS = ("]", "]]", "&&", "||", ";", ";;", ")", "|", "then", "do", "&", "}")
 FLAGS = re.compile(r"-[bBdEhiIOPqRsSuvx]+$")
 MODE = re.compile(r"-([bBdEiIOPqsSuvx]*)([cm])$")
+# -I and -E also drop PYTHONDONTWRITEBYTECODE: a program that loads hmd modules hands it on, so that nothing is written into
+# hmd's own tree for someone who asked for that.
+BYTECODE = "${PYTHONDONTWRITEBYTECODE:+-B}"
+LOADS = re.compile(r"sys\.path\.(?:insert|append|extend)\b|sys\.path\s*(?:\+=|=(?!=))|spec_from_file_location|SourceFileLoader|run_path\b")
+UNPASSED = "isolated python that loads hmd modules must hand PYTHONDONTWRITEBYTECODE on: " + BYTECODE
+
+
+LOADING = {}   # basename of every python file in SCAN_DIRS -> whether running it imports another hmd module
+
+
+def map_modules(root):
+    """Fill LOADING: which hmd python files import hmd modules when run."""
+    sources = {}
+    for top in SCAN_DIRS:
+        for here, _, files in os.walk(os.path.join(root, top)):
+            for name in files:
+                if name.endswith(".py"):
+                    with open(os.path.join(here, name), errors="replace") as handle:
+                        sources[name] = handle.read()
+    sibling = re.compile(r"(?m)^\s*(?:from|import)\s+(?:%s)\b" % "|".join(sorted(re.escape(n[:-3]) for n in sources)))
+    for name, source in sources.items():
+        LOADING[name] = bool(LOADS.search(source) or sibling.search(source))
+
+
+def program_of(line, lines, last, text):
+    """The program an interpreter on this line runs: its quoted -c argument or its heredoc, else the whole script."""
+    quoted = re.search(r"\s-[A-Za-z]*c\s+([\"'])", line)
+    if quoted:
+        quote, rest = quoted.group(1), line[quoted.end():]
+        closing = re.compile(r"(?<!\\)" + quote)
+        for later in lines[last + 1:]:
+            if closing.search(rest):
+                break
+            rest += "\n" + later
+        body = closing.split(rest)[0]
+        return text if body.startswith("$") else body
+    here = re.search(r"<<-?\s*[\"']?(\w+)", line)
+    if here:
+        end = next((i for i in range(last + 1, len(lines)) if lines[i].strip() == here.group(1)), len(lines))
+        return "\n".join(lines[last + 1:end])
+    return text
 
 
 def token_re(extra):
@@ -95,6 +136,10 @@ def invocation(before, rest):
             continue
         if bare in ("-V", "--version"):
             return None
+        if bare == BYTECODE:
+            flags += "B"
+            k += 1
+            continue
         if FLAGS.match(bare):
             flags += bare[1:]
         elif MODE.match(bare):
@@ -160,6 +205,12 @@ def shell_findings(text, base=0):
             if got is None:
                 continue
             mode, flags, after = got
+            if mode in ("c", "stdin") and ("I" in flags or "E" in flags) and "B" not in flags:
+                if LOADS.search(program_of(line, lines, last, text)):
+                    yield base + number, line.strip(), UNPASSED
+            if mode == "file" and ("I" in flags or "E" in flags) and "B" not in flags:
+                if LOADING.get(os.path.basename(after[0].strip("\"'")), True):    # a name held in a variable: assume it does
+                    yield base + number, line.strip(), UNPASSED
             if mode == "file":
                 if "I" in flags or not temporary.search(after[0]):
                     continue
@@ -198,7 +249,7 @@ def is_interpreter(node):
     return re.fullmatch(r"(?i)(py|python|python3|py_?exe|python_?(exe|bin|path))", name) is not None
 
 
-def argv_findings(tree, lines):
+def argv_findings(tree, lines, text):
     for node in ast.walk(tree):
         if not isinstance(node, (ast.List, ast.Tuple)):
             continue
@@ -207,14 +258,24 @@ def argv_findings(tree, lines):
                 continue
             flags = ""
             for j in range(i + 1, len(node.elts)):
+                if isinstance(node.elts[j], ast.Starred) and "-B" in ast.unparse(node.elts[j]):
+                    flags += "B"
+                    continue
                 value = node.elts[j].value if isinstance(node.elts[j], ast.Constant) else None
                 if not isinstance(value, str) or not value.startswith("-"):
+                    if ("I" in flags or "E" in flags) and "B" not in flags:    # running a file
+                        named = [c.value for c in ast.walk(node.elts[j]) if isinstance(c, ast.Constant) and str(c.value).endswith(".py")]
+                        if LOADING.get(os.path.basename(named[-1]) if named else "", True):
+                            yield node.lineno, lines[node.lineno - 1].strip(), UNPASSED
                     break
                 if value == "-" or MODE.match(value):
                     mode = "stdin" if value == "-" else value[-1]
                     flags += value[1:-1]
                     code = node.elts[j + 1] if j + 1 < len(node.elts) else None
                     drops = isinstance(code, ast.Constant) and str(code.value).startswith(PRELUDE)
+                    program = str(code.value) if isinstance(code, ast.Constant) else text
+                    if ("I" in flags or "E" in flags) and "B" not in flags and LOADS.search(program):
+                        yield node.lineno, lines[node.lineno - 1].strip(), UNPASSED
                     if "I" not in flags and not (mode == "c" and "E" in flags and drops):
                         yield node.lineno, lines[node.lineno - 1].strip(), "python-from-python without -I (or -E and the prelude)"
                     break
@@ -228,7 +289,7 @@ def python_findings(text, path):
         yield exc.lineno or 0, "", "cannot be parsed, so it cannot be checked"
         return
     lines = text.split("\n")
-    yield from argv_findings(tree, lines)
+    yield from argv_findings(tree, lines, text)
     docstrings = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
@@ -283,7 +344,7 @@ def findings(path, rel):
             except SyntaxError:
                 continue
             offset = text[:body.start(2)].count("\n")
-            found += [(offset + n, what, why) for n, what, why in argv_findings(tree, body.group(2).split("\n"))]
+            found += [(offset + n, what, why) for n, what, why in argv_findings(tree, body.group(2).split("\n"), body.group(2))]
         return found
     return []
 
@@ -297,6 +358,7 @@ def locked_paths(root):
 
 
 def main(root):
+    map_modules(root)
     bad = []
     locked = locked_paths(root)
     for top in SCAN_DIRS:

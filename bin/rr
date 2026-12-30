@@ -776,7 +776,7 @@ do_connect() {
 # token on success, or NOTHING (empty) when zero / junk / ambiguous — so the caller refuses.
 # Nothing of the token is otherwise emitted (no log/echo/repr).
 cp_extract_token_py() {
-  LIB="$LIB" "$PY" -I - <<'PYEOF'
+  LIB="$LIB" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 import claude_cred

@@ -66,7 +66,7 @@ hmd_first_launch_checklist() {
     printf '  No terminal to ask on, so no skills were added. See what is available: hmd skills suggest\n'
     return 1
   fi
-  verdict="$(python3 -I "$_HMD_FLC_LIB_DIR/skills_checklist.py" ask)" || return 1
+  verdict="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$_HMD_FLC_LIB_DIR/skills_checklist.py" ask)" || return 1
   { IFS= read -r listed || true; IFS= read -r action || true; } <<<"$verdict"
   case "$listed" in "listed "*) listed="${listed#listed }" ;; *) return 1 ;; esac
   case " $listed " in *" superpowers "*) sp_listed=1 ;; esac

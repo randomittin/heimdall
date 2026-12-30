@@ -47,4 +47,4 @@ fi
 [ -n "$PY" ] || die "python3 was not found on PATH"
 [ -r "$LIB" ] || die "$LIB is missing; reinstall: curl -fsSL https://runheimdall.dev/install | bash"
 
-exec "$PY" -I -S "$LIB" "$@"
+exec "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$LIB" "$@"

@@ -242,7 +242,7 @@ PYEOF
 # (bug #23 — `claude setup-token` prints a DECORATED blob). Prints the clean token, or
 # NOTHING when zero / junk / ambiguous. Nothing of the token is otherwise emitted.
 extract_token_py() {
-  LIB="$LIB" "$PY" -I - <<'PYEOF'
+  LIB="$LIB" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 import claude_cred

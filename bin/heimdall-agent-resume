@@ -825,7 +825,7 @@ cmd_reinitiate_plan() {
   printf '%s' "$claude_json" > "$tmp_claude"
   printf '%s' "$agy_json" > "$tmp_agy"
 
-  "$AR_PY" -I - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
+  "$AR_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
 import importlib.util, json, os, stat, subprocess, sys
 
 repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s, lib_dir = sys.argv[1:9]

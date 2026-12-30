@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test/python-isolated-hostile-repo.test.sh
-# budget: 60s (every hook command and both status lines, in two environments, then four one-hook mutants)
+# budget: 120s: every hook runs twice (clean, then under an empty PYTHONPATH entry), and five narrow mutants once.
 #
 # Hooks and status lines run with the open repository as current directory. test/python_isolated_hooks.py builds one whose
 # top directory ships a stand-in for every stdlib module name, sitecustomize and usercustomize, and runs every command of
@@ -28,7 +28,7 @@ command -v jq >/dev/null 2>&1 || { echo "FATAL: jq required (hooks read their pa
 command -v git >/dev/null 2>&1 || { echo "FATAL: git required"; exit 1; }
 PY="$(python3 -I -c 'import sys; print(sys.executable)')"
 T="$(mktemp -d "${TMPDIR:-/tmp}/hmd-py-hostile.XXXXXX")" || exit 1
-T="$(cd "$T" && pwd -P)"
+T="$(cd "$T" && pwd -P)" || exit 1
 trap 'pkill -9 -f "$T/" 2>/dev/null; rm -rf "$T"' EXIT
 
 SANDBOX=()
@@ -41,7 +41,7 @@ fi
 # plugin <dir>: a copy of the plugin, so that everything a hook leaves running names this temp dir and can be ended.
 plugin() {
   mkdir -p "$1"
-  ( cd "$REPO" && tar -cf - bin hooks sentinels sidecars .claude-plugin settings.json ) | tar -xf - -C "$1"
+  ( cd "$REPO" && tar --exclude __pycache__ -cf - bin hooks sentinels sidecars .claude-plugin settings.json ) | tar -xf - -C "$1"
 }
 # drive <name> <plugin dir> [driver args]: prints the driver's report; status 0 only when nothing was imported.
 drive() {
@@ -57,9 +57,14 @@ caught() {
 }
 
 plugin "$T/plugin"
-out="$(drive clean "$T/plugin")"; rc=$?
+out="$(drive clean "$T/plugin" --no-bytecode)"; rc=$?
 if [ "$rc" = 0 ]; then ok "every hook and status line: nothing imported from the repository ($(printf '%s' "$out" | tail -1))"
 else bad "clean environment:"; printf '%s\n' "$out"; fi
+# That run had PYTHONDONTWRITEBYTECODE set. -I drops it, so the isolated starts that load hmd modules hand it on as -B.
+cached() { find "$1" -name '*.pyc' | head -3 | tr '\n' ' '; }
+left="$(cached "$T/plugin")"
+if [ -z "$left" ]; then ok "with PYTHONDONTWRITEBYTECODE set, no hook or status line writes a cache into hmd's tree"
+else bad "caches written into hmd's own tree: $left"; fi
 # hooks/subagent-statusline.sh is vendored from another repository (vendor/vendor.lock.json) and starts its renderer with the
 # caller's PYTHONPATH as it is: it needs the entry guard upstream, so this environment leaves it out.
 out="$(drive entry "$T/plugin" --pythonpath :/nonexistent --skip statusline:subagent)"; rc=$?
@@ -83,6 +88,13 @@ caught "hooks without the entry guard, empty PYTHONPATH entry" m3run "$T/m3" --o
 plugin "$T/m4"
 sed 's|(cd / && \\"\$SLREG\\" register >/dev/null)|\\"$SLREG\\" register >/dev/null|' "$REPO/hooks/hooks.json" > "$T/m4/hooks/hooks.json"
 caught "the session bootstrap starting the vendored register script inside the repository" m4run "$T/m4" --only session-bootstrap
+
+plugin "$T/m5"
+grep -rlF '${PYTHONDONTWRITEBYTECODE:+-B}' "$T/m5/bin" "$T/m5/hooks" "$T/m5/sentinels" | tr '\n' '\0' |
+  xargs -0 sed -i.orig 's/ \${PYTHONDONTWRITEBYTECODE:+-B}//g'
+drive m5run "$T/m5" --only inbox-deliver --no-bytecode >/dev/null
+if [ -n "$(cached "$T/m5")" ]; then ok "mutant caught: isolated hook code that drops PYTHONDONTWRITEBYTECODE"
+else bad "mutant not caught: no cache written without the pass-through"; fi
 
 printf '\npython-isolated-hostile-repo: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

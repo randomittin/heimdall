@@ -60,12 +60,22 @@ accepted "-I -c"                            a.sh "$SH"$'\n''python3 -I -c "impor
 accepted "-I on stdin"                      a.sh "$SH"$'\n''"$PY" -I - <<'\''PY'\'''$'\n''import json'$'\n''PY'
 accepted "-E with the prelude"              a.sh "$SH"$'\n'"python3 -E -c '$P; import json'"
 accepted "guard, then the prelude"          a.sh "$SH"$'\n'"$G"$'\n''"$PY" - <<'\''PY'\'''$'\n'"$P"$'\n''PY'
-accepted "a generated script with -I"       a.sh "$SH"$'\n''f="$(mktemp)"'$'\n''python3 -I "$f"'
+accepted "a generated script with -I"       a.sh "$SH"$'\n''f="$(mktemp)"'$'\n''python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$f"'
 accepted "a plugin file"                    a.sh "$SH"$'\n''"$PY" "$LIB_DIR/tool.py" "$X_PY" "$@"'
 accepted "guard and a safe PYTHONPATH"      a.sh "$SH"$'\n'"$G"$'\n''PYTHONPATH="$L${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$LIB"'
 accepted "mentions that start nothing"      a.sh "$SH"$'\n''command -v python3 >/dev/null 2>&1 || echo "python3 not found"'
 accepted "python starting python -I"        a.py $'import subprocess, sys\nsubprocess.run([sys.executable, "-I", "-c", "import json"])'
 accepted "a JSON command with -E"           a.json '{"command": "python3", "args": ["-E", "bin/tool"]}'
+
+# -I and -E drop PYTHONDONTWRITEBYTECODE, so a start that loads hmd modules hands it on.
+B='${PYTHONDONTWRITEBYTECODE:+-B}'
+M='import sys; sys.path.insert(0, sys.argv[1]); import thing'
+reported "-I loading a module, variable dropped"   a.sh "$SH"$'\n'"python3 -I -c '$M' d"
+accepted "-I loading a module, variable handed on" a.sh "$SH"$'\n'"python3 -I $B -c '$M' d"
+reported "-I on a file held in a variable"         a.sh "$SH"$'\n''python3 -I "$tool" init'
+reported "handing it on does not isolate"          a.sh "$SH"$'\n'"python3 $B -c 'import json'"
+reported "python starting an isolated file"        a.py $'import subprocess, sys\nsubprocess.run([sys.executable, "-I", TOOL])'
+accepted "python handing the variable on"          a.py $'import os, subprocess, sys\nsubprocess.run([sys.executable, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), TOOL])'
 
 # A vendored copy: its listed line passes only while vendor.lock.json locks the file, and anything new in it is reported.
 vendored() {

@@ -51,7 +51,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 face() {  # $1 = eye rgb "r;g;b" or "" for transparent/closed
   if [ -n "$1" ]; then HMD_EYE="$1"; else HMD_EYE=""; fi
-  HMD_EYE="$1" python3 -I - "$SEED" <<'PY'
+  HMD_EYE="$1" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$SEED" <<'PY'
 import sys, os, importlib.util
 spec = importlib.util.spec_from_file_location("s", os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])) if False else os.environ["HMD_SIGIL_DIR"], "hmd_sigil.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
