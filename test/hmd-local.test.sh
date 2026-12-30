@@ -159,7 +159,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            self.wfile.write(b"5\r\nevent\r\n400\r\ncut")
+            for name, data in (("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+                               ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": "cut " * 80}})):
+                part = ("event: %s\ndata: %s\n\n" % (name, json.dumps(dict(data, type=name)))).encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"400\r\ncut")
             self.close_connection = True
             return None
         message = {"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": [{"type": "text", "text": text}],
@@ -386,7 +390,7 @@ check("overflow everywhere: claude's own wording", status == 400 and "prompt is 
 clear()
 connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
 started = time.time()
-connection.request("POST", "/v1/messages", json.dumps(chat("SLOW stream", stream=True)).encode(), {"Authorization": "Bearer " + token})
+connection.request("POST", "/v1/messages", json.dumps(chat("SLOW stream", tools=False, stream=True)).encode(), {"Authorization": "Bearer " + token})
 response = connection.getresponse()
 received, first = b"", None
 while True:

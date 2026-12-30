@@ -22,6 +22,9 @@ real history is in git:
 
 ## [Unreleased]
 
+### Added
+- **`hmd local`: a failing model is replaced by the other one, and a new `waterfall` strategy** — operator ask 2026-12-30. In every strategy and in tool sessions, a model that errors, hangs, gives no first token within `first_token_seconds` (default 300), is unloaded or crashes, answers nothing, or sends a tool call that cannot run is replaced by the other model, once per request and only while nothing of its answer has reached the client (a tool session's first 240 characters are held back). A pinned conversation returns to its model at the next request. Takeovers are noted on stderr (in a session, after claude exits). Nothing falls back to a cloud; a server that is down is not failed over. `strategy: "waterfall"` lets the fast model answer and asks the strong one, at high effort, only when the answer is empty, cut off, looping, a refusal, wrong in its own arithmetic, or judged inconsistent; the judge being down or slower than `judge_seconds` (default 30) is carried on without. `consult_on_repeat` (default false) asks the strong model once when the same call or error has failed three times. The default strategy stays `ensemble` until waterfall has been measured at least as accurate and faster. `bin/lib/hmd_local_stream.py`, `bin/lib/hmd_local_checks.py`, proof `test/hmd-local-failover.test.sh`.
+
 ### Changed
 
 - **If you installed with `install.sh`, read this: session-start pairing codes and account sync are now ON.** On those installs (`~/.heimdall` is a git clone) both were silently off until now. From this
