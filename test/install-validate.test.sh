@@ -398,7 +398,8 @@ all() { local c; for c in "$@"; do eval "$c" || return 1; done; }
 inst() { local home="$1"; shift    # one function of install.sh, run against that HOME
   env -i HOME="$home" TERM=dumb PATH="$CURSOR_BIN:$FAKE_PATH" CLAUDE_CONFIG_DIR="$home/.claude" HEIMDALL_INSTALL_SOURCE_ONLY=1 \
     bash -c '. "$1"; shift; "$@"' _ "$INSTALLER" "$@"; }
-pick() { bash -c 'eval "$(sed -n "/^$2() {/,/^}/p" "$1")"; shift 2; eval "$1"' _ "$@"; }        # FILE FUNCTION SCRIPT
+# FILE FUNCTION SCRIPT: run SCRIPT with that one function of FILE. Through a file: bash 3.2 brace-expands the sed range inside "$(...)".
+pick() { sed -n "/^$2() {/,/^}/p" "$1" > "$S/fn.sh"; bash -c '. "$1"; eval "$2"' _ "$S/fn.sh" "$3"; }
 
 # install.sh: the statusline registration
 H="$S/s1"; F="$H/.claude/settings.json"; put "$F" "$BROKEN"; B="$(digest "$F")"
