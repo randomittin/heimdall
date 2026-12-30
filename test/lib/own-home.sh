@@ -17,6 +17,9 @@
 # test/run-all.sh watches the account's home itself (its guarantee 10). A new kind of record per person belongs in @stores. Proof: test/own-home.test.sh.
 
 if [ -n "${HMD_TEST_OWN_HOME:-}" ] && [ "${HOME:-}" = "$HMD_TEST_OWN_HOME/home" ]; then return 0; fi
+if [ "${HMD_TEST_OWN_HOME_PID:-}" = "$PPID" ]; then   # started below, and yet another HOME: starting it again would not end
+  echo "own-home: HOME is set to ${HOME:-nothing} when a shell starts (BASH_ENV?), so this suite has no home of its own and does not run" >&2; exit 1
+fi
 
 # shellcheck disable=SC2016  # the program is perl's
 exec perl -e '
@@ -60,7 +63,7 @@ exec perl -e '
   if (!$pid) {
     $ENV{PYENV_ROOT} ||= "$ENV{HOME}/.pyenv" if defined $ENV{HOME} && -d "$ENV{HOME}/.pyenv";   # a pyenv python3 looks for itself under HOME
     delete $ENV{HEIMDALL_HOME};
-    @ENV{qw(HMD_TEST_OWN_HOME HOME HMD_TEST_CANONICAL_HOME)} = ($dir, "$dir/home", "$dir/account");
+    @ENV{qw(HMD_TEST_OWN_HOME_PID HMD_TEST_OWN_HOME HOME HMD_TEST_CANONICAL_HOME)} = (getppid(), $dir, "$dir/home", "$dir/account");
     exec { $bash } $bash, @suite or print STDERR "own-home: cannot start $bash: $!\n";
     POSIX::_exit(127);
   }

@@ -95,7 +95,7 @@ fresh
 suite waits <<'EOF'
 trap 'echo stopped > "$W/stopped"; exit 143' TERM
 echo $$ > "$W/started"
-while :; do sleep 0.1; done
+n=0; while [ $((n += 1)) -lt 100 ]; do sleep 0.1; done      # ends by itself, should the TERM not come
 EOF
 ( env -u HMD_TEST_OWN_HOME HMD_TEST_ACCOUNT_HOME="$ACCOUNT" HOME="$CALLER" TMPDIR="$W/tmp" bash "$W/suites/waits" & echo $! > "$W/outer"; wait $!; echo $? > "$W/waited" ) >/dev/null 2>&1 &
 job=$!
@@ -103,6 +103,13 @@ n=0; until [ -s "$W/started" ] || [ $((n += 1)) -gt 200 ]; do sleep 0.05; done
 kill -TERM "$(cat "$W/outer")" 2>/dev/null; wait "$job" 2>/dev/null
 [ -e "$W/stopped" ] && [ "$(cat "$W/waited")" = 143 ] && ok "a TERM reaches the suite, and its caller sees it" || bad "a TERM did not reach the suite (caller saw: $(cat "$W/waited" 2>/dev/null))"
 [ -z "$(ls -A "$W/tmp")" ] && ok "...and its folder is gone" || bad "left behind: $(ls -A "$W/tmp")"
+
+echo "== a HOME that does not hold =="
+fresh; : > "$W/starts"
+printf 'export HOME="%s"\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 6 ] || exit 77\n' "$CALLER" "$W/starts" "$W/starts" > "$W/bash-env"
+RUN_ENV=(BASH_ENV="$W/bash-env"); run homes </dev/null; RUN_ENV=()
+[ "$RC" -eq 1 ] && printf '%s\n' "$OUT" | grep -q '^own-home: ' && ! printf '%s\n' "$OUT" | grep -q '^HOME=' && ok "something puts the caller's HOME back: the suite does not run, and is not started again and again" \
+  || bad "a HOME that is put back was not noticed (exit $RC after $(wc -l < "$W/starts" | tr -d ' ') starts)" "$OUT"
 
 echo "== the suites whose records are kept per person =="
 missing=""
