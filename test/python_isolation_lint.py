@@ -118,6 +118,12 @@ def logical_lines(text):
         i += 1
 
 
+def handed_over(token, before):
+    """True when the command this word sits in already started an interpreter, so the word is one of its arguments."""
+    segment = re.split(r"[;|&()]|\bthen\b|\bdo\b|\belse\b", before)[-1]
+    return any(not re.search(r"=[\"']?$", segment[:m.start()]) for m in token.finditer(segment))
+
+
 def has_prelude(mode, after, lines, last):
     if mode == "c":
         code = " ".join(after).lstrip("\"'")
@@ -132,10 +138,9 @@ def shell_findings(text, base=0):
     lines = text.split("\n")
     guarded = next((i for i, x in enumerate(lines) if x.strip().startswith(GUARD)), len(lines))
     token = token_re(set(ASSIGNED.findall(text)) - {"PY", "py"})
-    argument = re.compile(r"(?:%s)\s+(?:-[A-Za-z]+\s+)*[\"']?$" % token.pattern)
     for number, line, last in logical_lines(text):
         for m in token.finditer(line):
-            if argument.search(line[:m.start()]):
+            if handed_over(token, line[:m.start()]):
                 continue                                     # a word handed to another python (a script held in $X_PY)
             got = invocation(line[:m.start()], line[m.end():])
             if got is None:

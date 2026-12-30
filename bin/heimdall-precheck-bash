@@ -71,6 +71,9 @@
 # turn a SIGPIPE'd printf into a false gate verdict under pipefail.
 #
 # -h, --help   print this header (the hook never passes arguments).
+
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 case "${1:-}" in
   -h|--help) sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac

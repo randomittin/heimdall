@@ -264,7 +264,7 @@ persist_diag() {
   [ -n "$DOCTOR_DIAG" ] && [ -n "$PY" ] || return 0
   mkdir -p "$(dirname "$DOCTOR_DIAG")" 2>/dev/null || true
   D_STATE="$1" D_REASON="$2" D_DETAIL="${3:-}" D_INTERP="$PY" \
-    "$PY" - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || true
+    "$PY" -I - "$DOCTOR_DIAG" <<'PYEOF' 2>/dev/null || true
 import json, os, sys, time
 p = sys.argv[1]
 d = {"state": os.environ.get("D_STATE"),

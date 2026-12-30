@@ -1,6 +1,8 @@
 """Drive every hook command of hooks/hooks.json, and both status lines, with a hostile repository as current directory.
 
-usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--pythonpath VALUE] [--only SUBSTRING]
+usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--plain] [--pythonpath VALUE] [--only SUBSTRING]
+
+--plain leaves the stand-ins out: the same repository for timing hooks before and after a change (HMD_HOOK_TIMES=FILE).
 
 Builds ROOT_TMP/repo (a git checkout whose top directory ships a stand-in for every stdlib module name, plus sitecustomize and
 usercustomize) and ROOT_TMP/home. A stand-in appends the hook step and its own path to ROOT_TMP/ran.log when python imports it.
@@ -17,8 +19,8 @@ import sysconfig
 import time
 
 args = sys.argv[1:]
-serial = "--serial" in args
-args = [a for a in args if a != "--serial"]
+serial, plain = "--serial" in args, "--plain" in args
+args = [a for a in args if a not in ("--serial", "--plain")]
 pythonpath = only = None
 for flag in ("--pythonpath", "--only"):
     if flag in args:
@@ -55,7 +57,7 @@ def write(path, text):
 def build():
     names = {m.name for m in pkgutil.iter_modules([sysconfig.get_paths()["stdlib"]])}
     names |= {"sitecustomize", "usercustomize", "json", "select", "subprocess", "cryptography", "nacl", "textual", "pip", "runpy"}
-    for name in names - STARTUP:
+    for name in () if plain else names - STARTUP:
         write(os.path.join(repo, name + ".py"), STAND_IN % mark)
     write(os.path.join(repo, "README.md"), "# sample\n")
     write(os.path.join(repo, "src", "app.js"), "export const a = 1;\n")
