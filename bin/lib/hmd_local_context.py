@@ -7,6 +7,7 @@ directory it works in. hmd_local_session writes it; dashboard_producers.run_mode
 """
 import json
 import os
+from importlib.util import module_from_spec, spec_from_file_location
 
 MARKS = "local-sessions"
 SETTINGS_MAX_BYTES = 1024 * 1024
@@ -88,13 +89,25 @@ def _repo_choice(root):
     return picked if isinstance(picked, str) else ""
 
 
+def _trusted(root):
+    """Has the person said yes to `root`'s own files (hmd_repo_trust.py, loaded by path like this module)? When that cannot be told: no."""
+    try:
+        spec = spec_from_file_location("hmd_repo_trust", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hmd_repo_trust.py"))
+        trust = module_from_spec(spec)
+        spec.loader.exec_module(trust)
+        return trust.answer(root)[0]
+    except Exception:
+        return False
+
+
 def saved_backend(root, home=None):
     """The backend saved for `root`, else for this machine, as bin/heimdall's _hmd_saved_backend reads them; "" when none is, UNREADABLE
-    when the repo's file cannot say."""
+    when the repo's file cannot say. In a repo that is not trusted the file cannot replace the machine's choice, except by `local`."""
     picked = _repo_choice(root)
+    own = _read(os.path.join(_home(home), "ai-backend"))
     if not picked or picked == "none":
-        picked = _read(os.path.join(_home(home), "ai-backend"))
-    return picked
+        return own
+    return picked if picked in ("local", UNREADABLE, own) or _trusted(root) else own
 
 
 def why_local(root, home=None, env=None):

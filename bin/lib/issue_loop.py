@@ -82,6 +82,12 @@ try:
 except Exception:  # noqa: BLE001 — absent/broken bootstrap must never break the loop
     issue_bootstrap = None
 
+# Has the person said yes to the repository's own files? Without the module nobody can have.
+try:
+    import hmd_repo_trust  # sibling on sys.path
+except Exception:  # noqa: BLE001 — same soft import as above
+    hmd_repo_trust = None
+
 
 # ── telemetry seam: the loop is CONSUMER #1 of the ONE event surface (dossier §2) ─
 # Soft-import the general telemetry surface, mirroring how the PR layer is soft-
@@ -373,8 +379,9 @@ def _fix_backend(repo=None):
     if env_b.strip():
         return _normalize_fix_backend(env_b)
     if repo:
+        # the repository's own choice decides whose servers get its code and which key the child carries: it counts only once the repository is trusted
         settings = os.path.join(repo, ".planning", "settings.json")
-        if os.path.isfile(settings):
+        if os.path.isfile(settings) and hmd_repo_trust is not None and hmd_repo_trust.answer(repo)[0]:
             try:
                 with open(settings, "r", encoding="utf-8") as fh:
                     data = json.load(fh)

@@ -15,10 +15,10 @@
 # HOW THIS RUNS HERMETICALLY. HMD_HEADROOM_BIN points the chain at a recorder instead of
 # the real `headroom`, and the tool being "launched" is a script that dumps its own
 # environment and exits. No network, no ML model, no real proxy, no real editor.
-# Guarantees 10 onward additionally PATH-shadow a FAKE `heimdall-fallback` ahead of the
-# real one to dictate the fallback verdict a test wants; the real `.heimdall/fallback.json`
-# and any real OmniRoute gateway are never touched, and no guarantee below makes a
-# network call.
+# Guarantees 12 onward run a copy of heimdall-route with a FAKE `heimdall-fallback` beside
+# it (the only one it asks) to dictate the fallback verdict a test wants; the real
+# `.heimdall/fallback.json` and any real OmniRoute gateway are never touched, and no
+# guarantee below makes a network call.
 #
 # Guarantees proved:
 #   1. The binary exists, is executable, parses, and is REACHABLE from the router
@@ -46,8 +46,8 @@
 # wins over headroom when it says ROUTE. Guarantees 10-21 cover that seam:
 #  10. FAIL-OPEN, named: with no .heimdall/fallback.json at all, the launch is
 #      unchanged — headroom still routes, the child still launches.
-#  11. FAIL-OPEN: with `heimdall-fallback` absent from PATH entirely (not merely
-#      unconfigured), the launch still succeeds and still takes the headroom path.
+#  11. FAIL-OPEN: with no `heimdall-fallback` beside heimdall-route (a partial install,
+#      not merely unconfigured), the launch still succeeds and still takes the headroom path.
 #  12. FAIL-OPEN: a non-loopback or garbage `base-url` stdout (a wrong host, plain
 #      text, a traceback line) is never exported as ANTHROPIC_BASE_URL — only a
 #      literal loopback URL is trusted.
@@ -438,7 +438,7 @@ FB_URL="http://127.0.0.1:$FB_PORT"
 # `heimdall-fallback` that has not grown `model` yet) falls to the catch-all below,
 # which is deliberately harmless: stderr only, never a hang or a crash — proving the
 # fail-open contract holds even against a heimdall-fallback that predates this seam.
-FBSTUB_DIR="$TMP/fbstub"; mkdir -p "$FBSTUB_DIR"
+FBSTUB_DIR="$TMP/fbstub/bin"; mkdir -p "$FBSTUB_DIR"
 cat > "$FBSTUB_DIR/heimdall-fallback" <<'EOSH'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -458,6 +458,9 @@ case " $* " in
 esac
 EOSH
 chmod +x "$FBSTUB_DIR/heimdall-fallback"
+# plugin_copy BIN — heimdall-route and what it loads in a plugin folder of its own, without a heimdall-fallback
+plugin_copy() { mkdir -p "$1"; cp "$ROUTE" "$1/heimdall-route"; ln -s "$REPO/bin/lib" "$1/lib"; }
+plugin_copy "$FBSTUB_DIR"; ROUTE_FB="$FBSTUB_DIR/heimdall-route"
 
 # A 0600 gateway-token file holding a sentinel value. Must reach the child's
 # ANTHROPIC_AUTH_TOKEN on the fallback path, must never appear on the route command's
@@ -467,18 +470,8 @@ TOKFILE="$TMP/gateway-token"
 printf '%s' "$TOKEN_SENTINEL" > "$TOKFILE"
 chmod 600 "$TOKFILE"
 
-# `heimdall-fallback` genuinely absent from PATH: built by DROPPING every PATH entry
-# that resolves it, rather than assuming it lives at some fixed system path — the real
-# binary's install location is not this test's business.
-NOFB_PATH=""
-_old_ifs="$IFS"
-IFS=':'
-for _d in $PATH; do
-  [ -n "$_d" ] || continue
-  [ -x "$_d/heimdall-fallback" ] && continue
-  NOFB_PATH="${NOFB_PATH:+$NOFB_PATH:}$_d"
-done
-IFS="$_old_ifs"
+# A partial install: heimdall-route without a `heimdall-fallback` beside it.
+plugin_copy "$TMP/nofb/bin"; ROUTE_NOFB="$TMP/nofb/bin/heimdall-route"
 
 # check_garbage_rejected LABEL GARBAGE_STDOUT STUB_EXIT — guarantee 12's body, reused
 # for three garbage shapes. HEADROOM_PORT is a dead port, so the only correct outcome
@@ -490,10 +483,10 @@ check_garbage_rejected() {
   # isolates the garbage-rejection property from headroom's own chain, which would
   # otherwise legitimately fork a fresh proxy onto PORT_UNUSED (a genuinely free port)
   # and set ANTHROPIC_BASE_URL to ITS OWN url, unrelated to the garbage under test here.
-  FBSTUB_URL="$garbage" FBSTUB_URL_RC="$rc" PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" \
+  FBSTUB_URL="$garbage" FBSTUB_URL_RC="$rc" PATH="$TOOLDIR:$PATH" \
     FAKETOOL_ENV_FILE="$envfile" HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$EMPTY_STATE" \
     HEIMDALL_HOME="$TMP/home12-$1" HEADROOM_PORT="$PORT_UNUSED" \
-    "$ROUTE" faketool >"$outfile" 2>"$errfile"
+    "$ROUTE_FB" faketool >"$outfile" 2>"$errfile"
   if grep -q "^ANTHROPIC_BASE_URL=" "$envfile" 2>/dev/null; then
     bad "garbage base-url ($label: '$garbage') leaked into the child: $(grep '^ANTHROPIC_BASE_URL=' "$envfile")"
   else
@@ -526,28 +519,23 @@ else
 fi
 
 echo
-echo "11 — FAIL-OPEN: with heimdall-fallback absent from PATH entirely, the launch still succeeds"
-if PATH="$NOFB_PATH" command -v heimdall-fallback >/dev/null 2>&1; then
-  bad "guarantee 11 setup is broken — heimdall-fallback is still resolvable on the trimmed PATH"
-else
-  ok "setup check: heimdall-fallback is genuinely unresolvable on the trimmed PATH"
-fi
+echo "11 — FAIL-OPEN: with no heimdall-fallback beside it, the launch still succeeds"
 ENV11="$TMP/env11"
 if [ -n "${PID1:-}" ]; then
-  PATH="$TOOLDIR:$NOFB_PATH" FAKETOOL_ENV_FILE="$ENV11" \
+  PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV11" \
     HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
     HEIMDALL_HOME="$TMP/home11" HEADROOM_PORT="$PORT1" \
-    "$ROUTE" faketool >"$TMP/out11" 2>"$TMP/err11"
+    "$ROUTE_NOFB" faketool >"$TMP/out11" 2>"$TMP/err11"
   RC11=$?
   if [ "$RC11" = "0" ]; then
-    ok "heimdall-fallback absent from PATH: the tool still launches (exit 0)"
+    ok "no heimdall-fallback beside it: the tool still launches (exit 0)"
   else
-    bad "heimdall-fallback absent from PATH: launch failed (rc=$RC11): $(cat "$TMP/err11")"
+    bad "no heimdall-fallback beside it: launch failed (rc=$RC11): $(cat "$TMP/err11")"
   fi
   if grep -q "^ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT1$" "$ENV11" 2>/dev/null; then
-    ok "heimdall-fallback absent from PATH: headroom path is still taken"
+    ok "no heimdall-fallback beside it: headroom path is still taken"
   else
-    bad "heimdall-fallback absent from PATH: headroom path was not taken: $(grep '^ANTHROPIC_BASE_URL=' "$ENV11" 2>/dev/null || echo '<absent>')"
+    bad "no heimdall-fallback beside it: headroom path was not taken: $(grep '^ANTHROPIC_BASE_URL=' "$ENV11" 2>/dev/null || echo '<absent>')"
   fi
 else
   bad "guarantee 11 skipped — no live fixture proxy"
@@ -563,10 +551,10 @@ echo
 echo "13 — PRECEDENCE: the fallback gate wins over a live headroom proxy"
 ENV13="$TMP/env13"
 if [ -n "${PID1:-}" ]; then
-  FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" \
+  FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$TOOLDIR:$PATH" \
     FAKETOOL_ENV_FILE="$ENV13" HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
     HEIMDALL_HOME="$TMP/home13" HEADROOM_PORT="$PORT1" \
-    "$ROUTE" faketool >"$TMP/out13" 2>"$TMP/err13"
+    "$ROUTE_FB" faketool >"$TMP/out13" 2>"$TMP/err13"
   RC13=$?
   if [ "$RC13" = "0" ]; then
     ok "fallback beats a live headroom proxy: the tool still ran (exit 0)"
@@ -609,10 +597,10 @@ echo "15 — TOKEN: the fallback path passes the token file's own contents as AN
 ENV15="$TMP/env15"
 if [ -n "${PID1:-}" ]; then
   FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 FBSTUB_TOKEN_FILE="$TOKFILE" FBSTUB_TOKEN_FILE_RC=0 \
-    PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV15" \
+    PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV15" \
     HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
     HEIMDALL_HOME="$TMP/home15" HEADROOM_PORT="$PORT1" \
-    "$ROUTE" faketool >"$TMP/out15" 2>"$TMP/err15"
+    "$ROUTE_FB" faketool >"$TMP/out15" 2>"$TMP/err15"
   RC15=$?
   if [ "$RC15" = "0" ]; then
     ok "fallback+token launch succeeded (exit 0)"
@@ -654,10 +642,10 @@ ENV17="$TMP/env17"
 # no interest in. What guarantee 17 asserts is ANTHROPIC_AUTH_TOKEN, unaffected either way.
 FBSTUB_URL="" FBSTUB_URL_RC=1 FBSTUB_TOKEN_FILE="$TOKFILE" FBSTUB_TOKEN_FILE_RC=0 \
   ANTHROPIC_AUTH_TOKEN="$TOKEN_SENTINEL" \
-  PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV17" \
+  PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV17" \
   HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$EMPTY_STATE" \
   HEIMDALL_HOME="$TMP/home17" HEADROOM_PORT="$PORT_UNUSED" \
-  "$ROUTE" faketool >"$TMP/out17" 2>"$TMP/err17"
+  "$ROUTE_FB" faketool >"$TMP/out17" 2>"$TMP/err17"
 RC17=$?
 if [ "$RC17" = "0" ]; then
   ok "non-fallback launch with a matching token still runs (exit 0)"
@@ -677,10 +665,10 @@ REAL_TOKEN="sk-ant-operator-real-token-ABCDEF"
 # Same EMPTY_STATE reasoning as guarantees 12 and 17.
 FBSTUB_URL="" FBSTUB_URL_RC=1 FBSTUB_TOKEN_FILE="$TOKFILE" FBSTUB_TOKEN_FILE_RC=0 \
   ANTHROPIC_AUTH_TOKEN="$REAL_TOKEN" \
-  PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV18" \
+  PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV18" \
   HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$EMPTY_STATE" \
   HEIMDALL_HOME="$TMP/home18" HEADROOM_PORT="$PORT_UNUSED" \
-  "$ROUTE" faketool >"$TMP/out18" 2>"$TMP/err18"
+  "$ROUTE_FB" faketool >"$TMP/out18" 2>"$TMP/err18"
 RC18=$?
 if [ "$RC18" = "0" ]; then
   ok "non-fallback launch with an operator's own token still runs (exit 0)"
@@ -696,9 +684,9 @@ fi
 echo
 echo "19 — --url prints the fallback URL, not headroom's, when the gate says ROUTE"
 if [ -n "${PID1:-}" ]; then
-  OUT19="$(FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" \
+  OUT19="$(FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$TOOLDIR:$PATH" \
            HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
-           HEIMDALL_HOME="$TMP/home19" HEADROOM_PORT="$PORT1" "$ROUTE" --url 2>"$TMP/err19")"
+           HEIMDALL_HOME="$TMP/home19" HEADROOM_PORT="$PORT1" "$ROUTE_FB" --url 2>"$TMP/err19")"
   RC19=$?
   if [ "$RC19" = "0" ] && [ "$OUT19" = "$FB_URL" ]; then
     ok "--url printed the fallback URL ($OUT19) and exited 0"
@@ -712,9 +700,9 @@ fi
 echo
 echo "20 — --status names the fallback route and its URL, when the gate says ROUTE"
 if [ -n "${PID1:-}" ]; then
-  ST20="$(FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" \
+  ST20="$(FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 PATH="$TOOLDIR:$PATH" \
           HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
-          HEIMDALL_HOME="$TMP/home20" HEADROOM_PORT="$PORT1" "$ROUTE" --status 2>/dev/null)"
+          HEIMDALL_HOME="$TMP/home20" HEADROOM_PORT="$PORT1" "$ROUTE_FB" --status 2>/dev/null)"
   case "$ST20" in
     *"ROUTED TO FALLBACK"*"$FB_URL"*) ok "--status reports: $ST20" ;;
     *) bad "--status did not name the fallback route: '$ST20'" ;;
@@ -729,10 +717,10 @@ if [ -n "${PID1:-}" ]; then
   ENV21A="$TMP/env21a"
   ( unset ANTHROPIC_MODEL
     FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 FBSTUB_MODEL="oc/test-model" FBSTUB_MODEL_RC=0 \
-      PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV21A" \
+      PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV21A" \
       HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
       HEIMDALL_HOME="$TMP/home21a" HEADROOM_PORT="$PORT1" \
-      "$ROUTE" faketool >"$TMP/out21a" 2>"$TMP/err21a" )
+      "$ROUTE_FB" faketool >"$TMP/out21a" 2>"$TMP/err21a" )
   RC21A=$?
   if [ "$RC21A" = "0" ]; then
     ok "fallback+unset-model launch succeeded (exit 0)"
@@ -749,10 +737,10 @@ if [ -n "${PID1:-}" ]; then
   PRESET_MODEL="claude-operator-pinned-model"
   ANTHROPIC_MODEL="$PRESET_MODEL" \
     FBSTUB_URL="$FB_URL" FBSTUB_URL_RC=0 FBSTUB_MODEL="oc/test-model" FBSTUB_MODEL_RC=0 \
-    PATH="$FBSTUB_DIR:$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV21B" \
+    PATH="$TOOLDIR:$PATH" FAKETOOL_ENV_FILE="$ENV21B" \
     HMD_HEADROOM_BIN="$FAKE_BIN" HMD_MODULES_STATE="$MODSTATE" \
     HEIMDALL_HOME="$TMP/home21b" HEADROOM_PORT="$PORT1" \
-    "$ROUTE" faketool >"$TMP/out21b" 2>"$TMP/err21b"
+    "$ROUTE_FB" faketool >"$TMP/out21b" 2>"$TMP/err21b"
   RC21B=$?
   if [ "$RC21B" = "0" ]; then
     ok "fallback+preset-model launch succeeded (exit 0)"

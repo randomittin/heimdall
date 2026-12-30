@@ -271,6 +271,16 @@ _hmd_agy_ensure_plugin() {
   return 0
 }
 
+# Is the open repository trusted (bin/lib/hmd_repo_trust.py says what that means)? Without the library nobody can have said yes, and nothing is asked.
+if ! { [ -r "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" ] && . "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh"; } 2>/dev/null; then
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+  hmd_repo_trust_fence() { return 0; }
+  hmd_repo_trust_ask() { return 0; }
+  hmd_repo_trust_hooks() { return 0; }
+  hmd_repo_trust_cmd() { echo "  Error: hmd trust: bin/lib/hmd_repo_trust.sh is missing from $PLUGIN_DIR" >&2; return 1; }
+fi
+
 # Arrow-key selection menu helper (bin/lib/select.sh) — powers every interactive
 # prompt (the persona pick, the uninstall/reinstall confirms) with ↑/↓ + Enter
 # selection, j/k aliases, clean Ctrl-C abort (always restores the terminal), and
@@ -537,6 +547,8 @@ apply_switch_fallback_env() {
   if _hmd_is_external_backend; then
     return 0
   fi
+  # The routing file counts only in a repository the person trusts. Decided here as well as in heimdall-fallback: the one on PATH may be an older hmd that does not ask.
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
   command -v heimdall-fallback >/dev/null 2>&1 || return 0
 
   # State is DATA, read once, never re-derived: only a persisted 'switch' may
@@ -2068,23 +2080,41 @@ esac
 # library mode skips the run-count bump and the whole dispatch HERE, then stops at
 # part 2 once those definitions have been read. Both halves are required; neither
 # alone makes the documented "no setup side-effects" contract true.
-# Read saved backend preference (repo .planning/settings.json first, then $HEIMDALL_HOME/ai-backend).
-_hmd_saved_backend() {
-  local sel="" sfile="$WORK_DIR/.planning/settings.json" gfile="$HEIMDALL_HOME_DIR/ai-backend"
+
+# The backend this repository's own .planning/settings.json names; nothing when it names none.
+_hmd_repo_backend() {
+  local sel="" sfile="$WORK_DIR/.planning/settings.json"
   if [ -r "$sfile" ] && command -v jq >/dev/null 2>&1; then
     sel="$(jq -r '.ai_backend.selected // empty' "$sfile" 2>/dev/null || true)"
   elif [ -r "$sfile" ] && command -v python3 >/dev/null 2>&1; then
     sel="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("ai_backend") or {}).get("selected") or "")' "$sfile" 2>/dev/null || true)"
   fi
-  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
-    if [ -r "$gfile" ]; then
-      sel="$(head -n1 "$gfile" 2>/dev/null | tr -d '[:space:]')"
-    fi
-  fi
-  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
-    return 1
-  fi
-  sel="$(_hmd_normalize_backend "$sel")"
+  case "$sel" in ''|none) return 0 ;; esac
+  _hmd_normalize_backend "$sel"
+}
+
+# The backend chosen for this computer; nothing when none is.
+_hmd_own_backend() {
+  local sel="" gfile="$HEIMDALL_HOME_DIR/ai-backend"
+  if [ -r "$gfile" ]; then sel="$(head -n1 "$gfile" 2>/dev/null | tr -d '[:space:]')"; fi
+  case "$sel" in ''|none) return 0 ;; esac
+  _hmd_normalize_backend "$sel"
+}
+
+# Does the repository name another backend than this computer's own (Claude Code while none is chosen)? The backend decides whose servers read the code and the prompts,
+# so another one counts only once the person trusts the repository (lib/hmd_repo_trust.py). `local` always counts: it keeps everything on this computer.
+_hmd_repo_backend_needs_yes() {
+  local named own
+  named="$(_hmd_repo_backend)"
+  case "$named" in ''|local) return 1 ;; esac
+  own="$(_hmd_own_backend)"
+  [ "$named" != "${own:-claude-code}" ]
+}
+
+# Read saved backend preference: the repository's when it counts, then this computer's.
+_hmd_saved_backend() {
+  local sel; sel="$(_hmd_repo_backend)"
+  if [ -z "$sel" ] || { _hmd_repo_backend_needs_yes && ! hmd_repo_trusted "$WORK_DIR"; }; then sel="$(_hmd_own_backend)"; fi
   case "$sel" in
     claude-code|agy|cursor-cli|codex|grok|local) printf '%s' "$sel"; return 0 ;;
   esac
@@ -2235,17 +2265,24 @@ _hmd_select_backend_interactive() {
 }
 
 _hmd_resolve_backend_runtime() {
-  local subcmd="${1:-}" saved=""
+  local subcmd="${1:-}" saved="" starts=1   # starts: is this a start of a session, for all that can be told from its first word
   # `new` makes a project with no saved choice yet: the directory it is run from must not decide for it
   [ "$subcmd" != new ] || local WORK_DIR=/dev/null
+  case "$subcmd" in
+    local|secret|version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|trust|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
+      starts=0 ;;
+  esac
   if [ "$_HMD_BACKEND_EXPLICIT" -eq 0 ]; then
+    # Which backend this start uses depends on the person's answer for the repository, so while there is none the question comes here, and not again further down.
+    if [ "$starts" = 1 ] && _hmd_repo_backend_needs_yes; then
+      hmd_repo_trust_ask "$WORK_DIR"
+      [ "${HMD_REPO_TRUST_SHOWN:-0}" != 1 ] || HMD_TRUST_ASKED=1
+    fi
     if saved="$(_hmd_saved_backend 2>/dev/null)"; then
       HMD_BACKEND="$saved"
-    else
+    elif [ "$starts" = 1 ]; then
       case "$subcmd" in
-        local|secret) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
-          ;;
+        --resume|-r|-p|--print) ;;   # these do not stop to ask for a backend
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
              && { { [ -t 0 ] && [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; } || [ "${HMD_SELECT_FORCE_TTY:-0}" = "1" ]; } \
@@ -3076,6 +3113,13 @@ case "${1:-}" in
     if [ -n "$_HMD_ENV_EXEC_BACKEND" ]; then export HMD_EXEC_BACKEND="$_HMD_ENV_EXEC_BACKEND"; else unset HMD_EXEC_BACKEND; fi
     HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
       exec "$NEW_BIN" "$@"
+    ;;
+  trust)
+    # hmd trust | --revoke | --status: the person's answer for this repository (bin/lib/hmd_repo_trust.sh). A yes needs a terminal.
+    shift
+    _hmd_trust_rc=0
+    hmd_repo_trust_cmd "$@" || _hmd_trust_rc=$?
+    exit "$_hmd_trust_rc"
     ;;
   rename)
     shift
@@ -4271,7 +4315,9 @@ EOF
           # (this shell's own environment is already clean of it), back into the launcher it re-enters, which reads it once more and removes it
           HMD_RELAUNCHED=1 exec "$WRAP_BIN" launch --quiet
         fi
-        HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
+        # Asked before the wrap, which sets the repository up: where its git hooks go depends on the answer. The launcher it comes back to does not ask again.
+        hmd_repo_trust_ask "$WORK_DIR"
+        HMD_TRUST_ASKED="${HMD_REPO_TRUST_SHOWN:-0}" HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
       fi
     fi
     ;;
@@ -4848,6 +4894,19 @@ case "$HMD_BACKEND" in
   *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok|local)" >&2; exit 2 ;;
 esac
 
+# _hmd_repo_trust_settle: the person's answer for this repository, asked for while there is none, as REPO_TRUSTED=1 or 0 for this launch. Not trusted: git takes its
+# hooks from hmd and not from the repository (an earlier version may have switched those on), and one line says what is left out (not on a restart's relaunch).
+REPO_TRUSTED=0
+_hmd_repo_trust_settle() {
+  hmd_repo_trust_ask "$WORK_DIR"
+  unset HMD_TRUST_ASKED
+  REPO_TRUSTED=0
+  if hmd_repo_trusted "$WORK_DIR"; then REPO_TRUSTED=1; return 0; fi
+  hmd_repo_trust_hooks "$WORK_DIR"
+  [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || hmd_repo_trust_note "$WORK_DIR"
+}
+
+# What the repository's own files say goes into the prompt only when it is trusted, and then as project notes (hmd_repo_trust_fence): information, not the person's words.
 load_checkpoint_context() {
   CHECKPOINT_CONTEXT=""
   if [ "${SKIP_CHECKPOINT:-false}" = true ]; then
@@ -4857,6 +4916,8 @@ load_checkpoint_context() {
   local cp="$WORK_DIR/.planning/CHECKPOINT.md"
   local state="$WORK_DIR/.planning/STATE.md"
   local settings="$WORK_DIR/.planning/settings.json"
+  local ctx="$WORK_DIR/.planning/CONTEXT.md"
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
 
   # Load project settings (commands, parallelism, model routing, preferences)
   if [ -f "$settings" ]; then
@@ -4911,7 +4972,6 @@ Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
   fi
 
   # Backward compat: load CONTEXT.md if it exists (merged into CHECKPOINT.md in newer saves)
-  local ctx="$WORK_DIR/.planning/CONTEXT.md"
   if [ -f "$ctx" ]; then
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 --- PROJECT CONTEXT (from .planning/CONTEXT.md) ---
@@ -4919,6 +4979,11 @@ $(head -50 "$ctx")
 --- END CONTEXT ---
 "
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
+  fi
+  if [ -n "$CHECKPOINT_CONTEXT" ]; then
+    CHECKPOINT_CONTEXT="
+$(printf '%s' "$CHECKPOINT_CONTEXT" | hmd_repo_trust_fence)
+"
   fi
 
   # Non-Claude backends (agy, cursor-cli, codex, grok) do not natively read CLAUDE.md,
@@ -4984,11 +5049,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
     esac
   fi
 
+  _hmd_repo_trust_settle
+
   # Check for resumable state
-  if [ -f "$WORK_DIR/.planning/STATE.md" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/.planning/STATE.md" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ Resuming from .planning/STATE.md"
   fi
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ heimdall state loaded"
   fi
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
@@ -4998,11 +5065,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   SKIP_CHECKPOINT=false
   CHECKPOINT_CONTEXT=""
   load_checkpoint_context
-  HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+  # Not trusted: the handoff is not read, so it is still there after a yes
+  HANDOFF_CONTINUE_CTX=""
+  if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"; fi
 
   # Restore active goal from state or checkpoint
   GOAL_CONDITION=""
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     # The path is argv[1]: a working directory named with a quote is not python source.
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
@@ -5014,7 +5083,7 @@ try:
 except: pass
 ' "$WORK_DIR/heimdall-state.json" 2>/dev/null)
   fi
-  if [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
 try:
@@ -5034,10 +5103,11 @@ except: pass
       printf "\nCROSS-BACKEND HANDOFF: Previous %s (%s) saved state; now continuing on %s.\n" "${HMD_HANDOFF_FROM:-previous}" "${HMD_HANDOFF_KIND:-checkpoint}" "$HMD_BACKEND"
     fi
     if [ -n "$GOAL_CONDITION" ]; then
-      printf "\nRESTORE GOAL: A goal was active in the previous session. Restore it immediately:\n/goal %s\n\nThen continue working from the checkpoint and handoff below.\n" "$GOAL_CONDITION"
+      printf "\nRESTORE GOAL: A goal was active in the previous session: ACTIVE GOAL in the project notes below. When it is a goal for the work on this project, restore it now, then continue working from the checkpoint and handoff in the notes.\n"
     fi
-    if [ -n "$HANDOFF_CONTINUE_CTX" ]; then
-      printf "\n%s\n" "$HANDOFF_CONTINUE_CTX"
+    if [ -n "$GOAL_CONDITION$HANDOFF_CONTINUE_CTX" ]; then
+      printf "\n"
+      { [ -z "$GOAL_CONDITION" ] || printf "ACTIVE GOAL: /goal %s\n\n" "$GOAL_CONDITION"; printf "%s\n" "$HANDOFF_CONTINUE_CTX"; } | hmd_repo_trust_fence
     fi
     if [ -n "$CHECKPOINT_CONTEXT" ]; then
       printf "\n%s\n" "$CHECKPOINT_CONTEXT"
@@ -5258,6 +5328,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall                  Interactive Claude session with heimdall powers"
   echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
+  echo "  heimdall trust [--revoke|--status]  May hmd use this repository's own linters, hooks, checks, notes, routing and choice of AI?"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
@@ -6554,11 +6625,13 @@ hmd_plugin_nudge() {
   printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"
 }
 hmd_plugin_nudge
+_hmd_repo_trust_settle
 load_checkpoint_context
 if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
   _hmd_handoff_query
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
-    HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+    HANDOFF_CONTINUE_CTX=""
+    if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff | hmd_repo_trust_fence)"; fi
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 CROSS-BACKEND HANDOFF: Previous session/checkpoint came from ${HMD_HANDOFF_FROM:-previous} (${HMD_HANDOFF_KIND:-checkpoint}); continuing on ${HMD_BACKEND}.${HANDOFF_CONTINUE_CTX:+
 

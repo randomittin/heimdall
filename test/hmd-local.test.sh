@@ -44,6 +44,8 @@ unset HMD_LOCAL_SESSION_URL HMD_BACKEND HMD_EXEC_BACKEND HMD_JUDGMENT HMD_AGENT_
 unset HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HEIMDALL_WRAP_LAUNCHED CLAUDECODE 2>/dev/null || true
 mkdir -p "$HOME" "$HEIMDALL_HOME" "$WORK/stubbin" "$WORK/repo"
 git -C "$WORK/repo" init -q
+# shellcheck source=lib/trust-repo.sh
+. "$SELF_DIR/lib/trust-repo.sh"
 
 # ── the fake llama-server ────────────────────────────────────────────────────
 cat > "$WORK/fake.py" <<'PY'
@@ -1131,7 +1133,9 @@ settings() {
 }
 settings local; phone run; expect "a settings file over 4 KB saying local: local" "$(went)" "local"
 echo local > "$HEIMDALL_HOME/ai-backend"
-settings claude-code; phone run; expect "and one over 4 KB saying claude-code is read to its end too" "$(went)" "cloud"
+settings claude-code; phone run; expect "a repository nobody trusts cannot take a computer set to local to the cloud" "$(went)" "local"
+trust_repo "$WORK/repo"
+phone run; expect "in a trusted one, a file over 4 KB saying claude-code is read to its end too" "$(went)" "cloud"
 rm "$HEIMDALL_HOME/ai-backend"
 settings claude-code 1100000; phone run; expect "a settings file too large to read: local" "$(went)" "local"
 echo '{"ai_backend":' > "$WORK/repo/.planning/settings.json"

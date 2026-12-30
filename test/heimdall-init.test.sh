@@ -65,7 +65,10 @@ done
 gitcfg() { git -C "$1" config user.email dev@example.com; git -C "$1" config user.name Dev; }
 
 # newrepo DIR — a fresh initialized git repo.
-newrepo() { mkdir -p "$1"; git -C "$1" init -q; gitcfg "$1"; }
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+# These cases are about the hooks a TRUSTED repository gets; test/repo-trust-hooks.test.sh has the others.
+newrepo() { mkdir -p "$1"; git -C "$1" init -q; gitcfg "$1"; trust_repo "$1"; }
 
 # Drop a REAL oracle domain whose single mutant SURVIVES -> bin/falsify score 0.0
 # -> a genuine DENY through the real gate path (evals/ is fixture territory).
@@ -308,18 +311,24 @@ grep -q 'heimdall-gate-run' "$WORK/r4b.err" \
   && ok "10e the block NAMES the runner it could not resolve (loud, never silent)" \
   || bad "10e the block did not name heimdall-gate-run" "$(cat "$WORK/r4b.err")"
 
-# RELOCATABLE: the plugin is still gone, but the repo carries its own bin — a heimdall
-# checkout that was moved or renamed. The hook must resolve the runner from the REPO.
+# A file of that name in an ORDINARY repository is the repository's, not hmd's: the commit stays refused.
 mkdir -p "$R4/bin"; ln -sf "$GATE_BIN" "$R4/bin/heimdall-gate-run"
-rm -f "$R4/.heimdall/verdict.json"        # so a fresh verdict PROVES this run happened
-gateless "$R4" add -A >/dev/null 2>&1
-gateless "$R4" commit -m "relocated" >/dev/null 2>"$WORK/r4c.err"; R4C=$?
-[ "$R4C" = 0 ] && [ "$(commits_of "$R4")" = 2 ] \
-  && ok "10f RELOCATABLE: with the baked plugin path dead, the hook resolves the runner from the REPO" \
-  || bad "10f the hook could not resolve a repo-local runner" "exit=$R4C $(cat "$WORK/r4c.err")"
-V4="$( cd "$R4" && "$VERDICT_BIN" --field verdict 2>/dev/null )"
-[ "$V4" = "pass" ] && ok "10g the repo-resolved runner actually RAN (a fresh verdict was persisted)" \
-  || bad "10g no fresh verdict — the repo-resolved runner did not run" "got '$V4'"
+gateless "$R4" commit -m "borrowed" >/dev/null 2>&1; R4C=$?
+[ "$R4C" != 0 ] && [ "$(commits_of "$R4")" = 1 ] \
+  && ok "10f an ordinary repository's bin/heimdall-gate-run does not stand in for the missing runner" \
+  || bad "10f the hook ran a runner the repository brought" "exit=$R4C"
+
+# RELOCATABLE: hmd's OWN checkout, moved or renamed since its init. Its hooks resolve the runner from the checkout itself.
+OWN="$WORK/own"; mkdir -p "$OWN/bin"; git -C "$OWN" init -q; gitcfg "$OWN"
+cp "$INIT_BIN" "$GATE_BIN" "$VERDICT_BIN" "$OWN/bin/"; cp -R "$BIN/lib" "$OWN/bin/lib"
+( cd "$OWN" && env PATH="$NOCLAUDE_PATH" HOME="$HOME" "$OWN/bin/heimdall-init" ) >/dev/null 2>&1
+mv "$OWN" "$WORK/own-moved"; OWN="$WORK/own-moved"
+printf 'c\n' > "$OWN/three.txt"; git -C "$OWN" add three.txt
+gateless "$OWN" commit -m "relocated" >/dev/null 2>"$WORK/r4d.err"; R4D=$?
+V4="$( cd "$OWN" && "$VERDICT_BIN" --field verdict 2>/dev/null )"
+[ "$R4D" = 0 ] && [ "$(commits_of "$OWN")" = 1 ] && [ "$V4" = "pass" ] \
+  && ok "10g RELOCATABLE: a moved hmd checkout runs the gate from its own bin (a fresh verdict was persisted)" \
+  || bad "10g a moved hmd checkout could not run its own gate" "exit=$R4D verdict='$V4' $(cat "$WORK/r4d.err")"
 mv "$WORK/plug-moved" "$WORK/plug"
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -210,11 +210,18 @@ else
   bad "2f hmd init in / failed (rc=$RC_SLASH, new=$NEW_SLASH)" "$OUT_SLASH"
 fi
 
+# has_hooks REPO: the pre-commit hook is where git looks for it: hmd's own folder, or .heimdall/hooks in a repository that is trusted
+has_hooks() {
+  local d; d="$(git -C "$1" config --get core.hooksPath)" || return 1
+  case "$d" in /*) ;; *) d="$1/$d" ;; esac
+  [ -x "$d/pre-commit" ]
+}
+
 # ── 3. Normal non-generic non-git dir gets `git init` directly ───────────────
 PLAIN_INIT="$WORK/projects/plain-init"; mkdir -p "$PLAIN_INIT"
 OUT_PI="$(run_hmd_in "$PLAIN_INIT" "$TPLUG/bin/heimdall-init" --no-cursor-statusline --no-agy-statusline 2>&1)"
 RC_PI=$?
-if [ "$RC_PI" -eq 0 ] && [ -d "$PLAIN_INIT/.git" ] && [ -d "$PLAIN_INIT/.heimdall/hooks" ] && [ ! -f "$PLAIN_INIT/.heimdall/pending-rename" ]; then
+if [ "$RC_PI" -eq 0 ] && [ -d "$PLAIN_INIT/.git" ] && has_hooks "$PLAIN_INIT" && [ ! -f "$PLAIN_INIT/.heimdall/pending-rename" ]; then
   ok "3a hmd init in normal non-git dir runs git init directly inside it"
 else
   bad "3a hmd init in normal non-git dir failed (rc=$RC_PI)" "$OUT_PI"

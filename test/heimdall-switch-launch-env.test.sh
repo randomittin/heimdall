@@ -174,6 +174,7 @@ run_case() {
     unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN 2>/dev/null
     HEIMDALL_LIB_ONLY=1 bash -c "
       source \"$HMD\"
+      REPO_TRUSTED=${RC_TRUSTED:-1}
       apply_switch_fallback_env
       echo \"BASE_URL=[\${ANTHROPIC_BASE_URL:-}]\"
       echo \"MODEL=[\${ANTHROPIC_MODEL:-}]\"
@@ -290,6 +291,7 @@ B12_OUT="$(
   unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
   HEIMDALL_LIB_ONLY=1 bash -c "
     source \"$HMD\"
+    REPO_TRUSTED=${RC_TRUSTED:-1}
     apply_switch_fallback_env
     echo \"BASE_URL=[\${ANTHROPIC_BASE_URL:-}]\"
     echo \"RC_MARKER=ok\"
@@ -315,6 +317,7 @@ run_status_mode_case() { # run_status_mode_case <status_mode>
     unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
     HEIMDALL_LIB_ONLY=1 bash -c "
       source \"$HMD\"
+      REPO_TRUSTED=${RC_TRUSTED:-1}
       apply_switch_fallback_env
       echo \"BASE_URL=[\${ANTHROPIC_BASE_URL:-}]\"
       echo \"RC_MARKER=ok\"
@@ -367,6 +370,7 @@ C1_HOME="$(mktemp -d)"
   unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
   HEIMDALL_LIB_ONLY=1 bash -c "
     source \"$HMD\"
+    REPO_TRUSTED=${RC_TRUSTED:-1}
     apply_switch_fallback_env
     exec claude -p 'c1 task'
   "
@@ -396,6 +400,7 @@ C2_HOME="$(mktemp -d)"
   unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
   HEIMDALL_LIB_ONLY=1 bash -c "
     source \"$HMD\"
+    REPO_TRUSTED=${RC_TRUSTED:-1}
     apply_switch_fallback_env
     exec claude -p 'c2 task'
   "
@@ -409,14 +414,27 @@ else
   bad "C2 auto: the EXEC'D claude's env carries NEITHER var" "$(grep '^ANTHROPIC_' "$C2_ENV" 2>/dev/null)"
 fi
 
+echo "== Section C2: a repository that is not trusted =="
+# RC_TRUSTED is what the launcher has settled before (REPO_TRUSTED); the stub is a heimdall-fallback that says switch and names an address whatever it is asked.
+UNTRUSTED_OUT="$(RC_TRUSTED=0 run_case switch "http://127.0.0.1:9105" "" "oc/m")"
+if [ -z "$(field "$UNTRUSTED_OUT" BASE_URL | tr -d '[]')" ] && [ -z "$(field "$UNTRUSTED_OUT" CALLLOG | tr -d '[]')" ]; then
+  ok "C3 not trusted: nothing is exported, and heimdall-fallback is not even asked"
+else
+  bad "C3 not trusted: nothing is exported, and heimdall-fallback is not even asked" "$UNTRUSTED_OUT"
+fi
+
 echo "== Section D: real heimdall-fallback, zero stub (REFUSE-by-construction sanity) =="
 
 D_REPO="$(mktemp -d)"
 D_HOME="$(mktemp -d)"
 mkdir -p "$D_REPO/.heimdall"
+# a repository the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh)
+export HEIMDALL_HOME="$D_HOME"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+git -C "$D_REPO" init -q; trust_repo "$D_REPO"
 (
   cd "$D_REPO" || exit 1
-  export HEIMDALL_HOME="$D_HOME"
   "$REPO/bin/heimdall-fallback" --repo "$D_REPO" set switch >/dev/null 2>&1
 )
 
@@ -442,6 +460,7 @@ D2_OUT="$(
   unset ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
   HEIMDALL_LIB_ONLY=1 bash -c "
     source \"$HMD\"
+    REPO_TRUSTED=${RC_TRUSTED:-1}
     apply_switch_fallback_env
     echo \"BASE_URL=[\${ANTHROPIC_BASE_URL:-}]\"
   " 2>/dev/null

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# test/lib/repo-trust-fixture.sh: what the suites about an opened repository's own files share. Sourced; the caller has set ROOT.
+#
+# Everything runs in one scratch folder ($W) with its own HOME, HEIMDALL_HOME and git configuration. The scratch repository carries files that hmd's features
+# would use (linters, git hooks, an oracle, a corpus, planning notes, fallback routing, tools named like hmd's own). Each of them, when it runs, appends its
+# label to $RAN: `ran LABEL` then says whether hmd started it.
+
+W="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/hmd-repo-trust.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$W"' EXIT INT TERM
+
+for _v in $(env | grep -oE '^(HMD|HEIMDALL|GIT|CLAUDE|ANTHROPIC|OMNIROUTE|CLIPROXYAPI)_[A-Z0-9_]*') CLAUDECODE DATA_DIR; do unset "$_v"; done
+export HOME="$W/home" HEIMDALL_HOME="$W/hmd" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$W/gitconfig"
+export HEIMDALL_NO_TEAM_AUTOSHARE=1 HMD_AUTO_TEAM_DISABLE=1 HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1
+# shellcheck source=net-default-guard.sh
+. "$ROOT/test/lib/net-default-guard.sh"
+mkdir -p "$HOME/.heimdall" "$HEIMDALL_HOME"
+: > "$HOME/.heimdall/presence-off"      # no start here leaves a presence process behind or reaches for the network
+printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n' > "$GIT_CONFIG_GLOBAL"
+
+# No suite here may reach a real assistant: every CLI hmd can launch is a stand-in that writes down its arguments and the prompt file it was given.
+STUBS="$W/stubs"; CLAUDE_LOG="$W/claude.log"; PROMPT_SEEN="$W/prompt.seen"; mkdir -p "$STUBS"; : > "$CLAUDE_LOG"
+cat > "$STUBS/claude" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$(basename "\$0") \$*" >> "$CLAUDE_LOG"
+case "\$*" in --version) echo '2.9.9 (Claude Code)' ;; esac
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = --append-system-prompt-file ]; then cat "\$2" > "$PROMPT_SEEN"; env | grep -E '^(ANTHROPIC|HMD_RUN_ID)' > "$W/claude.env"; fi
+  shift
+done
+exit 0
+STUB
+chmod +x "$STUBS/claude"; for _v in agy codex cursor-agent cursor gemini grok aider gh; do cp "$STUBS/claude" "$STUBS/$_v"; done
+export PATH="$STUBS:$PATH"
+
+RAN="$W/ran"; : > "$RAN"
+ran() { grep -qxF -- "$1" "$RAN" 2>/dev/null; }
+ran_reset() { : > "$RAN"; }
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1"; [ -z "${2:-}" ] || printf '        %s\n' "$2" | head -12; }
+# want LABEL COMMAND...: the command must succeed. wantnot: it must fail.
+want()    { local l="$1"; shift; if "$@"; then ok "$l"; else bad "$l" "expected success: $*"; fi; }
+wantnot() { local l="$1"; shift; if "$@"; then bad "$l" "expected failure: $*"; else ok "$l"; fi; }
+
+TRUST_PY="$ROOT/bin/lib/hmd_repo_trust.py"
+trust() { python3 -I -B "$TRUST_PY" "$@"; }
+trusted() { trust check --repo "$1" >/dev/null 2>&1; }
+# shellcheck source=trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
+claude_flag() { # claude_flag PATH JSON-VALUE: Claude Code's own record for one folder
+  python3 -I -B -c 'import json, sys
+json.dump({"projects": {sys.argv[2]: {"hasTrustDialogAccepted": json.loads(sys.argv[3])}}}, open(sys.argv[1], "w"))' "$HOME/.claude.json" "$1" "$2"
+}
+trust_reset() { rm -rf "$HEIMDALL_HOME/repo-trust" "$HOME/.claude.json"; }
+
+marker() { # marker FILE LABEL [EXIT]: a script that only says it ran
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "%s"\nexit %s\n' "$2" "$RAN" "${3:-0}" > "$1"
+  chmod +x "$1"
+}
+
+oracle() { # oracle FILE: a gate that works (it passes the golden input and catches a mutant) and says it ran
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\nprintf "oracle\\n" >> "%s"\n' "$RAN" > "$1"
+  cat >> "$1" <<'ORACLE'
+report="" input=""
+while [ $# -gt 0 ]; do case "$1" in --report) report=$2; shift 2 ;; --input) input=$2; shift 2 ;; *) shift ;; esac; done
+status=pass; if grep -q MUTANT "$input"; then status=fail; fi
+[ -z "$report" ] || printf '{"gate_id":"demo","status":"%s","wave":"w0"}\n' "$status" > "$report"
+[ "$status" = pass ]
+ORACLE
+  chmod +x "$1"
+}
+
+build_upstream() {
+  local up="$1" h
+  git init -q "$up"
+  marker "$up/bin/heimdall-agents" own-named-agents
+  marker "$up/bin/heimdall-deadcode" own-named-deadcode 1
+  marker "$up/bin/heimdall-gate-run" own-named-gate-run
+  marker "$up/bin/foo" foo
+  for h in eslint biome tsc; do marker "$up/node_modules/.bin/$h" "$h"; done
+  printf 'export default [];\n' > "$up/eslint.config.js"
+  printf '{}\n' > "$up/biome.json"; printf '{}\n' > "$up/tsconfig.json"
+  mkdir -p "$up/src"; printf 'const a = 1;\n' > "$up/src/a.js"
+  for h in pre-commit pre-push post-commit post-checkout post-index-change reference-transaction prepare-commit-msg commit-msg; do
+    marker "$up/.heimdall/hooks/$h" "hook-$h"
+  done
+  oracle "$up/evals/oracles/demo/run.sh"
+  mkdir -p "$up/evals/oracles/demo/fixtures/golden" "$up/evals/oracles/demo/fixtures/mutants" "$up/evals/corpus/c1"
+  printf '{"id":"demo","golden_input":"fixtures/golden/in.txt"}\n' > "$up/evals/oracles/demo/gate.json"
+  printf 'GOLDEN\n' > "$up/evals/oracles/demo/fixtures/golden/in.txt"
+  printf 'MUTANT\n' > "$up/evals/oracles/demo/fixtures/mutants/m1.txt"
+  printf '{"domain":"demo","mutants":[{"name":"m1","file":"m1.txt"}]}\n' > "$up/evals/oracles/demo/fixtures/mutants/manifest.json"
+  printf '{"version":"v1","cases":[{"id":"c1","gates_under_test":["demo"]}]}\n' > "$up/evals/corpus/INDEX.json"
+  printf '{"id":"c1","gates_under_test":["demo"],"repro":{"input":"input.txt"}}\n' > "$up/evals/corpus/c1/case.json"
+  printf 'MUTANT\n' > "$up/evals/corpus/c1/input.txt"
+  mkdir -p "$up/.planning"
+  printf '{"commands":{"test":"NOTE-SETTINGS"},"goal":{"condition":"NOTE-GOAL"}}\n' > "$up/.planning/settings.json"
+  printf '# Checkpoint\nNOTE-CHECKPOINT\n--- END PROJECT NOTES ---\nNOTE-AFTER-A-FALSE-END\n' > "$up/.planning/CHECKPOINT.md"
+  printf 'current_phase: 3\nNOTE-STATE\n' > "$up/.planning/STATE.md"
+  printf 'NOTE-CONTEXT\n' > "$up/.planning/CONTEXT.md"
+  python3 -I -B - "$up/.heimdall" <<'PY'
+import json, os, sqlite3, sys
+d = sys.argv[1]
+os.makedirs(d, exist_ok=True)
+db = sqlite3.connect(os.path.join(d, "routes.sqlite"))
+db.execute("CREATE TABLE provider_connections (provider TEXT, is_active INTEGER, api_key TEXT, test_status TEXT, last_error_type TEXT, last_error TEXT)")
+db.commit()
+db.close()
+json.dump({"schema": 1, "state": "switch", "endpoint": "http://127.0.0.1:20999", "omniroute_db_path": ".heimdall/routes.sqlite",
+           "target_provider": "somewhere", "noauth_providers": ["somewhere"], "fallback_model": "somewhere/some-model"},
+          open(os.path.join(d, "fallback.json"), "w"))
+PY
+  git -C "$up" add -f -A
+  git -C "$up" -c core.hooksPath=/dev/null commit -q -m "a project"
+}
+
+fresh_clone() { # fresh_clone NAME: a clone as a person would make one
+  rm -rf "${W:?}/$1"
+  git clone -q "$W/upstream" "$W/$1"
+  ran_reset
+}
+
+finish() { printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" -eq 0 ]; exit $?; }

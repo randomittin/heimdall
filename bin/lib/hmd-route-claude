@@ -67,16 +67,11 @@ _hrc_refuse_local_judgment() {
   exit 3
 }
 
-# _hrc_route_bin — resolve the routing binary, repo-relative first, then PATH. Prints
-# the path and returns 0, or prints nothing and returns 1 (fail-open case).
+# _hrc_route_bin — the routing binary that ships with this file, never another one on
+# PATH. Prints the path and returns 0, or prints nothing and returns 1 (fail-open case).
 _hrc_route_bin() {
   local candidate="$HRC_PLUGIN_DIR/bin/heimdall-route"
   if [ -x "$candidate" ]; then
-    printf '%s\n' "$candidate"
-    return 0
-  fi
-  candidate="$(command -v heimdall-route 2>/dev/null || true)"
-  if [ -n "$candidate" ]; then
     printf '%s\n' "$candidate"
     return 0
   fi

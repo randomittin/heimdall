@@ -107,11 +107,14 @@ wait_for() {
   return 1
 }
 
-# new_repo NAME -> a fixture git repo with one commit; prints its real path
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+# new_repo NAME -> a fixture git repo with one commit, which the person trusts (so its routing file counts); prints its real path
 new_repo() {
   local d="$TMPROOT/$1"
   mkdir -p "$d"
   ( cd "$d" && git init -q . 2>/dev/null && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m fixture ) >/dev/null 2>&1
+  trust_repo "$d"
   ( cd "$d" && pwd -P )
 }
 
@@ -381,6 +384,11 @@ C = importlib.util.module_from_spec(spec); spec.loader.exec_module(C)
 loader = importlib.machinery.SourceFileLoader("hmd_fallback", sys.argv[2])
 F = importlib.util.module_from_spec(importlib.util.spec_from_loader("hmd_fallback", loader)); loader.exec_module(F)
 root = os.path.join(os.environ["TMPDIR"], "matrix-repo"); os.makedirs(root, exist_ok=True)
+import subprocess
+subprocess.run(["git", "init", "-q", root], check=True)
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import hmd_repo_trust
+assert hmd_repo_trust.grant(root, "person")      # in a repository that is not trusted nothing but off can be set
 cfg_path = os.path.join(root, ".heimdall", "fallback.json")
 def raw():
     try:

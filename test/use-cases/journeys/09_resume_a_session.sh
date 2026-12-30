@@ -41,9 +41,10 @@ NOW="$(date +%s)"
 # a developer who set hmd up long ago and is signed in to Claude Code; their project is an ordinary git repo
 mkdir -p "$UC_HOME/.heimdall"
 : > "$UC_HOME/.heimdall/setup-done"
-printf '{"oauthAccount":{"accountUuid":"00000000-0000-4000-8000-000000000000"}}\n' > "$UC_HOME/.claude.json"
 PROJ="$UC_WORK/shop-api"
 mkdir -p "$PROJ" "$UC_WORK/billing-service"
+# …and has accepted Claude Code's trust dialog for the project, which hmd takes as the yes to this repo's own notes
+jq -n --arg p "$(cd "$PROJ" && pwd -P)" '{oauthAccount: {accountUuid: "00000000-0000-4000-8000-000000000000"}, projects: {($p): {hasTrustDialogAccepted: true}}}' > "$UC_HOME/.claude.json"
 g() { uc_run "$UC_HOME" "$PROJ" -- git "$@"; }
 g init -q
 g config user.email dev@example.com
@@ -115,7 +116,7 @@ uc_lacks "…and nothing is attached" "$UC_CLAUDE_LOG" '^claude attach '
 uc_has "it says it found the project's state" "$UC_OUT" 'Resuming from \.planning/STATE\.md'
 uc_has "…and that the goal comes back" "$UC_OUT" 'Goal restored'
 uc_has "claude is told this is a resume" "$PRE" '^heimdall resumed\.$'
-uc_has "…and to restore the goal the session left" "$PRE" "^/goal ${GOAL}\$"
+uc_has "…and to restore the goal the session left" "$PRE" "^ACTIVE GOAL: /goal ${GOAL}\$"
 
 # 3. a conversation running in the background
 { entry background a1b2c3d4 "$SID_REFACTOR" refactor-auth working busy 7200 "$PROJ"

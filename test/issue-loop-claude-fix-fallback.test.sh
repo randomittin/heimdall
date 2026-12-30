@@ -82,6 +82,11 @@ unset OMNIROUTE_PREFER_CLAUDE_CODE_FOR_UNPREFIXED_CLAUDE_MODELS
 REPO="$WORK/repo"
 mkdir -p "$REPO"
 git -C "$REPO" init -q
+# The gate reads the routing file only in a repository the person trusts (test/repo-trust-fallback.test.sh).
+export HEIMDALL_HOME="$WORK/hmd-home"
+# shellcheck source=test/lib/trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
+trust_repo "$REPO"
 git -C "$REPO" -c user.email=t@t.example -c user.name=t commit -q --allow-empty -m init
 
 # a clean OmniRoute DB fixture: table exists, zero rows -> tier1_credential_absent

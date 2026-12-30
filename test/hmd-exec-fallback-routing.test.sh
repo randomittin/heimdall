@@ -324,10 +324,7 @@ echo "== Section F: bin/hmd-exec --role -> HMD_AGENT_TYPE -> real coop routing (
 # [hmd:coder], a throwaway sqlite omniroute db, assumed-reachable). Unlike
 # Sections B-E above (which only exercise the judgment short-circuit, never
 # the real routing chain), these cases go all the way through the real
-# bin/heimdall-route -> bin/heimdall-fallback resolution -- so, per that
-# suite's own "ONE WRINKLE" header comment, REPO_ROOT/bin must be on PATH
-# (heimdall-route resolves heimdall-fallback via bare `command -v`, never
-# repo-relative).
+# bin/heimdall-route, which asks the bin/heimdall-fallback beside it.
 #
 # Hermeticity: bin/heimdall-fallback resolves its config as a plain
 # os.path.join(repo, ".heimdall", "fallback.json") off whatever directory the
@@ -413,6 +410,12 @@ printf '%s' '{
   "target_provider": "self-hosted-mixtral",
   "coop_roles": []
 }' > "$F_DECOY_AMBIENT/.heimdall/fallback.json"
+
+# Both are repositories the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh).
+export HEIMDALL_HOME="$WORK/trust-home"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO_ROOT/test/lib/trust-repo.sh"
+for F_REPO in "$F_SANDBOX" "$F_DECOY_AMBIENT"; do git -C "$F_REPO" init -q; trust_repo "$F_REPO"; done
 
 F_OLDPWD="$(pwd)"
 F_OLDPATH="$PATH"

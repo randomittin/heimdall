@@ -94,6 +94,7 @@ if [ "${SC_REENTER:-0}" = 1 ]; then export HMD_LAUNCHER_PID=$$; fi
 set -euo pipefail
 ORIG_ARGV=("$@")
 HEIMDALL_SELF="$SC_LAUNCHER"
+if [ -r "$SC_PLUGIN/bin/lib/hmd_repo_trust.sh" ]; then . "$SC_PLUGIN/bin/lib/hmd_repo_trust.sh"; fi
 . "$SC_PLUGIN/bin/lib/hmd_supervise.sh"
 published=no
 if [ -e "$HEIMDALL_HOME/restart/$$/launcher.json" ]; then published=yes; fi
@@ -590,6 +591,10 @@ def late_cancel(s):
 
 @scene("late-route")
 def late_route(s):
+    # a repository the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh)
+    subprocess.run(["git", "-C", s.repo, "init", "-q"], env=s.env, stdin=subprocess.DEVNULL, check=True)
+    subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import hmd_repo_trust; sys.exit(not hmd_repo_trust.grant(sys.argv[2], 'person'))",
+                    REPO + "/bin/lib", s.repo], env=s.env, stdin=subprocess.DEVNULL, check=True)
     s.write("after-safe", 'printf \'{"state": "switch"}\' > "%s/.heimdall/fallback.json"\n' % s.repo)
     if not s.launch():
         return

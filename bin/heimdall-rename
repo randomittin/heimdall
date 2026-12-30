@@ -121,10 +121,12 @@ if [ -e "$DST_DIR" ]; then
   exit 1
 fi
 
+TRUST_WAS="$(hmd_repo_trust_where "$SRC_DIR" 2>/dev/null || true)"
 if ! mv "$SRC_DIR" "$DST_DIR"; then
   echo "  Error: failed to move $SRC_DIR -> $DST_DIR" >&2
   exit 1
 fi
+if [ -n "$TRUST_WAS" ] && type hmd_repo_trust_moved >/dev/null 2>&1; then hmd_repo_trust_moved "$DST_DIR" "$TRUST_WAS"; fi
 
 hmd_clear_pending_rename "$DST_DIR"
 

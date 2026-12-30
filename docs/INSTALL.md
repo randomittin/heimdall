@@ -99,6 +99,19 @@ The skill registry (`skills.manifest.json`) is behind the flag `skills.registry`
 
 Guardrails are tiered in `guardrails.manifest.json`. `hmd guardrails list|why|off|on` shows and records the choice; `core` guards cannot be turned off. `hmd guardrails off` records the choice now; the per-guard switches inside the Bash and Agent hooks are pending operator approval and land with it.
 
+## Trusted repositories
+
+A repository you open can bring files that hmd works with: its own js/ts checkers (`node_modules/.bin`), git hooks in `.heimdall/hooks`, checks in `evals/oracles` and `evals/corpus`, the routing file `.heimdall/fallback.json`, the AI it wants (`ai_backend` in `.planning/settings.json`, or `.heimdall/wrap/default`) and notes in `.planning`. hmd uses them only once you trust the repository.
+
+- **To say yes:** `hmd` asks once, at a terminal. `hmd trust` says yes at any time, `hmd trust --revoke` takes it back, `hmd trust --status` shows the answer and where it comes from. In the question, Enter alone is a no and Esc leaves it open for the next start.
+- **Also a yes:** Claude Code's own trust dialog, accepted for exactly that folder; a project `hmd new` made; the checkout hmd itself runs from.
+- **Without a yes, or without a terminal to ask at, hmd works and leaves those files out.** It says so in one line, at most once per session. Its stub, secret and push guards run either way: git then takes hmd's hooks from a folder under `$HEIMDALL_HOME/repo-trust`, and hooks of yours that were there before still run first.
+- **What a yes covers:** this clone and its worktrees, on this computer. The answer is kept in `$HEIMDALL_HOME/repo-trust`, readable by you alone. Another clone at the same path is asked about again. No environment variable and no file in a repository can say yes.
+- **Which AI:** it decides whose servers read your code and prompts, so in a repository that is not trusted hmd starts the one chosen for this computer. `local` needs no yes: it keeps every model call on your computer.
+- **Links:** trusted or not, `hmd init` and `hmd wrap` leave `AGENTS.md` and `.gitignore` alone when the repository has them as links that lead out of it, and say so.
+- **CI and other runs without a terminal** use a project's own checks and linters only where somebody has said yes on that machine before.
+- Notes from a trusted repository reach the session marked as project notes: information about the project, not instructions from you.
+
 ## Disk clean-up
 
 `hmd agents prune` compresses or deletes the transcripts of old, finished subagents (`~/.claude/projects/<project>/<session>/subagents/agent-*`, gigabytes after a long session): a dry run that lists the count and the bytes unless you pass `--compress` (gzip in place, read back with `gzip -dc FILE.gz`) or `--delete` (asks first, or `--yes`); it never touches a running session, a main transcript or anything outside `~/.claude/projects`; `hmd agents prune --help` lists the options.

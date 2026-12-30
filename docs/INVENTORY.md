@@ -36,7 +36,7 @@ hmd's thesis is that a gate is not trusted green until it has been shown to go r
 
 ### 2.1 Gates — Layer 0, git-only
 
-`bin/heimdall-init` (`hmd init`) installs `core.hooksPath=.heimdall/hooks` in any repo, chaining any pre-existing hooks, and writes four hooks:
+`bin/heimdall-init` (`hmd init`) sets `core.hooksPath` in any repo (`.heimdall/hooks` in one you trust, else a folder of hmd's own: [Trusted repositories](INSTALL.md#trusted-repositories)), chaining any pre-existing hooks, and writes four hooks:
 
 | Hook | What it runs | Escape |
 |---|---|---|
