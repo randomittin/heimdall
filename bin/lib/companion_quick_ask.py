@@ -146,8 +146,9 @@ def _valid_text(v):
     except UnicodeEncodeError:       # a lone surrogate
         return False
     inbox = _sibling("companion_ui_inbox")          # the prompt filter's detector too; unloadable means refused
-    return (not any(unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI for ch in v) and not _panels().secret_shaped(v)
-            and inbox is not None and not inbox.secret_shaped(v))
+    if inbox is None:
+        return False
+    return not any(unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI for ch in v) and not (_panels().secret_shaped(v) or inbox.secret_shaped(v))
 
 
 def _valid_project(v):

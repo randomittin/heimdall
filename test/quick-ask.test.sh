@@ -101,7 +101,7 @@ mutant "accept an extra param" $C 'if not set(spec["required"]) <= keys or not k
   'if not set(spec["required"]) <= keys:' keysets $Q 'set(body) != {"project", "text"} or ' ''
 mutant "skip the dashboards switch" $Q 'if not _switch_on("dashboards"):' 'if False:' dashboards-off-refuses
 mutant "skip the project check" $Q 'if fields["project"] not in project_names(root):' 'if False:' wrong-project
-mutant "accept a secret-shaped question" $Q 'and not _panels().secret_shaped(v)' 'and True' secret-question-refused
+mutant "accept a secret-shaped question" $Q 'and not (_panels().secret_shaped(v) or inbox.secret_shaped(v))' 'and True' secret-question-refused
 mutant "let a secret-shaped tile text into the prompt" $Q '    if _panels().secret_shaped(text):
         return ""' '    if False:
         return ""' secret-in-tile-never-leaves
