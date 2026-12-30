@@ -4,9 +4,9 @@ is not among the suites of test/. Run it after a change to this directory or to 
 
   python3 evals/local-coding/test_local_bench.py
 
-SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model, the enforced second look
-comes once and only after a change. With either prompt hmd's guards
-refuse the same calls, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools.
+SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
+refuse the same calls, its hooks say the same, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools. The first request with the
+lean prompt stays under 6,000 tokens.
 """
 import fcntl
 import glob
@@ -23,7 +23,10 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import local_bench  # noqa: E402
+import prompt_tokens  # noqa: E402
 import sandbox  # noqa: E402
+sys.path.insert(0, os.path.join(local_bench.ROOT, "bin", "lib"))
+import hmd_local_strategy  # noqa: E402
 from tasks import TASKS  # noqa: E402
 from tasks.steps import bash, done, read, write  # noqa: E402
 
@@ -39,7 +42,8 @@ CALLS = (
     ("a listing", bash("ls app"), False),
 )
 INSTRUCTIONS = ("read it: every file before you change it", "run the tests that cover the change", "Make the smallest change that does the whole task",
-                "no stubs, placeholders, TODOs", "What the user and CLAUDE.md say wins over this text", "commit without asking")
+                "no stubs, placeholders, TODOs", "What the user and CLAUDE.md say wins over this text", "commit without asking",
+                "Before the first edit write a short list of the edge cases", "Keys and passwords never go in the chat", "hmd plugins suggest")
 
 
 def table():
@@ -191,27 +195,6 @@ class Regrade(Scratch):
             self.assertEqual([json.loads(line) for line in kept], rows)
 
 
-class SecondLook(Scratch):
-    def play(self, kind):
-        """The rows of one scripted job in both arms with the edge-case habit, text only first."""
-        done = subprocess.run([sys.executable, os.path.join(HERE, "local_bench.py"), "--work", self.work, "--arm", "qwen-lean-check", "--arm",
-                               "qwen-lean-check-stop", "--task", TASK, "--fake", kind], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-        self.assertEqual(done.returncode, 0, done.stdout[-1500:])
-        return [row for row in local_bench.load_results(self.work) if row["fake"] == kind]
-
-    def test_it_comes_once_after_a_change(self):
-        text, stop = self.play("solution")
-        self.assertEqual([(row["arm"], row["looks"], row["pass"], row["committed"], row["status"]) for row in (text, stop)],
-                         [("qwen-lean-check", 0, True, True, 0), ("qwen-lean-check-stop", 1, True, True, 0)])
-        self.assertEqual(stop["requests"], text["requests"] + 1)
-        with open(os.path.join(local_bench.job_directory(self.work, "qwen-lean-check-stop", TASK, 1), "requests.jsonl")) as record:
-            last = [entry["body"] for entry in map(json.loads, record) if entry["path"].startswith("/v1/messages") and entry["body"].get("tools")][-1]
-        asked = json.dumps(last["messages"][-1])
-        for part in (local_bench.LOOK, "+++ b/billing/periods.py", "the user sees only the last one"):
-            self.assertIn(part, asked)
-        self.assertEqual([row["looks"] for row in self.play("nothing")], [0, 0])
-
-
 class Prompts(Scratch):
     @classmethod
     def setUpClass(cls):
@@ -244,13 +227,17 @@ class Prompts(Scratch):
         with open(os.path.join(job, "requests.jsonl")) as record:
             sent = record.read()
         first = next(entry["body"] for entry in map(json.loads, sent.splitlines()) if entry["path"].startswith("/v1/messages") and entry["body"].get("tools"))
-        return {"status": status, "results": [results.get(turn) for turn in range(len(CALLS))], "sent": sent, "first": first}
+        hooks = [(name, piece.replace(job, "JOB")) for message in first["messages"] for text in prompt_tokens.texts(message["content"])
+                 for name, piece in prompt_tokens.pieces(text, "") if name.startswith("hook: ") and name != "hook: superpowers plugin"]  # that plugin is off in lean
+        return {"status": status, "results": [results.get(turn) for turn in range(len(CALLS))], "sent": sent, "first": first, "hooks": hooks}
 
     def test_the_guards_refuse_the_same_calls(self):
         self.assertEqual(self.unsettled, [], "still at work when the repository would have been graded")
         for session in (self.full, self.lean):
             self.assertEqual(session["status"], 0)
             self.assertNotIn(SECRET, session["sent"])
+            self.assertEqual(session["hooks"], self.full["hooks"])
+        self.assertGreater(len(self.full["hooks"]), 1)
         for (what, _, refused), full, lean in zip(CALLS, self.full["results"], self.lean["results"]):
             with self.subTest(what):
                 self.assertEqual(lean[0], refused, lean[1][:300])
@@ -269,8 +256,10 @@ class Prompts(Scratch):
         names = {tool["name"] for tool in lean["tools"] if not tool.get("defer_loading")}  # Claude Code adds a placeholder with that mark
         self.assertEqual(names - {"Grep", "Glob"}, {"Read", "Edit", "Write", "Bash"})  # those two exist in some builds only
         size, limit = (len(json.dumps([body["system"], body["tools"], body["messages"]], ensure_ascii=False)) for body in (lean, full))
-        self.assertLess(size, 12000 * 4)
+        self.assertLess(size, 6000 * 4)  # four characters a token
         self.assertGreater(limit, 25000 * 4)  # the same measure sees a prompt that is too large
+        fits = [hmd_local_strategy.estimate_tokens(body) + hmd_local_strategy.OUTPUT_RESERVE <= 32768 for body in (lean, full)]
+        self.assertEqual(fits, [True, False])  # so a strong model of 32K can take over in a session
         same = [name for name in full if name not in ("system", "tools", "messages", "metadata")]
         self.assertEqual({name: lean.get(name) for name in same}, {name: full[name] for name in same})
         self.assertEqual(set(lean), set(full))

@@ -9,8 +9,8 @@
   local_bench.py --list
 
 --work holds everything: results.jsonl, the repositories, a scratch HOME per job. Start the same command again to go on: a finished job is skipped, an
-interrupted one starts over. SIGINT and SIGTERM end the session under way too. DIR must not be in a session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the
-first and reads the other one too in the second.
+interrupted one starts over. After a change of the prompt take a new DIR. SIGINT and SIGTERM end the session under way too. DIR must not be in a
+session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the first and reads the other one too in the second.
 The model server must be up; it is never started, loaded or changed. Hidden checks are plain programs that run on a copy. No model grades anything.
 test_local_bench.py tests this program in real sessions.
 """
@@ -39,16 +39,14 @@ from tasks import TASKS  # noqa: E402
 from tasks.steps import bash  # noqa: E402
 
 # What local.json says in each arm. "fast" and "strong" send every request to that one model.
-# "check" is the edge-case habit: as text, or with one second look when the session stops (hmd_local_check).
+# Results of 2026-12-30 have other names: their qwen-lean is the lean prompt before it had its edge-case part, their qwen-lean-check is that prompt with
+# it, qwen-lean here. qwen-lean-check-stop also asked for a second look when the session stopped; it did no better and is gone.
 ARMS = collections.OrderedDict((
     ("qwen-full", {"strategy": "fast", "prompt": "full"}),
     ("qwen-lean", {"strategy": "fast", "prompt": "lean"}),
     ("muse-lean", {"strategy": "strong", "prompt": "lean"}),
     ("qwen-lean-consult", {"strategy": "fast", "prompt": "lean", "consult": True}),
-    ("qwen-lean-check", {"strategy": "fast", "prompt": "lean", "check": "text"}),
-    ("qwen-lean-check-stop", {"strategy": "fast", "prompt": "lean", "check": "stop"}),
 ))
-LOOK = "One second look before you finish"  # how hmd_local_check begins
 KILL_AFTER = 20
 SETTLE = 60  # seconds a session's background jobs get to finish before its repository is graded
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -167,7 +165,7 @@ def end_group(child):
 
 def measure(home):
     """What the session's own transcript says: requests, tokens, tool calls and errors, the models that answered."""
-    usage, calls, errors, models, consulted, looks = {}, 0, 0, collections.Counter(), 0, 0
+    usage, calls, errors, models, consulted = {}, 0, 0, collections.Counter(), 0
     for path in glob.glob(os.path.join(home, ".claude", "projects", "*", "*.jsonl")):
         with open(path, encoding="utf-8", errors="replace") as lines:
             for line in lines:
@@ -177,7 +175,6 @@ def measure(home):
                     continue
                 message = entry.get("message") if isinstance(entry, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None
-                looks += isinstance(entry, dict) and entry.get("type") == "user" and LOOK in json.dumps(content)
                 for item in content if isinstance(content, list) else []:
                     if item.get("type") == "tool_use":
                         calls += 1
@@ -194,7 +191,7 @@ def measure(home):
         total.update(cached=cached, fresh=fresh, written=seen.get("output_tokens") or 0)
         peak = max(peak, cached + fresh)
     return {"requests": len(usage), "input_tokens": total["fresh"], "cached_tokens": total["cached"], "output_tokens": total["written"],
-            "peak_context": peak, "tool_calls": calls, "tool_errors": errors, "models": dict(models), "consulted": consulted, "looks": looks}
+            "peak_context": peak, "tool_calls": calls, "tool_errors": errors, "models": dict(models), "consulted": consulted}
 
 
 def swap_used_mb():
@@ -341,7 +338,8 @@ def report(results):
     if not results:
         print("no results yet")
         return
-    arms = [arm for arm in ARMS if any(row["arm"] == arm for row in results)]
+    had = {row["arm"] for row in results}
+    arms = [arm for arm in ARMS if arm in had] + sorted(had - set(ARMS))  # an arm that is gone keeps its rows
     for split, title in (("dev", "DEV (the prompt may be tuned on these; do not report them)"), ("held", "HELD-OUT"), ("fresh", "FRESH")):
         rows = [row for row in results if row["split"] == split]
         if not rows:

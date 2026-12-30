@@ -141,7 +141,7 @@ _AS_LAST_REASON = {"session-size-unknown": "session-too-large", "context-too-sma
 
 ANSWER_RESERVE = 31072  # hmd_local_session.ANSWER_RESERVE: room for the answer
 MIN_ROOM = 40000        # hmd's own full prompt takes about 37000 tokens
-LEAN_ROOM = 16000       # the lean one about 5000 (hmd_local_prompt)
+LEAN_ROOM = 16000       # the lean one of local sessions about 5000 (hmd_local_prompt)
 FULL_WINDOW = 1000000   # no conversation outgrows it, so its size need not be known
 # the account's default model is not known to hmd, so it is taken as the small one
 WINDOWS = {"default": 200000, "opus": FULL_WINDOW, "sonnet": FULL_WINDOW, "haiku": 200000, "fable": FULL_WINDOW}

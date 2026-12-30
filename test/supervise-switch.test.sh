@@ -458,8 +458,9 @@ def roundtrip(s):
             env["HMD_LAUNCHER_PID"] == first["env"]["HMD_LAUNCHER_PID"] and env["HMD_BACKEND"] == "local" and env["HMD_EXEC_BACKEND"] == "claude-code"
             and env["HMD_LOCAL_STRATEGY_FILE"] == "%s/restart/%d/local-strategy" % (s.hh, record["pid"]) and "HMD_RESTART_COUNT" not in env, env)
     s.check("the strategy file holds the choice's strategy", read(env["HMD_LOCAL_STRATEGY_FILE"]) == "waterfall\n", read(env["HMD_LOCAL_STRATEGY_FILE"]))
+    own = ["--agent", "hmd-local"] + first["argv"][3:7] + [given(local, "--append-system-prompt-file")]  # a local session has its own agent and prompt
     s.check("the opening prompt is not said again, every other argument is kept",
-            local["argv"][:11] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:] and first["argv"][0] == "Continue from the checkpoint."
+            local["argv"][:11] == ["--resume", s.sid, "--model", "default"] + own and first["argv"][0] == "Continue from the checkpoint."
             and first["argv"][1:7] == ["--agent", "heimdall", "--dangerously-skip-permissions", "--plugin-dir", s.env["SC_PLUGIN"], "--append-system-prompt-file"], (first["argv"], local["argv"]))
     line = "[heimdall] phone switched this session: claude:default -> local:auto - same conversation"
     s.check("the terminal says so", s.terminal().count(line) == 1, s.terminal())
@@ -503,11 +504,13 @@ def preamble_gone(s):
     s.phone("local:auto")
     if not s.outcome("the launcher's temporary preamble is long gone: a switch works all the same", "done"):
         return
-    copy = given(s.starts()[1], "--append-system-prompt-file")
-    s.check("claude was given a private copy in the launcher's own directory", copy == "%s/restart/%d/preamble" % (s.hh, s.record()["pid"]) and read(copy) == "the preamble\n"
+    copy = "%s/restart/%d/preamble" % (s.hh, s.record()["pid"])
+    s.check("the local session's prompt holds what the preamble said", "\nthe preamble\n" in read(given(s.starts()[1], "--append-system-prompt-file")), s.starts()[1]["argv"])
+    s.check("from a private copy in the launcher's own directory", read(copy) == "the preamble\n"
             and os.stat(copy).st_mode & 0o777 == 0o600 and os.stat(os.path.dirname(copy)).st_mode & 0o777 == 0o700, copy)
     s.phone("claude:opus", confirm=True)
     s.outcome("...and so does the way back from a switch that fails", "rolled-back", "start-failed")
+    s.wait(lambda: len(s.starts()) == 4)  # the phone is told first, then the old session starts again
     s.check("the session goes on where it was", [event["gateway"] for event in s.starts()] == [False, True, False, True] and s.current() == ("claude", "local", "local:auto"), s.trace())
     s.check("the end of the launcher takes the copy with it", s.type_exit() == "0" and os.listdir(s.hh + "/restart") == [], os.listdir(s.hh + "/restart"))
 

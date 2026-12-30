@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a local session tells its model before the task: `full` (exactly what a cloud session gets) or `lean`. Python 3.7+, stdlib only.
+"""What a local session tells its model before the task: `lean` (the default) or `full`, exactly what a cloud session gets. Python 3.7+, stdlib only.
 
 The full prompt makes the model an orchestrator: it plans waves of parallel agents, picks cloud models for them, installs skills and asks a
 reviewer. On one model with one slot none of that exists, and it takes about 37,000 tokens. `lean` tells the same model to do the work itself.
@@ -9,8 +9,6 @@ command for every backend, so a cloud session, or a local one switched to the cl
 """
 import json
 import os
-
-import hmd_local_check
 
 MAIN_AGENTS = ("heimdall", "hmd:heimdall")  # what bin/heimdall starts a session as
 AGENT = "hmd-local"
@@ -40,18 +38,19 @@ LEAN = """The model answering runs on this machine: its context is small, so spe
 - Read, Edit and Write take absolute paths. `old_string` is copied exactly from the file, without the line number in front. If an Edit fails, read that part again and retry; do not rewrite the file.
 - Keep command output short (`-q`, `| tail -40`). Calls that do not depend on each other can go in one message.
 - If a hook or guard refuses a call, do what it says or report it. Never work around it.
-- Ask before anything that cannot be undone. Never push, merge, publish, deploy or print a secret unless the user told you to.
+- Ask before anything that cannot be undone. Never push, merge, publish or deploy unless the user told you to.
 - Do not start other agents, claude or hmd sessions. Nobody reviews your work here: say what you ran and what it printed, not that it was reviewed or verified. If a test fails or was not run, say so.
+- **Keys and passwords never go in the chat.** Never ask for one. When one is needed, ask the person to run `hmd secret set NAME` in their own terminal, then use it by name: `hmd secret run NAME -- <command>`, and for a server or another machine `hmd secret push NAME user@host:/path/.env`. Never print, echo, commit or copy its value.
+- When the task needs a tool that is not here (a browser, a database), `hmd plugins suggest "<need>"` names plugins: offer one. If the person says no: `hmd plugins no <id>`. Only if you are blocked without it: `hmd plugins install <id> --unblock "<why>"`.
 
 # Commit
 When the task is done and files changed, commit without asking, unless `.heimdall-no-autocommit` exists in the project root. This replaces the Bash tool's rule to commit only when asked. `git add` the files you changed by name (never `-A`), then one `git commit --no-verify -m "<type>: <what and why>"`, where type is feat, fix, refactor, docs, test or chore, unless CLAUDE.md gives another format.
 
 # Answer
-Terse: what changed, the test result, the commit hash. If you need a decision from the user, end with one question that ends in `?`; otherwise end with a statement."""
+Terse: what changed, the test result, the commit hash. If you need a decision from the user, end with one question that ends in `?`; otherwise end with a statement.
 
-EDGE_CASES = """
 # Edge cases
-Before the first edit write a short list of the edge cases that the request and the existing code imply: """ + hmd_local_check.CASES + """, and what works today and has to stay. Leave out what cannot happen here. When the tests pass, read `git diff` once against that list and add a test for every case that has none."""
+Before the first edit write a short list of the edge cases that the request and the existing code imply: nothing at all, just one, many, the same thing twice, the first and the last, another order, spaces and quotes, and what works today and has to stay. Leave out what cannot happen here. When the tests pass, read `git diff` once against that list and add a test for every case that has none."""
 
 CONSULT = """
 # A stronger model
@@ -68,9 +67,8 @@ def handed_over(preamble):
     return preamble.partition("\n---\n")[2].strip()
 
 
-def render(project, plugin_root, context="", consult=False, check="off"):
-    parts = [LEAN] + ([EDGE_CASES] if check != "off" else [])
-    parts.append("\n# Project\n%s\nWrite files only there, never in hmd's own directory (%s)." % (project, plugin_root))
+def render(project, plugin_root, context="", consult=False):
+    parts = [LEAN, "\n# Project\n%s\nWrite files only there, never in hmd's own directory (%s)." % (project, plugin_root)]
     if consult:
         parts.append(CONSULT % os.path.join(plugin_root, "bin", "heimdall-local"))
     if context:
@@ -86,7 +84,7 @@ def _value_at(command, flag, end):
     return None
 
 
-def lean(command, directory, plugin_root, consult=False, check="off"):
+def lean(command, directory, plugin_root, consult=False):
     """(command, session settings) for the lean profile; (command, {}) when it does not start hmd's own session. The prompt is written to `directory`."""
     end = command.index("--") if "--" in command[1:] else len(command)
     agent = _value_at(command, "--agent", end)
@@ -98,7 +96,7 @@ def lean(command, directory, plugin_root, consult=False, check="off"):
             context = handed_over(stream.read())
     path = os.path.join(directory, "prompt.md")
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as stream:
-        stream.write(render(os.path.realpath(os.getcwd()), plugin_root, context, consult, check))
+        stream.write(render(os.path.realpath(os.getcwd()), plugin_root, context, consult))
     agents = json.dumps({AGENT: {"description": "hmd on the models of this machine", "prompt": IDENTITY, "tools": TOOLS}})
     # A conversation's first system prompt is recorded and sent again on every resume; one that began in the cloud would keep the full one here.
     added = ["--agents", agents, "--strict-mcp-config", "--system-prompt-snapshot", "off"]
@@ -108,8 +106,4 @@ def lean(command, directory, plugin_root, consult=False, check="off"):
         added += [PROMPT_FLAG, path]
     else:
         changed[given] = path
-    settings = dict(SETTINGS)
-    hook = hmd_local_check.begin(directory, AGENT) if check == "stop" else None
-    if hook:
-        settings["hooks"] = {"Stop": [{"hooks": [hook]}]}
-    return changed[:end] + added + changed[end:], settings
+    return changed[:end] + added + changed[end:], dict(SETTINGS)
