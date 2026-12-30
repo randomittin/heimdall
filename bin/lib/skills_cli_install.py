@@ -249,13 +249,22 @@ def receipt_line(path, offset, kind, name):
 
 # ---- install ----------------------------------------------------------------------------------------------------------
 
+def mode_chosen():
+    """Did the person choose a consent mode? The `auto` of an install older than the setting (filed as grandfathered, or read that way
+    when there is no file) is hmd's rule for what it installs by itself, never a yes to a command."""
+    if os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower() in MODES:
+        return True
+    mode = skills_config.resolve("consent")
+    return mode == "allowlist" or (mode == "auto" and str(skills_config.resolve("grandfathered")).lower() != "true")
+
+
 def ask_consent(entry, yes):
     """The gate's answer for `entry` -> (outcome, basis): proceed, deferred, declined or error."""
     env = dict(os.environ)
     env["HMD_INSTALL_WHY_RULE"] = env.get("HMD_INSTALL_WHY_RULE") or "explicit"  # the row a deferral leaves says it was asked by name
     if yes:
         env["HMD_SKILLS_YES"] = "1"
-    if entry.get("explicit_consent") is True:
+    if entry.get("explicit_consent") is True or not mode_chosen():
         env["HMD_SKILLS_CONSENT"] = "ask"
     handle, path = tempfile.mkstemp(prefix="hmd-skills-consent-")
     os.close(handle)
@@ -438,28 +447,27 @@ def suggest_for(doc, want, project, present, declined, local):
 def cmd_suggest(args):
     doc = known(skills_resolver.load_manifest(MANIFEST))
     if args.reset:
-        forgotten = len(plugin_suggest.said_no())
-        moved = reset_declined() + forgotten
-        plugin_suggest.update_state(no=None, shown=None, sessions=None)
-        print("reset %d declined skill(s): they are suggested again" % moved)
-    present, declined, project = present_ids(doc), declined_ids() | plugin_suggest.said_no(), os.getcwd()
+        print("reset %d declined skill(s): they are suggested again" % reset_declined())
+        plugin_suggest.update_state(shown=None, sessions=None, slow=None)
+    present, declined, project = present_ids(doc), declined_ids(), os.getcwd()
     local = bool(os.environ.get("HMD_LOCAL_SESSION_URL"))
     want = " ".join(args.want).strip()
     if want:
         return suggest_for(doc, want, project, present, declined, local)
     shown, own, held_back, cloud_left = [], [], 0, 0
+    files = plugin_suggest.project_files(project)[0]
     for entry in doc["entries"]:
         if not installable(entry) or entry["id"] in present:
             continue
         if entry["tier"] == "recommended":
             label = "recommended"
         elif entry["tier"] == "detected":
-            reason = fired(doc, entry, project) or (entry["id"] + " files" if plugin_suggest.has_files(entry, project) else None)
+            reason = fired(doc, entry, project) or (entry["id"] + " files" if plugin_suggest.has_files(entry, files) else None)
             if reason is None:
                 continue
             label = "detected: " + reason
         elif entry["tier"] == "extra":
-            if not plugin_suggest.has_files(entry, project):
+            if not plugin_suggest.has_files(entry, files):
                 continue
             label = "detected: " + entry["id"] + " files"
         elif entry["tier"] == "own":
@@ -501,11 +509,13 @@ def cmd_suggest(args):
 
 def cmd_no(args):
     doc = known(skills_resolver.load_manifest(MANIFEST))
-    if not any(entry["id"] == args.id for entry in doc["entries"]):
+    entry = next((entry for entry in doc["entries"] if entry["id"] == args.id), None)
+    if entry is None:
         warn("unknown skill id %s (hmd skills suggest lists what is available)" % plain(args.id))
         return EXIT["refused"]
-    if not plugin_suggest.add_no(args.id):
-        warn("could not write %s: nothing was recorded" % plugin_suggest.state_path())
+    row_args = ["--id=" + entry["id"], "--state=declined", "--kind=" + entry["kind"], "--ref=" + ref_of(entry), "--via=" + VIA]
+    if record(row_args, MACHINE) != 0:  # the machine lock: it holds in every project, and the consent gate reads it
+        warn("the no could not be recorded: hmd may suggest %s again" % entry["id"])
         return 1
     print("hmd will not suggest %s again (hmd skills suggest --reset brings it back)" % args.id)
     return 0
@@ -529,7 +539,7 @@ def cmd_consent(args):
         if allowed:
             print("allowlist: %s" % " ".join(allowed))
         return 0
-    status = skills_config.cmd_set("consent", args.mode)
+    status = skills_config.cmd_set("consent", args.mode) or skills_config.cmd_set("grandfathered", "false")  # chosen by a person now
     if status != 0:
         return status
     override = os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower()

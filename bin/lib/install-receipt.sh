@@ -195,6 +195,12 @@ hmd_marketplace_add() {
   return "$rc"
 }
 
+# _hmd_marketplace_listed NAME SOURCE -- stdin: `claude plugins marketplace list`. 0 when NAME itself (a bullet may precede it) or exactly
+# SOURCE is in it: heimdall-marketplace is not heimdall.
+_hmd_marketplace_listed() {
+  LC_ALL=C grep -Eq "^[[:space:]]*([^[:alnum:][:space:]]+[[:space:]]+)?$1([[:space:]]|\$)|(^|[^A-Za-z0-9._-])$2(\$|[^A-Za-z0-9._-])"
+}
+
 # hmd_install_known_plugin PLUGIN MARKETPLACE VIA — install PLUGIN@MARKETPLACE from a LISTED
 # marketplace (registering it first when absent). An unlisted MARKETPLACE is refused without
 # invoking `claude`. Returns the install's status; a failed registration is reported and receipted
@@ -206,7 +212,7 @@ hmd_install_known_plugin() {
     _hmd_ir_warn "$plugin@$mkt" "$mkt" "marketplace $mkt is not a listed source"
     return 1
   fi
-  if ! claude plugins marketplace list 2>/dev/null | grep -q "$mkt"; then
+  if ! claude plugins marketplace list 2>/dev/null | _hmd_marketplace_listed "$mkt" "$src"; then
     hmd_marketplace_add "$mkt" "$via" || true
   fi
   hmd_plugin_install "$plugin@$mkt" "$src" "$(_hmd_ir_pin "$src")" "$via"

@@ -149,16 +149,23 @@ _hmd_sc_record() {
   if [ -n "${HMD_INSTALL_WHY_RULE:-}" ]; then args+=("--rule=$HMD_INSTALL_WHY_RULE"); fi
   if [ -n "${HMD_INSTALL_WHY_EVIDENCE:-}" ]; then args+=("--evidence=$HMD_INSTALL_WHY_EVIDENCE"); fi
   python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" "${args[@]}" || true
+  # "Never ask again" is the person's answer, not one project's: it is kept on this machine as well.
+  if [ "$3" = declined ] && [ "$_HMD_SC_SCOPE" = project ]; then
+    args[2]=machine
+    python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" record "${args[@]:1}" || true
+  fi
   return 0
 }
 
 # ID VIA -> 0 when the id's lock row (in the scope VIA writes to) says declined. The probe's stderr is dropped: no row is
 # the normal answer, and a damaged lock is reported by the record that follows.
 _hmd_sc_declined() {
-  local row=""
+  local row="" scope
   _hmd_sc_scope_of "$2"
-  row="$(python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" read --scope "$_HMD_SC_SCOPE" --id "$1" 2>/dev/null)" || return 1
-  case "$row" in *'"state": "declined"'*) return 0 ;; esac
+  for scope in "$_HMD_SC_SCOPE" machine; do   # this project's answer, then the person's (machine)
+    row="$(python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" read --scope "$scope" --id "$1" 2>/dev/null)" || continue
+    case "$row" in *'"state": "declined"'*) return 0 ;; esac
+  done
   return 1
 }
 

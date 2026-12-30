@@ -19,13 +19,16 @@ model is told the id and the two commands only, never a plugin's own words.
 
 stdlib only; run as `python3 -I`.
 """
+import collections
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +45,10 @@ ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 SESSION_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 STATE_NAME = "plugin-suggest.json"
 MAX_PROMPT = 4000
+# What one look at a project's files may cost. A look that is cut off is remembered, so it is never repeated.
+SCAN_SECONDS = 0.1
+SCAN_ENTRIES = 4000
+SCAN_DEPTH = 6
 KEPT_SESSIONS = 100
 WHY_NOW = {
     "browser": "your request needs a browser",
@@ -113,11 +120,13 @@ def own_entries(path=MARKETPLACE):
         tags = [t for key in ("keywords", "tags") if isinstance(item.get(key), list) for t in item[key] if isinstance(t, str)]
         tags += [item["category"]] if isinstance(item.get("category"), str) else []
         blob = " ".join([name, str(item.get("description", ""))] + tags)
+        labels = [t.lower() for t in tags]
         does = describe(item.get("description"), "an optional hmd plugin")
         found.append({"id": name, "kind": "plugin", "ref": "%s@%s" % (name, OWN_MARKETPLACE), "marketplace": OWN_MARKETPLACE,
                       "install": True, "tier": "own", "why": does, "legacy": [],
                       "hint": {"intents": sorted(intents_in(blob, intents)), "does": does, "maker": "", "own": True,
-                               "cloud": "cloud" in [t.lower() for t in tags]}})
+                               # not offered in a local session unless it says it is local
+                               "cloud": "local" not in labels or "cloud" in labels}})
     return found
 
 
@@ -135,15 +144,51 @@ def all_entries(doc, marketplace=MARKETPLACE):
     return merged + [entry for entry in own_entries(marketplace) if entry["id"] not in taken]
 
 
-def has_files(entry, project):
-    hint = entry.get("hint") or {}
-    return any(skills_resolver.project_matches(project, pattern) for pattern in hint.get("files", []))
+def project_files(project, seconds=SCAN_SECONDS, limit=SCAN_ENTRIES):
+    """([path parts], complete): the files a hint's pattern may name -- at the project's top, one directory down and below src/.
+    No directory link is followed (two links to `.` would never end) and hidden names are skipped, as a glob skips them. Bounded in
+    entries, depth and time, shallow directories first; `complete` is False when the entries or the time ran out."""
+    deadline = time.monotonic() + seconds
+    found, left = [], limit
+    pending = collections.deque([((), project)])
+    while pending:
+        parts, path = pending.popleft()
+        try:
+            with os.scandir(path) as listing:
+                for item in listing:
+                    left -= 1
+                    if left < 0 or time.monotonic() > deadline:
+                        return found, False
+                    if item.name.startswith("."):
+                        continue
+                    below = parts + (item.name,)
+                    if not item.is_dir(follow_symlinks=False):
+                        found.append(below)
+                    elif len(below) == 1 or (below[0] == "src" and len(below) <= SCAN_DEPTH):
+                        pending.append((below, item.path))
+        except OSError:
+            continue
+    return found, True
 
 
-def rank(entries, request, project, in_session, local):
+def matches(parts, pattern):
+    """The resolver's reading of a pattern: at the top of the project, one directory down, or anywhere below src/."""
+    want = pattern.split("/")
+    prefix = parts[:-len(want)]
+    return (len(parts) >= len(want) and (len(prefix) <= 1 or prefix[0] == "src")
+            and all(fnmatch.fnmatchcase(name, part) for name, part in zip(parts[-len(want):], want)))
+
+
+def has_files(entry, files):
+    patterns = (entry.get("hint") or {}).get("files", [])
+    return any(matches(parts, pattern) for pattern in patterns for parts in files)
+
+
+def rank(entries, request, project, in_session, local, files=None):
     """The entries that fit `request`, best first, as (entry, why now). In a session a vendor's plugin needs its own word, or its
     project files on top of the request; `local` drops the ones that send data to a cloud service."""
     wanted = intents_in(request)
+    files = project_files(project)[0] if files is None else files
     scored = []
     for order, entry in enumerate(entries):
         hint = entry.get("hint")
@@ -153,14 +198,14 @@ def rank(entries, request, project, in_session, local):
         named = word_in(entry["id"], request) or any(word_in(word, request) for word in hint.get("words", []))
         if not matched and not named:
             continue
-        files = has_files(entry, project)
-        if in_session and hint.get("vendor") and not (named or (files and matched)):
+        here = has_files(entry, files)
+        if in_session and hint.get("vendor") and not (named or (here and matched)):
             continue
         intent = (matched or hint.get("intents") or [""])[0]
         why = WHY_NOW.get(intent, "your request fits it")
-        if files:
+        if here:
             why += " and this project has its files"
-        score = 4 * named + 3 * files + 2 * len(matched) + bool(hint.get("own"))
+        score = 4 * named + 3 * here + 2 * len(matched) + bool(hint.get("own"))
         scored.append((-score, order, entry, why))
     return [(entry, why) for _score, _order, entry, why in sorted(scored, key=lambda row: row[:2])]
 
@@ -256,14 +301,6 @@ def update_state(**changes):
     return save_state(state)
 
 
-def said_no():
-    return set(strings((load_state() or {}).get("no")))
-
-
-def add_no(ident):
-    return update_state(no=sorted(said_no() | {ident}))
-
-
 def project_key(project):
     return hashlib.sha256(os.path.realpath(project).encode("utf-8", "replace")).hexdigest()[:16]
 
@@ -299,12 +336,23 @@ def suggestion(data, environ, ppid=""):
     import skills_cli_install as installer  # imported late: it imports this module
     doc = skills_resolver.load_manifest(MANIFEST)
     entries = all_entries(doc)
-    found = rank(entries, prompt, project, True, bool(environ.get("HMD_LOCAL_SESSION_URL")))
+    key = project_key(project)
+    slow = strings(state.get("slow"))
+    files = []
+    if key not in slow:
+        state["slow"] = slow + [key]  # written BEFORE looking: a look that does not end must not happen twice
+        if not save_state(state):
+            return None
+        files, complete = project_files(project)
+        if complete:
+            state["slow"] = slow
+            if not save_state(state):
+                return None
+    found = rank(entries, prompt, project, True, bool(environ.get("HMD_LOCAL_SESSION_URL")), files)
     if not found or one_shot(ppid):
         return None
-    key = project_key(project)
     shown = state.get("shown") if isinstance(state.get("shown"), dict) else {}
-    skip = installer.present_ids(dict(doc, entries=entries)) | installer.declined_ids() | set(strings(state.get("no")))
+    skip = installer.present_ids(dict(doc, entries=entries)) | installer.declined_ids()
     skip |= set(strings(shown.get(key)))
     pick = next(((entry, why) for entry, why in found if entry["id"] not in skip), None)
     if pick is None:

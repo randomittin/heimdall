@@ -1,4 +1,5 @@
 .antigravity-plugin/plugin.json
+.claude-plugin/marketplace.json
 .claude-plugin/plugin.json
 .github/workflows/public-repo-no-secrets.yml
 .github/workflows/receipts-worker-ci.yml

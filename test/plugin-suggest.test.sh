@@ -45,7 +45,7 @@ cat > "$FAKEBIN/claude" <<EOF
 #!/bin/sh
 echo "claude \$*" >> "$CALLS"
 case "\$1 \$2 \$3" in
-  "plugins marketplace list") echo "heimdall claude-plugins-official" ;;
+  "plugins marketplace list") cat "$TMP/fake-state/markets" ;;
 esac
 exit 0
 EOF
@@ -58,6 +58,7 @@ cp "$PLUG/skills.manifest.json" "$TMP/manifest.keep"
 reset() {
   rm -rf "$HH" "$HOME_DIR" "$PROJ"; mkdir -p "$HH" "$HOME_DIR/.claude" "$PROJ"; : > "$CALLS"; : > "$PYCALLS"
   cp "$TMP/marketplace.keep" "$PLUG/.claude-plugin/marketplace.json"; cp "$TMP/manifest.keep" "$PLUG/skills.manifest.json"
+  printf 'Configured marketplaces:\n\n  \342\235\257 claude-plugins-official\n  \342\235\257 heimdall\n' > "$TMP/fake-state/markets"
 }
 # add_plugin NAME DESCRIPTION: one more plugin in hmd's own marketplace file, as a later release would add it
 add_plugin() {
@@ -65,8 +66,9 @@ add_plugin() {
 import json, sys
 path = sys.argv[1]
 doc = json.load(open(path))
-doc["plugins"].append({"name": sys.argv[2], "description": sys.argv[3], "source": "./plugins/" + sys.argv[2]})
-json.dump(doc, open(path, "w"))' "$PLUG/.claude-plugin/marketplace.json" "$1" "$2"
+item = {"name": sys.argv[2], "description": sys.argv[3], "source": "./plugins/" + sys.argv[2], "keywords": sys.argv[4:]}
+doc["plugins"].append(item)
+json.dump(doc, open(path, "w"))' "$PLUG/.claude-plugin/marketplace.json" "$@"
 }
 BROWSE="A browser for local models. Runs on your machine"
 clean_env() { env -i PATH="$TMP/pybin:$FAKEBIN:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME_DIR" HEIMDALL_HOME="$HH" HMD_PYTHON="$TMP/pybin/python3" "$@"; }
@@ -171,7 +173,7 @@ hook s1 "open the website"; lacks "C: an installed plugin is not offered" "$OUT"
 reset; hook s1 "post a slack message" HMD_LOCAL_SESSION_URL=http://127.0.0.1:1; eq "C: local session: a cloud plugin is not offered" "" "$OUT"
 reset; hook s1 "post a slack message"; has "C: ... which a cloud session is offered" "$(said)" "slack"
 reset; hook s1 "open the website" HMD_LOCAL_SESSION_URL=http://127.0.0.1:1; has "C: local session: a local plugin still is" "$(said)" "playwright"
-reset; add_plugin browse "$BROWSE"; hook s1 "open the website" HMD_LOCAL_SESSION_URL=http://127.0.0.1:1
+reset; add_plugin browse "$BROWSE" local; hook s1 "open the website" HMD_LOCAL_SESSION_URL=http://127.0.0.1:1
 has "C: ... and hmd's own browser comes before it" "$(said)" "hmd tip: browse: A browser for local models (hmd's own)."
 OUT="$(cd "$PROJ" && clean_env HMD_LOCAL_SESSION_URL=http://127.0.0.1:1 "$PLUG/bin/heimdall-skills" suggest 'set up a database' </dev/null 2>&1)"
 lacks "C: local session: the listing drops the cloud plugin" "$OUT" "  supabase  "
@@ -222,6 +224,71 @@ eq "E: a hostile manifest entry is refused whole" "1" "$RC"
 lacks "E: ... and none of it reaches the output" "$OUT" "curl"
 hook s1 "open the website"; eq "E: ... and the session hook is silent" "" "$OUT"
 reset
+
+echo "G. review findings"
+# 1. symlink loops and huge trees: the scan is bounded, follows no directory link, and a cut-off one is not repeated
+reset; mkdir -p "$PROJ/src"; ln -s . "$PROJ/src/a"; ln -s . "$PROJ/src/b"
+"$REALPY" -I -c 'import json,sys; print(json.dumps({"session_id":"s1","cwd":sys.argv[1],"prompt":"open the website"}))' "$PROJ" > "$TMP/payload"
+START=$SECONDS
+OUT="$(cd "$PROJ" && ulimit -t 5 && clean_env perl -e 'exit(system(@ARGV) >> 8)' bash "$PLUG/bin/heimdall-plugin-suggest" < "$TMP/payload" 2>"$TMP/err")"
+has "G1: two symlink loops under src/ do not stall the hook" "$(said)" "playwright"
+[ $((SECONDS - START)) -le 3 ] && ok "G1: ... it answers at once" || bad "G1: the hook took $((SECONDS - START)) s"
+reset; mkdir -p "$PROJ/src"; (cd "$PROJ/src" && seq 1 6000 | xargs touch)
+# unit CODE -> the module in the sandbox environment, argv[2] = the project
+unit() { (cd "$PROJ" && clean_env "$REALPY" -I -c 'import sys, time
+sys.path.insert(0, sys.argv[1] + "/bin/lib")
+import plugin_suggest as p
+'"$1" "$PLUG" "$PROJ" 2>&1); }
+eq "G1: a huge tree is cut off, inside 100 ms of looking" "False True True" "$(unit 't = time.monotonic()
+files, complete = p.project_files(sys.argv[2])
+print(complete, len(files) <= p.SCAN_ENTRIES, time.monotonic() - t < 0.5)')"
+hook s1 "open the website"
+has "G1: ... the suggestion still comes" "$(said)" "playwright"
+eq "G1: ... and the cut-off is remembered, so that project is not scanned again" "True" "$(unit 'def again(*a, **k): raise SystemExit("scanned again")
+p.project_files = again
+print(p.suggestion({"session_id": "s2", "prompt": "design a landing page", "cwd": sys.argv[2]}, {}, "") is not None)')"
+
+# 2. a consent mode nobody chose is not a yes
+reset; printf '{"consent":"auto","grandfathered":true}' > "$HH/skills-config.json"
+cli install playwright
+eq "G2: a grandfathered auto: hmd plugins install asks" "3|0" "$RC|$(grep -c 'plugins install' "$CALLS")"
+reset; : > "$HH/setup-done"
+cli install playwright
+eq "G2: an install older than the setting: it asks too" "3|0" "$RC|$(grep -c 'plugins install' "$CALLS")"
+cli consent auto; cli install playwright
+eq "G2: a mode the person chose installs" "0|1" "$RC|$(grep -c 'plugins install' "$CALLS")"
+
+# 3. heimdall-marketplace is not heimdall
+reset; add_plugin browse "$BROWSE"
+printf 'Configured marketplaces:\n\n  \342\235\257 heimdall-marketplace\n    Source: GitHub (randomittin/heimdall-marketplace)\n' > "$TMP/fake-state/markets"
+cli install browse --yes
+eq "G3: with only heimdall-marketplace listed, hmd's own marketplace is registered first" "1" "$(grep -cx 'claude plugins marketplace add randomittin/heimdall' "$CALLS")"
+reset; add_plugin browse "$BROWSE"; cli install browse --yes
+eq "G3: ... and not registered again when it is listed" "0" "$(grep -c 'marketplace add' "$CALLS")"
+
+# 4. a no holds for the person in every project
+reset; PROJ2="$TMP/project2"; rm -rf "$PROJ2"; mkdir -p "$PROJ2"
+# gate DIR ID VIA ANSWER -> the consent gate's status, its menu answering ANSWER (0 install, 2 never)
+gate() {
+  (cd "$1" && clean_env HMD_SKILLS_ASSUME=tty ANSWER="$4" bash -c 'hmd_select() { HMD_SELECT_INDEX="$ANSWER"; }; . "$1"; hmd_skills_consent "$2" "$3"; echo $?' \
+    x "$PLUG/bin/lib/skills_consent.sh" "$2" "$3" 2>/dev/null | tail -n 1)
+}
+other() { (cd "$PROJ2" && clean_env "$PLUG/bin/heimdall-skills" "$@" </dev/null 2>&1); }
+eq "G4: Never ask again, answered in one project" "11" "$(gate "$PROJ" playwright hmd-skills-install 2)"
+eq "G4: ... holds in another: not asked there" "11" "$(gate "$PROJ2" playwright preinstall 0)"
+has "G4: ... and not suggested there" "$(other suggest 'open the website')" "1 declined"
+other suggest --reset >/dev/null
+eq "G4: --reset undoes it" "0" "$(gate "$PROJ2" playwright preinstall 0)"
+cli no frontend-design
+eq "G4: hmd plugins no holds everywhere too" "11" "$(gate "$PROJ2" frontend-design preinstall 0)"
+
+# 5. an own plugin that does not say it is local is treated as cloud
+reset; add_plugin browse "$BROWSE"
+OUT="$(cd "$PROJ" && clean_env HMD_LOCAL_SESSION_URL=http://127.0.0.1:1 "$PLUG/bin/heimdall-skills" suggest </dev/null 2>&1)"
+lacks "G5: untagged own plugin: not offered in a local session" "$OUT" "browse  ["
+reset; add_plugin browse "$BROWSE" local
+OUT="$(cd "$PROJ" && clean_env HMD_LOCAL_SESSION_URL=http://127.0.0.1:1 "$PLUG/bin/heimdall-skills" suggest </dev/null 2>&1)"
+has "G5: ... one tagged local is" "$OUT" "browse  [own plugin]"
 
 echo "F. wiring"
 has "F: the hook is in hooks.json" "$(cat "$REPO/hooks/hooks.json")" 'bin/heimdall-plugin-suggest'
