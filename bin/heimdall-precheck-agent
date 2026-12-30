@@ -378,6 +378,11 @@ fi
 # Runs independently of, and ahead of, the brief-adoption gate below: no
 # variable computed here is read by it, and none of its variables are read
 # here (the ADJ_ prefix keeps them from colliding by accident).
+#
+# A LOCAL SESSION (`hmd via local`, HMD_LOCAL_SESSION_URL set) also has a loopback ANTHROPIC_BASE_URL, and gets its own words. The two
+# remedies of a fallback-routed session both pin the real Anthropic endpoint, so in a local session they are a way to send the project off
+# this machine: a local model took one, loaded the gate helper of an older installed hmd, and the review ran on paid Claude. There the deny
+# names no helper, no variable and no endpoint. test/local-session-cloud-leak.test.sh.
 if [ -n "$INPUT" ] && command -v jq >/dev/null 2>&1; then
   ADJ_FALLBACK_BIN="$BIN_DIR/heimdall-fallback"
   ADJ_SET_LIB="$BIN_DIR/lib/hmd-adjudication-set.sh"
@@ -399,17 +404,25 @@ if [ -n "$INPUT" ] && command -v jq >/dev/null 2>&1; then
       # Disclosure: ALWAYS, for every spawn that reaches this branch, never
       # silenceable -- no env var opts a caller out of being told its
       # judgment posture may have changed.
-      printf 'BIFROST - Heimdall fallback-routing disclosure: this spawn inherits ANTHROPIC_BASE_URL=%s, a loopback address consistent with the OmniRoute fallback gateway, not api.anthropic.com. That endpoint may serve a free/no-auth-tier provider whose data-retention posture is not guaranteed to match api.anthropic.com. Generation may run on this path; judgment may not (see bin/lib/hmd-gate-endpoint.sh).\n' "$ADJ_ENV_URL" >&2
+      if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then
+        printf 'BIFROST - Heimdall local-session disclosure: this spawn runs on the models of this machine, not on Claude. Nothing in a local session may leave this machine, and judgment does not run on local models.\n' >&2
+      else
+        printf 'BIFROST - Heimdall fallback-routing disclosure: this spawn inherits ANTHROPIC_BASE_URL=%s, a loopback address consistent with the OmniRoute fallback gateway, not api.anthropic.com. That endpoint may serve a free/no-auth-tier provider whose data-retention posture is not guaranteed to match api.anthropic.com. Generation may run on this path; judgment may not (see bin/lib/hmd-gate-endpoint.sh).\n' "$ADJ_ENV_URL" >&2
+      fi
 
       # shellcheck source=lib/hmd-adjudication-set.sh disable=SC1091  # path is $BIN_DIR-derived at runtime; the default run never opens sourced files, source= is for -x
       if [ -f "$ADJ_SET_LIB" ] && . "$ADJ_SET_LIB" 2>/dev/null && command -v hmd_is_adjudication >/dev/null 2>&1; then
         ADJ_SATYPE="$(printf '%s' "$INPUT" | jq -r '.tool_input.subagent_type // empty' 2>/dev/null)" || ADJ_SATYPE=""
         if [ -n "$ADJ_SATYPE" ] && hmd_is_adjudication "$ADJ_SATYPE"; then
-          ADJ_REASON="BIFROST - Heimdall adjudication deny: subagent_type '$ADJ_SATYPE' is an adjudication agent (it emits a verdict, score, pass/fail, or approval) and this session's ANTHROPIC_BASE_URL ($ADJ_ENV_URL) is a loopback address consistent with the live OmniRoute fallback gateway, not api.anthropic.com. A judge running on a degraded/free-tier model emits confident false greens, which this project exists to prevent -- so this spawn is refused outright rather than silently degraded. Remedies: (1) run this judge as a SUBPROCESS through hmd_gate_exec (bin/lib/hmd-gate-endpoint.sh) or bin/lib/hmd-route-claude with HMD_JUDGMENT=1, both of which pin the real provider and scrub every routing var; or (2) restart this session unrouted (fallback gate not at ROUTE) and re-spawn. This deny has no bypass flag."
-          ADJ_JSON="$(jq -cn --arg r "$ADJ_REASON" '{error: $r}' 2>/dev/null)"
-          if [ -z "$ADJ_JSON" ]; then
-            ADJ_JSON='{"error": "BIFROST - Heimdall adjudication deny: an adjudication spawn was refused on a fallback-routed session (the reason text could not be JSON-encoded; see stderr for the full message)."}'
+          if [ -n "${HMD_LOCAL_SESSION_URL:-}" ]; then
+            ADJ_REASON="BIFROST - Heimdall adjudication deny: subagent_type '$ADJ_SATYPE' is an adjudication agent (it emits a verdict, score, pass/fail, or approval) and this is a local session (hmd via local). Reviews do not run in a local session: judgment may not run on local models, and nothing in this session may leave this machine. Do not start Claude another way: no claude command, no helper or script that starts it, no change to the session's routing or credential variables. Do the review yourself and label it as unverified by a judge, and tell the user they can switch this session to Claude or run the review outside it. This deny has no bypass flag."
+            ADJ_NOJQ='{"error": "BIFROST - Heimdall adjudication deny: reviews do not run in a local session, and Claude may not be started another way (the reason text could not be JSON-encoded; see stderr)."}'
+          else
+            ADJ_REASON="BIFROST - Heimdall adjudication deny: subagent_type '$ADJ_SATYPE' is an adjudication agent (it emits a verdict, score, pass/fail, or approval) and this session's ANTHROPIC_BASE_URL ($ADJ_ENV_URL) is a loopback address consistent with the live OmniRoute fallback gateway, not api.anthropic.com. A judge running on a degraded/free-tier model emits confident false greens, which this project exists to prevent -- so this spawn is refused outright rather than silently degraded. Remedies: (1) run this judge as a SUBPROCESS through hmd_gate_exec (bin/lib/hmd-gate-endpoint.sh) or bin/lib/hmd-route-claude with HMD_JUDGMENT=1, both of which pin the real provider and scrub every routing var; or (2) restart this session unrouted (fallback gate not at ROUTE) and re-spawn. This deny has no bypass flag."
+            ADJ_NOJQ='{"error": "BIFROST - Heimdall adjudication deny: an adjudication spawn was refused on a fallback-routed session (the reason text could not be JSON-encoded; see stderr for the full message)."}'
           fi
+          ADJ_JSON="$(jq -cn --arg r "$ADJ_REASON" '{error: $r}' 2>/dev/null)"
+          [ -n "$ADJ_JSON" ] || ADJ_JSON="$ADJ_NOJQ"
           printf '%s\n' "$ADJ_JSON"
           printf '%s\n' "$ADJ_REASON" >&2
           exit 2
@@ -491,7 +504,10 @@ fi
 # for every spawn on any machine where heimdall-fallback is momentarily
 # unavailable." Only a POSITIVELY confirmed state==coop + ROUTE verdict
 # ever denies.
-if [ -n "$INPUT" ] && command -v jq >/dev/null 2>&1; then
+#
+# A LOCAL SESSION is left out: nothing in it routes to OmniRoute (bin/heimdall-route sends every launch to the local gateway), so there is
+# no divergence to refuse, and this deny's text would name api.anthropic.com and the headless dispatcher to a session that may use neither.
+if [ -z "${HMD_LOCAL_SESSION_URL:-}" ] && [ -n "$INPUT" ] && command -v jq >/dev/null 2>&1; then
   COOP_FALLBACK_BIN="$BIN_DIR/heimdall-fallback"
   if [ -x "$COOP_FALLBACK_BIN" ]; then
     COOP_CFG_PATH="$("$COOP_FALLBACK_BIN" --repo "$PWD" where 2>/dev/null)" || COOP_CFG_PATH=""
