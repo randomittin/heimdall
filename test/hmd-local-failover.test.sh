@@ -377,6 +377,10 @@ reset(qwen="overflow")
 reply, notes, error = run(engine("fast"), body("go"))
 check("too long for the only large model: claude's own overflow error stands", error is not None and error.status == 400 and called() == ["qwen"],
       (error, called()))
+reset(muse="overflow", qwen="error")
+reply, notes, error = run(engine("strong"), body("go"))
+check("refused as too long, then the other fails: not sent back, said plainly",
+      error is not None and "does not fit" in error.message and called() == ["muse", "qwen"], (error, called()))
 reset(qwen="error")
 reply, notes, error = run(engine("fast"), body("x" * 150000))
 check("does not fit the other model: said plainly", error is not None and "does not fit" in error.message and called() == ["qwen"], (error, called()))

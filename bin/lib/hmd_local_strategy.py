@@ -270,7 +270,7 @@ class Engine(object):
     def _send(self, model, body, stream, served, notes, pins=None):
         """One model answers; one that fails is replaced by the other. A context overflow moves the request to the fast model. With
         `pins` the conversation belongs to the model it was given: a takeover does not move it, an overflow does."""
-        home = model
+        home, refused = model, None
         try:
             try:
                 reply = self._call(model, body, stream)
@@ -281,12 +281,12 @@ class Engine(object):
                 if model == fast or fast not in served:
                     raise
                 notes.append("too long for %r; using %r" % (model, fast))
-                model = home = fast
+                refused, model, home = model, fast, fast
                 reply = self._call(model, body, stream)
         except (ContextOverflow, ServerDown):
             raise  # claude compacts, or there is no server for either model
         except LocalError as exc:
-            model, reply = self._take_over(model, exc, body, stream, served, notes)
+            model, reply = self._take_over(model, exc, body, stream, served, notes, refused=refused)
         if pins is not None:
             self._pin(pins, conversation_key(body), home)
         notes.append("answered by %s" % model)
@@ -297,12 +297,13 @@ class Engine(object):
         other = self.name("strong" if model == self.name("fast") else "fast")
         return other if other != model and other in served else None
 
-    def _take_over(self, model, failure, body, stream, served, notes, effort=None):
-        """(model, reply) of the other model for the request `model` could not answer. Once: its failure is final."""
+    def _take_over(self, model, failure, body, stream, served, notes, effort=None, refused=None):
+        """(model, reply) of the other model for the request `model` could not answer. Once: its failure is final. `refused`: a
+        model that has already said the request is too long for it."""
         other = self._other(model, served)
         if other is None:
             raise failure
-        if not self._fits(other, served, body):
+        if other == refused or not self._fits(other, served, body):
             raise LocalError("%s failed (%s) and the request does not fit %s (about %d tokens, it holds %d)"
                              % (model, failure.message, other, estimate_tokens(body), self._ctx(other, served)), failure.status, failure.kind)
         self._say(notes, "%s failed: %s; %s takes over" % (model, failure.message, other))
