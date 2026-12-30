@@ -100,7 +100,7 @@ _COMMAND_RX = [
 ]
 
 # ── a value given for a named cue ──
-_CUE = r"(?:pass(?:word|wd|phrase|code)|pwd|api[ _\-]?key|secret[ _\-]?key|access[ _\-]?key|private[ _\-]?key|client[ _\-]?secret|secret|token|credential|key)s?"
+_CUE = r"(?:pass(?:word|wd|phrase|code)|pwd|pw|api[ _\-]?key|secret[ _\-]?key|access[ _\-]?key|private[ _\-]?key|client[ _\-]?secret|secret|token|credential|key)s?"
 _ASSIGN_RX = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z_][A-Za-z0-9_.\-]{0,79})[\"'`]?[ \t]*(:=|=>|==|=|:)")
 _VALUE_RX = re.compile(r"[ \t]*(?:\"(?P<dq>[^\"\n]{1,512})\"|'(?P<sq>[^'\n]{1,512})'|`(?P<bq>[^`\n]{1,512})`|(?P<bare>[^\s\"'`,;]{1,512}))")
 _NEXT_LINE_RX = re.compile(r"[ \t]*\r?\n[ \t]*([^\s\"'`]{3,128})[ \t]*(?=\r?$)", re.M)
@@ -332,7 +332,7 @@ def _kind_of(identifier):
 
 def _cue_kind(cue):
     bare = re.sub(r"[ _\-]", "", cue.lower())
-    if bare.startswith(("pass", "pwd")):
+    if bare.startswith(("pass", "pw")):
         return "password"
     return "weak" if bare in ("key", "keys") else "secret"
 

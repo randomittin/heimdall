@@ -113,6 +113,8 @@ EXTRA = {
     "password: line": "password: %s" % pw,
     "password on the next line": "the password is:\n%s" % pw,
     "password= assignment": "password=%s" % pw,
+    "pw is": "the pw is %s" % pw,
+    "pw then value": "admin login, pw %s" % ("Summ" "er24!"),
     "passphrase in quotes": 'the passphrase is "%s"' % phrase,
     "key colon value": "key: %s" % mixed(24),
     "token then value": "use token %s for this" % mixed(30),
