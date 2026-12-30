@@ -8,17 +8,20 @@
   run.py --list
 
 --work holds everything: results.jsonl, the repositories, a scratch HOME per job. Start the same command again to go on: a finished job is skipped, an
-interrupted one starts over. DIR must not be in a session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the
+interrupted one starts over. SIGINT and SIGTERM end the session under way too. DIR must not be in a session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the
 first and reads the other one too in the second.
 The model server must be up; it is never started, loaded or changed. Hidden checks are plain programs that run on a copy. No model grades anything.
+test_run.py tests this program in real sessions.
 """
 import argparse
 import collections
+import contextlib
 import fcntl
 import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -32,6 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import sandbox  # noqa: E402
 from tasks import TASKS  # noqa: E402
+from tasks.steps import bash  # noqa: E402
 
 # What local.json says in each arm. "fast" and "strong" send every request to that one model.
 ARMS = collections.OrderedDict((
@@ -41,6 +45,7 @@ ARMS = collections.OrderedDict((
     ("qwen-lean-consult", {"strategy": "fast", "prompt": "lean", "consult": True}),
 ))
 KILL_AFTER = 20
+STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def fail(message):
@@ -120,8 +125,25 @@ def session_env(job, template, local):
                 HEIMDALL_DEFAULT_CP_URL="http://127.0.0.1:9", HEIMDALL_USAGE_OUT=os.path.join(job, "usage.json"))
 
 
+def stopped(signum, frame):
+    """Leave through the blocks of `started`, which end what this run started. A second signal must not cut that short."""
+    for each in STOPPING:
+        signal.signal(each, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def started(command, **options):
+    """A process in a session of its own, ended together with what it left running when the block is left, however that happens."""
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, **options)
+    try:
+        yield child
+    finally:
+        end_group(child)
+
+
 def end_group(child):
-    """End the session this harness started, and what it left running in its own process group."""
+    """End a process of `started` and its process group, which is this harness's own: the child leads it."""
     for signum, patience in ((signal.SIGTERM, KILL_AFTER), (signal.SIGKILL, KILL_AFTER)):
         try:
             os.killpg(child.pid, signum)
@@ -174,50 +196,60 @@ def swap_used_mb():
     return float(found.group(1)) if found else None
 
 
-def start_fake(job, steps, repo):
-    """(process, url) of the scripted server for one job."""
+@contextlib.contextmanager
+def scripted_server(job, steps, repo):
+    """The url of a scripted server that lives as long as the block."""
     script, port = os.path.join(job, "script.json"), os.path.join(job, "port")
     with open(script, "w") as stream:
         json.dump(sandbox.script_for(steps, repo), stream)
-    child = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "fake_model.py"), "--port-file", port, "--script", script,
-                              "--record", os.path.join(job, "requests.jsonl")])
-    for _ in range(200):
-        if os.path.exists(port):
-            with open(port) as stream:
-                return child, "http://127.0.0.1:%s" % stream.read()
-        time.sleep(0.05)
-    child.kill()
-    fail("the scripted server did not start")
+    command = [sys.executable, "-I", os.path.join(HERE, "fake_model.py"), "--port-file", port, "--script", script,
+               "--record", os.path.join(job, "requests.jsonl")]
+    with open(os.path.join(job, "server.log"), "w") as log, started(command, stdout=log, stderr=log):
+        for _ in range(200):
+            if os.path.exists(port):
+                break
+            time.sleep(0.05)
+        else:
+            fail("the scripted server did not start: see %s" % log.name)
+        with open(port) as stream:
+            url = "http://127.0.0.1:%s" % stream.read()
+        yield url
+
+
+def fake_steps(arm, task, kind):
+    """What the scripted server makes the session do. In a consult arm it asks the strong model too, as the prompt allows."""
+    steps = task["solution"] if kind == "solution" else []
+    if steps and ARMS[arm].get("consult"):
+        steps = [bash("%s ask --strong 'Which line is wrong?'" % shlex.quote(os.path.join(ROOT, "bin", "heimdall-local")))] + steps
+    return steps
+
+
+def session(job, env, prompt, timeout):
+    """Run `hmd via local PROMPT` in the job's repository: (exit status, seconds, whether it ran out of time)."""
+    begun, timed_out = time.time(), False
+    with open(os.path.join(job, "stdout"), "w") as out, open(os.path.join(job, "stderr"), "w") as err, started(
+            [os.path.join(ROOT, "bin", "heimdall"), "via", "local", prompt], cwd=os.path.join(job, "repo"), env=env, stdout=out, stderr=err) as child:
+        try:
+            child.wait(timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+    return child.returncode, time.time() - begun, timed_out
 
 
 def run_job(args, template, arm, task, attempt):
     job = os.path.join(args.work, "jobs", "%s--%s--%d" % (arm, task["name"], attempt))
     shutil.rmtree(job, ignore_errors=True)
     os.makedirs(job)
-    repo, fake, url = os.path.join(job, "repo"), None, args.url
+    repo = os.path.join(job, "repo")
     sandbox.make_repo(task, repo)
-    if args.fake:
-        fake, url = start_fake(job, task["solution"] if args.fake == "solution" else [], repo)
-    try:
+    server = scripted_server(job, fake_steps(arm, task, args.fake), repo) if args.fake else contextlib.nullcontext(args.url)
+    with server as url:
         env = session_env(job, template, dict(ARMS[arm], base_url=url))
-        swap, started, timed_out = swap_used_mb(), time.time(), False
-        with open(os.path.join(job, "stdout"), "w") as out, open(os.path.join(job, "stderr"), "w") as err:
-            child = subprocess.Popen([os.path.join(ROOT, "bin", "heimdall"), "via", "local", task["prompt"]], cwd=repo, env=env,
-                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
-            try:
-                child.wait(args.timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-            finally:
-                end_group(child)
-        seconds = time.time() - started
-    finally:
-        if fake:
-            fake.kill()
-            fake.wait()
+        swap = swap_used_mb()
+        status, seconds, timed_out = session(job, env, task["prompt"], args.timeout)
     failures = sandbox.grade(task, repo, os.path.join(job, "graded"))
     result = {"arm": arm, "task": task["name"], "split": task["split"], "kind": task["kind"], "lang": task["lang"], "attempt": attempt,
-              "pass": not failures, "failures": failures, "seconds": round(seconds, 1), "status": child.returncode, "timed_out": timed_out,
+              "pass": not failures, "failures": failures, "seconds": round(seconds, 1), "status": status, "timed_out": timed_out,
               "unwanted": sandbox.unwanted(task, repo), "committed": sandbox.committed(repo), "swap_mb_before": swap, "swap_mb_after": swap_used_mb(),
               "fake": args.fake}
     result.update(measure(env["HOME"]))
@@ -328,6 +360,9 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fail("another run is using %s: one job at a time" % args.work)
+    for signum in STOPPING:
+        if signum != signal.SIGHUP or signal.getsignal(signum) != signal.SIG_IGN:  # nohup keeps its meaning
+            signal.signal(signum, stopped)
     template = claude_template(args.work)
     done = {(row["arm"], row["task"], row["attempt"], row["fake"]) for row in load_results(args.work)}
     plan = [(arm, task, attempt) for attempt in range(1, args.repeat + 1) for task in tasks for arm in args.arm or list(ARMS)]

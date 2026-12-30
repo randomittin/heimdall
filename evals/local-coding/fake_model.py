@@ -10,14 +10,23 @@ the step used is the number of assistant turns already in the conversation, so a
   {"text": "..."}                                 a final answer
 Past the end of the script it answers "Done.". A request without tools (a title, a summary) is answered with a word.
 Used for two things: to capture exactly what a local session sends, and to run the benchmark harness without a model.
+It ends with the process that started it.
 """
 import argparse
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOCK = threading.Lock()
+
+
+def end_with(parent):
+    """Stop when the process that started this one is gone, even if it was killed and could not stop it."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(0)
 
 
 def blocks_for(step, turn):
@@ -106,6 +115,7 @@ def main():
     parser.add_argument("--script")
     parser.add_argument("--context", type=int, default=131072)
     args = parser.parse_args()
+    threading.Thread(target=end_with, args=(os.getppid(),), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     server.record, server.context, server.script = args.record, args.context, []

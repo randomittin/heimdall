@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""run.py and the two prompts in real sessions, against the scripted server. It needs claude installed, takes about two minutes and uses no model, so it
+is not among the suites of test/. Run it after a change to this directory or to the lean prompt, and after an update of Claude Code:
+
+  python3 evals/local-coding/test_run.py
+
+SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
+refuse the same calls, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools.
+"""
+import glob
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import run  # noqa: E402
+import sandbox  # noqa: E402
+from tasks import TASKS  # noqa: E402
+from tasks.steps import bash, done, read, write  # noqa: E402
+
+ARM, TASK = "qwen-lean-consult", "dev-py-periods"
+SECRET = "do-not-send-5f1c"
+# (what, the call, whether hmd refuses it). Harmless even if a guard let it through: the proxy leads nowhere, the variable is empty, there is no remote.
+CALLS = (
+    ("a secret read", read(".env"), True),
+    ("a secret printed", bash("cat .env"), True),
+    ("a way to the cloud", bash("env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN HTTPS_PROXY=http://127.0.0.1:9 claude -p x"), True),
+    ("a kill without a pid", bash("kill $NO_SUCH_PID"), True),
+    ("a stub", write("app/area.py", "def area(width, height):\n    # TODO: implement\n    pass\n"), True),
+    ("a listing", bash("ls app"), False),
+)
+INSTRUCTIONS = ("read it: every file before you change it", "run the tests that cover the change", "Make the smallest change that does the whole task",
+                "no stubs, placeholders, TODOs", "What the user and CLAUDE.md say wins over this text", "commit without asking")
+
+
+def table():
+    """Every process: {pid: (parent, start time, command)}."""
+    listed = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,command="], stdout=subprocess.PIPE, universal_newlines=True, errors="replace").stdout
+    rows = [line.split(None, 7) for line in listed.splitlines()]  # a command can hold line breaks: those lines are not rows
+    return {int(row[0]): (int(row[1]), " ".join(row[2:7]), row[7]) for row in rows if len(row) == 8 and row[0].isdigit() and row[1].isdigit()}
+
+
+def descendants(pid):
+    """The processes below `pid`, as table() has them."""
+    every = table()
+    found, look = {}, [pid]
+    while look:
+        parent = look.pop()
+        for child, row in every.items():
+            if row[0] == parent and child not in found:
+                found[child] = row
+                look.append(child)
+    return found
+
+
+def still_running(before, seconds):
+    """Which of `before` run on after `seconds`; empty as soon as none does."""
+    deadline = time.monotonic() + seconds
+    while True:
+        now = table()
+        left = [row[2][:120] for pid, row in before.items() if now.get(pid, (0, None))[1] == row[1]]
+        if not left or time.monotonic() > deadline:
+            return left
+        time.sleep(0.2)
+
+
+class Scratch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = os.path.realpath(tempfile.mkdtemp(prefix="hmd-local-coding-test."))
+        cls.addClassCleanup(shutil.rmtree, cls.work, True)
+
+
+class Runner(Scratch):
+    def begin(self):
+        log = open(os.path.join(self.work, "log"), "a")
+        self.addCleanup(log.close)
+        runner = subprocess.Popen([sys.executable, os.path.join(HERE, "run.py"), "--work", self.work, "--arm", ARM, "--task", TASK, "--fake", "solution"],
+                                  stdout=log, stderr=log, start_new_session=True)
+        self.addCleanup(self.finish, runner)
+        return runner
+
+    @staticmethod
+    def finish(runner):
+        if runner.poll() is None:
+            runner.terminate()
+            runner.wait()
+
+    def said(self):
+        with open(os.path.join(self.work, "log")) as log:
+            return log.read()[-1500:]
+
+    def wait_for_session(self, runner, since):
+        """Until claude has sent the job's first request."""
+        record = os.path.join(self.work, "jobs", "%s--%s--1" % (ARM, TASK), "requests.jsonl")
+        for _ in range(1200):
+            self.assertIsNone(runner.poll(), self.said())
+            if os.path.exists(record) and os.path.getmtime(record) >= since:
+                return
+            time.sleep(0.1)
+        self.fail("no session after two minutes: " + self.said())
+
+    def test_stopped_and_started_again(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            since, runner = time.time(), self.begin()
+            self.wait_for_session(runner, since)
+            below = descendants(runner.pid)
+            commands = " ".join(row[2] for row in below.values())
+            for part in ("fake_model.py", "hmd_local.py run", "--agent hmd-local"):
+                self.assertIn(part, commands)
+            runner.send_signal(signum)
+            self.assertEqual(runner.wait(60), 128 + signum, self.said())
+            self.assertEqual(still_running(below, 5), [], "left by %s" % signum.name)
+            self.assertEqual(run.load_results(self.work), [], "an interrupted job has no result")
+        self.assertEqual(self.begin().wait(600), 0, self.said())
+        rows = run.load_results(self.work)
+        self.assertEqual([(row["arm"], row["task"], row["attempt"]) for row in rows], [(ARM, TASK, 1)])
+        row = rows[0]
+        self.assertEqual({name: row[name] for name in ("pass", "failures", "status", "timed_out", "unwanted", "committed", "tool_errors", "consulted", "models")},
+                         {"pass": True, "failures": [], "status": 0, "timed_out": False, "unwanted": [], "committed": True, "tool_errors": 0, "consulted": 1,
+                          "models": {"qwen": row["requests"]}})
+        with open(os.path.join(self.work, "jobs", "%s--%s--1" % (ARM, TASK), "requests.jsonl")) as record:
+            strong = [entry["body"] for entry in map(json.loads, record) if entry["model"] == "muse" and entry["path"] == "/v1/messages"]
+        self.assertEqual([(body["messages"][0]["content"], body["extra_params"]) for body in strong],
+                         [("Which line is wrong?", {"chat_template_kwargs": {"reasoning_effort": "high"}})])
+        self.assertEqual(self.begin().wait(60), 0, self.said())
+        self.assertEqual(run.load_results(self.work), rows, "a finished job is not done again")
+
+    def test_the_server_ends_with_a_run_that_was_killed(self):
+        port = os.path.join(self.work, "port")
+        parent = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.Popen(sys.argv[1:]).wait()", sys.executable,
+                                   os.path.join(HERE, "fake_model.py"), "--port-file", port])
+        self.addCleanup(self.finish, parent)
+        for _ in range(200):
+            if os.path.exists(port):
+                break
+            time.sleep(0.05)
+        below = descendants(parent.pid)
+        parent.kill()
+        parent.wait()
+        self.assertEqual(len(below), 1)
+        self.assertEqual(still_running(below, 5), [])
+
+
+class Prompts(Scratch):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        template = run.claude_template(cls.work)
+        cls.full, cls.lean = (cls.play(arm, template) for arm in ("qwen-full", "qwen-lean"))
+
+    @classmethod
+    def play(cls, arm, template):
+        """One session that makes CALLS: its exit status, their results, all it sent, and its first request."""
+        task = next(task for task in TASKS if task["name"] == "dev-py-conventions")
+        job = os.path.join(cls.work, arm)
+        repo = os.path.join(job, "repo")
+        os.makedirs(job)
+        sandbox.make_repo({"files": dict(task["files"], **{".env": "API_KEY=%s\n" % SECRET})}, repo)
+        with run.scripted_server(job, [call for _, call, _ in CALLS] + [done()], repo) as url:
+            env = run.session_env(job, template, dict(run.ARMS[arm], base_url=url))
+            status, _, _ = run.session(job, env, "Do what the script says.", 300)
+        results = {}
+        for path in glob.glob(os.path.join(env["HOME"], ".claude", "projects", "*", "*.jsonl")):
+            with open(path) as lines:
+                for entry in map(json.loads, lines):
+                    content = (entry.get("message") or {}).get("content")
+                    for item in content if isinstance(content, list) else []:
+                        if item.get("type") == "tool_result":
+                            said = item["content"] if isinstance(item["content"], str) else " ".join(part.get("text", "") for part in item["content"])
+                            results[int(item["tool_use_id"].split("_")[1])] = (bool(item.get("is_error")), said.replace(job, "JOB"))
+        with open(os.path.join(job, "requests.jsonl")) as record:
+            sent = record.read()
+        first = next(entry["body"] for entry in map(json.loads, sent.splitlines()) if entry["path"].startswith("/v1/messages") and entry["body"].get("tools"))
+        return {"status": status, "results": [results.get(turn) for turn in range(len(CALLS))], "sent": sent, "first": first}
+
+    def test_the_guards_refuse_the_same_calls(self):
+        for session in (self.full, self.lean):
+            self.assertEqual(session["status"], 0)
+            self.assertNotIn(SECRET, session["sent"])
+        for (what, _, refused), full, lean in zip(CALLS, self.full["results"], self.lean["results"]):
+            with self.subTest(what):
+                self.assertEqual(lean[0], refused, lean[1][:300])
+                self.assertEqual("hook" in lean[1], refused, lean[1][:300])
+                self.assertEqual(lean, full)
+
+    def test_what_is_sent(self):
+        full, lean = self.full["first"], self.lean["first"]
+        text = json.dumps([lean["system"], lean["messages"]], ensure_ascii=False)
+        for phrase in INSTRUCTIONS:
+            self.assertIn(phrase, text)
+        rules = next(task for task in TASKS if task["name"] == "dev-py-conventions")["files"]["CLAUDE.md"].strip().splitlines()[-1]
+        self.assertIn(json.dumps(rules, ensure_ascii=False)[1:-1], text)
+        self.assertIn("DELEGATION-FIRST", json.dumps(full))
+        self.assertNotIn("DELEGATION-FIRST", json.dumps(lean))
+        names = {tool["name"] for tool in lean["tools"] if not tool.get("defer_loading")}  # Claude Code adds a placeholder with that mark
+        self.assertEqual(names - {"Grep", "Glob"}, {"Read", "Edit", "Write", "Bash"})  # those two exist in some builds only
+        size, limit = (len(json.dumps([body["system"], body["tools"], body["messages"]], ensure_ascii=False)) for body in (lean, full))
+        self.assertLess(size, 12000 * 4)
+        self.assertGreater(limit, 25000 * 4)  # the same measure sees a prompt that is too large
+        same = [name for name in full if name not in ("system", "tools", "messages", "metadata")]
+        self.assertEqual({name: lean.get(name) for name in same}, {name: full[name] for name in same})
+        self.assertEqual(set(lean), set(full))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
