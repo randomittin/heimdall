@@ -69,20 +69,12 @@ def alive(before):
 
 
 def inside(directory):
-    """The processes that work in `directory`: a session's, also those that left its process group."""
-    listed = subprocess.run(["lsof", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            universal_newlines=True, errors="replace").stdout
-    found, pid = [], None
-    for line in listed.splitlines():
-        if line.startswith("p"):
-            pid = int(line[1:])
-        elif line.startswith("n" + directory + "/"):
-            found.append(pid)
-    every = table()
-    return [every[pid][2][:120] for pid in found if pid in every]
+    """The commands of the processes that work in `directory`."""
+    pids, every = local_bench.inside(directory), table()
+    return [every[pid][2][:120] for pid in pids if pid in every]
 
 
-def left(look, seconds=5):
+def left(look, seconds=30):
     """What `look` still finds after `seconds`; empty as soon as it finds nothing."""
     deadline = time.monotonic() + seconds
     while True:
@@ -225,6 +217,7 @@ class Prompts(Scratch):
     def setUpClass(cls):
         super().setUpClass()
         template = local_bench.claude_template(cls.work)
+        cls.unsettled = []
         cls.full, cls.lean = (cls.play(arm, template) for arm in ("qwen-full", "qwen-lean"))
 
     @classmethod
@@ -238,6 +231,7 @@ class Prompts(Scratch):
         with local_bench.scripted_server(job, [call for _, call, _ in CALLS] + [done()], repo) as url:
             env = local_bench.session_env(job, template, dict(local_bench.ARMS[arm], base_url=url))
             status, _, _ = local_bench.session(job, env, "Do what the script says.", 300)
+            cls.unsettled += inside(job)
         results = {}
         for path in glob.glob(os.path.join(env["HOME"], ".claude", "projects", "*", "*.jsonl")):
             with open(path) as lines:
@@ -253,7 +247,7 @@ class Prompts(Scratch):
         return {"status": status, "results": [results.get(turn) for turn in range(len(CALLS))], "sent": sent, "first": first}
 
     def test_the_guards_refuse_the_same_calls(self):
-        self.assertEqual(left(lambda: inside(self.work)), [])
+        self.assertEqual(self.unsettled, [], "still at work when the repository would have been graded")
         for session in (self.full, self.lean):
             self.assertEqual(session["status"], 0)
             self.assertNotIn(SECRET, session["sent"])

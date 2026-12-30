@@ -50,6 +50,7 @@ ARMS = collections.OrderedDict((
 ))
 LOOK = "One second look before you finish"  # how hmd_local_check begins
 KILL_AFTER = 20
+SETTLE = 60  # seconds a session's background jobs get to finish before its repository is graded
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -234,6 +235,22 @@ def fake_steps(arm, task, kind):
     return steps
 
 
+def inside(directory):
+    """The processes that work in `directory`. A session's background jobs leave its process group, but not its repository."""
+    try:
+        listed = subprocess.run(["lsof", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                errors="replace").stdout
+    except OSError:  # no lsof on this machine
+        return []
+    found, pid = [], None
+    for line in listed.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n" + directory + "/"):
+            found.append(pid)
+    return found
+
+
 def session(job, env, prompt, timeout):
     """Run `hmd via local PROMPT` in the job's repository: (exit status, seconds, whether it ran out of time)."""
     begun, timed_out = time.time(), False
@@ -243,7 +260,12 @@ def session(job, env, prompt, timeout):
             child.wait(timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-    return child.returncode, time.time() - begun, timed_out
+    seconds = time.time() - begun
+    for _ in range(SETTLE):  # at its end hmd starts a checkpoint, which may still commit
+        if not inside(job):
+            break
+        time.sleep(1)
+    return child.returncode, seconds, timed_out
 
 
 def job_directory(work, arm, name, attempt):
