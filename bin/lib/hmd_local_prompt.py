@@ -10,6 +10,8 @@ command for every backend, so a cloud session, or a local one switched to the cl
 import json
 import os
 
+import hmd_local_check
+
 MAIN_AGENTS = ("heimdall", "hmd:heimdall")  # what bin/heimdall starts a session as
 AGENT = "hmd-local"
 # No Agent (one slot; judgment never runs here) and no Skill (its list alone is 3,900 tokens). A typed /command works without it.
@@ -47,6 +49,10 @@ When the task is done and files changed, commit without asking, unless `.heimdal
 # Answer
 Terse: what changed, the test result, the commit hash. If you need a decision from the user, end with one question that ends in `?`; otherwise end with a statement."""
 
+EDGE_CASES = """
+# Edge cases
+Before the first edit write a short list of the edge cases that the request and the existing code imply: """ + hmd_local_check.CASES + """, and what works today and has to stay. Leave out what cannot happen here. When the tests pass, read `git diff` once against that list and add a test for every case that has none."""
+
 CONSULT = """
 # A stronger model
 A slower, stronger model can be asked once per task. Ask when a test still fails after your second fix, not before:
@@ -62,8 +68,9 @@ def handed_over(preamble):
     return preamble.partition("\n---\n")[2].strip()
 
 
-def render(project, plugin_root, context="", consult=False):
-    parts = [LEAN, "\n# Project\n%s\nWrite files only there, never in hmd's own directory (%s)." % (project, plugin_root)]
+def render(project, plugin_root, context="", consult=False, check="off"):
+    parts = [LEAN] + ([EDGE_CASES] if check != "off" else [])
+    parts.append("\n# Project\n%s\nWrite files only there, never in hmd's own directory (%s)." % (project, plugin_root))
     if consult:
         parts.append(CONSULT % os.path.join(plugin_root, "bin", "heimdall-local"))
     if context:
@@ -79,7 +86,7 @@ def _value_at(command, flag, end):
     return None
 
 
-def lean(command, directory, plugin_root, consult=False):
+def lean(command, directory, plugin_root, consult=False, check="off"):
     """(command, session settings) for the lean profile; (command, {}) when it does not start hmd's own session. The prompt is written to `directory`."""
     end = command.index("--") if "--" in command[1:] else len(command)
     agent = _value_at(command, "--agent", end)
@@ -91,7 +98,7 @@ def lean(command, directory, plugin_root, consult=False):
             context = handed_over(stream.read())
     path = os.path.join(directory, "prompt.md")
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as stream:
-        stream.write(render(os.path.realpath(os.getcwd()), plugin_root, context, consult))
+        stream.write(render(os.path.realpath(os.getcwd()), plugin_root, context, consult, check))
     agents = json.dumps({AGENT: {"description": "hmd on the models of this machine", "prompt": IDENTITY, "tools": TOOLS}})
     # A conversation's first system prompt is recorded and sent again on every resume; one that began in the cloud would keep the full one here.
     added = ["--agents", agents, "--strict-mcp-config", "--system-prompt-snapshot", "off"]
@@ -101,4 +108,8 @@ def lean(command, directory, plugin_root, consult=False):
         added += [PROMPT_FLAG, path]
     else:
         changed[given] = path
-    return changed[:end] + added + changed[end:], dict(SETTINGS)
+    settings = dict(SETTINGS)
+    hook = hmd_local_check.begin(directory, AGENT) if check == "stop" else None
+    if hook:
+        settings["hooks"] = {"Stop": [{"hooks": [hook]}]}
+    return changed[:end] + added + changed[end:], settings

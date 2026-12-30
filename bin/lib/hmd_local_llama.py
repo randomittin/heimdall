@@ -17,6 +17,7 @@ DEFAULT_STRATEGY = "ensemble"
 STRATEGIES = ("ensemble", "route", "fast", "strong")
 ROLE_NAMES = ("fast", "strong", "judge")
 PROMPTS = ("full", "lean")
+CHECKS = ("off", "text", "stop")
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 DEFAULT_ROLES = {"fast": "qwen", "strong": "muse", "judge": "decide"}
 DEFAULT_THRESHOLD = 0.5
@@ -64,7 +65,7 @@ def load_config(path=None):
     """local.json merged over the documented defaults. A file that cannot be understood is an error, never silently ignored."""
     path = path or config_path()
     config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY,
-              "serve": None, "prompt": "full", "consult": False}
+              "serve": None, "prompt": "full", "consult": False, "check": "off"}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -110,6 +111,8 @@ def _config_problem(data, config):
         return "prompt must be one of %s" % ", ".join(PROMPTS)
     if not isinstance(data.get("consult", False), bool):
         return "consult must be true or false"
+    if data.get("check", "off") not in CHECKS:
+        return "check must be one of %s" % ", ".join(CHECKS)
     serve = data.get("serve")
     if "serve" in data and not (isinstance(serve, list) and serve and all(isinstance(item, str) for item in serve) and serve[0]):
         return "serve must be a non-empty list of strings: a command and its arguments, run without a shell"

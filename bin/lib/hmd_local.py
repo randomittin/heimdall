@@ -13,14 +13,15 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "ensemble", "prompt": "full", "consult": false}
+   "threshold": 0.5, "strategy": "ensemble", "prompt": "full", "consult": false, "check": "off"}
   base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
   disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
   A request too long for the strong model goes to the fast one.
   prompt: what a session (hmd via local) tells the model. full: what a cloud session gets, about 37,000 tokens, written for an orchestrator with
   parallel agents. lean: about 5,000, written for one model that does the work itself; no subagents, no skills list, no MCP servers. Hooks and
   guards are the same in both. HMD_LOCAL_PROMPT=lean|full overrides it. consult (lean only): tell the model it may ask the strong model once
-  when a test still fails after its second fix.
+  when a test still fails after its second fix. check (lean only): text tells the model to list the edge cases before it edits and to compare the
+  change with that list at the end; stop does so too, and when it stops after changing files shows it the change once and asks what is missing.
 
 STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
   e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it
@@ -215,7 +216,7 @@ def run(words):
         _say("run: give the command after --")
         return 2
     config, engine = _build()
-    lean = {"consult": config["consult"]} if prompt_profile(config) == "lean" else None
+    lean = {name: config[name] for name in ("consult", "check")} if prompt_profile(config) == "lean" else None
     failed, context = _preflight(config, engine.client)
     if failed:
         return failed

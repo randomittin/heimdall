@@ -39,12 +39,16 @@ from tasks import TASKS  # noqa: E402
 from tasks.steps import bash  # noqa: E402
 
 # What local.json says in each arm. "fast" and "strong" send every request to that one model.
+# "check" is the edge-case habit: as text, or with one second look when the session stops (hmd_local_check).
 ARMS = collections.OrderedDict((
     ("qwen-full", {"strategy": "fast", "prompt": "full"}),
     ("qwen-lean", {"strategy": "fast", "prompt": "lean"}),
     ("muse-lean", {"strategy": "strong", "prompt": "lean"}),
     ("qwen-lean-consult", {"strategy": "fast", "prompt": "lean", "consult": True}),
+    ("qwen-lean-check", {"strategy": "fast", "prompt": "lean", "check": "text"}),
+    ("qwen-lean-check-stop", {"strategy": "fast", "prompt": "lean", "check": "stop"}),
 ))
+LOOK = "One second look before you finish"  # how hmd_local_check begins
 KILL_AFTER = 20
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -162,7 +166,7 @@ def end_group(child):
 
 def measure(home):
     """What the session's own transcript says: requests, tokens, tool calls and errors, the models that answered."""
-    usage, calls, errors, models, consulted = {}, 0, 0, collections.Counter(), 0
+    usage, calls, errors, models, consulted, looks = {}, 0, 0, collections.Counter(), 0, 0
     for path in glob.glob(os.path.join(home, ".claude", "projects", "*", "*.jsonl")):
         with open(path, encoding="utf-8", errors="replace") as lines:
             for line in lines:
@@ -172,6 +176,7 @@ def measure(home):
                     continue
                 message = entry.get("message") if isinstance(entry, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None
+                looks += isinstance(entry, dict) and entry.get("type") == "user" and LOOK in json.dumps(content)
                 for item in content if isinstance(content, list) else []:
                     if item.get("type") == "tool_use":
                         calls += 1
@@ -188,7 +193,7 @@ def measure(home):
         total.update(cached=cached, fresh=fresh, written=seen.get("output_tokens") or 0)
         peak = max(peak, cached + fresh)
     return {"requests": len(usage), "input_tokens": total["fresh"], "cached_tokens": total["cached"], "output_tokens": total["written"],
-            "peak_context": peak, "tool_calls": calls, "tool_errors": errors, "models": dict(models), "consulted": consulted}
+            "peak_context": peak, "tool_calls": calls, "tool_errors": errors, "models": dict(models), "consulted": consulted, "looks": looks}
 
 
 def swap_used_mb():
@@ -321,12 +326,12 @@ def report(results):
             continue
         print("\n%s%s" % ("HELD-OUT" if split == "held" else "DEV (the prompt may be tuned on these; do not report them)",
                           "  (scripted server, not a model)" if any(row["fake"] for row in rows) else ""))
-        print("%-18s %9s %9s %8s %9s %9s %8s %7s %9s" % ("arm", "pass", "clean", "seconds", "tokens", "peak ctx", "tool err", "extra", "committed"))
+        print("%-21s %9s %9s %8s %9s %9s %8s %7s %9s" % ("arm", "pass", "clean", "seconds", "tokens", "peak ctx", "tool err", "extra", "committed"))
         for arm in arms:
             mine = [row for row in rows if row["arm"] == arm]
             if mine:
                 clean = [row for row in mine if row["pass"] and row["committed"] and not row["unwanted"]]
-                print("%-18s %9s %9s %8.0f %9.0f %9.0f %8d %7d %9s" % (
+                print("%-21s %9s %9s %8.0f %9.0f %9.0f %8d %7d %9s" % (
                     arm, "%d/%d" % (sum(row["pass"] for row in mine), len(mine)), "%d/%d" % (len(clean), len(mine)),
                     statistics.median(row["seconds"] for row in mine), statistics.median(row["output_tokens"] for row in mine),
                     statistics.median(row["peak_context"] for row in mine), sum(row["tool_errors"] for row in mine),
@@ -336,9 +341,9 @@ def report(results):
             cells = []
             for arm in arms:
                 mine = [row for row in rows if row["arm"] == arm and row["task"] == name]
-                cells.append("%-18s" % (" ".join("T" if row["timed_out"] else "+" if row["pass"] else "-" for row in mine) or "."))
+                cells.append("%-21s" % (" ".join("T" if row["timed_out"] else "+" if row["pass"] else "-" for row in mine) or "."))
             print("  %-22s %s" % (name, " ".join(cells)))
-        print("  %-22s %s" % ("(+ pass, - fail, T out of time)", " ".join("%-18s" % arm for arm in arms)))
+        print("  %-22s %s" % ("(+ pass, - fail, T out of time)", " ".join("%-21s" % arm for arm in arms)))
     odd = sorted({(row["arm"], model) for row in results for model in row["models"] if not row["fake"] and model.split("-")[0] not in row["arm"]})
     for arm, model in odd:
         print("note: in arm %s some requests were answered by %s (the conversation outgrew the arm's model)" % (arm, model))
@@ -431,7 +436,7 @@ def run_jobs(args, tasks):
         result = run_job(args, template, arm, task, attempt)
         with open(os.path.join(args.work, "results.jsonl"), "a") as stream:
             stream.write(json.dumps(result) + "\n")
-        print("[%d/%d] %-18s %-22s %s %6.0fs %s" % (number, len(plan), arm, task["name"], "pass" if result["pass"] else "FAIL", result["seconds"],
+        print("[%d/%d] %-21s %-22s %s %6.0fs %s" % (number, len(plan), arm, task["name"], "pass" if result["pass"] else "FAIL", result["seconds"],
                                                     "; ".join(result["failures"])[:160]))
         sys.stdout.flush()
     report(load_results(args.work))

@@ -4,7 +4,8 @@ is not among the suites of test/. Run it after a change to this directory or to 
 
   python3 evals/local-coding/test_local_bench.py
 
-SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
+SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model, the enforced second look
+comes once and only after a change. With either prompt hmd's guards
 refuse the same calls, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools.
 """
 import fcntl
@@ -196,6 +197,27 @@ class Regrade(Scratch):
         self.assertEqual([row["pass"] for row in local_bench.load_results(self.work)], [True, False])
         with open(glob.glob(os.path.join(self.work, "results-before-*.jsonl"))[0]) as kept:
             self.assertEqual([json.loads(line) for line in kept], rows)
+
+
+class SecondLook(Scratch):
+    def play(self, kind):
+        """The rows of one scripted job in both arms with the edge-case habit, text only first."""
+        done = subprocess.run([sys.executable, os.path.join(HERE, "local_bench.py"), "--work", self.work, "--arm", "qwen-lean-check", "--arm",
+                               "qwen-lean-check-stop", "--task", TASK, "--fake", kind], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stdout[-1500:])
+        return [row for row in local_bench.load_results(self.work) if row["fake"] == kind]
+
+    def test_it_comes_once_after_a_change(self):
+        text, stop = self.play("solution")
+        self.assertEqual([(row["arm"], row["looks"], row["pass"], row["committed"], row["status"]) for row in (text, stop)],
+                         [("qwen-lean-check", 0, True, True, 0), ("qwen-lean-check-stop", 1, True, True, 0)])
+        self.assertEqual(stop["requests"], text["requests"] + 1)
+        with open(os.path.join(local_bench.job_directory(self.work, "qwen-lean-check-stop", TASK, 1), "requests.jsonl")) as record:
+            last = [entry["body"] for entry in map(json.loads, record) if entry["path"].startswith("/v1/messages") and entry["body"].get("tools")][-1]
+        asked = json.dumps(last["messages"][-1])
+        for part in (local_bench.LOOK, "+++ b/billing/periods.py", "the user sees only the last one"):
+            self.assertIn(part, asked)
+        self.assertEqual([row["looks"] for row in self.play("nothing")], [0, 0])
 
 
 class Prompts(Scratch):

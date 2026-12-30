@@ -5,7 +5,7 @@
 # Proves: a cloud launch is the same with and without the setting (arguments, prompt, environment); without it a local session still gets the cloud's
 # prompt; lean changes the agent, the prompt and three session settings and nothing else, so the plugin with its hooks, the routing and the answers of
 # the guards stay; what the lean prompt says, what it carries over and how large it can get; a wrong value starts nothing; asking the strong model;
-# the room a model needs before a session can move to it.
+# the room a model needs before a session can move to it; the edge-case habit and its second look, which comes once and leaves the repository alone.
 #
 # Hermetic: scratch HOME and HEIMDALL_HOME, a scripted model server on loopback, a `claude` that only records how it was started. No model, no network.
 # LEAN_TREE=DIR runs the same checks on another copy of hmd: that is how they were seen to fail on broken ones.
@@ -114,6 +114,8 @@ printf 'CONTINUING: the tests of the last session failed in test_parse.\n' > "$W
 run resumed -- claude --agent heimdall --resume 11111111-2222-3333-4444-555555555555 --append-system-prompt-file "$WORK/resume.md"
 run bare -- claude --agent hmd:heimdall -p x -- --agent heimdall
 run coder -- claude --agent hmd:coder -p x
+config '{prompt: "lean", check: "text"}'; run habit -- claude --agent heimdall -p x
+config '{prompt: "lean", check: "stop"}'; run look -- claude --agent heimdall -p x
 
 cat > "$WORK/check.py" <<'PY'
 import json
@@ -154,8 +156,8 @@ def differing(one, other):
     return sorted(name for name in set(one) | set(other) if one.get(name) != other.get(name))
 
 
-cloud, cloud_set, full, back, lean, carried, interactive, resumed, bare, coder = map(load, (
-    "cloud", "cloud-set", "full", "back", "lean", "carried", "interactive", "resumed", "bare", "coder"))
+cloud, cloud_set, full, back, lean, carried, interactive, resumed, bare, coder, habit, looked = map(load, (
+    "cloud", "cloud-set", "full", "back", "lean", "carried", "interactive", "resumed", "bare", "coder", "habit", "look"))
 ours = {"DUMP", "GUARDS", "HMD_LOCAL_PROMPT"}  # set by this test, not by hmd
 
 # -- the cloud ---------------------------------------------------------------------------------------------------------------------------
@@ -227,6 +229,16 @@ check("lean: asking the strong model is offered only when consult is on", "A str
 command = os.path.join(plugin, "bin", "heimdall-local")
 check("lean: with a command that exists", "`%s ask --strong " % command in carried["prompt"] and os.access(command, os.X_OK), command)
 
+# -- the edge-case habit ------------------------------------------------------------------------------------------------------------------
+check("no edge-case habit unless it is switched on", "# Edge cases" not in prompt and "hooks" not in lean["settings"], sorted(lean["settings"]))
+check('check "text": the prompt asks for the list and for one comparison', "# Edge cases\nBefore the first edit write a short list" in habit["prompt"]
+      and "read `git diff` once against that list and add a test for every case that has none" in habit["prompt"], habit["prompt"][-900:])
+same('check "text": and nothing enforces it', sorted(habit["settings"]), ["attribution", "enabledPlugins", "env"])
+same('check "stop": the same prompt', looked["prompt"], habit["prompt"])
+hooks = looked["settings"].get("hooks", {})
+same('check "stop": with one hook of this hmd, at Stop', (sorted(looked["settings"]), {event: [[os.path.realpath(os.path.join(plugin, "bin", "lib", "hmd_local_check.py"))
+     in hook["command"] for hook in group["hooks"]] for group in groups] for event, groups in hooks.items()}), (["attribution", "enabledPlugins", "env", "hooks"], {"Stop": [[True]]}))
+
 # -- the other ways a session starts -----------------------------------------------------------------------------------------------------
 check("interactive: lean too, without a task", "hmd-local" in interactive["argv"] and "-p" not in interactive["argv"], interactive["argv"])
 check("resumed: the conversation goes on with the lean prompt", resumed["argv"][:4] == ["--agent", "hmd-local", "--resume", "11111111-2222-3333-4444-555555555555"]
@@ -250,7 +262,7 @@ echo "── the setting ──"
 run wrong HMD_LOCAL_PROMPT=tiny -- claude --agent heimdall -p x
 expect "a wrong HMD_LOCAL_PROMPT starts nothing" "$?/$([ -e "$WORK/wrong.json" ] && echo started || echo not)" "2/not"
 has "and names what it can be" "$(cat "$WORK/wrong.out")" "HMD_LOCAL_PROMPT must be one of full, lean"
-for wrong in '{prompt: "tiny"}' '{consult: "yes"}'; do
+for wrong in '{prompt: "tiny"}' '{consult: "yes"}' '{check: "yes"}'; do
   config "$wrong"; run wrong -- claude --agent heimdall -p x
   expect "a wrong value in local.json starts nothing: $wrong" "$?/$([ -e "$WORK/wrong.json" ] && echo started || echo not)" "2/not"
 done
@@ -264,6 +276,94 @@ asked() { : > "$WORK/requests.jsonl"; HMD_LOCAL_STRATEGY_FILE="$WORK/strategy" "
   jq -r 'select(.path == "/v1/messages") | "\(.model) \(.body.extra_params.chat_template_kwargs.reasoning_effort // "-") \(.body.messages[0].content)"' "$WORK/requests.jsonl"; }
 expect "ask --strong: the strong model alone, at high effort, whatever the session's strategy" "$(asked --strong "why does it fail")" "muse high why does it fail"
 expect "ask: the strategy as before" "$(asked "why does it fail")" "qwen - why does it fail"
+
+echo "── the second look ──"
+cat > "$WORK/look.py" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+library, work = sys.argv[1:]
+sys.path.insert(0, library)
+import hmd_local_check
+
+repo, session = os.path.join(work, "looked-at"), os.path.join(work, "session")
+
+
+def same(name, got, wanted):
+    print("%s\t%s\t%s" % ("ok" if got == wanted else "bad", name, ("expected %r got %r" % (wanted, got))[:600].replace("\n", " ").replace("\t", " ")))
+
+
+def git(*words):
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(words)
+    return subprocess.run(command, cwd=repo, check=True, stdout=subprocess.PIPE).stdout.decode()
+
+
+def put(path, text):
+    with open(os.path.join(repo, path), "w") as stream:
+        stream.write(text)
+
+
+def repository():
+    """What a second look has to leave alone: the index and the number of objects."""
+    return git("status", "--porcelain"), git("ls-files", "-s"), sum(len(files) for _, _, files in os.walk(os.path.join(repo, ".git", "objects")))
+
+
+def stops(agent="hmd-local"):
+    """What the session is told when it stops; None lets it end."""
+    given = json.dumps({"hook_event_name": "Stop", "agent_type": agent}).encode()
+    done = subprocess.run(hook["command"], shell=True, cwd=repo, input=given, stdout=subprocess.PIPE)
+    return "exit %d" % done.returncode if done.returncode else json.loads(done.stdout.decode())["reason"] if done.stdout else None
+
+
+os.makedirs(os.path.join(repo, ".planning"))
+os.makedirs(session)
+git("init", "-q")
+put("a.py", "one = 1\n")
+put(".planning/journal.md", "start\n")
+git("add", "-A")
+git("commit", "-q", "-m", "start")
+put("notes.txt", "the user's own, in no commit\n")
+os.chdir(repo)
+hook = hmd_local_check.begin(session, "hmd-local")
+same("nothing changed: the session ends", stops(), None)
+put(".planning/journal.md", "start\nmore\n")
+same("only hmd's own files changed: it ends", stops(), None)
+put("a.py", "one = 2\n")
+put("b.py", "two = 2\n")
+git("add", "b.py")
+git("commit", "-q", "-m", "two")
+same("a helper's claude with the same settings is not asked", stops(agent=None), None)
+before = repository()
+told = stops() or ""
+same("files changed: it goes on, with the whole change, committed or not, and nothing else",
+     [part in told for part in ("One second look before you finish", "+one = 2", "+two = 2", "journal", "the user's own")], [True, True, True, False, False])
+same("the repository, its index and its objects are as they were", repository(), before)
+same("it is asked once: the next stops end it", (stops(), stops()), (None, None))
+put("c.py", "three = 3\n")
+told = stops() or ""
+same("the next request that changes files: asked again, about that change only", ["+three = 3" in told, "+two = 2" in told], [True, False])
+put("c.py", "three = 4\n")
+same("what the second look changed is not asked about", (stops(), stops()), (None, None))
+put("long.py", "".join("line_%05d = 1\n" % n for n in range(4000)))
+told, path = stops() or "", os.path.join(session, "change.diff")
+with open(path) as stream:
+    whole = stream.read().splitlines()
+at = int((told.partition(path + " from line ")[2] or "1").split(")")[0])
+same("a long change is cut, with the place where it goes on", (len(told) < 14000, whole[at - 2] in told, whole[at - 1] in told, whole[-1]),
+     (True, True, False, "+line_03999 = 1"))
+with open(os.path.join(session, "check.json"), "w") as stream:
+    stream.write("{")
+same("when it cannot tell, the session ends", stops(), None)
+os.chdir(work)
+same("outside a repository there is no hook", hmd_local_check.begin(os.path.join(work, "none"), "hmd-local"), None)
+PY
+python3 -I "$WORK/look.py" "$BIN/lib" "$WORK" > "$WORK/looks" 2> "$WORK/looks.err"
+while IFS="$(printf '\t')" read -r verdict name detail; do
+  case "$verdict" in ok) ok "$name" ;; *) bad "$name" "$detail" ;; esac
+done < "$WORK/looks"
+expect "all of it was checked" "$(tail -1 "$WORK/looks" | cut -f2)" "outside a repository there is no hook"
 
 echo "── moving a session to a local model ──"
 while IFS="$(printf '\t')" read -r name got wanted; do expect "$name" "$got" "$wanted"; done < <(python3 -I - "$BIN/lib" <<'PY'
