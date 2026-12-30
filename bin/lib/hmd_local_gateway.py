@@ -9,11 +9,14 @@ import http.client
 import json
 import queue
 import secrets
+import select
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from hmd_local_llama import ContextOverflow, LocalError
+from hmd_local_stream import Stop
 
 MAX_BODY = 64 * 1024 * 1024
 PING_AFTER = 10.0
@@ -146,14 +149,37 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
         self.wfile.flush()
 
+    def _watch(self, stop, done):
+        """Stop the models' work on this request as soon as the client hangs up: a busy slot holds up every request behind it."""
+        while not done.wait(0.1):
+            try:
+                if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                    break
+            except (OSError, ValueError):
+                break
+        else:
+            return
+        stop.stop()
+
     def _messages(self, body):
+        stop, done = Stop(), threading.Event()
+        threading.Thread(target=self._watch, args=(stop, done), daemon=True).start()
+        try:
+            self._answer(body, stop)
+        except BaseException:
+            stop.stop()  # a write to the client failed: the models need not go on
+            raise
+        finally:
+            done.set()
+
+    def _answer(self, body, stop):
         """Answer a /v1/messages request. While the models work, a streaming client gets pings so that it does not give up."""
         stream = bool(body.get("stream"))
         outcome = queue.Queue()
 
         def work():
             try:
-                outcome.put((None, self.server.engine.handle(body, stream, [])))
+                outcome.put((None, self.server.engine.handle(body, stream, [], stop)))
             except Exception as exc:  # every failure has to reach the client as an error, never as a hung request
                 outcome.put((exc, None))
 

@@ -457,7 +457,7 @@ def roundtrip(s):
     s.check("the local child has the launcher's environment for local, and no restart was counted (I9)",
             env["HMD_LAUNCHER_PID"] == first["env"]["HMD_LAUNCHER_PID"] and env["HMD_BACKEND"] == "local" and env["HMD_EXEC_BACKEND"] == "claude-code"
             and env["HMD_LOCAL_STRATEGY_FILE"] == "%s/restart/%d/local-strategy" % (s.hh, record["pid"]) and "HMD_RESTART_COUNT" not in env, env)
-    s.check("the strategy file holds the choice's strategy", read(env["HMD_LOCAL_STRATEGY_FILE"]) == "ensemble\n", read(env["HMD_LOCAL_STRATEGY_FILE"]))
+    s.check("the strategy file holds the choice's strategy", read(env["HMD_LOCAL_STRATEGY_FILE"]) == "waterfall\n", read(env["HMD_LOCAL_STRATEGY_FILE"]))
     s.check("the opening prompt is not said again, every other argument is kept",
             local["argv"][:11] == ["--resume", s.sid, "--model", "default"] + first["argv"][1:] and first["argv"][0] == "Continue from the checkpoint."
             and first["argv"][1:7] == ["--agent", "heimdall", "--dangerously-skip-permissions", "--plugin-dir", s.env["SC_PLUGIN"], "--append-system-prompt-file"], (first["argv"], local["argv"]))
@@ -749,7 +749,7 @@ def comes_back_local(s, choice, strategy):
 @scene("late-local", **LATE_LOCAL)
 def late_local(s):
     if ends_late(s, None):
-        comes_back_local(s, "local:auto", "ensemble\n")
+        comes_back_local(s, "local:auto", "waterfall\n")
 
 
 @scene("late-local-picked", **LATE_LOCAL)
@@ -945,6 +945,8 @@ def guard(s):
 
 @scene("engine")
 def engine(s):
+    import io
+    import hmd_local_llama
     import hmd_local_strategy
     path = s.path("strategy")
     os.environ["HMD_LOCAL_STRATEGY_FILE"] = path
@@ -958,12 +960,15 @@ def engine(s):
         def noul(self, *_):
             return 0.0
 
-        def message(self, body, path="/v1/messages"):
+        def stream(self, body, timeout=None, stop=None):
             self.during()
-            return {"model": body["model"], "content": [{"type": "text", "text": "ok"}]}
+            events = ({"type": "message_start", "message": {"model": body["model"]}},
+                      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "ok"}},
+                      {"type": "message_stop"})
+            return io.BytesIO(b"".join(b"data: %s\n\n" % json.dumps(event).encode() for event in events)), io.BytesIO()
 
     client = Client()
-    model = hmd_local_strategy.Engine({"roles": {"fast": "qwen", "strong": "muse", "judge": "decide"}, "strategy": "strong", "threshold": 0.5}, client)
+    model = hmd_local_strategy.Engine(dict(hmd_local_llama.load_config(s.path("no-such.json")), strategy="strong"), client)
     body = {"tools": [{"name": "Bash"}], "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}, {"role": "user", "content": "z"}]}
 
     def answered():
