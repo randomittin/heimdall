@@ -308,7 +308,7 @@ semver_is_newer() {
   local latest;    latest="$(norm_semver "$2")"
   [ -n "$installed" ] && [ -n "$latest" ] || { printf 'same'; return 0; }
   if command -v python3 >/dev/null 2>&1; then
-    INST="$installed" LATE="$latest" python3 - <<'PYEOF'
+    INST="$installed" LATE="$latest" python3 -I - <<'PYEOF'
 import os
 def parse(v): return tuple(int(x) for x in v.split('.'))
 inst = parse(os.environ['INST']); late = parse(os.environ['LATE'])

@@ -123,7 +123,7 @@ fi
 
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped\n'; exit 0; }
-  STATE="$(HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
+  STATE="$(HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 path = os.environ["HMD_SL_CFG"]
@@ -194,7 +194,7 @@ if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
 fi
 
 if [ "$SUB" = status ]; then
-  HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped\n'
+  HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null || printf 'skipped\n'
 import json, os
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
@@ -215,7 +215,7 @@ PY
   exit 0
 fi
 
-STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
+STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 target = os.environ["HMD_SL_TARGET"]

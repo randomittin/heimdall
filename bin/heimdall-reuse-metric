@@ -170,7 +170,7 @@ emit_degraded() {
   # $1 = reason. Writes a minimal valid record to OUT (and stdout if --print).
   local reason="$1" task_lbl="${TASK:-unknown}"
   local rec
-  rec="$("$PY" - "$task_lbl" "$reason" <<'PYEOF'
+  rec="$("$PY" -I - "$task_lbl" "$reason" <<'PYEOF'
 import json, sys
 task, reason = sys.argv[1], sys.argv[2]
 print(json.dumps({
@@ -262,7 +262,7 @@ else
 
     if [ -z "$CHANGED" ]; then
       # No diff. Honest empty record (not a failure).
-      REC="$("$PY" - "$TASK" <<'PYEOF'
+      REC="$("$PY" -I - "$TASK" <<'PYEOF'
 import json, sys
 print(json.dumps({
   "task": sys.argv[1], "units_total": 0, "units_reusing": 0,

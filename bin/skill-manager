@@ -104,7 +104,7 @@ cmd_status() {
 
   registry_status "$project_dir" && return 0
 
-  python3 <<PYEOF
+  python3 -I <<PYEOF
 import json, glob, os
 
 config_path = "$CONFIG"

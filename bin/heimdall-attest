@@ -208,7 +208,7 @@ else
     set -e
     [ "$FIRST" -eq 1 ] || printf ',' >> "$EV_FILE"
     FIRST=0
-    CMD="$cmd" RC="$EV_RC" TAIL="$OUT_TAIL" "$PY" - >> "$EV_FILE" <<'PYEOF'
+    CMD="$cmd" RC="$EV_RC" TAIL="$OUT_TAIL" "$PY" -I - >> "$EV_FILE" <<'PYEOF'
 import json, os
 print(json.dumps({
     "cmd": os.environ["CMD"],
@@ -227,7 +227,7 @@ fi
 # reuse field is computed on the identical diff scope.
 REPO="$REPO" BASE="$BASE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" \
 ID="$ID" ENGINE="$ENGINE" EV_FILE="$EV_FILE" \
-"$PY" - > "$JOB_FILE" <<'PYEOF'
+"$PY" -I - > "$JOB_FILE" <<'PYEOF'
 import json, os, subprocess
 
 repo = os.environ["REPO"]
@@ -363,7 +363,7 @@ set -e
 if [ "$RC" -ne 0 ] || [ -z "$REC" ]; then
   # The builder itself never raises, but if python died (e.g. OOM) emit an honest
   # minimal PARTIAL record so a reader still finds something — never block a commit.
-  REC="$(TASK="$TASK" ID="$ID" ENGINE="$ENGINE" "$PY" - <<'PYEOF'
+  REC="$(TASK="$TASK" ID="$ID" ENGINE="$ENGINE" "$PY" -I - <<'PYEOF'
 import json, os
 print(json.dumps({
     "schema": "si-2.1",

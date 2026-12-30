@@ -40,6 +40,8 @@
 #   4  symbol or file not in the index (the index says so; it never invents one)
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 # ── Resolve the sibling python lib RELOCATABLY (mirrors bin/heimdall-ast) ─────
 SELF_SRC="$0"
@@ -140,7 +142,7 @@ if [ -n "$REPO" ]; then
   [ -d "$REPO" ] || { echo "heimdall-graph: --repo is not a directory: $REPO" >&2; exit 2; }
   REPO="$(cd "$REPO" && pwd)"
 else
-  REPO="$("$PY" -c 'import sys,os; sys.path.insert(0, sys.argv[1]); import symbolgraph; sys.stdout.write(symbolgraph.repo_root(os.getcwd()))' "$BIN_DIR/lib")"
+  REPO="$("$PY" -c 'import sys; sys.path[:] = [p for p in sys.path if p]; import sys,os; sys.path.insert(0, sys.argv[1]); import symbolgraph; sys.stdout.write(symbolgraph.repo_root(os.getcwd()))' "$BIN_DIR/lib")"
 fi
 
 exec "$PY" "$LIB" "$CMD" "$REPO" "$LIMIT" "$AS_JSON" "$ARG"

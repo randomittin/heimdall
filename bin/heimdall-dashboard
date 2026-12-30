@@ -37,6 +37,8 @@
 # `hmd uninstall` uses). It is a TEAM-READ capability only — never owner, never dispatch.
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -131,7 +133,7 @@ fi
 # ── resolve the control-plane URL ──────────────────────────────────────────────
 [ -n "$URL" ] || URL="${HEIMDALL_CP_URL:-${BASE_URL:-}}"
 if [ -z "$URL" ] && [ -f "$HMD_DIR/cp-endpoint.json" ]; then
-  URL="$("$PY" - "$HMD_DIR/cp-endpoint.json" 2>/dev/null <<'PYEOF' || true
+  URL="$("$PY" -I - "$HMD_DIR/cp-endpoint.json" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     sys.stdout.write((json.load(open(sys.argv[1])).get("url") or ""))
@@ -169,6 +171,7 @@ fi
 DASH_LIB="$LIB" DASH_URL="$URL" DASH_HAID="$HAID" DASH_GH_USER="$GH_USER" \
 DASH_DEVICE_CODE="$DEVICE_CODE" DASH_SEED_FILE="$SEED_FILE" \
 "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import contextlib
 import json
 import os

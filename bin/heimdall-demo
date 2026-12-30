@@ -765,7 +765,7 @@ Commit exactly this declaration. `lint` and the use-case suite are the only chec
    `pytest tests/use_cases --collect-only -q | grep -c '::test_'` prints `7`.
 3. `ruff check .` -> exit 0.
 4. `.heimdall/repo-checks.json` is the declaration above:
-   `python3 -c "import json; print([c['name'] for c in json.load(open('.heimdall/repo-checks.json'))['checks']])"`
+   `python3 -I -c "import json; print([c['name'] for c in json.load(open('.heimdall/repo-checks.json'))['checks']])"`
    prints `['lint', 'use-cases']`.
 5. `uvicorn app:app` boots without error and `GET /` returns the HTML page.
 6. `curl -s localhost:8000/api/todos` returns valid JSON.

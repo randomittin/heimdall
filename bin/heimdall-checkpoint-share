@@ -39,6 +39,8 @@
 #
 # Exit: 0 ok / no collision; 2 usage/IO error; 3 collision (precheck) or live-teammate (resume).
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$0"
 if command -v readlink >/dev/null 2>&1; then
@@ -93,6 +95,7 @@ cmd_publish() {
   CS_REPO="$repo" CS_LIB="$LIB_DIR" CS_HAID="$haid" CS_BRANCH="$branch" \
   CS_HEAD="$head_sha" CS_PHASE="$phase" CS_GOAL="$goal" CS_PROGRESS="$progress" \
   "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, re, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs
@@ -159,6 +162,7 @@ cmd_read() {
   [ -n "$haid" ] || { echo "error: read needs a <haid>" >&2; exit 2; }
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "error: bad --repo" >&2; exit 2; }
   CS_REPO="$repo" CS_LIB="$LIB_DIR" CS_HAID="$haid" CS_JSON="$as_json" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs
@@ -191,6 +195,7 @@ cmd_roster() {
   done
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "error: bad --repo" >&2; exit 2; }
   CS_REPO="$repo" CS_LIB="$LIB_DIR" CS_JSON="$as_json" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import datetime, json, os, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs
@@ -264,6 +269,7 @@ cmd_precheck() {
   # HALF 2 — COMPLETED checkpoints (no-redo across shared state), via the engine.
   local comp
   comp="$(CS_REPO="$repo" CS_LIB="$LIB_DIR" CS_HAID="$haid" CS_SURF="$(printf '%s\n' "${surfaces[@]}")" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs
@@ -272,10 +278,10 @@ ok, collisions = cs.precheck_surfaces(surfaces, os.environ["CS_HAID"], repo_root
 print(json.dumps({"ok": ok, "collisions": collisions}, sort_keys=True))
 PYEOF
 )"
-  if [ "$(printf '%s' "$comp" | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["ok"])' 2>/dev/null)" = "False" ]; then
+  if [ "$(printf '%s' "$comp" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin)["ok"])' 2>/dev/null)" = "False" ]; then
     collision=1
     echo "NO-REDO: a requested surface was already COMPLETED by a teammate (per their checkpoint):" >&2
-    printf '%s' "$comp" | "$PY" -c '
+    printf '%s' "$comp" | "$PY" -I -c '
 import json, sys
 for c in json.load(sys.stdin)["collisions"]:
     print("  %r overlaps %r held by %s (%s, phase %s, %s%%)" % (
@@ -310,6 +316,7 @@ cmd_resume() {
   # 1. read the dropped teammate's last shared checkpoint.
   local rec
   rec="$(CS_REPO="$repo" CS_LIB="$LIB_DIR" CS_HAID="$haid" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs
@@ -323,7 +330,7 @@ PYEOF
   local still_active=0
   if [ -x "$CLAIM_BIN" ]; then
     if ( cd "$repo" && "$CLAIM_BIN" list --json 2>/dev/null ) \
-         | "$PY" -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('haid')=='$haid' for c in d) else 1)"; then
+         | "$PY" -I -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('haid')=='$haid' for c in d) else 1)"; then
       still_active=1
     fi
   fi
@@ -335,12 +342,12 @@ PYEOF
 
   local me task goal phase head branch surfaces
   me="$(current_haid)"
-  task="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print(json.load(sys.stdin).get("task_ref") or "unknown")')"
-  goal="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print(json.load(sys.stdin).get("active_goal") or "")')"
-  phase="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print(json.load(sys.stdin).get("phase") or "unknown")')"
-  head="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print(json.load(sys.stdin).get("head_sha") or "none")')"
-  branch="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print(json.load(sys.stdin).get("branch") or "unknown")')"
-  surfaces="$(printf '%s' "$rec" | "$PY" -c 'import json,sys;print("\n".join(json.load(sys.stdin).get("claimed_surfaces") or []))')"
+  task="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("task_ref") or "unknown")')"
+  goal="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("active_goal") or "")')"
+  phase="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("phase") or "unknown")')"
+  head="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("head_sha") or "none")')"
+  branch="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("branch") or "unknown")')"
+  surfaces="$(printf '%s' "$rec" | "$PY" -I -c 'import json,sys;print("\n".join(json.load(sys.stdin).get("claimed_surfaces") or []))')"
 
   echo "HANDOFF PLAN — resume $haid's work as $me"
   echo "  task:     $task"

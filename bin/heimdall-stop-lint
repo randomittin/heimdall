@@ -612,7 +612,7 @@ for f in "${PY_FILES[@]:-}"; do
   if ! budget_left; then SKIPPED_BUDGET=$((SKIPPED_BUDGET + 1)); report "$f" "skipped (budget)"; continue; fi
   parts=(); detail=""; fcount=0
   if [ -n "$PY" ]; then
-    run_bounded "$PY" -c 'import ast,sys; ast.parse(open(sys.argv[1],"rb").read(), sys.argv[1])' "$f"; out="$(tool_out)"; add_tool "python3 ast"
+    run_bounded "$PY" -I -c 'import ast,sys; ast.parse(open(sys.argv[1],"rb").read(), sys.argv[1])' "$f"; out="$(tool_out)"; add_tool "python3 ast"
     if [ "$RUN_RC" -eq 0 ]; then parts+=("ast ok")
     elif [ "$RUN_TIMEOUT" -eq 1 ]; then parts+=("ast timed out")
     elif [ "$RUN_RC" -eq 1 ] && grep -qE '(Syntax|Indentation|Tab)Error:' <<<"$out"; then

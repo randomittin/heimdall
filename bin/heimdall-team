@@ -148,11 +148,11 @@ SHARED_FILE="$TEAM_DIR/team.shared.json"   # LEGACY committed secret (read-only 
 
 # ── Primitives (secret crosses to python via ENV, never argv) ───────────────────
 # Mint 32 random bytes -> base64url (43 chars, no padding) == secrets.token_urlsafe(32).
-mint_secret() { "$PY" -c 'import secrets; print(secrets.token_urlsafe(32))'; }
+mint_secret() { "$PY" -I -c 'import secrets; print(secrets.token_urlsafe(32))'; }
 
 # team_id = sha256("heimdall-team\0"+secret)[:32] — MUST match the server byte-for-byte.
 team_id_of() { # $1 = secret (via env, not argv)
-  HMD_TEAM_SEC="$1" "$PY" - <<'PYEOF'
+  HMD_TEAM_SEC="$1" "$PY" -I - <<'PYEOF'
 import hashlib, os
 s = os.environ["HMD_TEAM_SEC"]
 print(hashlib.sha256(b"heimdall-team\x00" + s.encode("utf-8")).hexdigest()[:32])
@@ -161,7 +161,7 @@ PYEOF
 
 # Resolve owner/repo (a github slug) from a remote URL — https / ssh / scp forms.
 github_slug_of() { # $1 = remote url
-  HMD_ORIGIN="$1" "$PY" - <<'PYEOF'
+  HMD_ORIGIN="$1" "$PY" -I - <<'PYEOF'
 import os, re, sys
 u = (os.environ.get("HMD_ORIGIN") or "").strip()
 u = re.sub(r"\.git$", "", u)
@@ -188,7 +188,7 @@ current_identity() {
 # Read the existing owner (haid<TAB>handle) out of team.json, tab-only if none.
 read_owner() {
   [ -f "$TEAM_FILE" ] || { printf '\t'; return; }
-  HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+  HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     o = (json.load(open(os.environ["HMD_TEAM_FILE"])).get("owner") or {})
@@ -205,7 +205,7 @@ PYEOF
 # (joining someone ELSE's team) leaves owner unset while `new`/`rotate` record it.
 write_team() { # $1=secret  $2=source ; owner via HMD_TEAM_OWNER_HAID/_HANDLE env
   mkdir -p "$TEAM_DIR" 2>/dev/null || { echo "heimdall-team: cannot create $TEAM_DIR" >&2; exit 2; }
-  if ! HMD_TEAM_SEC="$1" HMD_TEAM_SRC="${2:-}" HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+  if ! HMD_TEAM_SEC="$1" HMD_TEAM_SRC="${2:-}" HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os, time
 sec = os.environ["HMD_TEAM_SEC"]
 src = os.environ.get("HMD_TEAM_SRC") or ""
@@ -240,7 +240,7 @@ PYEOF
 # team.json (source new|join) wins; else the legacy committed team.shared.json;
 # else an auto-solo/legacy team.json; else nothing.
 _resolve() { # $1 = secret|info
-  HMD_PERSONAL="$TEAM_FILE" HMD_SHARED="$SHARED_FILE" HMD_WANT="$1" "$PY" - <<'PYEOF'
+  HMD_PERSONAL="$TEAM_FILE" HMD_SHARED="$SHARED_FILE" HMD_WANT="$1" "$PY" -I - <<'PYEOF'
 import json, os, sys
 def rd(p):
     try:
@@ -535,7 +535,7 @@ EOF
 resolve_cp_url() {
   local url="${HEIMDALL_CP_URL:-${BASE_URL:-}}"
   if [ -z "$url" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.heimdall/cp-endpoint.json" ]; then
-    url="$(HMD_CFG="$HOME/.heimdall/cp-endpoint.json" "$PY" - <<'PYEOF'
+    url="$(HMD_CFG="$HOME/.heimdall/cp-endpoint.json" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     sys.stdout.write(json.load(open(os.environ["HMD_CFG"])).get("url") or "")
@@ -563,7 +563,7 @@ cp_severed() {
 # SessionStart once formed).
 team_has_auto_id() {
   [ -f "$TEAM_FILE" ] || return 1
-  HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+  HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     d = json.load(open(os.environ["HMD_TEAM_FILE"]))
@@ -576,7 +576,7 @@ PYEOF
 # Read the GitHub-formed team (team_id<TAB>mode<TAB>project) out of team.json; tabs only if none.
 read_auto() {
   [ -f "$TEAM_FILE" ] || { printf '\t\t'; return; }
-  HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+  HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os, sys
 try:
     d = json.load(open(os.environ["HMD_TEAM_FILE"]))
@@ -592,7 +592,7 @@ PYEOF
 # whatever the secret path set — the auto marker lives under `auto.source == "auto-github"`.
 persist_team_id() { # $1=team_id  $2=mode  $3=project
   mkdir -p "$TEAM_DIR" 2>/dev/null || { echo "heimdall-team: cannot create $TEAM_DIR" >&2; return 2; }
-  HMD_TID="$1" HMD_MODE="${2:-}" HMD_PROJ="${3:-}" HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+  HMD_TID="$1" HMD_MODE="${2:-}" HMD_PROJ="${3:-}" HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os, time
 path = os.environ["HMD_TEAM_FILE"]
 try:
@@ -682,7 +682,8 @@ gh_auto() { # $1 = loud|quiet
   local RES
   RES="$(HMD_URL="$URL" HMD_REPO="$SLUG" HMD_GH_USER="$GH_USER" HMD_GH_PROOF="$GH_PROOF" \
          HMD_HAID="$HAID" HMD_SEED_FILE="$SEED_FILE" HMD_LIB="$LIB_DIR" \
-         hmd_signed_exec "$PY" - <<'PYEOF'
+         hmd_signed_exec "$PY" -E - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 import secrets, time
 import urllib.error
@@ -918,7 +919,7 @@ cmd_status() { # $@ passed through (--json)
     if [ -n "$AUTO_TID" ]; then
       if [ -n "$AS_JSON" ]; then
         HMD_TEAM_TID="$AUTO_TID" HMD_TEAM_MODE="$AUTO_MODE" HMD_TEAM_PROJ="$AUTO_PROJ" \
-        HMD_TEAM_FILE="$TEAM_FILE" "$PY" - <<'PYEOF'
+        HMD_TEAM_FILE="$TEAM_FILE" "$PY" -I - <<'PYEOF'
 import json, os
 print(json.dumps({
     "configured": True,
@@ -966,7 +967,7 @@ PYEOF
   if [ -n "$AS_JSON" ]; then
     HMD_TEAM_TID="$TID" HMD_TEAM_CREATED="$CREATED" HMD_TEAM_SOURCE="$SOURCE" \
     HMD_TEAM_FILE="$SRCPATH" HMD_TEAM_VIS="$VIS" HMD_TEAM_TRACKED="$TRACKED" \
-    HMD_TEAM_MODE="$MODE" HMD_TEAM_OH="$OH" HMD_TEAM_OHNAME="$OHNAME" "$PY" - <<'PYEOF'
+    HMD_TEAM_MODE="$MODE" HMD_TEAM_OH="$OH" HMD_TEAM_OHNAME="$OHNAME" "$PY" -I - <<'PYEOF'
 import json, os
 created = os.environ.get("HMD_TEAM_CREATED") or ""
 oh = os.environ.get("HMD_TEAM_OH") or ""

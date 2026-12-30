@@ -65,6 +65,8 @@
 # those degrade to an honest empty / file-level result.
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
@@ -141,6 +143,7 @@ case "$CMD" in
   scan)
     REPO="$REPO" WITH_SYMBOLS="$WITH_SYMBOLS" DO_RECORD="$DO_RECORD" \
     QUIET="$QUIET" COLLISIONS_DIR="$COLLISIONS_DIR" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys, datetime
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import collision as C
@@ -176,6 +179,7 @@ PYEOF
   query)
     REPO="$REPO" TARGET="$TARGET" WITH_SYMBOLS="$WITH_SYMBOLS" \
     QUIET="$QUIET" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import collision as C
@@ -196,6 +200,7 @@ PYEOF
   record)
     REPO="$REPO" WITH_SYMBOLS="$WITH_SYMBOLS" \
     COLLISIONS_DIR="$COLLISIONS_DIR" LIB="$LIB" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys, datetime
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import collision as C

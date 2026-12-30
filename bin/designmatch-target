@@ -21,6 +21,8 @@
 #   4  runtime error (missing lib / interpreter)
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 # Resolve this script's own dir (RELOCATABLE — no baked path).
 SELF="$0"
@@ -54,6 +56,7 @@ case "$CMD" in
     ;;
   list)
     PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PY" - <<'PY'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import designmatch_targets as t
 for name in t.available():
     tgt = t.get_target(name)
@@ -65,6 +68,7 @@ PY
     TARGET="$1"
     set +e
     OUT="$(PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PY" - "$TARGET" <<'PY' 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 import sys
 import designmatch_targets as t
 try:
@@ -93,6 +97,7 @@ PY
 
     set +e
     GEN="$(PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PY" - "$TARGET" "$SCREEN" "$CANON" <<'PY' 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 import sys
 import designmatch_targets as t
 

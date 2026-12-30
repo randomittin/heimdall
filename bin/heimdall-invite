@@ -133,7 +133,7 @@ TEAM_FILE="$TEAM_DIR/team.json"
 # (matches heimdall-presence/heimdall-team), then jq, then a grep fallback.
 read_team_secret() {
   if [ -n "$PY" ]; then
-    HMD_INV_TEAM="$TEAM_FILE" "$PY" - <<'PYEOF' 2>/dev/null
+    HMD_INV_TEAM="$TEAM_FILE" "$PY" -I - <<'PYEOF' 2>/dev/null
 import json, os, sys
 try:
     d = json.load(open(os.environ["HMD_INV_TEAM"]))
@@ -191,7 +191,7 @@ read_cfg_url() {
   local cfg="${HOME:-}/.heimdall/cp-endpoint.json"
   [ -n "${HOME:-}" ] && [ -f "$cfg" ] || { printf ''; return 0; }
   if [ -n "$PY" ]; then
-    HMD_INV_CFG="$cfg" "$PY" - <<'PYEOF' 2>/dev/null
+    HMD_INV_CFG="$cfg" "$PY" -I - <<'PYEOF' 2>/dev/null
 import json, os, sys
 try:
     sys.stdout.write(str(json.load(open(os.environ["HMD_INV_CFG"])).get("url") or ""))
@@ -217,7 +217,7 @@ resolve_repo_slug() {
     if command -v jq >/dev/null 2>&1; then
       raw="$(jq -r '.repository // .homepage // ""' "$MANIFEST" 2>/dev/null || true)"
     elif [ -n "$PY" ]; then
-      raw="$(HMD_INV_CFG="$MANIFEST" "$PY" - <<'PYEOF' 2>/dev/null
+      raw="$(HMD_INV_CFG="$MANIFEST" "$PY" -I - <<'PYEOF' 2>/dev/null
 import json, os, sys
 try:
     d = json.load(open(os.environ["HMD_INV_CFG"]))

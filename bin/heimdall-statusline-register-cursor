@@ -172,7 +172,7 @@ CFG="${HEIMDALL_CURSOR_CLI_CONFIG:-$HOME/.cursor/cli-config.json}"
 # JSON at all).
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped'; exit 0; }
-  STATE="$(HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
+  STATE="$(HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 path = os.environ["HMD_SL_CFG"]
@@ -237,7 +237,7 @@ if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
 fi
 
 if [ "$SUB" = status ]; then
-  HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped'
+  HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null || printf 'skipped'
 import json, os
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
@@ -259,7 +259,7 @@ fi
 # ── register: idempotent, atomic, custom-preserving merge. Only the `statusLine`
 # key is ever read or written; every sibling key (including a live `authInfo`) is
 # round-tripped byte-for-byte via the same dict, never inspected or logged. ──
-STATE="$(HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
+STATE="$(HMD_SL_TARGET="$ROOT/bin/heimdall-statusline" HMD_SL_CFG="$CFG" python3 -I - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 target = os.environ["HMD_SL_TARGET"]

@@ -274,7 +274,7 @@ if [ -n "$FALLBACK_URL" ]; then
       [ -n "$_tf2" ] && [ -r "$_tf2" ] || exit 0
       curl -s --max-time 5 -H "Authorization: Bearer $(cat "$_tf2")" \
         "$FALLBACK_URL/v1/models" 2>/dev/null |
-      python3 -c '
+      python3 -I -c '
 import json,sys,os
 want = os.environ.get("ANTHROPIC_MODEL","")
 try:

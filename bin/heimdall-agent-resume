@@ -719,7 +719,7 @@ _agy_interrupted_json() {
   local hmd_home="${HEIMDALL_HOME:-${HOME:-}/.heimdall}"
   local sdir="$hmd_home/agy-subagents"
   [ -d "$sdir" ] && [ -n "$AR_PY" ] || { echo '[]'; return 0; }
-  "$AR_PY" - "$sdir" "$repo" "$session" "$mode" <<'PY' 2>/dev/null || echo '[]'
+  "$AR_PY" -I - "$sdir" "$repo" "$session" "$mode" <<'PY' 2>/dev/null || echo '[]'
 import json, os, sys
 sdir, repo, session, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 ACTIVE = {"active", "running", "interrupted", "interrupted_quota", "interrupted_error"}
@@ -825,7 +825,7 @@ cmd_reinitiate_plan() {
   printf '%s' "$claude_json" > "$tmp_claude"
   printf '%s' "$agy_json" > "$tmp_agy"
 
-  "$AR_PY" - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
+  "$AR_PY" -I - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
 import importlib.util, json, os, stat, subprocess, sys
 
 repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s, lib_dir = sys.argv[1:9]

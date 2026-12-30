@@ -886,7 +886,7 @@ _enumerate_agy_subagents() {
   local py=""
   py="$(command -v python3 2>/dev/null || true)"
   [ -n "$py" ] || return 0
-  "$py" - "$sdir" "$NOW" "${HMD_AGENT_CWD:-$PWD}" <<'PY' 2>/dev/null || true
+  "$py" -I - "$sdir" "$NOW" "${HMD_AGENT_CWD:-$PWD}" <<'PY' 2>/dev/null || true
 import json, os, sys
 sdir, now, cwd = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 try:

@@ -194,7 +194,7 @@ assemble_payload() {
   handle="$("$IDENTITY_BIN" current 2>/dev/null || git -C "$repo" config user.name 2>/dev/null || echo "unknown")"
   REPO_DIR="$repo" REPO_REF="$repo_ref" STAGE="$stage" \
   GOAL_TXT="$goal" GITLOG_TXT="$gitlog" HANDLE_TXT="$handle" \
-  "$PY" - <<'PYEOF'
+  "$PY" -I - <<'PYEOF'
 import json, os, re, shutil, time
 
 repo   = os.environ["REPO_DIR"]
@@ -310,7 +310,7 @@ PYEOF
 scan_stage() {
   local stage="$1" f rc
   # layer 1 — the always-on built-in shape scan over the whole payload.
-  if ! STAGE="$stage" "$PY" - <<'PYEOF'
+  if ! STAGE="$stage" "$PY" -I - <<'PYEOF'
 import os, re, sys
 
 stage = os.environ["STAGE"]

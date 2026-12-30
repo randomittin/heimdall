@@ -123,7 +123,7 @@ fi
 canonical_dir() {
   local d="$1"
   ( cd "$d" 2>/dev/null && pwd -P ) 2>/dev/null && return 0
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$d" 2>/dev/null && return 0
+  python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$d" 2>/dev/null && return 0
   return 1
 }
 

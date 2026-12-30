@@ -25,6 +25,8 @@
 # the ladder self-heals the burn with barely-perceptible wall latency. Exit 0 on a completed run.
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$0"
 if command -v readlink >/dev/null 2>&1; then
@@ -93,6 +95,7 @@ receipt attempt "" "daily cost job started"
 LIB_DIR="$LIB_DIR" DAILY_USD="$DAILY_USD" READS="$READS" WRITES="$WRITES" \
 REQUESTS="$REQUESTS" DAU="$DAU" HOME_DIR="$HOME_DIR" SET_LADDER="$SET_LADDER" \
 NOTIFY="$NOTIFY" JSON="$JSON" "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json
 import os
 import sys

@@ -545,7 +545,7 @@ apply_switch_fallback_env() {
   local fb_state_json fb_state
   fb_state_json="$(heimdall-fallback --repo "$WORK_DIR" status --json 2>/dev/null || true)"
   [ -n "$fb_state_json" ] || return 0
-  fb_state="$(printf '%s' "$fb_state_json" | python3 -c '
+  fb_state="$(printf '%s' "$fb_state_json" | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("state", ""))
@@ -634,7 +634,7 @@ _tele_run_id() {
 # `date +%s` * 1000 — never a bogus literal-N string.
 _tele_now_ms() {
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null && return 0
+    python3 -I -c 'import time;print(int(time.time()*1000))' 2>/dev/null && return 0
   fi
   local s; s="$(date +%s 2>/dev/null || echo 0)"
   printf '%s' "$(( s * 1000 ))"
@@ -713,11 +713,11 @@ f1_orient() {
     local fd_json
     fd_json="$("$fd" classify --json "$WORK_DIR" 2>/dev/null || true)"
     if [ -n "$fd_json" ]; then
-      F1_CONTEXT="$(printf '%s' "$fd_json" | python3 -c 'import json,sys;
+      F1_CONTEXT="$(printf '%s' "$fd_json" | python3 -I -c 'import json,sys;
 try:
  d=json.load(sys.stdin); print(d.get("context",""))
 except Exception: print("")' 2>/dev/null)"
-      F1_ROUTE="$(printf '%s' "$fd_json" | python3 -c 'import json,sys;
+      F1_ROUTE="$(printf '%s' "$fd_json" | python3 -I -c 'import json,sys;
 try:
  d=json.load(sys.stdin); print(d.get("route",""))
 except Exception: print("")' 2>/dev/null)"
@@ -1207,7 +1207,7 @@ _heimdall_remove_dream_schedule() {
 #          caller's case table); always exits 0 so a python failure degrades to an
 #          empty report rather than aborting the uninstall.
 _heimdall_statusline_splice() {
-  HMD_SL_SETTINGS="$1" python3 - <<'PY' 2>/dev/null || true
+  HMD_SL_SETTINGS="$1" python3 -I - <<'PY' 2>/dev/null || true
 import contextlib, json, os, shutil, sys, tempfile, time
 from json.decoder import scanstring
 
@@ -5556,7 +5556,7 @@ _update_cache_file() {
 _update_semver_cmp() {
   local installed="$1" latest="$2"
   command -v python3 >/dev/null 2>&1 || { printf 'current\n'; return 0; }
-  INST="$installed" LATE="$latest" python3 - <<'PYEOF'
+  INST="$installed" LATE="$latest" python3 -I - <<'PYEOF'
 import os, re, sys
 def parse(v):
     m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)$', (v or '').strip())
@@ -5620,7 +5620,7 @@ _update_print_from_cache() {
   [ -f "$cache" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   local latest
-  latest="$(CACHE="$cache" python3 - <<'PYEOF'
+  latest="$(CACHE="$cache" python3 -I - <<'PYEOF'
 import json, os, sys
 try:
     with open(os.environ['CACHE']) as fh:
@@ -5659,7 +5659,7 @@ check_for_update() {
   # only affects the NEXT launch.
   local fresh=0
   if [ -f "$cache" ] && command -v python3 >/dev/null 2>&1; then
-    fresh="$(CACHE="$cache" python3 - <<'PYEOF'
+    fresh="$(CACHE="$cache" python3 -I - <<'PYEOF'
 import json, os, time
 try:
     with open(os.environ['CACHE']) as fh:
@@ -6072,7 +6072,7 @@ capture_and_emit_usage() {
   # preserves the cost null/number distinction. Uncapturable => usage_available
   # false + zeros + a reason. NEVER fabricates.
   if command -v python3 >/dev/null 2>&1; then
-    CAP="${cap:-}" python3 - "$out" "$model" <<'PYEOF'
+    CAP="${cap:-}" python3 -I - "$out" "$model" <<'PYEOF'
 import json, os, sys
 out, model = sys.argv[1:3]
 cap = os.environ.get("CAP", "")
@@ -6282,7 +6282,7 @@ _hmd_print_json_result() {
   local capfile="$1"
   [ -f "$capfile" ] || return 0
   if command -v python3 >/dev/null 2>&1; then
-    CAPFILE="$capfile" python3 - <<'PYEOF'
+    CAPFILE="$capfile" python3 -I - <<'PYEOF'
 import json, os, sys
 capfile = os.environ.get("CAPFILE", "")
 try:
@@ -7012,7 +7012,7 @@ check_reuse_halt() {
   #                                 null, degraded, error)
   #   "LOW <pct_int> <dups>"     -> fire the halt-warn (real measurement < floor)
   local verdict
-  verdict="$(python3 - "$rec" "$REUSE_HALT_THRESHOLD" <<'PYEOF'
+  verdict="$(python3 -I - "$rec" "$REUSE_HALT_THRESHOLD" <<'PYEOF'
 import json, sys
 try:
     with open(sys.argv[1]) as fh:

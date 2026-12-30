@@ -63,6 +63,8 @@
 # EXIT CODES: 0 ok (every unmeasured case included), 2 usage error, 5 infrastructure (python3 or
 # the hmd libraries are missing, or the receipt schema is unusable).
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$0"
 if command -v readlink >/dev/null 2>&1; then
@@ -99,6 +101,7 @@ if [ -z "$PY" ]; then
 fi
 
 exec "$PY" - "$LIB_DIR" "$JSON" "$EVIDENCE" "$RECEIPTS" "$BENCH" <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import datetime
 import json
 import math

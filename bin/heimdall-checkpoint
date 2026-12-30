@@ -122,6 +122,8 @@
 #        "PLUGIN=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; CKPT=\"$PLUGIN/bin/heimdall-checkpoint\"; if [ -x \"$CKPT\" ] && { [ -d .planning ] || [ -f heimdall-state.json ]; }; then \"$CKPT\" write . >/dev/null 2>&1 || true; fi; ..." }] }]
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 BEGIN_MARK="<!-- heimdall-auto-checkpoint:begin -->"
 END_MARK="<!-- heimdall-auto-checkpoint:end -->"
@@ -887,6 +889,7 @@ _publish_shared() {
   CS_PROJECT="$project_dir" CS_LIB="$lib" CS_HAID="$haid" CS_BRANCH="$branch" \
   CS_HEAD="$head_sha" CS_PHASE="$phase" CS_GOAL="$goal" \
   "$py" - <<'PYEOF' >/dev/null 2>&1 || true
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, re, sys
 sys.path.insert(0, os.environ["CS_LIB"])
 import checkpoint_share as cs

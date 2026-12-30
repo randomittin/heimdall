@@ -536,7 +536,7 @@ resolve_signals() {
   local blob="$1"
   [ -n "$blob" ] || { echo ". - 0"; return; }
   if [ -n "$PY3" ]; then
-    printf '%s' "$blob" | "$PY3" -c '
+    printf '%s' "$blob" | "$PY3" -I -c '
 import json, os, sys
 try:
     b = json.load(sys.stdin)

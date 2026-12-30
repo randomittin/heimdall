@@ -58,6 +58,8 @@
 # Exit status: 0 ok · 2 usage error / cred-needed (--request) · 1 fail-closed (no cred,
 #              timeout, not enrolled, transport/HTTP refusal).
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 BINDIR="$(dirname "$SELF")"
@@ -139,7 +141,7 @@ CP_URL=""; CP_HAID=""; CP_SEED_FILE=""
 resolve_cp_wire() {
   local cfg_url=""
   if [ -n "$PY" ] && [ -f "$CP_ENDPOINT_JSON" ]; then
-    cfg_url="$("$PY" - "$CP_ENDPOINT_JSON" 2>/dev/null <<'PYEOF' || true
+    cfg_url="$("$PY" -I - "$CP_ENDPOINT_JSON" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     print((json.load(open(sys.argv[1])).get("url") or ""))
@@ -187,7 +189,7 @@ ensure_enrolled() {
 # timestamp. This powers `--status` + idempotency WITHOUT ever storing/reading a value.
 marker_get_cred_kind() {
   [ -n "$PY" ] && [ -f "$CONNECT_STATE" ] || { printf ''; return 0; }
-  "$PY" - "$CONNECT_STATE" <<'PYEOF' 2>/dev/null || printf ''
+  "$PY" -I - "$CONNECT_STATE" <<'PYEOF' 2>/dev/null || printf ''
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -201,7 +203,7 @@ marker_write_cred() {
   local kind="$1"
   [ -n "$PY" ] || return 0
   mkdir -p "$(dirname "$CONNECT_STATE")" 2>/dev/null || true
-  MK_KIND="$kind" MK_DEST="$CONNECT_STATE" "$PY" - <<'PYEOF' || true
+  MK_KIND="$kind" MK_DEST="$CONNECT_STATE" "$PY" -I - <<'PYEOF' || true
 import json, os, time
 dest = os.environ["MK_DEST"]
 try:
@@ -220,7 +222,7 @@ marker_write_install() {
   local iid="$1" repo="$2"
   [ -n "$PY" ] || return 0
   mkdir -p "$(dirname "$CONNECT_STATE")" 2>/dev/null || true
-  MK_IID="$iid" MK_REPO="$repo" MK_DEST="$CONNECT_STATE" "$PY" - <<'PYEOF' || true
+  MK_IID="$iid" MK_REPO="$repo" MK_DEST="$CONNECT_STATE" "$PY" -I - <<'PYEOF' || true
 import json, os, time
 dest = os.environ["MK_DEST"]
 try:
@@ -240,7 +242,7 @@ PYEOF
 # (bug #23 — `claude setup-token` prints a DECORATED blob). Prints the clean token, or
 # NOTHING when zero / junk / ambiguous. Nothing of the token is otherwise emitted.
 extract_token_py() {
-  LIB="$LIB" "$PY" - <<'PYEOF'
+  LIB="$LIB" "$PY" -I - <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 import claude_cred
@@ -260,6 +262,7 @@ PYEOF
 register_py() {
   LIB="$LIB" CP_URL="$CP_URL" CP_HAID="$CP_HAID" CP_SEED_FILE="$CP_SEED_FILE" \
   hmd_signed_exec "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, secrets, sys, time
 import urllib.error, urllib.request
 
@@ -403,7 +406,7 @@ do_status() {
   resolve_cp_wire
   [ -n "$PY" ] && [ -f "$CONNECT_STATE" ] || { say "not connected — run \`hmd connect\` to register your Claude credential (30s)"; return 0; }
   local out
-  out="$("$PY" - "$CONNECT_STATE" <<'PYEOF' 2>/dev/null || true
+  out="$("$PY" -I - "$CONNECT_STATE" <<'PYEOF' 2>/dev/null || true
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))

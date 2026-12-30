@@ -289,7 +289,7 @@ advice_for() {
 PYTHON_ERR=""
 probe_python() {
   local py="$1" err
-  if err="$("$py" -c 'import sys' 2>&1 >/dev/null)"; then
+  if err="$("$py" -I -c 'import sys' 2>&1 >/dev/null)"; then
     return 0
   fi
   PYTHON_ERR="${err:-$py could not execute}"

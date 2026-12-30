@@ -2906,7 +2906,7 @@ ACCT_PY_END
 # _acct OP [ARG..] -- one call of ACCT_PY. 9 when python3 or the library is missing.
 _acct() {
   [ -n "$PY3" ] && [ -r "$LIB_DIR/hmd_account_sync.py" ] || return 9
-  "$PY3" -c "$ACCT_PY" "$LIB_DIR" "$@"
+  "$PY3" -I -c "$ACCT_PY" "$LIB_DIR" "$@"
 }
 
 _acct_sync_off() {

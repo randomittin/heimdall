@@ -13,7 +13,7 @@ export HMD_SIGIL_DIR="$HERE"
 # Slurp stdin (may be empty); hand it to python as argv so the heredoc owns stdin.
 JSON="$(cat 2>/dev/null || true)"
 
-HMD_JSON="$JSON" python3 - <<'PY' 2>/dev/null || { printf '\033[38;2;34;211;238m◉\033[0m \033[38;2;90;100;114mwatching\033[0m\n'; exit 0; }
+HMD_JSON="$JSON" python3 -I - <<'PY' 2>/dev/null || { printf '\033[38;2;34;211;238m◉\033[0m \033[38;2;90;100;114mwatching\033[0m\n'; exit 0; }
 import os, json, importlib.util
 
 HERE = os.environ["HMD_SIGIL_DIR"]
