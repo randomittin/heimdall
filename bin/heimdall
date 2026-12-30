@@ -85,6 +85,11 @@ _heimdall_relaunch_quiet() {
 }
 _heimdall_relaunch_quiet
 
+# The task `hmd new` hands the session it opens: out of the environment before this launcher starts anything, so only that first session gets it
+# (bin/lib/hmd_supervise.sh); heimdall-wrap is handed it back below.
+_HMD_SV_TASK="${HMD_NEW_SESSION_TASK:-}"
+unset HMD_NEW_SESSION_TASK
+
 # Early default for PERMISSION_FLAG — same default the flag-parsing block at
 # ~line 2806 sets unconditionally before its own --auto check. That block only
 # runs on the default/no-recognized-flag launch path; early-exit branches like
@@ -119,6 +124,7 @@ _hmd_normalize_backend() {
   esac
 }
 _HMD_BACKEND_EXPLICIT=0
+_HMD_ENV_EXEC_BACKEND="${HMD_EXEC_BACKEND:-}"  # the user's own, before anything here derives one
 if [ -n "${HMD_BACKEND:-}" ]; then
   _HMD_BACKEND_EXPLICIT=1
 fi
@@ -2214,6 +2220,8 @@ _hmd_select_backend_interactive() {
 
 _hmd_resolve_backend_runtime() {
   local subcmd="${1:-}" saved=""
+  # `new` makes a project with no saved choice yet: the directory it is run from must not decide for it
+  [ "$subcmd" != new ] || local WORK_DIR=/dev/null
   if [ "$_HMD_BACKEND_EXPLICIT" -eq 0 ]; then
     if saved="$(_hmd_saved_backend 2>/dev/null)"; then
       HMD_BACKEND="$saved"
@@ -3037,7 +3045,13 @@ case "${1:-}" in
       echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
       exit 1
     fi
-    exec "$NEW_BIN" "$@"
+    # heimdall-new also opens a session in the project it makes: it gets this launcher to start it with, the backend's CLI (checked before
+    # anything is created) and whether the backend was picked by hand; if not, the session starts as a bare `hmd` there would.
+    ensure_node_path
+    # what this launcher derived for itself stays here; what the user set goes with them
+    if [ -n "$_HMD_ENV_EXEC_BACKEND" ]; then export HMD_EXEC_BACKEND="$_HMD_ENV_EXEC_BACKEND"; else unset HMD_EXEC_BACKEND; fi
+    HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
+      exec "$NEW_BIN" "$@"
     ;;
   rename)
     shift
@@ -4233,7 +4247,7 @@ EOF
           # (this shell's own environment is already clean of it), back into the launcher it re-enters, which reads it once more and removes it
           HMD_RELAUNCHED=1 exec "$WRAP_BIN" launch --quiet
         fi
-        exec "$WRAP_BIN" launch
+        HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
       fi
     fi
     ;;
@@ -4677,7 +4691,7 @@ _hmd_launch_external_interactive() {
 
   _heimdall_supervise_prepare "$cleanup_fn"
   local ext_rc=0
-  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" "${ext_args[@]}" || ext_rc=$?
+  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" ${ext_args[@]+"${ext_args[@]}"} || ext_rc=$?  # empty for grok with no model flag
 
   if [ -n "${_HMD_AGY_SIDECAR_PID:-}" ]; then
     kill "$_HMD_AGY_SIDECAR_PID" >/dev/null 2>&1 || true
@@ -5214,7 +5228,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall \"build X\"       Run a task end-to-end in the current directory"
   echo "  heimdall -- <word>       Run a ONE-word task (a lone word alone is read as a command)"
   echo "  heimdall                  Interactive Claude session with heimdall powers"
-  echo "  heimdall new [name]       Start a new project in its own git repo"
+  echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
