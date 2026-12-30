@@ -78,6 +78,21 @@ typedef struct {
 #define FNV1A64_OFFSET 0xcbf29ce484222325ULL
 #define FNV1A64_PRIME  0x100000001b3ULL
 
+/* .planning/metrics.jsonl for appending, never through a link: the repository controls both names, so neither
+ * .planning nor the file may be a symbolic link, and the file must be a regular one with a single name. */
+static FILE *open_metrics(void) {
+    int dir = open(".planning", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir < 0) return NULL;
+    int fd = openat(dir, "metrics.jsonl", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0644);
+    close(dir);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1) { close(fd); return NULL; }
+    FILE *m = fdopen(fd, "a");
+    if (!m) close(fd);
+    return m;
+}
+
 static uint64_t fnv1a_update(uint64_t h, const void *buf, size_t len) {
     const unsigned char *p = (const unsigned char *)buf;
     for (size_t i = 0; i < len; i++) {
@@ -359,7 +374,7 @@ static int do_grade(void) {
     /* Append metric record if .planning/ exists (cwd-relative). */
     struct stat st;
     if (stat(".planning", &st) == 0 && S_ISDIR(st.st_mode)) {
-        FILE *m = fopen(".planning/metrics.jsonl", "a");
+        FILE *m = open_metrics();
         if (m) {
             fprintf(m,
                     "{\"ts\":\"%s\",\"session\":\"%s\",\"metric\":\"parallelism\","

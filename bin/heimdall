@@ -2139,7 +2139,7 @@ _hmd_persist_backend_choice() {
     if [ -x "$selector" ] && command -v jq >/dev/null 2>&1; then
       if "$selector" select "$chosen" "$WORK_DIR" >/dev/null 2>&1; then sdone=1; fi
     fi
-    if [ "$sdone" -eq 0 ] && command -v python3 >/dev/null 2>&1; then
+    if [ "$sdone" -eq 0 ] && python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$WORK_DIR" .planning/ .planning/settings.json >/dev/null 2>&1; then
       mkdir -p "$WORK_DIR/.planning" 2>/dev/null || true
       python3 -I - "$WORK_DIR/.planning/settings.json" "$chosen" "$src" <<'PY' 2>/dev/null || true
 import datetime, json, os, sys, tempfile
@@ -2690,6 +2690,10 @@ case "${1:-}" in
       # ── non-heimdall repo: copy the self-scoping hook into a managed dir ──
       rel_hooks_dir=".heimdall/git-hooks"
       hooks_dir="$repo_root/$rel_hooks_dir"
+      if ! python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$repo_root" .heimdall/git-hooks/ .heimdall/git-hooks/pre-push >/dev/null 2>&1; then
+        printf "  ! .heimdall/git-hooks is not a plain directory of this repository: guard hook not installed\n" >&2
+        return 0
+      fi
       mkdir -p "$hooks_dir"
       dst_hook="$hooks_dir/pre-push"
       cp "$src_hook" "$dst_hook"
@@ -7041,6 +7045,7 @@ emit_reuse_metric() {
   local run_id; run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
   # --before is the pre-run state so commits made DURING the run are diffed too;
   # untracked/uncommitted edits are folded in by the tool's working-tree path.
+  python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$WORK_DIR" .planning/reuse/ >/dev/null 2>&1 || return 0
   "$tool" --repo "$WORK_DIR" --before "$before" --time-limit "$REUSE_TIME_LIMIT" \
           --task "$USER_TASK" --run-id "$run_id" 2>/dev/null || true
   local rec="$WORK_DIR/.planning/reuse/$run_id.json"

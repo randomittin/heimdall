@@ -32,6 +32,7 @@ TMPS=""
 cleanup() { for p in $TMPS; do kill "$p" 2>/dev/null; done; rm -rf "${WORK:-/nonexistent-wake-test}"; }
 trap cleanup EXIT
 WORK="$(mktemp -d)"
+export HEIMDALL_HOME="$WORK/hmd-home"   # scratch key for the sealed fixtures
 
 # newproj -> a repo dir with a private .heimdall/ui, a live companion (connect.json), a fake "claude"
 # process (alive, child of this shell), its status file and its SessionStart registration
@@ -43,7 +44,7 @@ newproj() {
   printf '{"pid":%s,"tty":"/nonexistent-tty","tmux_pane":"","tmux_socket":""}' "$CP" > "$D/.heimdall/ui/wake/$CP.json"; chmod 600 "$D/.heimdall/ui/wake/$CP.json"
   printf '{"mode":"relay","pid_ui":%s,"pid_client":%s,"port":1,"relay":"x","started_at":"t"}\n' "$CP" "$CP" > "$D/.heimdall/app/connect.json"
 }
-rec() { printf '{"id":"%s","ts":1,"text":"%s","source":"%s"}\n' "$1" "$2" "$3" >> "$D/.heimdall/ui/inbox.jsonl"; chmod 600 "$D/.heimdall/ui/inbox.jsonl"; }
+rec() { printf '{"id":"%s","ts":1,"text":"%s","source":"%s"}\n' "$1" "$2" "$3" | python3 -I "$REPO/test/lib/seal-line.py" "$D" >> "$D/.heimdall/ui/inbox.jsonl"; chmod 600 "$D/.heimdall/ui/inbox.jsonl"; }
 # watch MAX_S -- runs the watcher; sets OUT (stderr), RC, EL (seconds)
 watch() {
   local t0 t1; t0=$(date +%s)

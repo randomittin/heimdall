@@ -146,6 +146,7 @@ mkdir -p "$PLUGIN/hooks" "$PLUGIN/bin" "$PROJECT/.planning"
 
 cp "$HOOK_SRC" "$PLUGIN/hooks/heimdall-metric-reminder.sh"
 cp "$METRIC_SRC" "$PLUGIN/bin/heimdall-metric"
+mkdir -p "$PLUGIN/bin/lib" && cp "$REPO/bin/lib/hmd_nofollow_write.py" "$PLUGIN/bin/lib/"   # the marker is written through it
 chmod +x "$PLUGIN/hooks/heimdall-metric-reminder.sh" "$PLUGIN/bin/heimdall-metric"
 
 METRICS="$PROJECT/.planning/metrics.jsonl"

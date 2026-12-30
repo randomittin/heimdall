@@ -69,6 +69,7 @@ mkdir -p "$PLUGIN/bin" "$PROJECT"
 
 cp "$REPO_ROOT/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal-hook"
 cp "$REPO_ROOT/bin/heimdall-journal" "$PLUGIN/bin/heimdall-journal"
+mkdir -p "$PLUGIN/bin/lib" && cp "$REPO_ROOT/bin/lib/hmd_nofollow_write.py" "$PLUGIN/bin/lib/"   # the journal writes through it
 chmod +x "$PLUGIN/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal"
 
 git -C "$PROJECT" init -q

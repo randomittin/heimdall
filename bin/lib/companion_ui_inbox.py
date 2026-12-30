@@ -512,10 +512,13 @@ def append(root, text):
     record = {"id": str(uuid.uuid4()), "ts": time.time(), "text": text, "source": "companion"}
     typed_on_phone = not text.lstrip().startswith(SYSTEM_NOTICE_PREFIX)
     ask = open_ask(root) if typed_on_phone and _in_paired_relay_client(root) else None
-    key = _seal_key() if ask is not None else None
-    if key is not None:
+    key, line_seal = _seal_key(), _sibling("hmd_inbox_seal")
+    if key is None or line_seal is None:   # an unsealed line is never delivered: say so to the sender now
+        raise InboxError("unsealed", "cannot seal the message: no usable key under $HEIMDALL_HOME/app, nothing written")
+    if ask is not None:
         record["answers"] = ask["id"]
         record["sig"] = _seal(key, record["id"], record["ts"], text, ask["id"])
+    record["seal"] = line_seal.line_seal(key, root, record)
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
     state = _state()
     with state.lock(root, UI_DIR, LOCK_NAME):
@@ -549,18 +552,22 @@ def _rotate_if_oversized(root, max_bytes):
     state.rename(root, UI_DIR, DELIVERED_NAME, DELIVERED_NAME + ".1")
 
 
-def _stamp_delivered(raw_lines, delivered_at, via=None):
+def _stamp_delivered(raw_lines, delivered_at, via=None, root=None):
     """The archive form of a popped batch: every line that is a JSON object gains
     `delivered_at` (the receipt delivered_receipts() reads back) and, for a known `via`
     (VIA_VALUES), who dequeued it; any other line is kept as it was, so a pop never
     silently loses a byte."""
     out = []
+    seals = _sibling("hmd_inbox_seal") if root is not None else None
+    key = seals.read_key(_state()) if seals is not None else None
     for line in raw_lines:
         try:
             obj = json.loads(line)
         except ValueError:
             obj = None
         if isinstance(obj, dict):
+            if seals is not None and not seals.sealed(key, root, obj):
+                obj["unverified"] = True   # delivery refuses it, so it is never reported to the phone as delivered
             obj["delivered_at"] = delivered_at
             if via in VIA_VALUES:
                 obj["via"] = via
@@ -586,7 +593,7 @@ def pop_all(root, via=None):
             return []
         delivered_at = round(time.time(), 3)
         _rotate_if_oversized(root, MAX_INBOX_BYTES)
-        batch = "".join(_stamp_delivered(raw_lines, delivered_at, via)).encode("utf-8", "surrogateescape")
+        batch = "".join(_stamp_delivered(raw_lines, delivered_at, via, root)).encode("utf-8", "surrogateescape")
         # The archive is written (and fsync'ed) BEFORE anything is dequeued: a refusal here -- a link at the archive, a
         # directory of another account's -- raises with every message still pending in inbox.jsonl.
         state.append(root, UI_DIR, DELIVERED_NAME, batch)
@@ -629,7 +636,7 @@ def _read_receipts(root):
             obj = json.loads(line.decode("utf-8"))
         except ValueError:  # JSONDecodeError and UnicodeDecodeError both
             continue
-        if isinstance(obj, dict) and isinstance(obj.get("id"), str) and _is_number(obj.get("delivered_at")):
+        if isinstance(obj, dict) and isinstance(obj.get("id"), str) and _is_number(obj.get("delivered_at")) and not obj.get("unverified"):
             via = obj.get("via")
             out.append({"id": obj["id"], "delivered_at": obj["delivered_at"],
                         "via": via if via in VIA_VALUES else None})

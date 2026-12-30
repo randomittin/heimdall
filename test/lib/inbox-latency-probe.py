@@ -235,6 +235,13 @@ def trial_tool_boundary(ctx, k, offset):
         shutil.rmtree(repo, ignore_errors=True)
 
 
+def _scratch_home():
+    """The probe's own HEIMDALL_HOME, for this process too: append() here seals with the key the hooks verify."""
+    home = tempfile.mkdtemp(prefix="inbox-probe-home-")
+    os.environ["HEIMDALL_HOME"] = home
+    return home
+
+
 def build_ctx(args):
     root = os.path.abspath(args.root)
     with open(os.path.join(root, "hooks", "hooks.json"), "r", encoding="utf-8") as f:
@@ -247,7 +254,7 @@ def build_ctx(args):
         pre_cmd=wired_command(hooks, "PreToolUse", "heimdall-inbox-deliver"),
         post_cmd=wired_command(hooks, "PostToolUse", "heimdall-inbox-deliver"),
         inbox=load_inbox_module(root),
-        home=tempfile.mkdtemp(prefix="inbox-probe-home-"))
+        home=_scratch_home())
 
 
 def main(argv):

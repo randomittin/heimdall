@@ -25,9 +25,10 @@
 # discipline bin/heimdall-feedback uses), so the gate holds even without gitleaks.
 #
 # FAIL-SAFE DEFAULT + TOGGLE (per-repo, persisted like presence.json):
-#   PRIVATE repo -> ON by default; PUBLIC (or unknown) repo -> OFF by default (a work
-#   narrative on a public branch is a leak class — the auto-join/presence direction).
-#   `context on` / `context off` persist {"enabled": …} in <repo>/.heimdall/context.json;
+#   OFF until the person turns it on: `context on` records that in $HEIMDALL_HOME/context-sync.consent, outside every
+#   repository. <repo>/.heimdall/context.json can only narrow it ({"enabled": false}); a repository cannot turn it on.
+#   An earlier `context on` is still honoured when that file is untracked and this clone has a local hmd/context branch.
+#   `context notice` says once, for a repository that used to sync, that it now needs `context on`.
 #   `context status` prints the decision + effective state.
 #
 # Usage:
@@ -141,34 +142,49 @@ _context_visibility() {
   printf 'unknown'
 }
 
-# EFFECTIVE enabled? explicit decision wins; else PRIVATE => on, PUBLIC/unknown => off.
+# ── the person's own setting, outside every repository ─────────────────────────
+# One repository path per line, under $HEIMDALL_HOME: context-sync.consent (turned on) and context-sync.told (notice given).
+_home_dir() { printf '%s' "${HEIMDALL_HOME:-${HOME:-}/.heimdall}"; }
+_repo_key() { (cd "$1" 2>/dev/null && pwd -P); }
+_listed() { [ -f "$(_home_dir)/$2" ] && grep -qxF -- "$(_repo_key "$1")" "$(_home_dir)/$2"; }
+_list_add() {
+  _listed "$1" "$2" && return 0
+  mkdir -p "$(_home_dir)" 2>/dev/null && printf '%s\n' "$(_repo_key "$1")" >> "$(_home_dir)/$2"
+}
+_list_drop() {
+  local file fresh; file="$(_home_dir)/$2"
+  [ -f "$file" ] || return 0
+  fresh="$(mktemp "$file.XXXXXX")" || return 1
+  grep -vxF -- "$(_repo_key "$1")" "$file" > "$fresh"
+  mv -f "$fresh" "$file"
+}
+
+# An earlier version kept the person's `context on` in the repository only. It still counts when the file cannot have
+# arrived with a clone (untracked, theirs, no link) AND this clone has synced before (a local branch cloning never makes).
+_earlier_opt_in() {
+  local file; file="$(_context_state_file "$1")"
+  [ "$(_context_decision "$1")" = enabled ] && [ ! -L "$(_context_state_dir "$1")" ] && [ ! -L "$file" ] && [ -O "$file" ] \
+    && ! git -C "$1" ls-files --error-unmatch -- ':(icase).heimdall/context.json' >/dev/null 2>&1 \
+    && git -C "$1" rev-parse -q --verify "refs/heads/$CONTEXT_BRANCH" >/dev/null 2>&1
+}
+
+# EFFECTIVE enabled? Only the person's own setting turns it on; the repository's file can only turn it off.
 # Prints "<state>|<reason>" (state is "on" or "off") on stdout — the reason rides the
 # same line so callers get it WITHOUT a shared global (command-substitution runs in a
 # subshell, so a global assignment here would never reach the parent).
 _context_effective() {
-  local repo="$1" decision vis
-  decision="$(_context_decision "$repo")"
-  case "$decision" in
-    enabled)  printf 'on|explicit opt-in (context on)';  return ;;
-    disabled) printf 'off|explicit opt-out (context off)'; return ;;
-  esac
-  vis="$(_context_visibility)"
-  if [ "$vis" = "private" ]; then
-    printf 'on|default ON for a PRIVATE repo'
-  else
-    printf 'off|default OFF for a %s repo (opt in with '\''hmd context on'\'')' "$vis"
+  local repo="$1"
+  if [ "$(_context_decision "$repo")" = disabled ]; then printf 'off|explicit opt-out (context off)'; return; fi
+  if _listed "$repo" context-sync.consent; then printf 'on|explicit opt-in (context on)'; return; fi
+  if _earlier_opt_in "$repo"; then
+    _list_add "$repo" context-sync.consent
+    printf 'on|explicit opt-in (context on, from an earlier version)'; return
   fi
+  printf "off|you have not turned it on for this repository ('hmd context on')"
 }
 
-_write_context_state() {  # atomic 0644 write of context.json ($1=repo, $2=json)
-  local dir file tmp; dir="$(_context_state_dir "$1")"; file="$(_context_state_file "$1")"
-  mkdir -p "$dir" 2>/dev/null || true
-  tmp="$file.tmp.$$"
-  if printf '%s\n' "$2" > "$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$file" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
-  else
-    rm -f "$tmp" 2>/dev/null; return 1
-  fi
+_write_context_state() {  # 0644 write of context.json ($1=repo, $2=json), never through a link
+  printf '%s\n' "$2" | python3 -I "$(dirname "$SELF")/lib/hmd_nofollow_write.py" write --root "$1" --rel .heimdall --name context.json --mode 644
 }
 
 # repo owner/repo ref from the git remote (best-effort; "local/session" fallback).
@@ -533,14 +549,24 @@ case "$CMD" in
     exit $?
     ;;
   on)
-    _write_context_state "$REPO" '{"enabled": true}'
+    _write_context_state "$REPO" '{"enabled": true}' || exit 2
+    _list_add "$REPO" context-sync.consent || { echo "heimdall-context-sync: cannot record your choice under $(_home_dir)" >&2; exit 2; }
     printf 'context-sync: ON for this repo — %s\n' "$(_context_state_file "$REPO")"
     printf 'session state will sync to the %s orphan branch (secret-scanned; main stays clean).\n' "$CONTEXT_BRANCH"
     ;;
   off)
-    _write_context_state "$REPO" '{"enabled": false}'
+    _list_drop "$REPO" context-sync.consent || { echo "heimdall-context-sync: cannot update $(_home_dir)/context-sync.consent" >&2; exit 2; }
+    _write_context_state "$REPO" '{"enabled": false}' || exit 2
     printf 'context-sync: OFF for this repo — %s\n' "$(_context_state_file "$REPO")"
     printf 'no session state will be pushed. Re-enable with: hmd context on\n'
+    ;;
+  notice)
+    RES="$(_context_effective "$REPO")"
+    if [ "${RES%%|*}" = off ] && [ "$(_context_decision "$REPO")" != disabled ] && ! _listed "$REPO" context-sync.told \
+       && { [ "$(_context_decision "$REPO")" = enabled ] || git -C "$REPO" rev-parse -q --verify "refs/heads/$CONTEXT_BRANCH" >/dev/null 2>&1; }; then
+      _list_add "$REPO" context-sync.told \
+        && echo "[heimdall] Context sync is off for this repository until you turn it on yourself: 'hmd context on' pushes session notes to origin's $CONTEXT_BRANCH branch."
+    fi
     ;;
   status)
     DEC="$(_context_decision "$REPO")"; [ -n "$DEC" ] || DEC="undecided"
@@ -557,10 +583,10 @@ case "$CMD" in
     else
       printf '  local ref:  (none yet — no sync has run)\n'
     fi
-    printf '  note: PRIVATE repos are ON by default; PUBLIC repos are OFF until you opt in.\n'
+    printf '  note: OFF until you run context on; the repository file can only turn it off.\n'
     ;;
   *)
-    echo "heimdall-context-sync: unknown subcommand '$CMD' (try: sync | on | off | status)" >&2
+    echo "heimdall-context-sync: unknown subcommand '$CMD' (try: sync | on | off | status | notice)" >&2
     usage >&2
     exit 2
     ;;

@@ -152,6 +152,7 @@ mkdir -p "$PLUGIN/bin" "$PLUGIN/agents" "$PROJECT/.planning"
 
 cp "$HOOK_SRC" "$PLUGIN/bin/heimdall-metric-hook"
 cp "$METRIC_SRC" "$PLUGIN/bin/heimdall-metric"
+mkdir -p "$PLUGIN/bin/lib" && cp "${METRIC_SRC%/*}/lib/hmd_nofollow_write.py" "$PLUGIN/bin/lib/"   # the repository write goes through it
 chmod +x "$PLUGIN/bin/heimdall-metric-hook" "$PLUGIN/bin/heimdall-metric"
 # Deliberately NOT copying bin/lib/dream_data.py: this keeps
 # _relocated_metrics_path() import-failing (by design, caught by heimdall-metric

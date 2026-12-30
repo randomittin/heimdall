@@ -215,18 +215,34 @@ def probe(argv):
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
 
 
+def _seal_module():
+    """bin/lib/hmd_inbox_seal.py beside this script, or None: with none, no record counts."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib", "hmd_inbox_seal.py")
+    try:
+        spec = importlib.util.spec_from_file_location("hmd_inbox_seal", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception:
+        return None
+    return module
+
+
 def pending_ids(root):
     # Ids of pending records the paired phone wrote, from an inbox only our own tooling can have
     # produced (see SECURITY). Message text is never kept: the wake needs only "is there one" and
     # "have I woken for it".
     raw = STATE.read(root, UI_REL, "inbox.jsonl", MAX_INBOX_READ, forbidden=PRIVATE, dir_forbidden=NOT_SHARED)
+    seals = _seal_module()
+    key = seals.read_key(STATE) if seals else None
+    used = set(seals.delivered(STATE)) if seals else set()
     ids = []
-    for line in (raw or b"").decode("utf-8", "replace").splitlines():
+    for line in (raw or b"").decode("utf-8", "replace").split("\n"):
         try:
             rec = json.loads(line)
         except ValueError:
             continue
         if (isinstance(rec, dict) and rec.get("source") == SOURCE and isinstance(rec.get("id"), str)
+                and seals is not None and seals.sealed(key, root, rec) and rec["seal"] not in used   # or nothing would be delivered
                 and rec["id"] and isinstance(rec.get("text"), str) and rec["text"].strip()):
             ids.append(rec["id"])
     return ids

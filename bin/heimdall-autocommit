@@ -142,10 +142,9 @@ main() {
   git commit -m "$subj" -m "Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>" --no-verify >/dev/null 2>&1 || rc=$?
 
   if [ "$rc" -eq 0 ]; then
-    mkdir -p "$top/.heimdall/receipts" 2>/dev/null || true
     printf '%s\tAUTOCOMMIT\t%s\tstaged=%s\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$PHASE" "$staged_csv" \
-      >> "$top/.heimdall/receipts/unproven.log" 2>/dev/null || true
+      | python3 -I "$SELF_DIR/lib/hmd_nofollow_write.py" append --root "$top" --rel .heimdall/receipts --name unproven.log --mode 644 2>/dev/null || true
     printf '\033[33mheimdall auto-commit: gate bypassed (--no-verify); unproven-merge receipt logged -> %s\033[0m\n' \
       "$top/.heimdall/receipts/unproven.log" >&2 2>/dev/null || true
   fi

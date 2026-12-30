@@ -83,7 +83,7 @@ PY
 # reset -- an empty queue, no quota record, an empty marker.
 reset() { rm -rf "$H/.heimdall" "$H/.planning" "$MARK"; mkdir -p "$H/.heimdall/ui"; }
 # queue ID TEXT -- one waiting message.
-queue() { printf '{"id":"%s","ts":1,"text":"%s","source":"test"}\n' "$1" "$2" >> "$H/.heimdall/ui/inbox.jsonl"; }
+queue() { printf '{"id":"%s","ts":1,"text":"%s","source":"test"}\n' "$1" "$2" | python3 -I "$REPO/test/lib/seal-line.py" "$H" >> "$H/.heimdall/ui/inbox.jsonl"; }
 # run SCRIPT MODE PAYLOAD [ARG...] -- as a hook runs it: from the repo, with the repo on PYTHONPATH and in PYTHONSTARTUP.
 run() {
   local script="$1" mode="$2" payload="$3"
@@ -165,6 +165,8 @@ sig = hmac.new(key, b"hmd-inbox-answer-v1\n" + body, hashlib.sha256).hexdigest()
 with open(inbox, "a") as f:
     f.write(json.dumps({"id": rid, "ts": ts, "text": text, "source": "companion", "answers": ans, "sig": sig}) + "\n")
 PY
+  # the line seal the writer adds too, under the key just made
+  python3 -I "$REPO/test/lib/seal-line.py" "$H" < "$H/.heimdall/ui/inbox.jsonl" > "$T/sealed.jsonl" && cat "$T/sealed.jsonl" > "$H/.heimdall/ui/inbox.jsonl"
   OUT="$(run "$1" prompt "$(payload_prompt)" --repo .)"
 }
 
@@ -195,7 +197,7 @@ quota() {
 # A plugin copy without its inbox library: the inline fallback carries the queue, the repo's copy still does not.
 mkdir -p "$T/stripped/bin/lib"
 cp "$BIN" "$T/stripped/bin/heimdall-inbox-deliver"
-for f in hmd_private_state.py hmd_one_shot.py quota_stop.py; do cp "$REPO/bin/lib/$f" "$T/stripped/bin/lib/"; done
+for f in hmd_private_state.py hmd_one_shot.py quota_stop.py hmd_inbox_seal.py; do cp "$REPO/bin/lib/$f" "$T/stripped/bin/lib/"; done
 STRIPPED="$T/stripped/bin/heimdall-inbox-deliver"
 
 n=0
