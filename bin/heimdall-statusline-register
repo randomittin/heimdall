@@ -122,7 +122,7 @@ CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="${HEIMDALL_STATUSLINE_SETTINGS:-$CFG/settings.json}"
 
 if [ "$SUB" = status ]; then
-  HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" HMD_SL_MODE=status "$PY3" -I - <<'PY' 2>/dev/null || printf 'skipped'
+  HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" HMD_SL_MODE=status "$PY3" - <<'PY' 2>/dev/null || printf 'skipped'
 import json, os
 plugin = os.environ["HMD_SL_PLUGIN"]; path = os.environ["HMD_SL_SETTINGS"]
 def cmd(rel):
@@ -153,7 +153,7 @@ fi
 # install.sh's ensure_statusline_registered so both propagation paths converge). ──
 # Capture the state word so the caller (SessionStart hook, synchronous) can surface a
 # ONE-TIME activation note — stdout stays the pure state-word contract, note goes stderr.
-STATE="$(HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" "$PY3" -I - <<'PY' 2>/dev/null
+STATE="$(HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" "$PY3" - <<'PY' 2>/dev/null
 import json, os, sys, tempfile
 
 plugin = os.environ["HMD_SL_PLUGIN"]

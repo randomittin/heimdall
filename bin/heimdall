@@ -1604,7 +1604,7 @@ first_run_setup() {
       _hmd_agy_ensure_plugin || true
       [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
     elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && (cd / && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1) || true
     fi
     _write_setup_marker
     _tele_install_step setup succeeded "$_setup_t0"
@@ -3774,7 +3774,7 @@ EOF
       echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
       exit 1
     fi
-    exec "$CURSOR_SL_BIN" "$@"
+    cd / && exec "$CURSOR_SL_BIN" "$@"    # its python would import from the current directory
     ;;
   agy-statusline)
     shift
@@ -4636,7 +4636,7 @@ _hmd_launch_external_interactive() {
     if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     [ "$mode" = "resume" ] && ext_args+=(-i "Resumed from project checkpoint, memory, and prior Claude/agy session context. Continue from where we left off.")
   elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && (cd / && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1) || true
     if [ -n "${RESTART_SID:-}" ]; then
       ext_args+=(--resume "$RESTART_SID")
     elif [ "$mode" = "resume" ]; then
@@ -7114,7 +7114,7 @@ ${USER_TASK}"
     [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
     export HEIMDALL_AGY_PREAMBLE_FILE="$PREAMBLE_FILE"
   elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && (cd / && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1) || true
   fi
   if _hmd_is_external_backend; then
     _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" || true

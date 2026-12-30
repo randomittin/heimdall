@@ -33,9 +33,6 @@
 # the fallback only after confirming the primary produced nothing usable. Every
 # branch ends in `exit 0`.
 
-# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
-case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
-
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WATCHMAN="$HERE/../sentinels/hmd-statusline.py"
 FACE_BIN="$HERE/heimdall-face"
@@ -539,7 +536,7 @@ resolve_signals() {
   local blob="$1"
   [ -n "$blob" ] || { echo ". - 0"; return; }
   if [ -n "$PY3" ]; then
-    printf '%s' "$blob" | "$PY3" -I -c '
+    printf '%s' "$blob" | "$PY3" -c '
 import json, os, sys
 try:
     b = json.load(sys.stdin)

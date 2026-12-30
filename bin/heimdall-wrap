@@ -333,7 +333,7 @@ launch_tool() {
   local real; real="$(real_binary "$tool")"
   [ -n "$real" ] || die "$tool is not installed (not found on PATH) — the repo is wrapped; install $tool and run it"
   if [ "$tool" = "cursor" ] && [ -x "$BIN_DIR/heimdall-statusline-register-cursor" ]; then
-    "$BIN_DIR/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    (cd / && "$BIN_DIR/heimdall-statusline-register-cursor" register >/dev/null 2>&1) || true
   fi
   # NO marker here. bin/heimdall is its only reader, and this exec goes to
   # cursor/codex/gemini/aider instead — so setting it would not guard anything,

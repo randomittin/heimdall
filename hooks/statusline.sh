@@ -15,4 +15,6 @@
 # bin/heimdall-statusline too, not just the subagent-count block; losing either one
 # silently on a future refactor is exactly what the parity suite's ctx-meter
 # assertion exists to catch.
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 exec "$(cd "$(dirname "$0")" && pwd)/../bin/heimdall-statusline" "$@"

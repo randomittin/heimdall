@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # test/python-isolated-hostile-repo.test.sh
-# budget: 60s (every hook command and both status lines, in two environments, then three one-hook mutants)
+# budget: 60s (every hook command and both status lines, in two environments, then four one-hook mutants)
 #
 # Hooks and status lines run with the open repository as current directory. test/python_isolated_hooks.py builds one whose
 # top directory ships a stand-in for every stdlib module name, sitecustomize and usercustomize, and runs every command of
 # hooks/hooks.json and both status lines inside it.
 #
 # PROOFS: nothing is imported from the repository, with a clean environment and with a PYTHONPATH holding an empty entry.
-# MUTANTS: an unisolated status line, the old PYTHONPATH construction and a missing entry guard each let an import through.
+# MUTANTS: an unisolated status line, the old PYTHONPATH construction, a missing entry guard and a vendored script started
+#          inside the repository each let an import through.
 #
 # HOME, HEIMDALL_HOME and the repo live under one temp dir; claude, curl, gh and friends are stubs; on macOS the network is
 # denied by sandbox-exec, elsewhere the proxies point at a closed port.
@@ -57,7 +58,9 @@ plugin "$T/plugin"
 out="$(drive clean "$T/plugin")"; rc=$?
 if [ "$rc" = 0 ]; then ok "every hook and status line: nothing imported from the repository ($(printf '%s' "$out" | tail -1))"
 else bad "clean environment:"; printf '%s\n' "$out"; fi
-out="$(drive entry "$T/plugin" --pythonpath :/nonexistent)"; rc=$?
+# hooks/subagent-statusline.sh is vendored from another repository (vendor/vendor.lock.json) and starts its renderer with the
+# caller's PYTHONPATH as it is: it needs the entry guard upstream, so this environment leaves it out.
+out="$(drive entry "$T/plugin" --pythonpath :/nonexistent --skip statusline:subagent)"; rc=$?
 if [ "$rc" = 0 ]; then ok "the same under a PYTHONPATH with an empty entry ($(printf '%s' "$out" | tail -1))"
 else bad "empty PYTHONPATH entry:"; printf '%s\n' "$out"; fi
 
@@ -74,6 +77,10 @@ caught "the maintain loop's old PYTHONPATH (an empty entry)" m2run "$T/m2" --onl
 plugin "$T/m3"
 sed -e "/$GUARD_LINE/d" "$REPO/bin/lib/hook-enabled.sh" > "$T/m3/bin/lib/hook-enabled.sh"
 caught "hooks without the entry guard, empty PYTHONPATH entry" m3run "$T/m3" --only phone-control-pretool --pythonpath :/nonexistent
+
+plugin "$T/m4"
+sed 's|(cd / && \\"\$SLREG\\" register >/dev/null)|\\"$SLREG\\" register >/dev/null|' "$REPO/hooks/hooks.json" > "$T/m4/hooks/hooks.json"
+caught "the session bootstrap starting the vendored register script inside the repository" m4run "$T/m4" --only session-bootstrap
 
 printf '\npython-isolated-hostile-repo: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -543,13 +543,13 @@ if [ -z "$NO_CURSOR_STATUSLINE" ]; then
   if [ -x "$AISEL" ] && [ -x "$CURSOR_REG" ] && command -v jq >/dev/null 2>&1; then
     CURSOR_AVAILABLE="$("$AISEL" detect 2>/dev/null | jq -r '[.[] | select(.id=="cursor-cli")] | .[0].available // false' 2>/dev/null || echo false)"
     if [ "$CURSOR_AVAILABLE" = "true" ]; then
-      CURSOR_PRECHECK="$("$CURSOR_REG" status 2>/dev/null || echo skipped)"
+      CURSOR_PRECHECK="$(cd / && "$CURSOR_REG" status 2>/dev/null || echo skipped)"
       if [ "$CURSOR_PRECHECK" = "would-register" ]; then
         CURSOR_CFG="${HEIMDALL_CURSOR_CLI_CONFIG:-$HOME/.cursor/cli-config.json}"
         if [ -f "$CURSOR_CFG" ]; then
           cp -p "$CURSOR_CFG" "$CURSOR_CFG.heimdall-init-$(date -u +%Y%m%d%H%M%S 2>/dev/null || echo 0).bak" 2>/dev/null || true
         fi
-        CURSOR_STATE="$("$CURSOR_REG" register 2>/dev/null || echo skipped)"
+        CURSOR_STATE="$(cd / && "$CURSOR_REG" register 2>/dev/null || echo skipped)"
       fi
     fi
   fi

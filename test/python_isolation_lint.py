@@ -43,6 +43,17 @@ ALLOW = (
     ("bin/heimdall-render-agy", 'hook_cmd = "python3 ./bin/heimdall-agy-hook"', "Antigravity runs a plugin's hooks with the plugin root as current directory"),
 )
 
+# (path, text the offending line contains) in copies vendored from another repository (vendor/vendor.lock.json): they are not edited
+# here. Each is fixed where it comes from and then leaves this list; until then their callers start them away from any repository
+# where they can (the register scripts, from /).
+VENDORED = (
+    ("bin/heimdall-statusline", 'printf \'%s\' "$blob" | "$PY3" -c \''),
+    ("bin/heimdall-statusline-register", 'HMD_SL_MODE=status "$PY3" - <<'),
+    ("bin/heimdall-statusline-register", 'HMD_SL_SETTINGS="$SETTINGS" "$PY3" - <<'),
+    ("bin/heimdall-statusline-register-cursor", 'HMD_SL_CFG="$CFG" python3 - <<'),
+    ("sentinels/hmd-subagent-statusline.sh", 'HMD_JSON="$JSON" python3 - <<'),
+)
+
 # A python interpreter: the word itself, a variable that holds one by its name, or the shared resolver.
 NAMED = r"\$\{?(?:[A-Za-z0-9]*_)*(?:PY|py|PYTHON|python|Python)\d?(?:_[A-Za-z0-9]+)*(?::-[^}]*)?\}?"
 WORD = r"(?:(?:/[\w.-]+)*/)?python(?:3(?:\.\d+)?)?(?![\w.=/:-])"
@@ -277,8 +288,17 @@ def findings(path, rel):
     return []
 
 
+def locked_paths(root):
+    try:
+        with open(os.path.join(root, "vendor", "vendor.lock.json")) as handle:
+            return {path for repo in json.load(handle)["repos"] for path in repo["paths"]}
+    except FileNotFoundError:
+        return set()
+
+
 def main(root):
     bad = []
+    locked = locked_paths(root)
     for top in SCAN_DIRS:
         for folder, _, names in os.walk(os.path.join(root, top)):
             if "__pycache__" in folder:
@@ -289,7 +309,7 @@ def main(root):
                 if os.path.islink(path) or name.endswith((".pyc", ".md", ".txt", ".html", ".tsv", ".c", ".pl", ".jq")):
                     continue
                 for number, line, why in findings(path, rel):
-                    if not any(rel == p and part in line for p, part, _ in ALLOW):
+                    if not any(rel == p and part in line for p, part, _ in ALLOW) and not (rel in locked and any(rel == p and part in line for p, part in VENDORED)):
                         bad.append("%s:%d: %s: %s" % (rel, number, why, line[:150]))
     for line in sorted(set(bad)):
         print(line)

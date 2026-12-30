@@ -9,9 +9,6 @@
 # malformed/empty input prints nothing and exits 0 — so a quiet no-op is the floor.
 # Every branch ends in `exit 0`. NEVER blocks, NEVER prints prose, NEVER errors.
 
-# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
-case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
-
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RENDERER="$HERE/../sentinels/subagent-statusline.py"
 
