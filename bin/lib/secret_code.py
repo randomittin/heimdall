@@ -112,7 +112,7 @@ def generated(value):
 def is_code(value):
     """An unquoted value that names or computes something: a call, a member, an index, a type, an expression."""
     body = value.rstrip("\\").rstrip("!?.:,;")             # "hunter2!" is a password with a mark, not an expression
-    head = body[:128]                                         # what a long expression starts as says what it is
+    head = body[:96]                                          # what a long expression starts as says what it is
     if not body:
         return False
     if _FRAGMENT_RX.fullmatch(value):

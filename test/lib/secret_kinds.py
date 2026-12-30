@@ -287,6 +287,8 @@ LARGE = {
     "key pairs": filled("key:x "), "sentences about passwords": filled("my password is "), "a token prefix": filled("e" + "yJ"),
     "a token prefix before one dot": "e" + "yJaaaaaaaa." + filled("e" + "yJ"), "URL openers": filled("a://a:"), "key headers": filled(HEAD + "\n"),
     "setter calls": filled('set_password("'), "flags": filled("--password "), "cue words": filled("password for "), "dotted values": filled("token=" + "1." * 250 + "x "),
+    "code values": filled("token=a.b("), "login commands": filled("docker login "), "name and value pairs": filled("name: db_password\n"),
+    "keyed objects": filled('"db_password": {'), "escaped quotes": filled('password\\":\\"x'),
 }
 run = ("import sys, time; sys.path.insert(0, sys.argv[1]); import secret_shapes; text = open(sys.argv[2]).read(); start = time.process_time(); "
        "secret_shapes.findings(text); print(time.process_time() - start)")

@@ -265,12 +265,16 @@ def written_out(value, kind, quoted, bare_words=False, phrase=False, literal=Fal
     a value (an .env line, a shell flag) rather than a variable name. `literal`: an env line, where only a plain call or member is code."""
     v = value.strip()
     low = v.lower()
-    if len(v) < 4 or low in _SETTINGS or low in _STOPWORDS or low in DEV_DEFAULTS or _never(v) or _FIXTURE_RX.search(v) or re.search(r"(.)\1{7}", v):
+    if len(v) < 4 or low in _SETTINGS or low in _STOPWORDS or low in DEV_DEFAULTS:
+        return False
+    # Code first: it is what most long unquoted values in a program are, and it costs the least to see.
+    if not quoted and " " not in v and ((_expression(v) and not (literal and _SYMBOLS.intersection(v)))
+                                         or (not bare_words and _VARIABLE_RX.fullmatch(v))):
+        return False
+    if _never(v) or _FIXTURE_RX.search(v) or re.search(r"(.)\1{7}", v):
         return False                                           # "AAAAAAAA" is padding
     if " " in v:
         return phrase and not _MESSAGE_WORDS.intersection(low.split())
-    if not quoted and ((_expression(v) and not (literal and _SYMBOLS.intersection(v))) or (not bare_words and _VARIABLE_RX.fullmatch(v))):
-        return False
     if _names_a_secret(v):
         return False
     letters, digits, marks = bool(_LETTER_RX.search(v)), bool(_DIGIT_RX.search(v)), bool(_MARK_RX.search(v))
