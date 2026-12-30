@@ -133,7 +133,8 @@ while True:
         device_id = DEV.device_id(secrets.token_bytes(32))
         DEV.write_record(repo, {"v": 1, "id": device_id, "label": phone["label"], "gh_login": "octocat", "via": phone.get("via", "account"),
                                 "code": code, "bound_at": int(time.time()), "last_seen": int(time.time()), "caps": [], "push_fps": [], "pid": os.getpid(),
-                                "install_fp": phone.get("install_fp"), "gh_id": phone.get("gh_id", 1), "last_delivered_at": None})
+                                "install_fp": phone.get("install_fp"), "gh_id": phone.get("gh_id", 1), "last_delivered_at": None,
+                                **({"legacy": True} if phone.get("legacy") else {})})
         if phone.get("login", True):
             LOGIN.save(repo, a[a.index("--relay") + 1], secrets.token_hex(8), {"token": "fixture-token", "priv": "fixture-key"}, device_id=device_id,
                        pid=os.getpid(), bound_at=int(time.time()))
@@ -459,6 +460,19 @@ if [ "$rc" = 2 ] && grep -q 'more than one paired device' "$S/disc11.out" && [ "
   ok "a name that fits two phones is exit 2, a name nobody has exit 1; no phone is revoked"
 else
   bad "the lookup acted on a name it could not resolve" "rc $rc/$rc2: $(cat "$S/disc11.out" "$S/disc11b.out" | head -c 300)"
+fi
+
+# ── 12. a client older than the records revokes on its stop and says nothing of how that went: stopped, and that revoke is not claimed ─────────────
+connect_like r9
+bind "$CLIENT" '{"label":"old","login":false,"legacy":true,"via":"code"}'
+until_ok 10 phone_there r9 old
+p="$CLIENT"; old="$(id_of r9 old)"
+app disconnect --repo "$(repo_of r9)" --device old > "$S/disc12.out" 2>&1; rc=$?
+if [ "$rc" = 1 ] && grep -q "device $old (old): its client was stopped, but its relay session could NOT be confirmed revoked" "$S/disc12.out" \
+    && ! grep -q 'revoked device' "$S/disc12.out" && stopped "$p" && phone_gone r9 old && [ "$(jq -r .revoked "$(record_of r9 "$old")")" = true ]; then
+  ok "a client older than the records is stopped and its phone removed, but a revoke it never reports is not claimed (exit 1)"
+else
+  bad "a legacy client's unconfirmed revoke was reported as done" "rc $rc: $(head -c 400 "$S/disc12.out")"
 fi
 finish r9
 
