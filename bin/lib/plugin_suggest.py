@@ -33,6 +33,9 @@ import time
 sys.dont_write_bytecode = True
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
+import plugin_segment  # noqa: E402
+import skills_config  # noqa: E402
+import skills_manifest  # noqa: E402
 import skills_resolver  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(LIB_DIR, "..", ".."))
@@ -115,7 +118,7 @@ def own_entries(path=MARKETPLACE):
     found = []
     for item in listed if isinstance(listed, list) else []:
         name = item.get("name") if isinstance(item, dict) else None
-        if not isinstance(name, str) or name == SELF_PLUGIN or not ID_RE.fullmatch(name):
+        if not isinstance(name, str) or name == SELF_PLUGIN or not ID_RE.fullmatch(name) or skills_manifest.reserved_name(name):
             continue
         tags = [t for key in ("keywords", "tags") if isinstance(item.get(key), list) for t in item[key] if isinstance(t, str)]
         tags += [item["category"]] if isinstance(item.get("category"), str) else []
@@ -324,6 +327,55 @@ def project_key(project):
     return hashlib.sha256(os.path.realpath(project).encode("utf-8", "replace")).hexdigest()[:16]
 
 
+# ---- what is important and missing: first setup, the launch line, the status line --------------------------------------
+
+def switched_off():
+    """The one off switch: HMD_PLUGIN_SUGGEST, `hmd plugins off`, or a state file that cannot be read."""
+    if os.environ.get("HMD_PLUGIN_SUGGEST", "").strip().lower() in ("off", "0", "false", "no"):
+        return True
+    state = load_state()
+    return state is None or state.get("off") is True
+
+
+def important(doc, project, local):
+    """The plugins this project, hmd itself or the recommended set call for that are neither here nor refused, as (entry, why), best
+    first. `doc` is the manifest as loaded. Run from inside `project`: its lock is read from the working directory."""
+    import skills_cli_install as installer  # imported late: it imports this module
+    entries = all_entries(doc)
+    files = project_files(project, hint_patterns(entries) + [p for rule in doc.get("detection_rules", {}).values() for p in rule["files"]])[0]
+    skip = installer.present_ids(dict(doc, entries=entries)) | installer.declined_ids()
+    auto = skills_config.resolve("consent") == "auto"  # hmd installs the recommended set itself there, and does not nag
+    fits, own, recommended = [], [], []
+    for entry in entries:
+        cloud = (entry.get("hint") or {}).get("cloud")
+        if entry["id"] in skip or entry["kind"] != "plugin" or not installer.installable(entry) or (local and cloud):
+            continue
+        if has_files(entry, files) or (entry["tier"] == "detected" and installer.fired(doc, entry, project, files)):
+            fits.append((entry, "this project's files call for it"))
+        elif entry["tier"] == "own":
+            own.append((entry, "it is hmd's own"))
+        elif entry["tier"] == "recommended" and not auto:
+            recommended.append((entry, "it is in the recommended set"))
+    return fits + own + recommended
+
+
+def refresh(project):
+    """Write the status line's state file for `project` -> the (entry, why) it names, or None."""
+    if switched_off():
+        plugin_segment.clear()
+        plugin_segment.write(project, "")
+        return None
+    os.chdir(project)
+    found = important(skills_resolver.load_manifest(MANIFEST), project, bool(os.environ.get("HMD_LOCAL_SESSION_URL")))
+    plugin_segment.write(project, found[0][0]["id"] if found else "")
+    return found[0] if found else None
+
+
+def launch_line(entry):
+    who = "" if (entry.get("hint") or {}).get("own") else " (third party)"
+    return "plugin: %s%s -> hmd plugins install %s   (never: hmd plugins no %s)" % (entry["id"], who, entry["id"], entry["id"])
+
+
 # ---- the hook ---------------------------------------------------------------------------------------------------------
 
 def one_shot(ppid):
@@ -387,8 +439,16 @@ def suggestion(data, environ, ppid=""):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[0] in ("launch", "segment"):
+        try:
+            pick = refresh(argv[1])
+            if pick and argv[0] == "launch":
+                print(launch_line(pick[0]))
+        except Exception as exc:  # never worth a broken launch or prompt
+            sys.stderr.write("hmd plugin line skipped: %s\n" % type(exc).__name__)
+        return 0
     if not argv or argv[0] != "hook":
-        sys.stderr.write("usage: plugin_suggest.py hook PPID\n")
+        sys.stderr.write("usage: plugin_suggest.py hook PPID | launch PROJECT | segment PROJECT\n")
         return 2
     try:
         data = json.loads(sys.stdin.read())

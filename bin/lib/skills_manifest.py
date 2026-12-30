@@ -21,6 +21,7 @@ Python API (run with `python3 -I`, which keeps this directory off sys.path: put 
   validate(doc) -> list[str]    the reasons; [] == valid
 """
 import json
+import os
 import re
 import sys
 
@@ -477,6 +478,28 @@ def validate(doc):
     return errors
 
 
+RESERVED_NAMES = ("hmd", "heimdall")
+SELF_PLUGIN = "hmd"
+
+
+def reserved_name(name):
+    """An own plugin named after hmd reads, and is matched, as hmd itself: only the main plugin carries the name."""
+    return name != SELF_PLUGIN and any(word in name.lower() for word in RESERVED_NAMES)
+
+
+def marketplace_name_errors(path):
+    """The reserved names among hmd's own plugins, from the marketplace file beside the manifest; none when there is no file."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            listed = json.load(handle).get("plugins", [])
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError) as exc:
+        return ["marketplace.json cannot be read: %s" % type(exc).__name__]
+    return ["marketplace plugin %r: an own plugin name may not contain hmd or heimdall" % item["name"] for item in listed
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and reserved_name(item["name"])]
+
+
 def main(argv):
     if len(argv) != 2 or argv[0] != "validate":
         sys.stderr.write(USAGE)
@@ -486,7 +509,8 @@ def main(argv):
     except ManifestError as exc:
         sys.stderr.write("%s\n" % exc)
         return 1
-    reasons = validate(doc)
+    market = os.path.join(os.path.dirname(os.path.abspath(argv[1])), ".claude-plugin", "marketplace.json")
+    reasons = validate(doc) + marketplace_name_errors(market)
     if reasons:
         sys.stderr.write("\n".join(reasons) + "\n")
         return 1
