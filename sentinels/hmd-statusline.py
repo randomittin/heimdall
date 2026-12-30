@@ -2537,6 +2537,20 @@ def _ctx_unavailable_row(text):
     except Exception:
         return text
 
+def plugin_row(project):
+    """`plugin: ID -> hmd plugins install ID` when hmd's suggester noted a missing plugin for this project (bin/lib/plugin_segment.py):
+    one small file read, nothing worked out here. '' with the off switch, and on any fault."""
+    if os.environ.get("HMD_PLUGIN_SUGGEST", "").strip().lower() in ("off", "0", "false", "no"):
+        return ""
+    try:
+        spec = importlib.util.spec_from_file_location("plugin_segment", os.path.join(BIN_DIR, "lib", "plugin_segment.py"))
+        segment = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(segment)
+        ident = segment.read(project)  # the id is checked there: nothing else from the file is shown
+    except Exception:
+        return ""
+    return f"{DIM}plugin: {ident} -> hmd plugins install {ident}{X}" if ident else ""
+
 def main():
     data = read_stdin()
     if data is not None and HOST_BOUNDARY:
@@ -2797,6 +2811,11 @@ def main():
     note = update_notice()
     if note and vis(note) <= content_w:
         content_rows.append(note)
+
+    # ── the MISSING PLUGIN hmd's suggester noted for this project: same one-extra-row mechanism, shown only when it fits whole.
+    plugin = plugin_row(code_dir)
+    if plugin and vis(plugin) <= content_w:
+        content_rows.append(plugin)
 
     # ── the BADGE OFFER (one-shot): the 10th proven merge earns a README badge, and the
     # dev learns that WITHOUT running a command. Same pure-local-read, same one-extra-row

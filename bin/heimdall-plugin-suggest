@@ -39,6 +39,8 @@ segment_refresh() {
   dir="$(cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null && pwd -P)" || return 0
   name="${dir//\//%}"
   [ "${#name}" -le 200 ] || name="${name:$((${#name} - 200))}"
+  # A local session has a file of its own (plugin_segment.local_marks reads the same variables).
+  case "${HMD_BACKEND:-}" in [Ll][Oo][Cc][Aa][Ll]) name="$name%local" ;; *) [ -z "${HMD_LOCAL_SESSION_URL+set}${HMD_LOCAL_SESSION_SETTINGS+set}" ] || name="$name%local" ;; esac
   seg="${STATE%/*}/plugin-segment.d/$name"
   if [ ! -e "$seg" ] || [ "$LIB_DIR/../../.claude-plugin/marketplace.json" -nt "$seg" ] || [ "${HOME:-}/.claude/settings.json" -nt "$seg" ]; then
     find_py && "$PY" -I "$LIB_DIR/plugin_suggest.py" segment "$dir" >/dev/null 2>&1 </dev/null
