@@ -285,7 +285,8 @@ fi
 if [ "$START" = once ]; then
   ARGS+=(-- "$TASK")
 elif [ -n "$TASK" ]; then
-  export HMD_NEW_SESSION_TASK="$TASK"  # taken by the first session's launch (bin/lib/hmd_supervise.sh)
+  # taken by the first session's launch (bin/lib/hmd_supervise.sh)
+  export HMD_NEW_SESSION_TASK="$TASK"
 fi
 
 # Ctrl-C belongs to the session; this shell only waits, to say where the project is afterwards.
