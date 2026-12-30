@@ -402,6 +402,8 @@ sed -n '/^hmd_plugin_nudge() {$/,/^}$/p' "$REPO/bin/heimdall" > "$TMP/nudge.sh" 
 nudge() { OUT="$(cd "$PROJ" && clean_env HMD_SKILLS_ASSUME=tty PLUGIN_DIR="$PLUG" "$@" bash -c '. "$PLUGIN_DIR/bin/lib/skills_consent.sh"; . "$1"; hmd_plugin_nudge' _ "$TMP/nudge.sh" 2>&1)"; }
 reset; add_plugin iris "$IRIS" browser local; nudge; has "J: the launcher prints the line" "$OUT" "$SEG"
 nudge HMD_RELAUNCH_QUIET=1; eq "J: ... not on a restart's relaunch" "" "$OUT"
+reset; add_plugin iris "$IRIS" browser local; nudge HMD_SKILLS_NUDGED=1; eq "J: ... one line per launch: quiet when the daily count line stood" "" "$OUT"
+status; has "J: ... while the status line still gets it" "$ST" "$SEG"
 eq "J: ... and calls it once" "1" "$(grep -c '^hmd_plugin_nudge$' "$REPO/bin/heimdall")"
 
 echo "K. first setup"

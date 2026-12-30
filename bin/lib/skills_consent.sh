@@ -149,8 +149,8 @@ _hmd_sc_record() {
   if [ -n "${HMD_INSTALL_WHY_RULE:-}" ]; then args+=("--rule=$HMD_INSTALL_WHY_RULE"); fi
   if [ -n "${HMD_INSTALL_WHY_EVIDENCE:-}" ]; then args+=("--evidence=$HMD_INSTALL_WHY_EVIDENCE"); fi
   python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" "${args[@]}" || true
-  # "Never ask again" is the person's answer, not one project's: it is kept on this machine as well.
-  if [ "$3" = declined ] && [ "$_HMD_SC_SCOPE" = project ]; then
+  # "Never ask again" to a plugin is the person's answer, not one project's: it is kept on this machine as well.
+  if [ "$3" = declined ] && [ "$_HMD_SC_SCOPE" = project ] && [ "$_HMD_SC_KIND" = plugin ]; then
     args[2]=machine
     python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" record "${args[@]:1}" || true
   fi
