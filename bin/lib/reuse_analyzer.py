@@ -48,10 +48,14 @@
 # reuse_pct with an honest reason — never a fabricated percentage.
 
 import ast
+import contextlib
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import time
 from collections import Counter
 
 # ── tree-sitter substrate (PRIMARY engine) ────────────────────────────────────
@@ -251,6 +255,71 @@ def is_repo_source(path):
     if HMD_STATE_DIRS.intersection(parts[:-1]):
         return False
     return os.path.splitext(parts[-1])[1].lower() in SOURCE_EXT or "." not in parts[-1]
+
+
+# a larger file is generated or vendored, not something a run wrote by hand
+MAX_SOURCE_BYTES = 1024 * 1024
+
+
+def source_text(data):
+    """A source file's bytes as text with unix newlines, or None for a binary."""
+    if b"\0" in data:
+        return None
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_source(path, typed=False):
+    """The text of the source file at `path`, or None when the metric does not read
+    it: a symlink or nested repository, over MAX_SOURCE_BYTES, unreadable or
+    binary. `typed` also requires a source extension or a shebang."""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > MAX_SOURCE_BYTES:
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(2)
+            if typed and head != b"#!" and os.path.splitext(path)[1].lower() not in SOURCE_EXT:
+                return None
+            return source_text(head + fh.read())
+    except OSError:
+        return None
+
+
+def arm_deadline(deadline, action=signal.SIG_DFL):
+    """Send SIGALRM at epoch `deadline` (empty: no limit). The default action ends
+    the process even inside a long parse; exit_by passes a handler instead."""
+    if deadline:
+        signal.signal(signal.SIGALRM, action)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, float(deadline) - time.time()))
+
+
+def exit_by(deadline):
+    """For a script that waits on git: at epoch `deadline` (empty: no limit), or on
+    SIGTERM or SIGHUP, raise SystemExit(128 + signal), so that run_group takes
+    git's process group down on the way out."""
+
+    def leave(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(signum) != signal.SIG_IGN:  # nohup stays nohup
+            signal.signal(signum, leave)
+    arm_deadline(deadline, leave)
+
+
+def run_group(argv, data=None):
+    """subprocess.run(argv, input=data, capture_output=True), with argv in a process
+    group of its own. An interruption (the deadline, a signal, Ctrl-C) kills the
+    whole group, so neither argv nor anything it started is left running."""
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(data)
+        except BaseException:
+            # a group that ended by itself answers ESRCH, or EPERM on macOS
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def _shebang_language(src):
@@ -1000,6 +1069,7 @@ def human_summary(record):
 
 
 def main(argv):
+    arm_deadline(os.environ.get("HEIMDALL_REUSE_DEADLINE"))
     raw = sys.stdin.read()
     job = json.loads(raw)
     task = job.get("task", "")

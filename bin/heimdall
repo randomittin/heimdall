@@ -4521,6 +4521,8 @@ fi
 # value), and `exit` with the captured status. One body serves both traps so the
 # invariant lives in one place. Proof: test/heimdall-unknown-command.test.sh section 9.
 #   $1  the temp preamble file this launch wrote
+# Assigned before any launch trap exists, so the cleanup never removes a path inherited from the environment.
+_HMD_REUSE_STATE_DIR=""
 _heimdall_launch_cleanup() {
   local rc=$?
   _hmd_tmux_hud_stop 2>/dev/null || true
@@ -4529,6 +4531,8 @@ _heimdall_launch_cleanup() {
     _HMD_AGY_SIDECAR_PID=""
   fi
   rm -f "$1" 2>/dev/null || true
+  # the reuse check's private record of the pre-run tree (record_reuse_before)
+  if [ -n "$_HMD_REUSE_STATE_DIR" ]; then rm -rf "$_HMD_REUSE_STATE_DIR" 2>/dev/null || true; fi
   if [ -n "$RESTORE_FILE" ] && [ -x "$SKILL_MGR" ]; then
     "$SKILL_MGR" restore "$RESTORE_FILE" 2>/dev/null || true
   fi
@@ -6863,32 +6867,49 @@ narrate_launch_wakeup
 # Set by emit_reuse_metric to the JSON record path it wrote (empty if no record
 # was emitted — disabled, not a repo, tool missing). check_reuse_halt reads it.
 REUSE_RECORD=""
-# The BEFORE side of that measurement, taken just before the launch: a git tree of
-# the working tree (uncommitted and untracked source included, the real index
-# untouched). Prints nothing when disabled or unavailable; the caller then measures
-# against HEAD.
-snapshot_reuse_base() {
+# The BEFORE side of that measurement, recorded just before the launch into a
+# private directory: what is uncommitted or untracked already. Nothing is written
+# to the repo's object database, and the launch cleanup removes the directory.
+# REUSE_STATE stays empty without a trustworthy record; the check is then skipped
+# (never a HEAD fallback, which would blame the run for what was already there).
+# Each phase, before the launch and after it, is given REUSE_TIME_LIMIT seconds.
+REUSE_TIME_LIMIT="${HEIMDALL_REUSE_TIME_LIMIT:-10}"
+REUSE_STATE=""
+record_reuse_before() {
   [ "${HEIMDALL_NO_REUSE_METRIC:-0}" = "1" ] && return 0
   local tool="$PLUGIN_DIR/bin/heimdall-reuse-metric"
   [ -x "$tool" ] || return 0
-  "$tool" --repo "$WORK_DIR" --snapshot 2>/dev/null || true
+  git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  _HMD_REUSE_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hmd-reuse.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$_HMD_REUSE_STATE_DIR" ]; then
+    "$tool" --repo "$WORK_DIR" --snapshot "$_HMD_REUSE_STATE_DIR/before.json" \
+            --time-limit "$REUSE_TIME_LIMIT" >/dev/null 2>&1 || true
+    if [ -f "$_HMD_REUSE_STATE_DIR/before.json" ]; then REUSE_STATE="$_HMD_REUSE_STATE_DIR/before.json"; fi
+  fi
+  [ -n "$REUSE_STATE" ] || printf 'reuse check skipped: the state before the run could not be recorded\n' >&2
+  return 0
 }
 
 emit_reuse_metric() {
-  # $1 = pre-run base (the snapshot tree, else HEAD captured before the launch).
-  local base="$1"
+  # $1 = the pre-run record (record_reuse_before).
+  local before="$1"
   REUSE_RECORD=""
   [ "${HEIMDALL_NO_REUSE_METRIC:-0}" = "1" ] && return 0
   local tool="$PLUGIN_DIR/bin/heimdall-reuse-metric"
   [ -x "$tool" ] || return 0
   git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 0
   local run_id; run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  # --base is the pre-run state so commits made DURING the run are diffed too;
+  # --before is the pre-run state so commits made DURING the run are diffed too;
   # untracked/uncommitted edits are folded in by the tool's working-tree path.
-  "$tool" --repo "$WORK_DIR" --base "$base" \
+  "$tool" --repo "$WORK_DIR" --before "$before" --time-limit "$REUSE_TIME_LIMIT" \
           --task "$USER_TASK" --run-id "$run_id" 2>/dev/null || true
   local rec="$WORK_DIR/.planning/reuse/$run_id.json"
-  [ -f "$rec" ] && REUSE_RECORD="$rec"
+  if [ -f "$rec" ]; then
+    REUSE_RECORD="$rec"
+    if grep -q '"reason": "time-limit"' "$rec"; then
+      printf 'reuse check skipped: measuring the run took longer than %ss\n' "$REUSE_TIME_LIMIT" >&2
+    fi
+  fi
   return 0
 }
 
@@ -7015,7 +7036,7 @@ ${USER_TASK}"
   # Snapshot HEAD and any pre-existing dirty files before the run so reuse metric and
   # post-run stub gate diff cleanly against what THIS invocation touched.
   REUSE_BASE="$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo '')"
-  REUSE_SNAPSHOT="$(snapshot_reuse_base)"
+  record_reuse_before
   _TASK_PRE_DIRTY=""
   if command -v hmd_snapshot_dirty_paths >/dev/null 2>&1; then
     _TASK_PRE_DIRTY="$(mktemp "${TMPDIR:-/tmp}/hmd-task-dirty.XXXXXX" 2>/dev/null || true)"
@@ -7068,7 +7089,7 @@ ${USER_TASK}"
   [ -n "$_TASK_PRE_DIRTY" ] && rm -f "$_TASK_PRE_DIRTY" 2>/dev/null || true
 
   # Completion handler: emit the reuse record over the run's changed files.
-  [ -n "$REUSE_BASE" ] && emit_reuse_metric "${REUSE_SNAPSHOT:-$REUSE_BASE}"
+  [ -n "$REUSE_STATE" ] && emit_reuse_metric "$REUSE_STATE"
 
   # S-6 C4: halt-if-low-reuse advisory. Fail-open on any metric problem; fire a
   # loud warning + non-zero advisory ONLY on a genuine low-reuse measurement that
