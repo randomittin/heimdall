@@ -262,8 +262,17 @@ if command -v hmd_skip_creds_env >/dev/null 2>&1; then
 fi
 if command -v hmd_guard_prompt_secrets >/dev/null 2>&1 && [ $# -gt 0 ]; then
   # Every argument after `run` can reach the model: the -p value whatever it starts with, a prompt given by position, a system prompt. All
-  # are checked, a blank line between them so that no two are read as one sentence.
-  hmd_guard_prompt_secrets "$PLUGIN_DIR" "$(printf '%s\n\n' "$@")" || exit $?
+  # are checked, a blank line between them so that no two are read as one sentence; a value glued to its flag (-pTEXT, --flag=TEXT) is
+  # checked on its own as well.
+  _hmd_scan=""
+  for _a in "$@"; do
+    _hmd_scan="$_hmd_scan$_a"$'\n\n'
+    case "$_a" in
+      --*=*) _hmd_scan="$_hmd_scan${_a#*=}"$'\n\n' ;;
+      -p?*) _hmd_scan="$_hmd_scan${_a#-p}"$'\n\n' ;;
+    esac
+  done
+  hmd_guard_prompt_secrets "$PLUGIN_DIR" "$_hmd_scan" || exit $?
 fi
 
 _hmd_exec_quota_wait_secs() {

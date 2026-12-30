@@ -256,6 +256,13 @@ refused_case "a -p value starting with a dash" -p "- deploy with $KEY" --model s
 refused_case "a positional prompt after flags" -p --output-format json --model sonnet "deploy with $KEY"
 refused_case "a positional prompt alone" "deploy with $KEY"
 refused_case "a system prompt argument" -p "say hi" --append-system-prompt "the key is $KEY"
+GLUED="Zq7kd9""mTx2Lp5Rv8"
+for flag in "-pDB_PASS""WORD=" "--append-system-prompt=DB_PASS""WORD="; do
+  reset_case success
+  "$EXEC" run "$flag$GLUED" >"$WORK/i.out" 2>"$WORK/i.err"; rcI=$?
+  check "I a value glued to its flag (${flag%%DB_*}): refused (exit 2), claude never called, the value not repeated" \
+    "[ '$rcI' -eq 2 ] && [ '$(count)' -eq 0 ] && grep -q 'blocked a credential paste' '$WORK/i.err' && ! grep -qF -- '$GLUED' '$WORK/i.err' '$WORK/i.out'"
+done
 reset_case success
 "$EXEC" run -p "- tidy the list" --model sonnet >"$WORK/i.out" 2>"$WORK/i.err"; rcI=$?
 check "I a clean prompt starting with a dash still runs" "[ '$rcI' -eq 0 ] && [ '$(count)' -eq 1 ]"

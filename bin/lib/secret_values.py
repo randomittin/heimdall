@@ -86,6 +86,14 @@ _MARK_RX = re.compile(r"[^A-Za-z0-9_.\-/\\\s]")                # punctuation a p
 _STRONG_MARK_RX = re.compile(r"[!@#$%^&*]")
 _SYMBOLS = frozenset("!@#%^&*-+=:?/|~<>{}")
 
+# ── markup and error messages around a value ──
+_TAGS_RX = re.compile(r"(?:</?[A-Za-z][\w.\-]{0,40}/?>)+")
+_CLOSING_TAG_RX = re.compile(r"</[A-Za-z][\w.\-]{0,40}>")
+# `DETAIL: Key (user_id)=(42) is not present in table "users".` names columns and the values of a row, not a key.
+_ROW = r"[Kk]ey[ \t]\((?:[^()\n]|\([^()\n]{0,60}\)){1,200}\)=\([^\n]{0,300}?\)"
+_DB_ERROR_RX = re.compile(_ROW + r"[ \t](?:already[ \t]exists|is[ \t]not[ \t]present|is[ \t]still[ \t]referenced|is[ \t]duplicated"
+                          r"|conflicts[ \t]with(?:[ \t]existing[ \t]" + _ROW + r")?)")
+
 # ── a value given for a named cue ──
 _ASSIGN_RX = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z_][A-Za-z0-9_.\-]{0,79})[\"'`]?(?:[ \t]{0,8}\])?[ \t]{0,100}(:=|=>|===|!==|==|!=|=|:)")
 # A string prefix (b"..", r'..', N'..') is not part of the value.
@@ -199,6 +207,17 @@ def _bare(text):
     return text[:field.start()] if field and _FORM_REST_RX.fullmatch(text, field.start()) else text
 
 
+def unwrapped(text):
+    """(where the value starts, the value): `X</p>` and `<td>X</td>` glued into one word are the value X, so its tags are cut off
+    and what is between them is judged."""
+    if not _CLOSING_TAG_RX.search(text):
+        return 0, text
+    tags = _TAGS_RX.match(text)
+    start = tags.end() if tags else 0
+    inner = _CLOSING_TAG_RX.split(text[start:], 1)[0]
+    return start, "" if re.match(r"<[A-Za-z!/]", inner) else inner      # "</label><input": the next tag, not a value
+
+
 def trim(text):
     """An unquoted value without the punctuation of what surrounds it. A trailing `.`, `,` or `;` goes; a closer that opens nothing, or a
     block's colon, goes only when what is left is a name or a piece of code, so a generated password keeps its last character."""
@@ -230,6 +249,8 @@ def _opens_attribute(view, end, text):
 def _never(v):
     """Never the secret itself, in a sentence or in code: a reference, a placeholder, a path, a link, an address, a version, a date, a name."""
     low = v.lower()
+    if v.startswith(("</", "([", "&lt;")) or re.search(r"</[A-Za-z][\w.\-]{0,40}>$", v):
+        return True                                            # a closing tag, a Markdown link, escaped markup
     if (reference(v) or placeholder(v) or template(v) or v.startswith(("./", "../", "~/", "data:"))
             or set(low) <= set("*x•.-_") or re.fullmatch(r"[#?:][A-Za-z_]*[:,]?", v) or re.match(r"[A-Za-z][A-Za-z0-9+.\-]{0,30}://", v)
             or _REDIRECT_RX.fullmatch(v)):
@@ -297,7 +318,7 @@ def written_out(value, kind, quoted, bare_words=False, phrase=False, literal=Fal
 
 def _clause_ends(after):
     """A sentence stops there, or goes on with a joining word ("... for the db"), rather than with the rest of a phrase ("case sensitive")."""
-    return bool(re.match(r"[\"'`)\]]{0,3}(?:[ \t]{0,40}(?:$|[.,;!?\r\n\-(]|(?:and|but|so|then|btw|please|pls|thanks|thx|for|on|to|if|now|because|when)\b))",
+    return bool(re.match(r"[\"'`)\]]{0,3}(?:[ \t]{0,40}(?:$|</|[.,;!?\r\n\-(]|(?:and|but|so|then|btw|please|pls|thanks|thx|for|on|to|if|now|because|when)\b))",
                          after, re.I | re.M))
 
 
@@ -372,10 +393,10 @@ def _assigned(view):
                     yield lone.start(1), lone.end(1), "generic-assignment", env_name(cue, kind)
             continue
         group = value.lastgroup
-        text = value.group(group)
+        text, begin = value.group(group), value.start(group)
         literal = group == "bare" and _env_line(view, m)
         if literal:
-            text = _ESCAPE_RX.split(_ENV_VALUE_RX.match(view, value.start(group)).group(0), 1)[0]
+            text = _ESCAPE_RX.split(_ENV_VALUE_RX.match(view, begin).group(0), 1)[0]
             around = view[max(0, m.start(1) - 1):m.start(1)]
             if around in ('"', "'", "`"):
                 text = text.split(around, 1)[0]                # "-e 'NAME=value'": the value ends with the quoted word
@@ -390,14 +411,17 @@ def _assigned(view):
                 continue
             if view[max(0, m.start(1) - 1):m.start(1)] in ("?", "&"):
                 text = re.split(r"[&#]", text, 1)[0]           # a query parameter ends at the next one
-            text = trim(text)
         elif text.endswith(("-", "_", ".", ":", "/")) and re.match(r"[ \t]{0,8}\+", view[value.end():value.end() + 10]):
             continue                                           # "sk-..-" + rest: the first half of a value made at run time
+        skip, text = unwrapped(text)
+        begin += skip
+        if group == "bare" and not literal:
+            text = trim(text)
         if not text:
             continue
-        bare_words = group == "bare" and _word_is_a_value(view, m, value.start(group), text)
+        bare_words = group == "bare" and _word_is_a_value(view, m, begin, text)
         if written_out(text, kind, group != "bare", bare_words, "phrase" in cue.lower(), literal):
-            yield value.start(group), value.start(group) + len(text), "generic-assignment", env_name(cue, kind)
+            yield begin, begin + len(text), "generic-assignment", env_name(cue, kind)
 
 
 def _stated(view):
@@ -408,17 +432,20 @@ def _stated(view):
         if kind != "password" and (m.group("about").split()[:1] == ["to"] or "\n" in m.group("gap")):
             continue                                        # "the secret to good tests is ..."
         group = next(g for g in ("dq", "sq", "bq", "bare") if m.group(g) is not None)
-        text = m.group(group)
+        text, begin = m.group(group), m.start(group)
         if group == "bare":
             text = _bare(text)
             if _opens_attribute(view, m.end(group), text):
                 continue
             if view[max(0, m.start() - 1):m.start()] in ("?", "&"):
                 text = re.split(r"[&#]", text, 1)[0]
+        skip, text = unwrapped(text)
+        begin += skip
+        if group == "bare":
             text = _unpunctuated(text)
         if not text:
             continue
-        after = view[m.start(group) + len(text):m.start(group) + len(text) + 60]
+        after = view[begin + len(text):begin + len(text) + 60]
         lead = view[max(0, m.start() - 80):m.start()]
         sentence = m.group("word") or m.group("about") or PROSE_BEFORE_RX.search(lead[lead.rfind("\n") + 1:])
         if sentence:
@@ -426,7 +453,7 @@ def _stated(view):
         else:
             hit = written_out(text, kind, group != "bare", phrase="phrase" in cue.lower())
         if hit:
-            yield m.start(group), m.start(group) + len(text), "value-after-cue", env_name(cue, kind)
+            yield begin, begin + len(text), "value-after-cue", env_name(cue, kind)
 
 
 def _mentioned(view):
@@ -434,25 +461,27 @@ def _mentioned(view):
     for m in _MENTIONED_RX.finditer(view):
         cue = m.group("cue")
         kind = _cue_kind(cue)
-        value = _unpunctuated(_bare(m.group("val")))
-        if _opens_attribute(view, m.start("val") + len(value), value):
+        skip, value = unwrapped(_bare(m.group("val")))
+        value, begin = _unpunctuated(value), m.start("val") + skip
+        if _opens_attribute(view, begin + len(value), value):
             continue
         if len(value) < (6 if kind == "password" else 8) or value.lower() in _TECH_WORDS or value[0] in "-$=:":
             continue
         typed = _MARK_RX if kind == "password" else _DIGIT_RX
         if _LETTER_RX.search(value) and (_DIGIT_RX.search(value) or typed.search(value)) and _said(value, kind):
-            yield m.start("val"), m.start("val") + len(value), "value-after-cue", env_name(cue, kind)
+            yield begin, begin + len(value), "value-after-cue", env_name(cue, kind)
 
 
 def _reversed(view):
     """"X is the password"."""
     for m in _REVERSED_RX.finditer(view):
-        value, cue = m.group("val"), m.group("cue")
+        skip, value = unwrapped(m.group("val"))
+        cue, begin = m.group("cue"), m.start("val") + skip
         kind = _cue_kind(cue)
         if not (_DIGIT_RX.search(value) or _STRONG_MARK_RX.search(value)) and (kind != "password" or len(value) < 6):
             continue
         if _said(value, kind, view[m.end():m.end() + 60]):
-            yield m.start("val"), m.end("val"), "value-after-cue", env_name(cue, kind)
+            yield begin, begin + len(value), "value-after-cue", env_name(cue, kind)
 
 
 def _flagged(view):
@@ -462,16 +491,18 @@ def _flagged(view):
         kind = "password" if re.search(r"pass|pwd|pw$", flag, re.I) else "secret"
         group = next(g for g in ("dq", "sq", "bare") if m.group(g) is not None)
         text = m.group(group)
+        if group == "bare" and re.fullmatch(r"--?[A-Za-z][\w\-]{0,60}", text):
+            continue                                           # "--password --verbose": the next flag
+        skip, text = unwrapped(text)
+        begin = m.start(group) + skip
         if group == "bare":
-            if re.fullmatch(r"--?[A-Za-z][\w\-]{0,60}", text):
-                continue                                       # "--password --verbose": the next flag
             text = trim(text)
         if not text:
             continue
-        after = view[m.start(group) + len(text):m.start(group) + len(text) + 40]
-        command = re.match(r"[\"']?[ \t]{0,40}(?:$|[\-;&|\\)`])", after, re.M) is not None      # the line reads as a command, not a sentence
+        after = view[begin + len(text):begin + len(text) + 40]
+        command = re.match(r"[\"']?[ \t]{0,40}(?:$|</|[\-;&|\\)`])", after, re.M) is not None   # the line reads as a command, not a sentence
         if written_out(text, kind, group != "bare", bare_words=command):
-            yield m.start(group), m.start(group) + len(text), "command-line-password", env_name(flag, kind)
+            yield begin, begin + len(text), "command-line-password", env_name(flag, kind)
 
 
 def _tagged(view):
@@ -496,8 +527,13 @@ def _set_by_call(view):
 
 def cue_findings(view):
     """(start, end, shape, env name) for every value given for a cue in `view`."""
+    rows = [m.span() for m in _DB_ERROR_RX.finditer(view)]
+    starts = [begin for begin, _ in rows]
     for source in (_assigned, _stated, _mentioned, _reversed, _flagged, _tagged, _set_by_call):
-        yield from source(view)
+        for found in source(view):
+            i = bisect.bisect_right(starts, found[0]) - 1
+            if i < 0 or found[0] >= rows[i][1]:                # not inside a database's "Key (...)=(...)"
+                yield found
 
 
 def _random_looking(run):

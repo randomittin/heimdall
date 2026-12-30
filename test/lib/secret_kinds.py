@@ -202,8 +202,15 @@ WRITTEN = {
     "php define": "define( '%s', '%s' );" % (DB_NAME, tv),
     "a name and value as two arguments": "os.environ.setdefault(%s%s%s, %s%s%s)" % (Q, DB_NAME, Q, Q, tv, Q),
     "dockerfile ENV with a space": "FROM alpine\nENV %s %s\n" % (DB_NAME, tv),
+    "glued to a closing tag": "<p>%s: %s</p>" % (PASSWORD_WORD, tv),
+    "a table cell after a cue": "<tr><td>%s:</td><td>%s</td></tr>" % (PASSWORD_WORD.title(), tv),
+    "a tagged value after a cue": "%s: <td>%s</td>" % (PASSWORD_WORD, tv),
+    "a flag value before a closing tag": "<code>./migrate --db-%s=%s</code>" % (PASSWORD_WORD[:4], tv),
+    "name and value before a closing tag": "<pre>env:\n  - name: %s\n    value: %s</pre>" % (DB_NAME, tv),
+    "used before a closing tag": "<li>use token %s</li>" % tv,
 }
 EXTRA.update(WRITTEN)
+EXTRA["a key noted with its environment"] = "api key (prod)=%s" % tv     # "Key (x)=..." outside a database error is not excused
 
 
 def samples():
@@ -292,6 +299,7 @@ LARGE = {
     "setter calls": filled('set_password("'), "flags": filled("--password "), "cue words": filled("password for "), "dotted values": filled("token=" + "1." * 250 + "x "),
     "code values": filled("token=a.b("), "login commands": filled("docker login "), "name and value pairs": filled("name: db_password\n"),
     "keyed objects": filled('"db_password": {'), "escaped quotes": filled('password\\":\\"x'),
+    "database errors": filled("Key (a)=("), "tags": filled("password: </td><td>"),
 }
 run = ("import sys, time; sys.path.insert(0, sys.argv[1]); import secret_shapes; text = open(sys.argv[2]).read(); start = time.process_time(); "
        "secret_shapes.findings(text); print(time.process_time() - start)")
@@ -481,6 +489,26 @@ ORDINARY = [
     "docker login -u ci --password-stdin < token.txt",
     'the password "field" needs a label',
     "records are identified by 'email' and the password column is hashed",
+    # Markup, changelog links, database and Kubernetes errors, a prompt string: a cue word with no value after it.
+    "<label>%s:</label>" % PASSWORD_WORD.title(),
+    "<Trans>%s:</Trans> <strong>New %s:</strong>" % (PASSWORD_WORD.title(), PASSWORD_WORD),
+    "<label>PIN or %s:</label>\n<input name=\"pw\" type=\"%s\">" % (PASSWORD_WORD, PASSWORD_WORD),
+    "<FormLabel>%s:</FormLabel>" % PASSWORD_WORD.title(),
+    "<dt>%s:</dt><dd>********</dd>" % PASSWORD_WORD.title(),
+    "<td>%s:</td><td>required</td>" % PASSWORD_WORD.title(),
+    "app login --api-key &lt;key&gt;",
+    "* **token:** ([%s](https://github.com/acme/app/commit/%s))" % (hexa(7), hexa(40)),
+    "fix(auth): refresh the token ([#123](https://github.com/acme/app/issues/123))",
+    'DETAIL:  Key (user_id)=(42) is not present in table "users".',
+    'DETAIL:  Key (id)=(%s-%s-4%s-a%s-%s) is still referenced from table "orders".' % (hexa(8), hexa(4), hexa(3), hexa(3), hexa(12)),
+    "DETAIL:  Key (slug)=(summer-sale-2025) already exists.",
+    "DETAIL:  Key (tenant_id, slug)=(42, acme-2024) already exists.",
+    'ERROR:  duplicate key value violates unique constraint "orders_pkey"\nDETAIL:  Key (id)=(1138) already exists.',
+    'Error from server (NotFound): secrets "web-tls-2025" not found',
+    'MountVolume.SetUp failed for volume "tls" : secret "web-tls-2025" not found',
+    'Error from server (AlreadyExists): secrets "tls-wildcard-2025" already exists',
+    'secret "s3-backup-creds-v2" is forbidden: the account cannot get it',
+    'getpass.%s("%s: ")' % (PASSWORD_WORD, PASSWORD_WORD.title()),
 ]
 wrong = [(t, [s for s, _ in psf.detect(t)]) for t in ORDINARY if psf.detect(t)]
 print("%s ordinary prompts: all %d pass%s" % ("FAIL" if wrong else "PASS", len(ORDINARY), ": REFUSED %d: %s" % (len(wrong), " | ".join("%s %s" % (t[:60], s) for t, s in wrong)) if wrong else ""))
