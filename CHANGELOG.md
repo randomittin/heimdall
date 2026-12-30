@@ -36,8 +36,9 @@ real history is in git:
   launch prints one line, and a running session shows `plugin: <id> -> hmd plugins install <id>` in the status line until it is installed or refused. Same off switch.
 - **Install to unblock.** `hmd plugins install <id> --unblock "why"` installs without asking when a task cannot go on without it: hmd's own plugins and curated
   ones pinned to a commit only (no curated entry is pinned today), one line first, a receipt and a lock row (`consent: unblock`), undone with
-  `hmd plugins remove <id>`. It asks when you chose `ask`, the id is not on your allowlist or suggestions are off, and never installs a cloud plugin in a local
-  session or one you refused or removed.
+  `hmd plugins remove <id>`. It installs only from the source hmd lists (not merely a marketplace of that name), and asks when you chose `ask`, the id is not
+  on your allowlist or suggestions are off. An older install is asked once ("install what a blocked task needs without asking?"; `hmd plugins unblock on|off`).
+  It never installs a cloud plugin in a local session, or one you refused or removed, and no environment variable makes it looser.
 - An own plugin whose name contains `hmd` or `heimdall` fails manifest validation and is never offered.
 - `hmd plugins install` and `hmd skills install` now ask unless you chose a consent mode yourself (`hmd skills consent auto`): the `auto` of an older install
   no longer counts as a yes to a command. What hmd installs by itself at first launch is unchanged.

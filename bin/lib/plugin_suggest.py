@@ -366,7 +366,7 @@ def refresh(project):
         plugin_segment.write(project, "")
         return None
     os.chdir(project)
-    found = important(skills_resolver.load_manifest(MANIFEST), project, bool(os.environ.get("HMD_LOCAL_SESSION_URL")))
+    found = important(skills_resolver.load_manifest(MANIFEST), project, local_session())
     plugin_segment.write(project, found[0][0]["id"] if found else "")
     return found[0] if found else None
 
@@ -385,6 +385,37 @@ def one_shot(ppid):
         return hmd_one_shot.verdict(int(ppid)) == hmd_one_shot.ONE_SHOT
     except Exception:  # an unreadable process table must not break a prompt
         return False
+
+
+def local_session(environ=os.environ):
+    """Is this a session whose models run on this machine (`hmd via local`)? Any one sign is enough, and when it cannot be told it is:
+    what sends data to a cloud is held back."""
+    return plugin_segment.local_marks(environ) or under_local_gateway()
+
+
+def under_local_gateway(pid=None):
+    """Is this process under the gateway of `hmd via local` (bin/lib/hmd_local.py run)? Asked of the kernel, as hmd_one_shot does.
+    True as well when this process's own parent cannot be read. Further up, a process that cannot be asked about is someone else's
+    (login, launchd), and the gateway is never above one."""
+    try:
+        import hmd_one_shot
+        pid = hmd_one_shot._parent(pid or os.getpid())
+        argv = hmd_one_shot.argv_of(pid)
+        if argv is None:
+            return True
+        for _ in range(64):
+            if argv and any(os.path.basename(arg) == "hmd_local.py" and "run" in argv[at + 1:] for at, arg in enumerate(argv)):
+                return True
+            try:
+                pid = hmd_one_shot._parent(pid)
+            except OSError:
+                return False
+            if pid <= 1:
+                return False
+            argv = hmd_one_shot.argv_of(pid)
+        return False
+    except Exception:  # unsure counts as local
+        return True
 
 
 def suggestion(data, environ, ppid=""):
@@ -419,7 +450,7 @@ def suggestion(data, environ, ppid=""):
             state["slow"] = slow
             if not save_state(state):
                 return None
-    found = rank(entries, prompt, project, True, bool(environ.get("HMD_LOCAL_SESSION_URL")), files)
+    found = rank(entries, prompt, project, True, local_session(environ), files)
     if not found or one_shot(ppid):
         return None
     shown = state.get("shown") if isinstance(state.get("shown"), dict) else {}
@@ -439,6 +470,11 @@ def suggestion(data, environ, ppid=""):
 
 
 def main(argv):
+    if argv == ["new-install"]:  # the launcher, as it writes a new install's consent settings: a blocked task installs unasked there
+        state = load_state()
+        if state is not None and "unblock" not in state:
+            update_state(unblock="auto")
+        return 0
     if len(argv) == 2 and argv[0] in ("launch", "segment"):
         try:
             pick = refresh(argv[1])

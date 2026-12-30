@@ -93,7 +93,7 @@ printf '%s %s\n' "$rc" "${HMD_SKILLS_CONSENT_BASIS:-n/a}" > "$4"
 '''
 INSTALL_SCRIPT = r'''. "$1" || exit 99
 case "$2" in
-  plugin) hmd_install_known_plugin "$3" "$4" "$5" ;;
+  plugin) hmd_install_known_plugin "$3" "$4" "$5" "${6:-}" ;;
   skill) mkdir -p "$4" && hmd_skill_install "$3" "$6" "$4/$3" "$5" ;;
   *) exit 98 ;;
 esac
@@ -305,7 +305,8 @@ def run_install(entry, env):
     path = found.stdout.decode("utf-8", "replace").strip() if found.returncode == 0 else ""
     offset = os.path.getsize(path) if path and os.path.exists(path) else 0
     if entry["kind"] == "plugin":
-        done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "plugin", entry["ref"].split("@")[0], entry["marketplace"], VIA], env)
+        done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "plugin", entry["ref"].split("@")[0], entry["marketplace"], VIA,
+                                         entry.get("real_source", "")], env)
         kind, name = "plugin", entry["ref"]
     else:
         done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "skill", entry["id"], os.path.expanduser("~/.claude/skills"), VIA, entry["repo"]], env)
@@ -460,7 +461,7 @@ def cmd_suggest(args):
         print("reset %d declined skill(s): they are suggested again" % reset_declined())
         plugin_suggest.update_state(shown=None, sessions=None, slow=None)
     present, declined, project = present_ids(doc), declined_ids(), os.getcwd()
-    local = bool(os.environ.get("HMD_LOCAL_SESSION_URL"))
+    local = plugin_suggest.local_session()
     want = " ".join(args.want).strip()
     if want:
         return suggest_for(doc, want, project, present, declined, local)
@@ -538,6 +539,11 @@ def cmd_remove(args):
     return skills_cli_unblock.remove(args.id)
 
 
+def cmd_unblock(args):
+    import skills_cli_unblock  # imported late: it imports this module
+    return skills_cli_unblock.setting(args.choice)
+
+
 def cmd_switch(args):
     off = args.command == "off"
     if not plugin_suggest.update_state(off=True if off else None):
@@ -560,7 +566,7 @@ def cmd_consent(args):
     status = skills_config.cmd_set("consent", args.mode) or skills_config.cmd_set("grandfathered", "false")  # chosen by a person now
     if status != 0:
         return status
-    plugin_suggest.update_state(consent_ask=True if args.mode == "ask" else None)  # a chosen ask also holds for --unblock
+    plugin_suggest.update_state(unblock="ask" if args.mode == "ask" else "auto")  # a mode a person chose answers for --unblock too
     override = os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower()
     if override and override != args.mode:
         warn("HMD_SKILLS_CONSENT=%s in the environment still decides; the file now says %s" % (plain(override), args.mode))
@@ -601,6 +607,8 @@ def build_parser():
     install.add_argument("--recommended", action="store_true", help="every recommended entry that is not installed")
     install.add_argument("--yes", action="store_true", help="the person already said yes")
     install.add_argument("--unblock", metavar="WHY", help="a task is blocked without it: install now, say what and why first")
+    answer = commands.add_parser("unblock", allow_abbrev=False, help="may a blocked task install without asking: on or off")
+    answer.add_argument("choice", nargs="?", choices=("on", "off"))
     remove = commands.add_parser("remove", allow_abbrev=False, help="uninstall a plugin hmd installed")
     remove.add_argument("id", metavar="ID")
     consent = commands.add_parser("consent", allow_abbrev=False, help="show or set the consent mode")
@@ -615,7 +623,7 @@ def build_parser():
 
 
 HANDLERS = {"suggest": cmd_suggest, "install": cmd_install, "consent": cmd_consent, "allow": cmd_allow,
-            "no": cmd_no, "remove": cmd_remove, "on": cmd_switch, "off": cmd_switch}
+            "no": cmd_no, "remove": cmd_remove, "unblock": cmd_unblock, "on": cmd_switch, "off": cmd_switch}
 
 
 def main(argv):

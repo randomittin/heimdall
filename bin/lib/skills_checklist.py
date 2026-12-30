@@ -50,7 +50,7 @@ def for_project(doc, listed):
     """What this project or hmd itself calls for beyond the recommended set, so first setup asks about it in the same question."""
     if plugin_suggest.switched_off():
         return []
-    found = plugin_suggest.important(doc, os.getcwd(), bool(os.environ.get("HMD_LOCAL_SESSION_URL")))
+    found = plugin_suggest.important(doc, os.getcwd(), plugin_suggest.local_session())
     return [entry for entry, _why in found if entry["tier"] != "recommended" and entry["id"] not in listed]
 
 

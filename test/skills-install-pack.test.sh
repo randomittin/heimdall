@@ -31,7 +31,7 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIBDIR="$REPO/bin/lib"
 LOCKPY="$LIBDIR/skills_lock.py"
-LIBS="skills_cli_install.py hmd_profile.py skills_config.py skills_lock.py skills_manifest.py skills_resolver.py plugin_segment.py plugin_suggest.py skills_consent.sh select.sh install-receipt.sh lean_sparse.sh"
+LIBS="skills_cli_install.py hmd_profile.py skills_config.py skills_lock.py skills_manifest.py skills_resolver.py plugin_segment.py plugin_suggest.py hmd_one_shot.py skills_consent.sh select.sh install-receipt.sh lean_sparse.sh"
 
 PASS=0
 FAIL=0

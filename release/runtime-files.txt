@@ -499,6 +499,7 @@ bin/lib/phone_deny_risk.py
 bin/lib/planning.sh
 bin/lib/plugin_intents.txt
 bin/lib/plugin_segment.py
+bin/lib/plugin_sources.py
 bin/lib/plugin_suggest.py
 bin/lib/pmr_corpus.py
 bin/lib/pressure_control.py

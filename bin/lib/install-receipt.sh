@@ -205,8 +205,9 @@ _hmd_marketplace_listed() {
 # marketplace (registering it first when absent). An unlisted MARKETPLACE is refused without
 # invoking `claude`. Returns the install's status; a failed registration is reported and receipted
 # by hmd_marketplace_add, and the install still gets its own attempt (the CLI may know the source).
+# REAL (optional) is the source the caller found registered under MARKETPLACE: the receipt and the lock record it.
 hmd_install_known_plugin() {
-  local plugin="$1" mkt="$2" via="$3" src
+  local plugin="$1" mkt="$2" via="$3" real="${4:-}" src
   if ! src="$(hmd_marketplace_source "$mkt")"; then
     hmd_install_receipt plugin "$plugin@$mkt" unknown "$mkt" none refused "$via" "marketplace $mkt is not a listed source" || true
     _hmd_ir_warn "$plugin@$mkt" "$mkt" "marketplace $mkt is not a listed source"
@@ -215,7 +216,7 @@ hmd_install_known_plugin() {
   if ! claude plugins marketplace list 2>/dev/null | _hmd_marketplace_listed "$mkt" "$src"; then
     hmd_marketplace_add "$mkt" "$via" || true
   fi
-  hmd_plugin_install "$plugin@$mkt" "$src" "$(_hmd_ir_pin "$src")" "$via"
+  hmd_plugin_install "$plugin@$mkt" "${real:-$src}" "$(_hmd_ir_pin "${real:-$src}")" "$via"
 }
 
 # hmd_skill_install NAME REPO DEST VIA — shallow-clone a registry skill; the receipt records the commit

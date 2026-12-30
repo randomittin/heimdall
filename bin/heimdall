@@ -405,6 +405,10 @@ hmd_skills_consent_init() {
   _heimdall_home_ensure || return 0
   if [ -f "$SETUP_MARKER" ]; then flag=--marker-present; fi
   python3 -I "$tool" init "$flag" || true
+  # A new install installs what a blocked task needs without asking (`hmd plugins install --unblock`); an older one is asked once.
+  if [ "$flag" = --marker-absent ]; then
+    python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
+  fi
 }
 
 # MIGRATE a pre-existing legacy marker to the user home so an ALREADY-set-up

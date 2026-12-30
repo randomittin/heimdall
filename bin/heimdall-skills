@@ -4,7 +4,7 @@
 #
 # Usage:
 #   hmd skills list [--json] | why <id> | lock [--verify]     the read side    (bin/lib/skills_cli_read.py)
-#   hmd skills suggest | install | remove | consent | allow | no | on | off
+#   hmd skills suggest | install | remove | unblock | consent | allow | no | on | off
 #                                                              the install side (bin/lib/skills_cli_install.py)
 #   hmd plugins ...                                            the same command under the name people look for
 #   hmd skills help | --help                                   the usage
@@ -45,6 +45,7 @@ Usage: hmd skills <command> [options]      (hmd plugins <command> is the same)
                                  the consented install path
   install <id> --unblock "why"   a task is blocked without it: hmd's own and commit-pinned plugins only, said first
   remove <id>                    uninstall a plugin hmd installed (and do not install it again)
+  unblock [on|off]               may a blocked task install without asking? show or answer
   consent [ask|allowlist|auto]   show or set how installs are agreed to
   allow <id>                     add a manifest id to the allowlist (used in allowlist mode)
   help                           this usage
@@ -58,7 +59,7 @@ EOF
 case "${1:-}" in
   ""|help|-h|--help) usage; exit 0 ;;
   list|why|lock) MODULE="$LIB_DIR/skills_cli_read.py" ;;
-  suggest|install|remove|consent|allow|no|on|off) MODULE="$LIB_DIR/skills_cli_install.py" ;;
+  suggest|install|remove|unblock|consent|allow|no|on|off) MODULE="$LIB_DIR/skills_cli_install.py" ;;
   *)
     # The word is typed by a person (or an agent): shown printable, so an escape sequence in it cannot reach the terminal.
     shown="$(printf '%s' "$1" | LC_ALL=C tr -c ' -~' '?' | cut -c1-64)"
