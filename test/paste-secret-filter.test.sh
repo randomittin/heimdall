@@ -293,6 +293,45 @@ else
   bad "jq is required for the end-to-end hook test"
 fi
 
+# ── 5b. CLAUDE CODE'S OWN HOOK: a JSON block that does not repeat the prompt. Every other caller keeps exit 2 (section 5). ──
+echo ""
+echo "[5b] claude-hook mode answers with a block that suppresses the prompt"
+if command -v jq >/dev/null 2>&1; then
+  V4="$TMP/vault4"; mkdir -p "$V4"
+  grep -qF 'exec \"$F\" claude-hook' "$REPO/hooks/hooks.json" && ok "hooks.json asks for the Claude Code answer" \
+    || bad "hooks.json does not run the filter as claude-hook"
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$FILTER" claude-hook >"$TMP/block.json" 2>"$TMP/block-err.txt"
+  RC=$?
+  [ "$RC" = 0 ] && ok "claude-hook exits 0 and answers in JSON" || bad "claude-hook exited $RC, expected 0 with a block"
+  jq -e '.decision == "block" and .hookSpecificOutput.hookEventName == "UserPromptSubmit"
+         and .hookSpecificOutput.suppressOriginalPrompt == true and .suppressOriginalPrompt == true' "$TMP/block.json" >/dev/null 2>&1 \
+    && ok "the answer blocks the prompt and suppresses its echo" || bad "the block answer is not the one Claude Code honours"
+  jq -r '.reason' "$TMP/block.json" > "$TMP/reason.txt" 2>/dev/null
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/reason.txt" "the block carries the .env steps"
+  says 'Claude Code kept the text in its transcript' "$TMP/reason.txt" "where Claude Code itself may keep a copy"
+  says 'rotate the key' "$TMP/reason.txt" "to rotate the key if it did"
+  { grep -qF -- "$F_ANTHROPIC" "$TMP/block.json" || grep -qF -- "$F_ANTHROPIC" "$TMP/block-err.txt"; } && bad "SECRET LEAKED by the claude-hook answer" \
+    || ok "the claude-hook answer holds no byte of the value"
+  printf '%s' "$CLEAN" | HEIMDALL_HOME="$V4" "$FILTER" claude-hook >"$TMP/clean4.txt" 2>&1
+  [ $? = 0 ] && [ ! -s "$TMP/clean4.txt" ] && ok "claude-hook passes a clean prompt silently" || bad "claude-hook did not pass a clean prompt silently"
+
+  # A block that cannot be built, or a classifier that fails, still refuses. Both use the copy of the filter made for the crash test.
+  one_verb_fails() {  # one_verb_fails VERB: the real classifier, except that VERB fails
+    printf 'import runpy, sys\nif sys.argv[1:2] == ["%s"]:\n    sys.exit(1)\nrunpy.run_path("%s", run_name="__main__")\n' "$1" "$LIB" > "$BROKEN/lib/paste_secret_filter.py"
+  }
+  one_verb_fails block
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$BROKEN/heimdall-secret-filter" claude-hook >"$TMP/half.txt" 2>"$TMP/half-err.txt"
+  RC=$?
+  { [ "$RC" = 2 ] && [ ! -s "$TMP/half.txt" ] && grep -q 'Nothing was sent' "$TMP/half-err.txt"; } \
+    && ok "when the JSON cannot be built the prompt is still refused (exit 2)" || bad "a failed JSON build let the prompt through or changed the refusal (exit $RC)"
+  one_verb_fails check
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$BROKEN/heimdall-secret-filter" claude-hook >"$TMP/half.txt" 2>"$TMP/half-err.txt"
+  { jq -e '.decision == "block" and .hookSpecificOutput.suppressOriginalPrompt == true' "$TMP/half.txt" >/dev/null 2>&1 && grep -q 'could not check' "$TMP/half.txt"; } \
+    && ok "a prompt that cannot be checked is blocked and suppressed too" || bad "a failing classifier was not blocked in claude-hook mode"
+else
+  bad "jq is required for the claude-hook test"
+fi
+
 # ── 5c. KINDS x POSITIONS, AND THE PROMPTS THAT MUST PASS ──
 echo ""
 echo "[5c] every kind of key in every position; ordinary prompts pass"

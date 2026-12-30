@@ -8,7 +8,7 @@ DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code `UserPromptSu
 2.1.251, no such field exists. It can only block or append context. So the only way to keep a pasted credential off the wire is to refuse the
 whole prompt.
 
-A pasted value is never stored and never printed. `list`, `get` and `exec` only serve a vault written by an earlier version, so the
+Heimdall never stores or prints a pasted value. `list`, `get` and `exec` only serve a vault written by an earlier version, so the
 references people already use keep working.
 """
 
@@ -85,7 +85,7 @@ def refusal(found) -> str:
             taken = sum(1 for n in names if n == name or n.startswith(name + "_"))
             names.append("%s_%d" % (name, taken + 1) if taken else name)
     shown = names[:6]
-    lines = ["BIFROST — Heimdall blocked a credential paste. Nothing was sent, and nothing was stored.", "Found: %s." % kinds, ""]
+    lines = ["BIFROST — Heimdall blocked a credential paste. Nothing was sent, and heimdall saved nothing.", "Found: %s." % kinds, ""]
     if names:
         lines.append("1. Save it in .env first. In your own terminal, in this project folder:")
         lines += ["     hmd secret set %s" % n for n in shown]
@@ -145,6 +145,15 @@ def cmd_check() -> int:
         return 0
     sys.stderr.buffer.write(refusal(found).encode("utf-8"))
     return REFUSED
+
+
+def cmd_block() -> int:
+    """stdin = the words of a refusal -> the UserPromptSubmit answer that blocks the prompt and keeps Claude Code from repeating it.
+    Claude Code 2.1.358 honours `suppressOriginalPrompt` inside hookSpecificOutput; the top-level copy does no harm."""
+    answer = {"decision": "block", "reason": _stdin_text(), "suppressOriginalPrompt": True,
+              "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
+    sys.stdout.write(json.dumps(answer) + "\n")
+    return 0
 
 
 def cmd_scan() -> int:
@@ -212,11 +221,13 @@ def cmd_exec(argv) -> int:
 
 def main(argv) -> int:
     if not argv:
-        sys.stderr.write("usage: paste_secret_filter.py {check|scan|list|get|exec} ...\n")
+        sys.stderr.write("usage: paste_secret_filter.py {check|block|scan|list|get|exec} ...\n")
         return 2
     verb, rest = argv[0], argv[1:]
     if verb == "check":
         return cmd_check()
+    if verb == "block":
+        return cmd_block()
     if verb == "scan":
         return cmd_scan()
     if verb == "list":
