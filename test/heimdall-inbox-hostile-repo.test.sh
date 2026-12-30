@@ -165,6 +165,8 @@ sig = hmac.new(key, b"hmd-inbox-answer-v1\n" + body, hashlib.sha256).hexdigest()
 with open(inbox, "a") as f:
     f.write(json.dumps({"id": rid, "ts": ts, "text": text, "source": "companion", "answers": ans, "sig": sig}) + "\n")
 PY
+  # the line seal the writer adds too, under the key just made
+  python3 -I "$REPO/test/lib/seal-line.py" "$H" < "$H/.heimdall/ui/inbox.jsonl" > "$T/sealed.jsonl" && cat "$T/sealed.jsonl" > "$H/.heimdall/ui/inbox.jsonl"
   OUT="$(run "$1" prompt "$(payload_prompt)" --repo .)"
 }
 
@@ -195,7 +197,7 @@ quota() {
 # A plugin copy without its inbox library: the inline fallback carries the queue, the repo's copy still does not.
 mkdir -p "$T/stripped/bin/lib"
 cp "$BIN" "$T/stripped/bin/heimdall-inbox-deliver"
-for f in hmd_private_state.py hmd_one_shot.py quota_stop.py; do cp "$REPO/bin/lib/$f" "$T/stripped/bin/lib/"; done
+for f in hmd_private_state.py hmd_one_shot.py quota_stop.py hmd_inbox_seal.py; do cp "$REPO/bin/lib/$f" "$T/stripped/bin/lib/"; done
 STRIPPED="$T/stripped/bin/heimdall-inbox-deliver"
 
 n=0
