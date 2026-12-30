@@ -136,6 +136,8 @@ has "C: the model is told not to repeat it and not to add --yes itself" "$(model
 lacks "C: ... and is given no plugin words" "$(model)" "drives a real browser"
 hook s1 "now design a landing page"
 eq "C: at most one per session" "" "$OUT"
+: > "$PYCALLS"; hook s1 "open the website"
+eq "C: ... and after its one, the session starts no python" "0" "$(grep -c plugin_suggest "$PYCALLS")"
 hook s2 "open the website again"
 eq "C: once per plugin per project, in a later session too" "" "$OUT"
 hook s3 "make the landing page responsive"

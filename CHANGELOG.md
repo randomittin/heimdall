@@ -22,6 +22,17 @@ real history is in git:
 
 ## [Unreleased]
 
+### Added
+
+- **hmd suggests a plugin when it fits.** When a request asks for something a plugin serves (a browser, UI design, a database, Slack, an MCP server), a session
+  shows at most one line: what the plugin does, why now, who makes it, and the install command. Once per plugin per project, never again after
+  `hmd plugins no <id>`, and never in headless, `-p`, CI or sub-agent runs. It installs nothing: `hmd plugins install <id>` goes through the same consent gate as
+  before. Words are matched on your machine, nothing is sent, and no prompt text is stored (`$HEIMDALL_HOME/plugin-suggest.json` holds plugin ids, a hash of the
+  project path and session ids). Turn it off with `hmd plugins off` or `HMD_PLUGIN_SUGGEST=off`.
+- `hmd plugins` is the same command as `hmd skills`; `hmd plugins suggest "what I want to do"` answers a direct question. hmd's own optional plugins are read from
+  its marketplace file, so a new one appears by itself. Third-party entries come only from `skills.manifest.json` (newly curated: `supabase`, `duckdb-skills`),
+  shown with source and pin; a plugin that sends data to a cloud service is left out of `hmd via local` sessions.
+
 ### Changed
 
 - **If you installed with `install.sh`, read this: session-start pairing codes and account sync are now ON.** On those installs (`~/.heimdall` is a git clone) both were silently off until now. From this

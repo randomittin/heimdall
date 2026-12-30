@@ -29,8 +29,20 @@ done 2>/dev/null < "$LIB_DIR/plugin_intents.txt"
 [ -n "$WORDS" ] || exit 0
 
 INPUT="$(cat 2>/dev/null)" || exit 0
+# Only the head of the payload is filtered: python reads 4000 characters of the prompt, and a pasted log must not cost more.
+HEAD="${INPUT:0:12000}"
 # A word starts the text, follows anything that is not a letter or digit, or follows a JSON-escaped newline or tab.
-printf '%s' "$INPUT" | LC_ALL=C grep -qiE "(^|[^A-Za-z0-9]|\\\\[nrt])($WORDS)(\$|[^A-Za-z0-9])" || exit 0
+printf '%s' "$HEAD" | LC_ALL=C grep -qiE "(^|[^A-Za-z0-9]|\\\\[nrt])($WORDS)(\$|[^A-Za-z0-9])" || exit 0
+
+# The off switch and "this session already had its one" are answered here too, without starting python.
+STATE="${HEIMDALL_HOME:-${HOME:-}/.heimdall}/plugin-suggest.json"
+if [ -f "$STATE" ]; then
+  grep -q '"off": *true' "$STATE" 2>/dev/null && exit 0
+  SESSION_RE='"session_id": ?"([A-Za-z0-9_-]{1,128})"'
+  if [[ $HEAD =~ $SESSION_RE ]]; then
+    grep -qF "\"${BASH_REMATCH[1]}\"" "$STATE" 2>/dev/null && exit 0
+  fi
+fi
 
 PY=""
 # shellcheck source=lib/hmd-python.sh disable=SC1091

@@ -5234,6 +5234,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --no-autocommit  Disable auto git commits for this project"
   echo "  heimdall --autocommit     Re-enable auto git commits"
   echo "  heimdall --skills         Manage skills + plugins (auto per-project)"
+  echo "  heimdall plugins suggest [\"task\"]  Which plugin fits (also: install ID, no ID, off, on)"
   echo "  heimdall --update         Pull latest heimdall from GitHub"
   echo "  heimdall --setup          Re-run first-time plugin setup"
   echo "  heimdall --team N \"task\"  Spawn N parallel Claude workers in tmux"
