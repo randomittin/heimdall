@@ -21,7 +21,8 @@ hold (the numbers are the checks'):
   U9  revoking the second phone takes out ITS push token and leaves the first phone's (the 2.4.6 client's, which no record lists
       tokens for) where they were
   U10 `hmd app disconnect --device` revokes the 2.4.6 client's relay session (it ends it with TERM: that client has no SIGUSR1
-      handler, and SIGUSR1 would kill it with no revoke) and takes out its push registrations
+      handler, and SIGUSR1 would kill it with no revoke) and takes out its push registrations; that client reports nothing of its
+      revoke, so the command says it is not confirmed and exits 1
   U11 nothing started here is left running
 a revoke is final (a second scenario, the 2.4.6 client alone):
   R1  the phone is listed once and holds a push token
@@ -267,8 +268,10 @@ def run_upgrade(s, sl, old):
                  stdin="", timeout=120)
     revoked = C.wait_until(lambda: sid_a in s.relay.revokes, 30)
     ended = C.wait_until(lambda: not C.alive(pid), 20)
-    T.check(gone.returncode == 0 and revoked and ended and C.wait_until(lambda: C.push_tokens(s) == [], 20),
-            "U10. `disconnect --device` revokes the 2.4.6 client's relay session and takes out its push tokens (both)",
+    T.check(gone.returncode == 1 and "could NOT be confirmed revoked" in gone.stderr and "revoked device" not in gone.stdout
+            and revoked and ended and C.wait_until(lambda: C.push_tokens(s) == [], 20),
+            "U10. `disconnect --device` stops the 2.4.6 client, which revokes its relay session, and takes out its push tokens (both); "
+            "the revoke it never reports is not claimed (exit 1)",
             "rc %r revoked %s ended %s revokes %r tokens %r %s%s" % (gone.returncode, revoked, ended, s.relay.revokes, C.push_tokens(s),
                                                                      gone.stdout[-200:], gone.stderr[-300:]))
 
