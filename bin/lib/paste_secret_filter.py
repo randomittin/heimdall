@@ -1,254 +1,34 @@
 #!/usr/bin/env python3
-"""paste_secret_filter — credential detection + local vault for pasted secrets.
+"""paste_secret_filter — the verbs behind bin/heimdall-secret-filter.
 
-This is the classification half of `bin/heimdall-secret-filter`. The shell half
-runs a cheap grep pre-filter on every prompt and only invokes this module when
-something credential-shaped is present, so interpreter startup is not paid on
-the ~99.9% of prompts that contain no candidate at all.
+The shell half runs a cheap pre-filter on every prompt and only invokes this module when something in the prompt could be a secret. What
+counts as one is bin/lib/secret_shapes.py.
 
-DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code
-`UserPromptSubmit` hook CANNOT rewrite prompt text — measured against 2.1.251,
-no such field exists. It can only block or append context. So the only way to
-keep a pasted credential off the wire is to refuse the whole prompt. This module
-therefore mints a reference, stores the value locally, and reports what to say
-instead; it never pretends a substitution happened.
+DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code `UserPromptSubmit` hook CANNOT rewrite prompt text — measured against
+2.1.251, no such field exists. It can only block or append context. So the only way to keep a pasted credential off the wire is to refuse the
+whole prompt.
 
-PRECISION OVER RECALL, deliberately. False positives are the failure mode that
-kills this feature: a filter that fires on ordinary code gets turned off, and
-then it protects nothing. Entropy is a SECONDARY signal only — it gates the
-generic `KEY=value` rule and nothing else. A named-prefix shape (sk-ant-, AKIA,
-ghp_) is recognized on shape alone; a bare high-entropy blob is never flagged
-without a credential-ish key name in front of it.
-
-NEVER prints a stored value except via the explicit `get` / `exec` verbs. The
-`scan` and `list` verbs emit references, shapes and fingerprints only.
+Heimdall never stores or prints a pasted value. `list`, `get` and `exec` only serve a vault written by an earlier version, so the
+references people already use keep working.
 """
 
 import base64
-import hashlib
 import json
-import math
 import os
-import re
+import signal
 import sys
-from collections import Counter
-from datetime import datetime, timezone
 
-# ── Named credential shapes ──────────────────────────────────────────────────
-# Each of these is recognized on SHAPE ALONE. They are specific enough that a
-# match is a credential or a deliberate imitation of one; entropy is not
-# consulted. Ordering does not matter — overlapping matches are de-duplicated by
-# span containment below.
-NAMED_PATTERNS = [
-    # Anthropic. The api03/admin01 infix form is the current issued shape; the
-    # looser second form catches older/other infixes without matching the short
-    # `sk-ant-api03-YOUR-KEY-HERE` placeholder that appears throughout docs.
-    ("anthropic-api-key", re.compile(r"sk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_\-]{20,}")),
-    ("anthropic-api-key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{28,}")),
-    # OpenAI. `sk-proj-` is the current project-scoped form. The bare `sk-` form
-    # requires 32+ UNBROKEN alphanumerics, which `sk-ant-...` can never satisfy
-    # (it hits a `-` after three chars), so the vendors do not collide.
-    ("openai-api-key", re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}")),
-    ("openai-api-key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
-    # GitHub: ghp_ (classic PAT), gho_ (OAuth), ghu_/ghs_ (app), ghr_ (refresh).
-    ("github-token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
-    ("github-pat", re.compile(r"github_pat_[A-Za-z0-9_]{60,}")),
-    # AWS key ids are fixed-width and unmistakable. The 40-char SECRET key has no
-    # distinguishing shape, so it is reached only via the generic rule below
-    # (i.e. it must appear as AWS_SECRET_ACCESS_KEY=...).
-    ("aws-access-key-id", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")),
-    ("google-api-key", re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
-    ("slack-token", re.compile(r"xox[baprs]-[0-9A-Za-z\-]{10,}")),
-    # JWT. Requiring the PAYLOAD to also start with eyJ (base64 of '{"') is what
-    # makes this precise: arbitrary dotted base64 does not match, but a real JWT
-    # — whose header and payload are both base64-encoded JSON objects — always does.
-    ("jwt", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    # PEM private key block, captured whole (it spans lines).
-    (
-        "private-key-pem",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-    ),
-]
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.append(HERE)          # loaded by path, or run with -I: the sibling module is not on sys.path by itself
+from secret_shapes import detect, findings, shannon_entropy  # noqa: E402,F401  (shannon_entropy: the suite's entropy mutant uses it)
 
-# ── Generic `SOMETHING_KEY = value` rule ─────────────────────────────────────
-# The only rule that consults entropy, and the only one that can fire on a value
-# with no distinguishing shape. Every guard below exists to keep it off ordinary
-# code.
-GENERIC_ASSIGN = re.compile(
-    r"(?P<key>[A-Za-z0-9_.\-]*"
-    r"(?:api[_\-]?key|apikey|secret|token|password|passwd|"
-    r"private[_\-]?key|access[_\-]?key|client[_\-]?secret|auth[_\-]?token)"
-    r"[A-Za-z0-9_.\-]*)"
-    r"\s*[:=]\s*"
-    # Brackets, parens and quotes are excluded from the value: an issued
-    # credential never contains them, but a function call does. Without this,
-    # `private_key = rsa.generate_private_key(public_exponent=65537)` is a
-    # 3-character-class, high-entropy "value".
-    r"(?P<q>[\"']?)(?P<val>[^\s\"',;(){}\[\]]{16,})(?P=q)",
-    re.IGNORECASE,
-)
-
-MIN_GENERIC_LEN = 16
-MIN_GENERIC_ENTROPY = 3.6
-
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
-# A dotted version string is digit+alpha, three character classes and ~3.9
-# bits/char — it clears every other guard. `TOKEN_LIB_VERSION=1.24.7-beta.3+build`
-# is a false positive without this, and version pins next to token/secret key
-# names are everywhere in lockfiles and CI config.
-VERSION_RE = re.compile(r"^v?[0-9]+(\.[0-9]+)+([.\-+][A-Za-z0-9.\-+]*)?$")
-
-# Substrings that mark a value as a reference, a template, or a documentation
-# placeholder rather than a real credential.
-_NOT_A_SECRET_SUBSTRINGS = (
-    "process.env",
-    "os.environ",
-    "os.getenv",
-    "getenv(",
-    "import.meta.env",
-    "config.get",
-    "secrets.token",
-    "your_",
-    "your-",
-    "yourkey",
-    "changeme",
-    "change_me",
-    "placeholder",
-    "redacted",
-    "insert_",
-    "replace_with",
-    "_here",
-    "xxxxxxxx",
-)
-
-_NOT_A_SECRET_PREFIXES = ("$", "%", "<", "{{", "{%", "data:", "http://", "https://", "/", "./", "../", "~/")
+REFUSED = 10                       # `check` found something and said so; any other non-zero exit means the text was not checked
 
 
-def shannon_entropy(s: str) -> float:
-    """Shannon entropy in bits per character."""
-    if not s:
-        return 0.0
-    n = len(s)
-    return -sum((c / n) * math.log2(c / n) for c in Counter(s).values())
-
-
-def charset_classes(s: str) -> int:
-    """How many of {lower, upper, digit, symbol} the value draws on."""
-    return sum(
-        bool(re.search(p, s))
-        for p in (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^A-Za-z0-9]")
-    )
-
-
-def looks_machine_generated(s: str) -> bool:
-    """True when the value mixes character classes the way issued keys do.
-
-    An issued credential is essentially always either mixed-case or
-    alphanumeric-with-digits. A snake_case identifier is neither, which is what
-    separates a real key from `AUTH_TOKEN_KEY = 'auth_token_storage_key'` — a
-    22-character, entropy-3.6 value that a naive threshold happily flags.
-    """
-    has_lower = bool(re.search(r"[a-z]", s))
-    has_upper = bool(re.search(r"[A-Z]", s))
-    has_digit = bool(re.search(r"[0-9]", s))
-    has_alpha = has_lower or has_upper
-    return (has_digit and has_alpha) or (has_lower and has_upper)
-
-
-def is_template_or_placeholder(value: str) -> bool:
-    """True when the value is plainly a reference/template, not a credential."""
-    low = value.lower()
-    if value.startswith(_NOT_A_SECRET_PREFIXES):
-        return True
-    if "${" in value or "{{" in value or "<%" in value:
-        return True
-    return any(tok in low for tok in _NOT_A_SECRET_SUBSTRINGS)
-
-
-def generic_value_is_secretlike(value: str) -> bool:
-    """Guards for the generic KEY=value rule. Precision-first; see module docstring.
-
-    Each rejection below maps to a real false positive this would otherwise
-    produce on ordinary source code or prose.
-    """
-    if len(value) < MIN_GENERIC_LEN:
-        return False
-    if is_template_or_placeholder(value):
-        return False
-    # A git SHA, a sha256 digest and a UUID are all high-entropy by the naive
-    # measure and are ubiquitous in ordinary code. Excluding them costs us
-    # hex-shaped secrets; that trade is documented and deliberate.
-    if UUID_RE.match(value) or PURE_HEX_RE.match(value):
-        return False
-    if VERSION_RE.match(value):
-        return False
-    if value.isdigit():
-        return False
-    # Real keys mix character classes; dictionary words and identifiers do not.
-    if charset_classes(value) < 2:
-        return False
-    if not looks_machine_generated(value):
-        return False
-    return shannon_entropy(value) >= MIN_GENERIC_ENTROPY
-
-
-def detect(text: str):
-    """Return [(shape, value)] for every credential found, de-duplicated.
-
-    Overlapping matches are resolved by span containment (a JWT found inside
-    `TOKEN=eyJ...` is reported once), then by exact value.
-    """
-    spans = []  # (start, end, shape, value)
-
-    for shape, pattern in NAMED_PATTERNS:
-        for m in pattern.finditer(text):
-            val = m.group(0)
-            # Angle brackets and long X-runs are unambiguous doc placeholders and
-            # cannot occur in an issued credential.
-            if "<" in val or ">" in val or re.search(r"[Xx]{8,}", val):
-                continue
-            spans.append((m.start(), m.end(), shape, val))
-
-    for m in GENERIC_ASSIGN.finditer(text):
-        val = m.group("val")
-        if generic_value_is_secretlike(val):
-            spans.append((m.start("val"), m.end("val"), "generic-assignment", val))
-
-    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-
-    kept = []
-    for start, end, shape, val in spans:
-        if any(start >= ks and end <= ke for ks, ke, _, _ in kept):
-            continue  # contained in a match we already kept
-        kept.append((start, end, shape, val))
-
-    out, seen = [], set()
-    for _, _, shape, val in kept:
-        if val in seen:
-            continue
-        seen.add(val)
-        out.append((shape, val))
-    return out
-
-
-# ── Local vault ──────────────────────────────────────────────────────────────
-# NDJSON, one record per line, 0600, inside .heimdall/ (gitignored via the
-# `.heimdall/*` rule — verified with `git check-ignore`, not assumed).
-#
-# Values are stored base64-encoded. That is ENCODING, not encryption: it exists
-# so arbitrary bytes and embedded newlines (PEM keys) survive a line-oriented
-# format, and so no raw secret ever needs JSON escaping. The real protection is
-# the 0600 mode and nothing else — same threat model as ~/.aws/credentials.
-#
-# Nothing here ever passes a secret as a process ARGUMENT, which would expose it
-# in `ps` output to every user on the machine. Values arrive on stdin and leave
-# via the child process environment.
-
-
-def fingerprint(value: str) -> str:
-    """Stable, non-reversing id for a value, so `list` can show something useful."""
-    return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+# ── A vault from before ──────────────────────────────────────────────────────
+# NDJSON, one record per line, 0600, values base64-encoded (encoding, not encryption: the protection is the file mode). Nothing adds to it
+# any more. Nothing here ever passes a secret as a process ARGUMENT, which would expose it in `ps` output; `exec` uses the child environment.
 
 
 def vault_path() -> str:
@@ -272,36 +52,8 @@ def read_vault():
             try:
                 records.append(json.loads(line))
             except json.JSONDecodeError:
-                # A corrupt line must not destroy access to the rest of the
-                # vault, and must not crash the hook on a live prompt.
-                continue
+                continue               # a corrupt line must not take away access to the rest
     return records
-
-
-def store(shape: str, value: str) -> str:
-    """Persist a value and return its reference. Idempotent per distinct value."""
-    path = vault_path()
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-
-    records = read_vault()
-    fp = fingerprint(value)
-    for rec in records:
-        if rec.get("fp") == fp:
-            return rec["ref"]  # already vaulted — reuse the reference
-
-    ref = "{{HMD_SECRET_%d}}" % (len(records) + 1)
-    record = {
-        "ref": ref,
-        "shape": shape,
-        "fp": fp,
-        "created": datetime.now(timezone.utc).isoformat(),
-        "value_b64": base64.b64encode(value.encode("utf-8")).decode("ascii"),
-    }
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
-    os.chmod(path, 0o600)  # defensive: a pre-existing file may have looser mode
-    return ref
 
 
 def resolve(ref: str) -> str:
@@ -314,16 +66,105 @@ def resolve(ref: str) -> str:
 # ── Verbs ────────────────────────────────────────────────────────────────────
 
 
-def cmd_scan() -> int:
-    """stdin -> findings on stdout as `shape<TAB>ref<TAB>fingerprint`.
+def _stdin_text() -> str:
+    return sys.stdin.buffer.read().decode("utf-8", "replace")     # whatever the locale says: a decoding error must not decide anything
 
-    Emits references and fingerprints only. The value never reaches any stream.
-    """
-    findings = detect(sys.stdin.read())
-    if not findings:
+
+PLAIN = {"generic-assignment": "a value given to a key or password name",
+         "value-after-cue": "a value after a password or key word",
+         "random-value-near-cue": "a long random value next to a key word"}
+
+
+def refusal(found) -> str:
+    """What the person is told, from secret_shapes.findings: what happened, and the .env way to go on. It holds no part of any value."""
+    shapes = [shape for shape, _value, _name in found]
+    kinds = ", ".join(PLAIN.get(s, s) + (" x%d" % shapes.count(s) if shapes.count(s) > 1 else "") for s in dict.fromkeys(shapes))
+    names = []
+    for shape, _value, name in found:
+        if shape != "private-key-pem":
+            taken = sum(1 for n in names if n == name or n.startswith(name + "_"))
+            names.append("%s_%d" % (name, taken + 1) if taken else name)
+    shown = names[:6]
+    lines = ["BIFROST — Heimdall blocked a credential paste. Nothing was sent, and heimdall saved nothing.", "Found: %s." % kinds, ""]
+    if names:
+        lines.append("1. Save it in .env first. In your own terminal, in this project folder:")
+        lines += ["     hmd secret set %s" % n for n in shown]
+        if len(names) > len(shown):
+            lines.append("     ... and %d more, one name each" % (len(names) - len(shown)))
+        lines += ["   It asks for the value without showing it, and writes a .env that only you can read and git ignores.",
+                  "   Editing .env by hand works too: add the line %s=..." % names[0],
+                  "2. Send your message again with %s where the value was." % " and ".join("$" + n for n in shown),
+                  "   A command uses it without showing it:  hmd secret run %s -- <command>" % ",".join(shown),
+                  "   For a server or another machine:       hmd secret push %s user@host:/path/to/.env" % names[0]]
+    if "connection-url-password" in shapes:
+        lines.append("For a connection URL, save the whole URL as the value.")
+    if "private-key-pem" in shapes:
+        lines.append("A private key belongs in its own file (chmod 600, outside git): send the file's path, not its content.")
+    lines += ["If the value has already been sent anywhere, rotate it.", "Bypass (SENDS the value): HMD_SECRET_FILTER=off"]
+    return "\n".join(lines) + "\n"
+
+
+class _OutOfTime(Exception):
+    pass
+
+
+def scan_limit() -> float:
+    """Seconds one scan may take. The scan is linear, so only an enormous paste comes near it."""
+    try:
+        return min(30.0, max(0.001, float(os.environ.get("HMD_SECRET_SCAN_LIMIT_S", "") or 5)))
+    except ValueError:
+        return 5.0
+
+
+def _in_time(text):
+    """findings(text), or _OutOfTime: a text that cannot be checked is never taken for a clean one."""
+    def expire(*_):
+        raise _OutOfTime()
+    before = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, scan_limit())
+    try:
+        return findings(text)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _too_slow() -> int:
+    sys.stderr.write("BIFROST — Heimdall could not check this prompt for keys within %g seconds, so it was not sent.\n"
+                     "Send it in smaller parts. (HMD_SECRET_FILTER=off sends it unchecked.)\n" % scan_limit())
+    return REFUSED
+
+
+def cmd_check() -> int:
+    """stdin -> nothing and 0, or the refusal on stderr and REFUSED."""
+    try:
+        found = _in_time(_stdin_text())
+    except _OutOfTime:
+        return _too_slow()
+    if not found:
         return 0
-    for shape, value in findings:
-        sys.stdout.write("%s\t%s\t%s\n" % (shape, store(shape, value), fingerprint(value)))
+    sys.stderr.buffer.write(refusal(found).encode("utf-8"))
+    return REFUSED
+
+
+def cmd_block() -> int:
+    """stdin = the words of a refusal -> the UserPromptSubmit answer that blocks the prompt and keeps Claude Code from repeating it.
+    Claude Code 2.1.358 honours `suppressOriginalPrompt` inside hookSpecificOutput; the top-level copy does no harm."""
+    answer = {"decision": "block", "reason": _stdin_text(), "suppressOriginalPrompt": True,
+              "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
+    sys.stdout.write(json.dumps(answer) + "\n")
+    return 0
+
+
+def cmd_scan() -> int:
+    """stdin -> one `shape<TAB>NAME` line per finding. Nothing is stored and no value is printed."""
+    text = _stdin_text()
+    found = detect(text)
+    if not found:
+        return 0
+    names = {value: name for _shape, value, name in findings(text)}
+    for shape, value in found:
+        sys.stdout.write("%s\t%s\n" % (shape, names.get(value, "API_KEY")))
     return 1
 
 
@@ -380,9 +221,13 @@ def cmd_exec(argv) -> int:
 
 def main(argv) -> int:
     if not argv:
-        sys.stderr.write("usage: paste_secret_filter.py {scan|list|get|exec} ...\n")
+        sys.stderr.write("usage: paste_secret_filter.py {check|block|scan|list|get|exec} ...\n")
         return 2
     verb, rest = argv[0], argv[1:]
+    if verb == "check":
+        return cmd_check()
+    if verb == "block":
+        return cmd_block()
     if verb == "scan":
         return cmd_scan()
     if verb == "list":

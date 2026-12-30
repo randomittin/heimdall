@@ -43,6 +43,28 @@
       "description": "Optional: ids of the github-skill entries in the order the legacy registry lists them.",
       "type": "array",
       "items": {"$ref": "#/$defs/id"}
+    },
+    "suggest": {
+      "description": "Optional: what a plugin does, in words safe to print, and the requests it fits (bin/lib/plugin_suggest.py). An id that is not an entry carries its own ref and marketplace.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "intents", "does", "maker", "cloud"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "intents": {"type": "array", "minItems": 1, "items": {"enum": ["browser", "design", "database", "slack", "mcp"]}},
+          "does": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ,.'()/&+-]{0,99}$"},
+          "maker": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 .'&-]{0,39}$"},
+          "cloud": {"type": "boolean"},
+          "vendor": {"type": "boolean"},
+          "words": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,31}$"}},
+          "files": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/relpath"}},
+          "ref": {"$ref": "#/$defs/pluginRef"},
+          "marketplace": {"$ref": "#/$defs/id"}
+        }
+      }
     }
   },
   "$defs": {

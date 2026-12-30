@@ -15,7 +15,7 @@
 #      unsafe/traversal names (`../evil`, `a/b`, empty/whitespace, leading `-`/`.`) and collisions.
 #   5. `hmd new [name]`: creates `<target>/<name>` or default `hmd-project-<YYYYMMDD-HHMM>` with
 #      `.git` + `heimdall-init` state, prints exact path, rejects unsafe names, falls back from `/`,
-#      and refuses nested `.git` inside an existing repo.
+#      and never nests `.git`: inside an existing repo the project goes beside it.
 #
 # HERMETIC: redirected HOME/HEIMDALL_HOME, fake `claude` stub, no network calls.
 set -uo pipefail
@@ -359,13 +359,14 @@ else
   bad "6d hmd new from / failed (rc=$RC_NEW_SLASH)" "$OUT_NEW_SLASH"
 fi
 
-# `hmd new` inside an existing git repo refuses nested .git
+# `hmd new` inside an existing git repo never nests: the project goes beside the repo
 OUT_NEST="$(run_hmd_in "$EXIST" "$TPLUG/bin/heimdall" new "nested-app" 2>&1)"
 RC_NEST=$?
-if [ "$RC_NEST" -ne 0 ] && printf '%s' "$OUT_NEST" | grep -qi "already inside a git repository"; then
-  ok "6e hmd new refused nested .git inside an existing git repo"
+if [ "$RC_NEST" -eq 0 ] && [ ! -e "$EXIST/nested-app" ] && [ -d "$(dirname "$EXIST")/nested-app/.git" ] \
+   && printf '%s' "$OUT_NEST" | grep -q "creating the project beside it"; then
+  ok "6e hmd new inside a git repo created the project beside it, not nested"
 else
-  bad "6e hmd new did not refuse nested .git cleanly (rc=$RC_NEST)" "$OUT_NEST"
+  bad "6e hmd new inside a git repo did not create beside it (rc=$RC_NEST)" "$OUT_NEST"
 fi
 
 # `--help` advertises `new` and `rename`

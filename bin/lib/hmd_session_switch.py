@@ -12,7 +12,7 @@ CHOICES: a closed table. A phone's choice id is only ever looked up in it; it ne
     claude:sonnet   heimdall-model-resolve sonnet         -
     claude:haiku    heimdall-model-resolve haiku          -
     claude:fable    heimdall-model-resolve fable          -     (listed only where that exits 0 for the repo)
-    local:auto      default                               local.json's strategy when ensemble/route, else ensemble
+    local:auto      default                               local.json's strategy when ensemble/route/waterfall, else the default
     local:fast      default                               fast
     local:strong    default                               strong
 Claude windows: opus, sonnet, fable 1000000; haiku and default 200000. An unknown session size blocks every model under 1000000.
@@ -33,7 +33,7 @@ and closed to group and others -- hmd_private_state). <id> is "w-" + 8 hex; time
         {"v":1,"launcher_started",
          "pending": null|{"id","choice","status": queued|preparing|switching,"blocked": token|null,"requested_at","expires_at"},
          "last": null|{"id","choice","outcome": done|rolled-back|failed|expired|cancelled,"reason": LAST_REASONS|null,"at"}}
-    local-strategy      one line, ensemble|route|fast|strong (`strategy`); the gateway reads the file HMD_LOCAL_STRATEGY_FILE
+    local-strategy      one line, ensemble|route|fast|strong|waterfall (`strategy`); the gateway reads the file HMD_LOCAL_STRATEGY_FILE
                         names on each request
     notice.json         one shot, for the session's hook: {"v":1,"from","to","outcome": done|rolled-back|failed,"reason","at"}
     switch.lock         flock around every read-modify-write of switch.json and switch-status.json
@@ -87,7 +87,7 @@ before `preflight` and `check`.
     check    --pid P --choice C [--session S]    the re-check before the swap: 1 reason=<choice reason>. Also run `request`
              again then: a cancel or a newer request wins.
     session  --child C       pid session status of C's claude, or of the claude below C (local); 3 when none
-    strategy --pid P --value ensemble|route|fast|strong
+    strategy --pid P --value ensemble|route|fast|strong|waterfall
     notice   --pid P --from C --to C --outcome done|rolled-back|failed [--reason R]   write notice.json, print the line
     consume-notice --pid P   print the line once and remove it; 3 when none
     state    --repo DIR      build_state() as JSON
@@ -652,7 +652,7 @@ def strategy_for(choice, config):
     if choice.tier != "auto":
         return choice.tier
     configured = (config or {}).get("strategy")
-    return configured if configured in ("ensemble", "route") else "ensemble"
+    return configured if configured in ("ensemble", "route", "waterfall") else _sibling("hmd_local_llama").DEFAULT_STRATEGY
 
 
 def _role(choice):

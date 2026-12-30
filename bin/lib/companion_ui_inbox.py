@@ -213,10 +213,17 @@ _SECRET_RES = (
 
 
 def secret_shaped(v):
-    """True when `v` matches the secret_shaped() pattern family above."""
+    """True when `v` matches the family above, or holds what a typed prompt would be refused for (bin/lib/paste_secret_filter.py, the
+    detector the prompt filter uses). A detector that cannot load or run counts as a hit: phone text is never queued unchecked."""
     if not isinstance(v, str):
         return False
-    return any(rx.search(v) for rx in _SECRET_RES)
+    if any(rx.search(v) for rx in _SECRET_RES):
+        return True
+    detector = _sibling("paste_secret_filter")
+    try:
+        return detector is None or bool(detector.detect(v))
+    except Exception:
+        return True
 
 
 # ── control-char / ANSI-OSC scrub (A8): the single write choke-point for a

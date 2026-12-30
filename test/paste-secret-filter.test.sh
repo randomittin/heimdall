@@ -8,9 +8,10 @@
 # mechanism available is refusal — so the guarantees worth pinning are:
 #   1. every credential shape we claim to detect IS detected,
 #   2. ordinary code and prose do NOT trip it,
-#   3. the vault is 0600 and gitignored,
-#   4. no secret value ever reaches stdout, stderr, or any file but the vault,
-#   5. the cheap pre-filter is a strict SUPERSET of the classifier.
+#   3. nothing is stored; a vault written by an earlier version keeps working,
+#   4. no secret value ever reaches stdout, stderr, or any file,
+#   5. the cheap pre-filter hides nothing from the classifier,
+#   6. the refusal says how to use .env instead, under a fitting name.
 #
 # (2) matters more than (1). A detector that fires on ordinary code gets switched
 # off by its user, and then it protects nothing at all. The false-positive suite
@@ -141,7 +142,7 @@ expect_clean "docs placeholder"          'ANTHROPIC_API_KEY=your-api-key-here'
 expect_clean "angle-bracket placeholder" 'apiKey: "<YOUR_API_KEY_GOES_HERE>"'
 expect_clean "changeme placeholder"      'password: "changeme-before-deploying"'
 expect_clean "x-run placeholder"         'SECRET_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxx'
-expect_clean "short password"            'password=hunter2'
+expect_detect "a short password after a cue" generic-assignment "password=hunter2"
 expect_clean "snake_case identifier value" "const AUTH_TOKEN_KEY = 'auth_token_storage_key';"
 expect_clean "function call value"       'private_key = rsa.generate_private_key(public_exponent=65537)'
 expect_clean "secrets module call"       'SECRET_KEY = secrets.token_urlsafe(32)'
@@ -164,41 +165,45 @@ expect_clean "dotted base64 without jwt payload" \
 # is not a superset, the fast path silently drops real detections — the worst
 # possible failure for this feature, and an invisible one.
 echo ""
-echo "[3] the cheap pre-filter never misses what the classifier catches"
-COARSE="$(sed -n "s/^COARSE='\(.*\)'$/\1/p" "$FILTER")"
-if [ -n "$COARSE" ]; then
-  ok "extracted the live COARSE regex from the filter (no drifting copy)"
-  superset_ok=1
-  for fx in "$F_ANTHROPIC" "$F_OPENAI_PROJ" "$F_OPENAI_BARE" "$F_GITHUB" "$F_GITHUB_PAT" \
-            "$F_AWS_ID" "$F_GOOGLE" "$F_SLACK" "$F_JWT" "$F_PEM" \
-            "AWS_SECRET_ACCESS_KEY=$F_AWS_SECRET" "DATABASE_PASSWORD=$F_DB_PASS"; do
-    printf '%s' "$fx" | LC_ALL=C grep -qiE "$COARSE" || { superset_ok=0; bad "pre-filter MISSES a detected fixture"; }
-  done
-  [ "$superset_ok" = 1 ] && ok "every positive fixture also passes the pre-filter"
-else
-  bad "could not extract COARSE from $FILTER — the superset property is unpinned"
-fi
+echo "[3] the cheap pre-filter never hides what the classifier catches"
+superset_ok=1
+for fx in "$F_ANTHROPIC" "$F_OPENAI_PROJ" "$F_OPENAI_BARE" "$F_GITHUB" "$F_GITHUB_PAT" \
+          "$F_AWS_ID" "$F_GOOGLE" "$F_SLACK" "$F_JWT" "$F_PEM" \
+          "AWS_SECRET_ACCESS_KEY=$F_AWS_SECRET" "DATABASE_PASSWORD=$F_DB_PASS" "password=hunter2"; do
+  python3 -c 'import json,sys; print(json.dumps({"prompt": sys.argv[1], "hook_event_name": "UserPromptSubmit"}))' "$fx" \
+    | HEIMDALL_HOME="$TMP/vsup" "$FILTER" >/dev/null 2>&1
+  [ $? = 2 ] || { superset_ok=0; bad "the hook let a detected fixture through (starts ${fx:0:6})"; }
+done
+[ "$superset_ok" = 1 ] && ok "every positive fixture is refused by the hook itself, pre-filter included"
 
-# ── 4. VAULT: 0600, GITIGNORED, AND THE VALUE IS RECOVERABLE ──
+# ── 4. NOTHING IS STORED; A VAULT FROM BEFORE STILL WORKS ──
 echo ""
-echo "[4] the local vault"
+echo "[4] nothing is stored; old vault references still work"
 V2="$TMP/vault2"; mkdir -p "$V2"
-printf '%s' "paste $F_ANTHROPIC here" | HEIMDALL_HOME="$V2" python3 "$LIB" scan >/dev/null 2>&1
-VFILE="$V2/secret-vault.ndjson"
-if [ -f "$VFILE" ]; then
-  ok "vault file is created on first detection"
-  MODE="$(stat -f '%Lp' "$VFILE" 2>/dev/null || stat -c '%a' "$VFILE" 2>/dev/null)"
-  [ "$MODE" = "600" ] && ok "vault file mode is 0600 (got $MODE)" || bad "vault mode is $MODE, expected 600"
-else
-  bad "vault file was not created at $VFILE"
-fi
+SCAN_OUT="$(printf '%s' "paste $F_ANTHROPIC here" | HEIMDALL_HOME="$V2" python3 "$LIB" scan 2>&1)"
+[ $? = 1 ] && ok "scan reports a finding" || bad "scan did not report the finding"
+[ -z "$(find "$V2" -type f 2>/dev/null)" ] && ok "a pasted value is not stored anywhere" || bad "scan wrote a file under HEIMDALL_HOME"
+case "$SCAN_OUT" in
+  *"$F_ANTHROPIC"*) bad "scan printed the value" ;;
+  *ANTHROPIC_API_KEY*) ok "scan names the .env variable to use and never the value" ;;
+  *) bad "scan did not suggest a name (got: $SCAN_OUT)" ;;
+esac
 
-# The real repo path must be ignored — verified against git, not assumed.
+# The real repo path of an old vault must stay ignored — verified against git, not assumed.
 if git -C "$REPO" check-ignore -q ".heimdall/secret-vault.ndjson"; then
   ok ".heimdall/secret-vault.ndjson is gitignored (git check-ignore agrees)"
 else
   bad ".heimdall/secret-vault.ndjson is NOT gitignored — the vault could be committed"
 fi
+
+# A vault written before (nothing writes one now): its references keep working.
+python3 - "$V2/secret-vault.ndjson" "$F_ANTHROPIC" <<'PY'
+import base64, json, sys
+record = {"ref": "{{HMD_SECRET_1}}", "shape": "anthropic-api-key", "fp": "sha256:000000000000", "created": "2026-01-01T00:00:00+00:00",
+          "value_b64": base64.b64encode(sys.argv[2].encode()).decode()}
+with open(sys.argv[1], "w") as fh:
+    fh.write(json.dumps(record) + "\n")
+PY
 
 # Round-trip: the reference resolves back to the exact value, locally.
 GOT="$(HEIMDALL_HOME="$V2" python3 "$LIB" get '{{HMD_SECRET_1}}' 2>/dev/null)"
@@ -234,18 +239,43 @@ if command -v jq >/dev/null 2>&1; then
     || ok "secret bytes absent from stdout"
   grep -qF -- "$F_ANTHROPIC" "$TMP/err.txt" && bad "SECRET LEAKED to stderr" \
     || ok "secret bytes absent from stderr"
-  grep -qF -- '{{HMD_SECRET_1}}' "$TMP/err.txt" \
-    && ok "block message names the reference to re-send with" \
-    || bad "block message does not name the reference"
+  grep -q 'Nothing was sent' "$TMP/err.txt" && ok "the refusal says nothing was sent" || bad "the refusal does not say nothing was sent"
+  grep -qF -- '{{HMD_SECRET' "$TMP/err.txt" && bad "the refusal still offers a stored reference" || ok "the refusal offers no stored reference"
+  [ -z "$(find "$V3" -type f 2>/dev/null)" ] && ok "the hook stored nothing" || bad "the hook wrote a file under HEIMDALL_HOME"
 
-  # Byte-absence across every file the hook touched, except the vault itself
-  # (which stores it base64-encoded, never in plaintext).
-  LEAKED=""
-  for f in $(find "$V3" -type f 2>/dev/null); do
-    grep -qF -- "$F_ANTHROPIC" "$f" && LEAKED="$LEAKED $f"
-  done
-  [ -z "$LEAKED" ] && ok "plaintext value appears in no file, not even the vault (stored base64)" \
-    || bad "plaintext value found in:$LEAKED"
+  # What to do next, in plain words, under the name that fits the kind of key.
+  says() { grep -qF -- "$1" "$2" && ok "the refusal says: $3" || bad "the refusal does not say: $3"; }
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/err.txt" "save it in .env with hmd secret set, under a fitting name"
+  says '.env' "$TMP/err.txt" "where it is saved"
+  says 'by hand' "$TMP/err.txt" "editing .env by hand works too"
+  says '$ANTHROPIC_API_KEY' "$TMP/err.txt" "send again with the variable name"
+  says 'hmd secret run ANTHROPIC_API_KEY -- ' "$TMP/err.txt" "how a command uses it without showing it"
+  says 'hmd secret push ANTHROPIC_API_KEY user@host:' "$TMP/err.txt" "how to set it on a server"
+  says 'rotate' "$TMP/err.txt" "rotate a value that was already sent"
+  says 'HMD_SECRET_FILTER=off' "$TMP/err.txt" "the bypass, and that it sends the value"
+  grep -qE 'sha256:[0-9a-f]{12}' "$TMP/err.txt" && bad "the refusal prints a fingerprint of the value" || ok "no fingerprint of the value"
+
+  printf '%s' "keys $F_GITHUB and $F_ANTHROPIC" | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}' \
+    | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/two.txt"
+  says 'hmd secret set GITHUB_TOKEN' "$TMP/two.txt" "one name per key (the first of two)"
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/two.txt" "one name per key (the second of two)"
+  says 'hmd secret run GITHUB_TOKEN,ANTHROPIC_API_KEY -- ' "$TMP/two.txt" "both names in one run"
+
+  printf '%s' "$F_PEM" | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}' \
+    | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/pem.txt"
+  says 'file' "$TMP/pem.txt" "a private key stays in a file, referred to by path"
+
+  # A classifier that crashes must not let the prompt through.
+  BROKEN="$TMP/broken/bin"; mkdir -p "$BROKEN/lib"
+  cp "$FILTER" "$BROKEN/heimdall-secret-filter"
+  printf 'raise RuntimeError("the classifier is broken")\n' > "$BROKEN/lib/paste_secret_filter.py"
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V3" "$BROKEN/heimdall-secret-filter" >/dev/null 2>"$TMP/broken-err.txt"
+  BRC=$?
+  if [ "$BRC" = 2 ] && grep -q 'not sent' "$TMP/broken-err.txt"; then
+    ok "a classifier that fails means the prompt is not sent"
+  else
+    bad "a failing classifier let the prompt through (exit $BRC)"
+  fi
 
   # A clean prompt must pass straight through.
   CLEAN="$(printf '%s' 'refactor the parser and add a test' | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}')"
@@ -259,9 +289,95 @@ if command -v jq >/dev/null 2>&1; then
   printf '%s' "$PAYLOAD" | HMD_SECRET_FILTER=off HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>&1
   [ $? = 0 ] && ok "HMD_SECRET_FILTER=off bypasses the filter as documented" \
     || bad "HMD_SECRET_FILTER=off did not bypass"
+
+  # A prompt event whose prompt cannot be read is refused: what cannot be read cannot be checked.
+  for EVENT in '{"hook_event_name":"UserPromptSubmit"}' '{"hook_event_name":"UserPromptSubmit","prompt":["a","b"]}' '{"session_id":"s1"}'; do
+    printf '%s' "$EVENT" | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/noprompt.txt"
+    RC=$?
+    { [ "$RC" = 2 ] && grep -q 'could not check' "$TMP/noprompt.txt"; } && ok "refused, no readable prompt: $EVENT" || bad "passed with no readable prompt (exit $RC): $EVENT"
+  done
+  for EVENT in '{"hook_event_name":"SessionStart"}' '{"hook_event_name":"UserPromptSubmit","prompt":""}'; do
+    printf '%s' "$EVENT" | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>&1
+    [ $? = 0 ] && ok "passes, nothing to check: $EVENT" || bad "refused although there is nothing to check: $EVENT"
+  done
+  printf '%s' '{"hook_event_name":"UserPromptSubmit"}' | HEIMDALL_HOME="$V3" "$FILTER" claude-hook 2>/dev/null | jq -e '.decision == "block"' >/dev/null 2>&1 \
+    && ok "claude-hook blocks a prompt event it cannot read" || bad "claude-hook passed a prompt event it cannot read"
 else
   bad "jq is required for the end-to-end hook test"
 fi
+
+# ── 5b. CLAUDE CODE'S OWN HOOK: a JSON block that does not repeat the prompt. Every other caller keeps exit 2 (section 5). ──
+echo ""
+echo "[5b] claude-hook mode answers with a block that suppresses the prompt"
+if command -v jq >/dev/null 2>&1; then
+  V4="$TMP/vault4"; mkdir -p "$V4"
+  grep -qF 'exec \"$F\" claude-hook' "$REPO/hooks/hooks.json" && ok "hooks.json asks for the Claude Code answer" \
+    || bad "hooks.json does not run the filter as claude-hook"
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$FILTER" claude-hook >"$TMP/block.json" 2>"$TMP/block-err.txt"
+  RC=$?
+  [ "$RC" = 0 ] && ok "claude-hook exits 0 and answers in JSON" || bad "claude-hook exited $RC, expected 0 with a block"
+  jq -e '.decision == "block" and .hookSpecificOutput.hookEventName == "UserPromptSubmit"
+         and .hookSpecificOutput.suppressOriginalPrompt == true and .suppressOriginalPrompt == true' "$TMP/block.json" >/dev/null 2>&1 \
+    && ok "the answer blocks the prompt and suppresses its echo" || bad "the block answer is not the one Claude Code honours"
+  jq -r '.reason' "$TMP/block.json" > "$TMP/reason.txt" 2>/dev/null
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/reason.txt" "the block carries the .env steps"
+  says 'Claude Code kept the text in its transcript' "$TMP/reason.txt" "where Claude Code itself may keep a copy"
+  says 'rotate the key' "$TMP/reason.txt" "to rotate the key if it did"
+  { grep -qF -- "$F_ANTHROPIC" "$TMP/block.json" || grep -qF -- "$F_ANTHROPIC" "$TMP/block-err.txt"; } && bad "SECRET LEAKED by the claude-hook answer" \
+    || ok "the claude-hook answer holds no byte of the value"
+  printf '%s' "$CLEAN" | HEIMDALL_HOME="$V4" "$FILTER" claude-hook >"$TMP/clean4.txt" 2>&1
+  [ $? = 0 ] && [ ! -s "$TMP/clean4.txt" ] && ok "claude-hook passes a clean prompt silently" || bad "claude-hook did not pass a clean prompt silently"
+
+  # A block that cannot be built, or a classifier that fails, still refuses. Both use the copy of the filter made for the crash test.
+  one_verb_fails() {  # one_verb_fails VERB: the real classifier, except that VERB fails
+    printf 'import runpy, sys\nif sys.argv[1:2] == ["%s"]:\n    sys.exit(1)\nrunpy.run_path("%s", run_name="__main__")\n' "$1" "$LIB" > "$BROKEN/lib/paste_secret_filter.py"
+  }
+  one_verb_fails block
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$BROKEN/heimdall-secret-filter" claude-hook >"$TMP/half.txt" 2>"$TMP/half-err.txt"
+  RC=$?
+  { [ "$RC" = 2 ] && [ ! -s "$TMP/half.txt" ] && grep -q 'Nothing was sent' "$TMP/half-err.txt"; } \
+    && ok "when the JSON cannot be built the prompt is still refused (exit 2)" || bad "a failed JSON build let the prompt through or changed the refusal (exit $RC)"
+  one_verb_fails check
+  printf '%s' "$PAYLOAD" | HEIMDALL_HOME="$V4" "$BROKEN/heimdall-secret-filter" claude-hook >"$TMP/half.txt" 2>"$TMP/half-err.txt"
+  { jq -e '.decision == "block" and .hookSpecificOutput.suppressOriginalPrompt == true' "$TMP/half.txt" >/dev/null 2>&1 && grep -q 'could not check' "$TMP/half.txt"; } \
+    && ok "a prompt that cannot be checked is blocked and suppressed too" || bad "a failing classifier was not blocked in claude-hook mode"
+else
+  bad "jq is required for the claude-hook test"
+fi
+
+# ── 5d. A KEY TYPED WHERE A HMD COMMAND GOES is not repeated back in the "unknown command" error ──
+echo ""
+echo "[5d] a key typed as a hmd command word is not repeated"
+H4="$TMP/home4"; mkdir -p "$H4/.heimdall" "$TMP/work4" "$TMP/stubs4"; touch "$H4/.heimdall/setup-done"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/stubs4/claude"; chmod +x "$TMP/stubs4/claude"
+typed() {  # typed WORD: hmd with that one argument, in a throwaway home; sets RC, both outputs in $TMP/typed.txt
+  ( cd "$TMP/work4" && env -i PATH="$TMP/stubs4:$PATH" HOME="$H4" HEIMDALL_HOME="$H4/.heimdall" TERM=dumb HEIMDALL_NO_INTRO=1 \
+      HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_NO_REUSE_METRIC=1 "$REPO/bin/hmd" "$1" </dev/null >"$TMP/typed.txt" 2>&1 )
+  RC=$?
+}
+typed "DB_PASSWORD=$F_DB_PASS"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_DB_PASS" "$TMP/typed.txt" && grep -q 'hmd secret set DB_PASSWORD' "$TMP/typed.txt"; } \
+  && ok "hmd NAME=<password> is refused with the .env steps, the value not repeated" || bad "hmd NAME=<password>: exit $RC, or no steps, or the value was repeated"
+typed "$F_ANTHROPIC"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_ANTHROPIC" "$TMP/typed.txt"; } && ok "hmd <a key> is refused and not repeated" || bad "hmd <a key>: exit $RC, or the key was repeated"
+typed "FOO=$F_DB_PASS"
+{ [ "$RC" = 2 ] && ! grep -qF -- "$F_DB_PASS" "$TMP/typed.txt" && grep -qF 'unknown command: FOO=...' "$TMP/typed.txt"; } \
+  && ok "any NAME=value word is shown by its name only" || bad "hmd NAME=<value>: exit $RC, or the value was repeated"
+
+# ── 5c. KINDS x POSITIONS, AND THE PROMPTS THAT MUST PASS ──
+echo ""
+echo "[5c] every kind of key in every position; ordinary prompts pass"
+TABLE="$(python3 "$SELF_DIR/lib/secret_kinds.py" "$REPO/bin/lib" "$FILTER" "$TMP" 2>&1)"
+[ -n "$TABLE" ] || bad "the table script printed nothing"
+while IFS= read -r line; do
+  case "$line" in
+    "PASS "*) ok "${line#PASS }" ;;
+    "FAIL "*) bad "${line#FAIL }" ;;
+    *) bad "table script: $line" ;;
+  esac
+done <<EOF_TABLE
+$TABLE
+EOF_TABLE
 
 # ── 6. RED-PROOF 1 — a no-op detector must break the positive suite ──
 echo ""

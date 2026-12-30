@@ -2,7 +2,7 @@
 """heimdall-local -- answer with models served on this machine (llama.cpp llama-server, router mode). Nothing goes anywhere else.
 
 Usage:
-  heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
+  heimdall-local [ask] PROMPT...      print one answer (piped or redirected input is appended; with no PROMPT it is the prompt)
   heimdall-local ask --strong PROMPT  the same from the strong model alone, whatever the strategy is
   heimdall-local status               the server, its models, the strategy; starts nothing
   heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
@@ -13,15 +13,33 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "ensemble", "prompt": "full", "consult": false, "check": "off"}
-  base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
-  disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
-  A request too long for the strong model goes to the fast one.
+   "threshold": 0.5, "strategy": "waterfall", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false,
+   "prompt": "full", "consult": false, "check": "off"}
+  base_url must be an http URL on this machine. strategy: waterfall (default: the fast model answers at low effort, and the answer
+  stands unless it is empty, cut off (at 12288 tokens at the latest), looping, a refusal, wrong in its own arithmetic, or judged
+  inconsistent; then the strong model answers at high effort) | ensemble (judge; hard requests to fast AND strong, the strong one
+  settles a disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a
+  conversation (waterfall: the fast one). A request too long for the strong model goes to the fast one. A strategy named here is kept.
+  Measured 2026-12-30: waterfall and ensemble were both right on 42 of 42 questions and waterfall was faster; 42 questions, one run
+  each, no coding tasks, and 26 of them had been seen while its arithmetic check was written.
   prompt: what a session (hmd via local) tells the model. full: what a cloud session gets, about 37,000 tokens, written for an orchestrator with
   parallel agents. lean: about 5,000, written for one model that does the work itself; no subagents, no skills list, no MCP servers. Hooks and
   guards are the same in both. HMD_LOCAL_PROMPT=lean|full overrides it. consult (lean only): tell the model it may ask the strong model once
   when a test still fails after its second fix. check (lean only): text tells the model to list the edge cases before it edits and to compare the
   change with that list at the end; stop does so too, and when it stops after changing files shows it the change once and asks what is missing.
+
+FAILOVER  In every strategy, a model that errors, hangs, gives no first token within first_token_seconds, is unloaded or crashes,
+  answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it; the
+  takeover is noted on stderr (in a session: after claude exits). The model asked last is not timed: a server busy elsewhere makes a
+  request slow, not failed. When the other one cannot take the request (hmd's own session
+  prompts do not fit a 32K model), the reply is passed on as it comes, untimed and unchecked; when it takes over and does no better, the
+  first reply is passed on as it came. Time spent queued behind your own requests is not counted. A tool session's text and tool input
+  are held until 240 characters have arrived, so that a bad call after a short preamble can still be replaced; thinking is shown at
+  once, and once anything has been shown nothing is replaced (a stream that breaks then is reported as an error). A client that goes
+  away stops the model at once. A pinned conversation returns to its model at the next request. A server that is down is not failed
+  over: both models are on it, and nothing goes to the cloud. The judge being down or slower than judge_seconds is carried on
+  without. consult_on_repeat (default false): when a tool result fails for the third time (same call or same error), the strong model
+  is asked once, briefly, and its advice goes with the request.
 
 STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
   e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it
@@ -32,7 +50,7 @@ STARTING  "serve" (optional, no default): a command that runs the server in the 
   one-off question only needs the server to answer. Progress goes to stderr.
 
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
-  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
+  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing (waterfall: the answer stands). --models-max 3 keeps all
   three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own
   full prompt takes about 37,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
   --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
@@ -71,7 +89,7 @@ import hmd_local_session
 from hmd_local_llama import Llama, LocalError, config_path, load_config, prompt_profile
 from hmd_local_strategy import Engine, answer_text
 
-CLI_MAX_TOKENS = 8192
+CLI_MAX_TOKENS = 16384  # right answers of 9677 tokens have been measured: 8192 cut them off
 
 
 def _say(line):

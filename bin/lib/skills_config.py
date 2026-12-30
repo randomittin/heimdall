@@ -145,9 +145,9 @@ def resolve(key):
         return default(key)
 
 
-def write(data):
+def write(data, path=None):
     """Atomically: a temp file (mode 0600, mkstemp's) in the same directory, then a rename over the target."""
-    path = config_path()
+    path = path or config_path()
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".skills-config-", suffix=".tmp")
@@ -185,6 +185,17 @@ def cmd_get(key):
     return 0
 
 
+def ask_again_before_unblocking():
+    """Consent set to ask, by a person or by install.sh --reset, also drops a recorded "install what a blocked task needs without
+    asking" (bin/lib/plugin_suggest.py keeps it beside this file), so `hmd plugins install --unblock` asks again."""
+    path = os.path.join(os.path.dirname(config_path()), "plugin-suggest.json")
+    with contextlib.suppress(OSError, ValueError, RecursionError):  # absent or unreadable: --unblock reads both as ask
+        with open(path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        if isinstance(state, dict) and state.pop("unblock", None) is not None:
+            write(state, path)
+
+
 def cmd_set(key, text):
     if not known(key):
         return 2
@@ -200,6 +211,8 @@ def cmd_set(key, text):
         return 1
     data[key] = value
     write(data)
+    if key == "consent" and value == "ask":
+        ask_again_before_unblocking()
     return 0
 
 

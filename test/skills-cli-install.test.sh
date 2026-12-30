@@ -105,7 +105,7 @@ chmod +x "$TMP/fakebin/claude" "$TMP/fakebin/git"
 # A sandbox copy of the libraries beside a manifest with one community entry that needs an explicit yes every time
 # (INV-S9, manifest rule SM6): the CLI, the consent gate and the lock all find the manifest two levels above their own file.
 SBX="$TMP/sbx"; mkdir -p "$SBX/bin/lib"
-for f in skills_cli_install.py hmd_profile.py skills_config.py skills_lock.py skills_manifest.py skills_resolver.py skills_consent.sh select.sh install-receipt.sh; do
+for f in skills_cli_install.py hmd_profile.py skills_config.py skills_lock.py skills_manifest.py skills_resolver.py plugin_segment.py plugin_suggest.py plugin_sources.py hmd_one_shot.py skills_consent.sh select.sh install-receipt.sh; do
   cp "$REPO/bin/lib/$f" "$SBX/bin/lib/$f"
 done
 # The copy must stand on its own: a library the module imports that this list lacks would fail every sandbox case with a traceback and make every H break look caught.

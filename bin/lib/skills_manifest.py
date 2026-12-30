@@ -21,6 +21,7 @@ Python API (run with `python3 -I`, which keeps this directory off sys.path: put 
   validate(doc) -> list[str]    the reasons; [] == valid
 """
 import json
+import os
 import re
 import sys
 
@@ -56,12 +57,23 @@ PACK_FIELD_RULES = (  # the string fields of a pack: key, compiled pattern, what
 )
 
 TOP_REQUIRED = ("schema", "marketplaces", "entries")
-TOP_OPTIONAL = ("detection_rules", "keyword_skills")
+TOP_OPTIONAL = ("detection_rules", "keyword_skills", "suggest")
 ENTRY_REQUIRED = ("id", "kind", "tier", "install", "why", "legacy")
 ENTRY_OPTIONAL = ("ref", "marketplace", "activate", "triggers", "explicit_consent",
                   "repo", "keywords", "category", "description", "pack", "on_demand_paths")
 KIND_NEEDS = {"plugin": ("ref", "marketplace"),
               "github-skill": ("repo", "keywords", "category", "description")}
+# `suggest` (bin/lib/plugin_suggest.py): what a plugin does, in words safe to print, and the requests it fits. An id that is
+# not an entry is a plugin only offered and installed by name, so it carries its own ref and marketplace.
+SUGGEST_REQUIRED = ("id", "intents", "does", "maker", "cloud")
+SUGGEST_OPTIONAL = ("ref", "marketplace", "files", "words", "vendor")
+INTENTS = ("browser", "design", "database", "slack", "mcp")
+DOES_PATTERN = r"[A-Za-z0-9][A-Za-z0-9 ,.'()/&+-]{0,99}"
+MAKER_PATTERN = r"[A-Za-z0-9][A-Za-z0-9 .'&-]{0,39}"
+WORD_PATTERN = r"[a-z0-9][a-z0-9-]{1,31}"
+DOES_RE = re.compile(DOES_PATTERN)
+MAKER_RE = re.compile(MAKER_PATTERN)
+WORD_RE = re.compile(WORD_PATTERN)
 USAGE = "usage: skills_manifest.py validate FILE\n"
 
 
@@ -394,6 +406,49 @@ def _check_keyword_skills(value, ctx, fail):
             fail("keyword_skills[%d] %s is not a github-skill entry id" % (n, _show(name)))
 
 
+def _check_suggest(value, ctx, fail):
+    if not (isinstance(value, list) and value):
+        fail("suggest must be a non-empty array")
+        return
+    seen = set()
+    for n, item in enumerate(value):
+        report = _reporter(ctx["errors"], "suggest[%d]" % n)
+        if not _object(item, report, ""):
+            continue
+        _keys(item, SUGGEST_REQUIRED, SUGGEST_OPTIONAL, report)
+        ident = item.get("id")
+        if not (isinstance(ident, str) and ID_RE.fullmatch(ident)):
+            report("id must match %s" % ID_PATTERN)
+            continue
+        if ident in seen:
+            report("id %s is listed twice" % _show(ident))
+        seen.add(ident)
+        for field, pattern in (("does", DOES_RE), ("maker", MAKER_RE)):
+            text = item.get(field)
+            if field in item and not (isinstance(text, str) and pattern.fullmatch(text) and "--" not in text):
+                report("%s must be plain words matching %s with no '--'" % (field, pattern.pattern))
+        intents = item.get("intents")
+        if "intents" in item and not (isinstance(intents, list) and intents and all(i in INTENTS for i in intents)):
+            report("intents must be a non-empty array of %s" % ", ".join(INTENTS))
+        for field in ("cloud", "vendor"):
+            if field in item and not isinstance(item[field], bool):
+                report("%s must be true or false" % field)
+        words = item.get("words")
+        if "words" in item and not (isinstance(words, list) and words
+                                    and all(isinstance(w, str) and WORD_RE.fullmatch(w) for w in words)):
+            report("words must be a non-empty array of lower-case words matching %s" % WORD_PATTERN)
+        files = item.get("files")
+        if "files" in item and not (isinstance(files, list) and files and all(_relpath(path) for path in files)):
+            report("files must be a non-empty array of relative globs without '..'")
+        ref, market = item.get("ref"), item.get("marketplace")
+        if ident in ctx["ids"]:
+            if ref is not None or market is not None:
+                report("ref and marketplace come from the entry %s: leave them out" % _show(ident))
+        elif not (isinstance(ref, str) and PLUGIN_REF_RE.fullmatch(ref) and isinstance(market, str)
+                  and ref == "%s@%s" % (ident, market) and market in ctx["listed"]):
+            report("%s is not an entry, so it needs ref <id>@<marketplace> and a listed marketplace" % _show(ident))
+
+
 def validate(doc):
     """Return the reasons `doc` is not a valid manifest (an empty list means valid). Never raises on a hostile doc."""
     errors = []
@@ -418,7 +473,31 @@ def validate(doc):
             report("activate.detect names unknown detection rule %s" % _show(rule))
     if "keyword_skills" in doc:
         _check_keyword_skills(doc["keyword_skills"], ctx, fail)
+    if "suggest" in doc:
+        _check_suggest(doc["suggest"], ctx, fail)
     return errors
+
+
+RESERVED_NAMES = ("hmd", "heimdall")
+SELF_PLUGIN = "hmd"
+
+
+def reserved_name(name):
+    """An own plugin named after hmd reads, and is matched, as hmd itself: only the main plugin carries the name."""
+    return name != SELF_PLUGIN and any(word in name.lower() for word in RESERVED_NAMES)
+
+
+def marketplace_name_errors(path):
+    """The reserved names among hmd's own plugins, from the marketplace file beside the manifest; none when there is no file."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            listed = json.load(handle).get("plugins", [])
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError) as exc:
+        return ["marketplace.json cannot be read: %s" % type(exc).__name__]
+    return ["marketplace plugin %r: an own plugin name may not contain hmd or heimdall" % item["name"] for item in listed
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and reserved_name(item["name"])]
 
 
 def main(argv):
@@ -430,7 +509,8 @@ def main(argv):
     except ManifestError as exc:
         sys.stderr.write("%s\n" % exc)
         return 1
-    reasons = validate(doc)
+    market = os.path.join(os.path.dirname(os.path.abspath(argv[1])), ".claude-plugin", "marketplace.json")
+    reasons = validate(doc) + marketplace_name_errors(market)
     if reasons:
         sys.stderr.write("\n".join(reasons) + "\n")
         return 1

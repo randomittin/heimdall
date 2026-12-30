@@ -231,6 +231,8 @@ elif op == "drop-entry":       # ID
     for rule in doc.get("detection_rules", {}).values():
         if args[0] in rule.get("entries", []):
             rule["entries"].remove(args[0])
+    if "suggest" in doc:  # the hint goes with its entry: a hint for no entry is not a valid manifest
+        doc["suggest"] = [item for item in doc["suggest"] if item["id"] != args[0]]
 elif op == "set-top":          # FIELD JSON
     doc[args[0]] = json.loads(args[1])
 else:

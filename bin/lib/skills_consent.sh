@@ -75,10 +75,13 @@ _HMD_SC_PY_USABLE='import json, sys
 sys.exit(0 if isinstance(json.load(open(sys.argv[1], encoding="utf-8")), dict) else 1)'
 
 # The manifest's words about one id: kind, ref, source, why -- four lines, printable ASCII, empty when it does not say.
-_HMD_SC_PY_LOOKUP='import json, re, sys
+_HMD_SC_PY_LOOKUP='import json, os, re, sys
 
 def clean(value, cap):
     return re.sub(r"[^ -~]", "?", value).strip()[:cap] if isinstance(value, str) else ""
+
+def listed(market):
+    return market["source"] + ("#" + market["pin"] if market.get("pin") else "")
 
 rows = []
 try:
@@ -88,11 +91,21 @@ try:
         if entry["id"] == sys.argv[2]:
             repo = entry.get("repo")
             if entry["kind"] == "plugin":
-                source = doc["marketplaces"][entry["marketplace"]]["source"]
+                source = listed(doc["marketplaces"][entry["marketplace"]])
             else:
                 source = "github.com/" + repo if repo else None
             rows = [entry["kind"], entry.get("ref") or repo, source, entry.get("why")]
             break
+    if not rows:  # a plugin the entries do not list: named by the `suggest` block, or one of hmd own marketplace
+        for item in doc.get("suggest", []):
+            if item["id"] == sys.argv[2] and "ref" in item:
+                rows = ["plugin", item["ref"], listed(doc["marketplaces"][item["marketplace"]]), item["does"]]
+        own = os.path.join(os.path.dirname(sys.argv[1]), ".claude-plugin", "marketplace.json")
+        if not rows and sys.argv[2] != "hmd" and os.path.isfile(own):
+            with open(own, encoding="utf-8") as handle:
+                for item in json.load(handle)["plugins"]:
+                    if item["name"] == sys.argv[2]:
+                        rows = ["plugin", item["name"] + "@heimdall", listed(doc["marketplaces"]["heimdall"]), item.get("description")]
 except Exception as exc:
     sys.exit("skills-consent: cannot read the manifest %s: %s" % (sys.argv[1], type(exc).__name__))
 for value in rows:
@@ -117,12 +130,20 @@ _hmd_sc_scope_of() {
   return 0
 }
 
-# ID -> _HMD_SC_KIND / _REF / _SOURCE / _WHY from the manifest; all empty when it does not list the id.
+# ID -> _HMD_SC_KIND / _REF / _SOURCE / _WHY from the manifest; all empty when it does not list the id. A plugin's _SOURCE is what
+# the CLI really has registered under its marketplace's name; _LISTED then holds hmd's, when the two differ.
 _hmd_sc_lookup() {
-  local out=""
-  _HMD_SC_KIND=""; _HMD_SC_REF=""; _HMD_SC_SOURCE=""; _HMD_SC_WHY=""
+  local out="" real=""
+  _HMD_SC_KIND=""; _HMD_SC_REF=""; _HMD_SC_SOURCE=""; _HMD_SC_WHY=""; _HMD_SC_LISTED=""
   out="$(python3 -I -c "$_HMD_SC_PY_LOOKUP" "$_HMD_SKILLS_MANIFEST" "$1")" || return 0
   { IFS= read -r _HMD_SC_KIND || true; IFS= read -r _HMD_SC_REF || true; IFS= read -r _HMD_SC_SOURCE || true; IFS= read -r _HMD_SC_WHY || true; } <<<"$out"
+  if [ "$_HMD_SC_KIND" = plugin ] && [ -f "$_HMD_SKILLS_LIB_DIR/plugin_sources.py" ]; then
+    real="$(python3 -I "$_HMD_SKILLS_LIB_DIR/plugin_sources.py" "${_HMD_SC_REF##*@}" "$_HMD_SC_SOURCE" --file 2>/dev/null)" || real=""
+    case "$real" in
+      "foreign "*) _HMD_SC_LISTED="$_HMD_SC_SOURCE"; _HMD_SC_SOURCE="${real#foreign }" ;;
+      "listed "*) _HMD_SC_SOURCE="${real#listed }" ;;
+    esac
+  fi
   return 0
 }
 
@@ -139,16 +160,23 @@ _hmd_sc_record() {
   if [ -n "${HMD_INSTALL_WHY_RULE:-}" ]; then args+=("--rule=$HMD_INSTALL_WHY_RULE"); fi
   if [ -n "${HMD_INSTALL_WHY_EVIDENCE:-}" ]; then args+=("--evidence=$HMD_INSTALL_WHY_EVIDENCE"); fi
   python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" "${args[@]}" || true
+  # "Never ask again" to a plugin is the person's answer, not one project's: it is kept on this machine as well.
+  if [ "$3" = declined ] && [ "$_HMD_SC_SCOPE" = project ] && [ "$_HMD_SC_KIND" = plugin ]; then
+    args[2]=machine
+    python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" record "${args[@]:1}" || true
+  fi
   return 0
 }
 
 # ID VIA -> 0 when the id's lock row (in the scope VIA writes to) says declined. The probe's stderr is dropped: no row is
 # the normal answer, and a damaged lock is reported by the record that follows.
 _hmd_sc_declined() {
-  local row=""
+  local row="" scope
   _hmd_sc_scope_of "$2"
-  row="$(python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" read --scope "$_HMD_SC_SCOPE" --id "$1" 2>/dev/null)" || return 1
-  case "$row" in *'"state": "declined"'*) return 0 ;; esac
+  for scope in "$_HMD_SC_SCOPE" machine; do   # this project's answer, then the person's (machine)
+    row="$(python3 -I "$_HMD_SKILLS_LIB_DIR/skills_lock.py" read --scope "$scope" --id "$1" 2>/dev/null)" || continue
+    case "$row" in *'"state": "declined"'*) return 0 ;; esac
+  done
   return 1
 }
 
@@ -229,7 +257,7 @@ _hmd_sc_prompt() {
   fi
   _hmd_sc_lookup "$1"
   header="hmd: install skill $1"
-  if [ -n "$_HMD_SC_REF" ]; then header="$header ($_HMD_SC_REF${_HMD_SC_SOURCE:+, from $_HMD_SC_SOURCE})"; fi
+  if [ -n "$_HMD_SC_REF" ]; then header="$header ($_HMD_SC_REF${_HMD_SC_SOURCE:+, from $_HMD_SC_SOURCE}${_HMD_SC_LISTED:+, NOT the listed $_HMD_SC_LISTED})"; fi
   header="$header?"
   if [ -n "$_HMD_SC_WHY" ]; then header="$header $_HMD_SC_WHY"; fi
   if [ "${HMD_SKILLS_ASSUME:-}" = tty ]; then

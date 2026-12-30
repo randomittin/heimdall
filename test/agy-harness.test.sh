@@ -274,6 +274,51 @@ else
   bad "PreInvocation secret-filter failed" "$PI_SEC"
 fi
 
+# >>> agy secret gate
+# Every model call is checked, not only the first of a turn, and only a clean pass lets the prompt through: a filter that fails, runs out of
+# time or is missing leaves the prompt unchecked, and so does a payload the hook cannot read.
+agy_payload() {  # conversation invocation prompt
+  python3 -c 'import json,sys; print(json.dumps({"hookEventName":"PreInvocation","conversationId":sys.argv[1],"cwd":sys.argv[2],"invocationNum":int(sys.argv[3]),"lastUserInput":sys.argv[4]}))' \
+    "$1" "$TEST_REPO" "$2" "$3"
+}
+agy_refused() {  # hook output
+  printf '%s' "$1" | jq -e '.terminationBehavior == "terminate" and (.injectSteps[0].errorMessage.userMessage | length > 0)' >/dev/null 2>&1
+}
+AGY_SAME="here is key $TEST_KEY"
+AGY_A1="$(agy_payload conv-agy-sec 1 "$AGY_SAME" | python3 "$BIN/heimdall-agy-hook" PreInvocation)"
+AGY_A2="$(agy_payload conv-agy-sec 2 "$AGY_SAME" | python3 "$BIN/heimdall-agy-hook" PreInvocation)"
+if agy_refused "$AGY_A1" && agy_refused "$AGY_A2"; then
+  ok "PreInvocation refuses the same refused text every time it is sent"
+else
+  bad "PreInvocation let a refused prompt through on the second call" "A1=$AGY_A1 A2=$AGY_A2"
+fi
+
+for agy_how in fails runs-long is-missing; do
+  AGY_ROOT="$WORK/agy-root-$agy_how"; mkdir -p "$AGY_ROOT/bin"
+  cp "$BIN/heimdall-agy-hook" "$AGY_ROOT/bin/heimdall-agy-hook"
+  case "$agy_how" in
+    fails) printf '#!/bin/sh\nexit 1\n' > "$AGY_ROOT/bin/heimdall-secret-filter" ;;
+    runs-long) printf '#!/bin/sh\nsleep 5\nexit 0\n' > "$AGY_ROOT/bin/heimdall-secret-filter" ;;
+  esac
+  [ "$agy_how" = "is-missing" ] || chmod +x "$AGY_ROOT/bin/heimdall-secret-filter"
+  AGY_B="$(agy_payload "conv-agy-$agy_how" 1 "implement feature y" \
+    | HEIMDALL_AGY_SECRET_TIMEOUT_S=1 python3 "$AGY_ROOT/bin/heimdall-agy-hook" PreInvocation)"
+  if agy_refused "$AGY_B"; then
+    ok "PreInvocation refuses a prompt it could not check (the filter $agy_how)"
+  else
+    bad "PreInvocation sent an unchecked prompt (the filter $agy_how)" "$AGY_B"
+  fi
+done
+
+AGY_C="$(printf '{"hookEventName":"PreInvocation","lastUserInput":"here is' | python3 "$BIN/heimdall-agy-hook" PreInvocation)"
+AGY_D="$(agy_payload conv-agy-off 1 "implement feature z" | HMD_SECRET_FILTER=off python3 "$WORK/agy-root-fails/bin/heimdall-agy-hook" PreInvocation)"
+if agy_refused "$AGY_C" && ! agy_refused "$AGY_D"; then
+  ok "PreInvocation refuses a payload it cannot read, and HMD_SECRET_FILTER=off still sends unchecked"
+else
+  bad "PreInvocation unreadable payload / bypass handling wrong" "C=$AGY_C D=$AGY_D"
+fi
+# <<< agy secret gate
+
 # PreInvocation: normal prompt turn-dedup
 PI_1="$(printf '{"hookEventName":"PreInvocation","conversationId":"conv-agy-1","cwd":"%s","invocationNum":1,"lastUserInput":"implement feature x"}' "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" PreInvocation)"

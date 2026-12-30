@@ -27,7 +27,7 @@
       "id": "secret-paste-filter",
       "description": "REFUSES a prompt carrying a pasted credential so the value is never transmitted (heimdall-secret-filter).",
       "matcher": "",
-      "fingerprint": "615eec9f6ece60e21620adccf87ca355a2dc952162428a51622bd50359efce55",
+      "fingerprint": "319a1b54c66c4e4eb2abb010508e87606c8253e6e90173ee097f9d8dec1f5a1b",
       "locked": true,
       "remote_toggle": false
     },
@@ -89,6 +89,16 @@
       "matcher": "",
       "fingerprint": "1599a66b73865ab74c32465ef05b4bc1e5199ac9dc503bc0c7c01fb8146089cf",
       "locked": true,
+      "remote_toggle": false
+    },
+    {
+      "event": "UserPromptSubmit",
+      "index": 9,
+      "id": "plugin-suggest",
+      "description": "Offers at most ONE plugin per session, once per plugin per project, when a prompt asks for something one serves (heimdall-plugin-suggest): hmd's own plugins and the curated manifest's. Local word match, nothing sent, no prompt text stored; installs nothing. Silent in headless, CI and sub-agent sessions; off with `hmd plugins off` or HMD_PLUGIN_SUGGEST=off.",
+      "matcher": "",
+      "fingerprint": "f75b40ef5dd1a828b1e2c0d9a8ab3271dba4a4e7b880dfd2252032aed3475fae",
+      "locked": false,
       "remote_toggle": false
     },
     {

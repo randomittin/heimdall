@@ -241,12 +241,36 @@ _hmd_sv_allowed() {
   return 1
 }
 
+# The task `hmd new` was given (_HMD_SV_TASK, which bin/heimdall takes out of the environment as it starts) is the first prompt of the FIRST session this
+# launcher starts, in that backend's own form, and of no other: it is kept out of _HMD_SV_ARGS, which restarts, retargets and switches reuse.
+# _HMD_SV_FIRST: the arguments of the next start -- _HMD_SV_ARGS, with the task added the one time there is one
+_hmd_sv_first_args() {
+  local task=${_HMD_SV_TASK:-} last preamble=""
+  _HMD_SV_TASK=""
+  _HMD_SV_FIRST=(${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"})
+  if [ -z "$task" ]; then return 0; fi
+  case "${_HMD_SV_BACKEND:-claude-code}" in
+    claude-code) _HMD_SV_FIRST+=(-- "$task") ;;  # after `--`, a task that starts with - is the prompt, not an option
+    agy) _HMD_SV_FIRST+=(-i "$task") ;;
+    *)  # codex, cursor-agent and grok take one prompt argument, and the first two carry the preamble in it
+      if [ -r "${HMD_PREAMBLE_FILE:-}" ]; then preamble=$(cat "$HMD_PREAMBLE_FILE" 2>/dev/null || true); fi
+      last=$((${#_HMD_SV_FIRST[@]} - 1))
+      if [ -n "$preamble" ] && [ "$last" -ge 0 ] && [ "${_HMD_SV_FIRST[$last]}" = "$preamble" ]; then
+        _HMD_SV_FIRST[$last]="$preamble"$'\n\nTask: '"$task"
+      else
+        case "$task" in -*) task=" $task" ;; esac
+        _HMD_SV_FIRST+=("$task")
+      fi ;;
+  esac
+}
+
 # claude as a background child of this shell, its stdin still the terminal: bash gives an async child /dev/null otherwise, and measured (memo Q6) the child
 # still reads the controlling tty, takes Ctrl-C and resizes either way; `<&0` keeps it the same as a foreground launch. _HMD_SV_PID is empty when it was refused
 _hmd_sv_start() {
   _HMD_SV_PID=""
   if ! _hmd_sv_allowed "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then return 0; fi
-  "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} <&0 &
+  _hmd_sv_first_args
+  "$_HMD_SV_BIN" ${_HMD_SV_FIRST[@]+"${_HMD_SV_FIRST[@]}"} <&0 &
   _HMD_SV_PID=$!
   _HMD_SV_RAN=cloud
   if _hmd_sv_is_local "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"}; then _HMD_SV_RAN=local; fi
@@ -442,7 +466,8 @@ hmd_supervised_launch() {
   _hmd_sv_carried
   if [ "$(_hmd_sv_lc "${HMD_AUTO_RESTART:-}")" = off ] || [ "${HMD_SUPERVISED:-}" != 1 ] || ! _hmd_sv_setup; then
     _hmd_sv_allowed "$_HMD_SV_BIN" "$@" || return 1
-    "$_HMD_SV_BIN" "$@" || rc=$?
+    _hmd_sv_first_args
+    "$_HMD_SV_BIN" ${_HMD_SV_FIRST[@]+"${_HMD_SV_FIRST[@]}"} || rc=$?
     return "$rc"
   fi
   export HMD_SUPERVISED_BACKEND="$_HMD_SV_BACKEND"
