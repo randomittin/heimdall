@@ -14,7 +14,7 @@
 #   D. consent is what it was: nothing installs without it, and a plugin the entries do not list always asks
 #   E. hostile input: a manifest entry, a marketplace description or name, and a project file name cannot put text or commands in
 # Exit: 0 every check passed, 1 a check failed, 2 this machine cannot run the suite.
-# budget: 25 s -- about forty hook and CLI runs, each a few python starts.
+# budget: 60 s -- many hook, CLI, status-line and pty runs, each a few python starts.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -503,6 +503,12 @@ eq "M: a new install, as the launcher sets it up, keeps the unasked default" "0:
 reset; add_plugin iris "$IRIS" browser local; : > "$TMP/marker"; launcher_init "$TMP/marker"; unblock iris
 eq "M: an older install is asked first" "3:0" "$RC:$(installs)"
 
+fresh; add_plugin iris "$IRIS" browser local; clean_env "$REALPY" -I "$PLUG/bin/lib/skills_config.py" set consent ask; unblock iris
+eq "M: consent set back to ask later (install.sh --reset does this) asks again" "3:0" "$RC:$(installs)"
+old_install; OUT="$(cd "$PROJ" && clean_env "$REALPY" -I "$TMP/pty.py" 'never-printed=x' bash -c '"$1" install iris --unblock why 2>/dev/null' _ "$PLUG/bin/heimdall-skills")"; RC=$?
+eq "M: with the question hidden it stops instead of waiting for an answer" "3:0" "$RC:$(installs)"
+cli unblock; has "M: ... and records none" "$OUT" "not answered yet"
+
 echo "N. the environment only tightens"
 chosen_ask() { fresh; add_plugin iris "$IRIS" browser local; cli consent ask; ID=iris; }
 chosen_ask; unblock_env HMD_SKILLS_CONSENT=auto; eq "N: it cannot override a chosen ask" "3:0" "$RC:$(installs)"
@@ -545,6 +551,17 @@ has "O: a pipe in the state file's place does not stall the line" "$ST" "CTX"
 reset; add_plugin nimbus "A cloud browser" browser cloud; registered; launch; line
 has "O: (control) a cloud session shows its cloud plugin" "$ST" "plugin: nimbus"
 line HMD_BACKEND=local; lacks "O: a local session in the same project does not" "$ST" "plugin: nimbus"
+
+reset; add_plugin nimbus "A cloud browser" browser cloud; registered; mkdir -p "$PROJ/local"
+clean_env "$REALPY" -I "$PLUG/bin/lib/plugin_suggest.py" launch "$PROJ/local" >/dev/null 2>&1; line HMD_BACKEND=local
+lacks "O: a cloud session in a folder named local does not feed the local line" "$ST" "plugin: nimbus"
+reset; add_plugin iris "$IRIS" browser local; registered
+clean_env HMD_BACKEND=local "$REALPY" -I "$PLUG/bin/lib/plugin_suggest.py" launch "$PROJ" >/dev/null 2>&1; line HMD_BACKEND=local
+has "O: a local session shows its own note" "$ST" "plugin: iris"
+cli no iris; line HMD_BACKEND=local; lacks "O: ... and a no from any session clears it" "$ST" "plugin: iris"
+reset; add_plugin iris "$IRIS" browser local; rm -rf "$HH"/plugin-segment*.d
+OUT="$(printf '{}' | (cd "$PROJ" && clean_env HMD_BACKEND=local CLAUDE_PROJECT_DIR="$PROJ" bash "$PLUG/bin/heimdall-plugin-suggest" 2>/dev/null))"; registered; line HMD_BACKEND=local
+has "O: the prompt hook writes the file a local session's line reads" "$ST" "plugin: iris"
 
 echo "F. wiring"
 has "F: the hook is in hooks.json" "$(cat "$REPO/hooks/hooks.json")" 'bin/heimdall-plugin-suggest'

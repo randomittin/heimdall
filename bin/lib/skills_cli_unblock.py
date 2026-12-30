@@ -83,8 +83,9 @@ def permission(ident):
 
 
 def terminal():
-    """A person at a terminal. The seam that pretends one is not honoured here, only the one that says there is none."""
-    return sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("HMD_SKILLS_ASSUME") != "notty"
+    """A person at a terminal who can see the question. The seam that pretends one is not honoured here, only the one that says
+    there is none."""
+    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) and os.environ.get("HMD_SKILLS_ASSUME") != "notty"
 
 
 def settle():
