@@ -2387,6 +2387,9 @@ case "${1:-}" in
   local)
     # Ask the local models, or show their status: bin/heimdall-local.
     shift
+    if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+      hmd_guard_prompt_secrets "$PLUGIN_DIR" "$*" || exit $?
+    fi
     exec "$PLUGIN_DIR/bin/heimdall-local" "$@"
     ;;
   secret)
@@ -5088,6 +5091,10 @@ fi
 
 # --team N: spawn N parallel claude/backend workers in tmux panes
 if [[ "${1:-}" == "--team" ]]; then
+  # The task is typed into worker sessions: a key in it is refused before anything starts.
+  if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "${*:2}" || exit $?
+  fi
   ensure_node_path
   ensure_claude
   first_run_setup

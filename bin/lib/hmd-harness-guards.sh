@@ -53,25 +53,26 @@ hmd_skip_creds_env() {
   fi
 }
 
-# Scan prompt text via bin/heimdall-secret-filter before any CLI transmits it.
-# Returns 0 when clean (or HMD_SECRET_FILTER=off), 2 when a raw secret is blocked.
+# Scan task text with the detector a typed prompt goes through (bin/heimdall-secret-filter) before any CLI transmits it. It keeps no
+# pattern list of its own: a second one would fall behind the detector.
+# Returns 0 when clean (or HMD_SECRET_FILTER=off), 2 when a raw secret is blocked or the text could not be checked.
 hmd_guard_prompt_secrets() {
   local plugin_dir="$1" prompt_text="$2"
   [ "${HMD_SECRET_FILTER:-on}" = "off" ] && return 0
   [ -n "$prompt_text" ] || return 0
   local filter="$plugin_dir/bin/heimdall-secret-filter"
-  [ -x "$filter" ] || return 0
-
-  # Fast coarse check mirroring bin/heimdall-secret-filter before spawning python3.
-  local coarse='sk-|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[baprs]-|eyJ|BEGIN[A-Za-z ]*PRIVATE KEY|(api[_-]?key|apikey|secret|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret|auth[_-]?token)[A-Za-z0-9_.-]*[[:space:]]*[:=]'
-  if ! printf '%s' "$prompt_text" | LC_ALL=C grep -qiE "$coarse" 2>/dev/null; then
+  if [ ! -x "$filter" ]; then
+    printf 'heimdall: %s is missing, so this task was not checked for keys\n' "$filter" >&2
     return 0
   fi
 
-  local findings
-  findings="$(printf '%s' "$prompt_text" | "$filter" scan 2>/dev/null)" || true
+  local findings rc=0
+  findings="$(printf '%s' "$prompt_text" | "$filter" scan 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
   if [ -z "$findings" ]; then
-    return 0
+    printf 'BIFROST — Heimdall could not check this task for keys, so it was not sent.\n' >&2
+    printf '(HMD_SECRET_FILTER=off sends it unchecked.)\n' >&2
+    return 2
   fi
 
   local first_ref count repo_root vault
@@ -86,6 +87,8 @@ hmd_guard_prompt_secrets() {
     printf '%s\n' "$findings" | awk -F'\t' '{ printf "  %-22s %-20s %s\n", $2, $1, $3 }'
     printf '\nRe-run with %s in your prompt, or inject cleanly via:\n' "$first_ref"
     printf "  bin/heimdall-secret-filter exec '%s' MY_ENV_VAR -- hmd ...\n" "$first_ref"
+    printf 'Better: save it in .env (hidden input) and name it in the task, never its value:\n'
+    printf '  hmd secret set NAME     then: hmd secret run NAME -- <command>\n'
     printf '(Pass HMD_SECRET_FILTER=off only if you intentionally want raw transmission.)\n'
   } >&2
   return 2
