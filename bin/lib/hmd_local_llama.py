@@ -12,8 +12,9 @@ import os
 import socket
 from urllib.parse import urlsplit
 
-# The default strategy when local.json names none. Change this one line to change it.
-DEFAULT_STRATEGY = "ensemble"
+# The default strategy when local.json names none. Change this one line to change it. waterfall since 2026-12-30: as accurate as
+# ensemble on 42 questions and faster.
+DEFAULT_STRATEGY = "waterfall"
 STRATEGIES = ("ensemble", "route", "fast", "strong", "waterfall")
 ROLE_NAMES = ("fast", "strong", "judge")
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"

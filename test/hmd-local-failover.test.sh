@@ -111,6 +111,13 @@ class Handler(BaseHTTPRequestHandler):
         self.event("message_start", {"type": "message_start", "message": start})
         if how == "slowfirst":
             time.sleep(3)
+        if how == "thinkonly":  # spends every token thinking and never answers
+            self.event("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+            self.event("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "still going "}})
+            self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
+            self.event("message_delta", {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 3}})
+            self.event("message_stop", {"type": "message_stop"})
+            return self.chunk(b"")
         tool = {"badtool": ("Nope", '{"a": 1}'), "emptytool": ("Read", "{}"), "junktool": ("Read", "{not json"),
                 "goodtool": ("Read", '{"file_path": "/x"}')}.get(how)
         if tool:
@@ -320,6 +327,21 @@ reset(qwen="doubt", muse="crash")
 stream, notes, error = run(engine(), body("what is it"), stream=True)
 check("waterfall streaming: a strong model that dies before speaking leaves the draft", said(stream) == "qwen doubtme answer=1", (stream, error))
 
+reset(qwen="thinkonly")
+reply, notes, error = run(engine(), body("what is it", max_tokens=32000))
+sent = [r["body"]["max_tokens"] for r in requests()]
+check("waterfall: a draft that never reaches an answer goes to the strong model", said(reply) == "muse answer=7", (reply, called(), notes, error))
+check("waterfall: the draft is capped, the strong model gets what was asked", sent == [12288, 32000], sent)
+reset(qwen="thinkonly")
+run(engine(), body("x" * 150000, max_tokens=32000))
+check("waterfall: with nowhere to escalate the draft is not capped", [r["body"]["max_tokens"] for r in requests()] == [32000], called())
+reset()
+run(engine(), body("what is it"))
+check("waterfall: a smaller limit than the cap is left alone", requests()[0]["body"]["max_tokens"] == 64, requests()[0]["body"])
+reset(qwen="badsum", muse="thinkonly")
+reply, notes, error = run(engine(), body("what is it"))
+check("waterfall: the strong model answers nothing, the draft is kept", said(reply).endswith("ANSWER: 820") and error is None, (reply, notes, error))
+
 # -- failover in the other strategies and in tool sessions ----------------------
 for strategy, prompt, home, other in (("fast", "go", "qwen", "muse"), ("strong", "go", "muse", "qwen"), ("route", "easy go", "qwen", "muse"),
                                       ("route", "HARD go", "muse", "qwen"), ("ensemble", "easy go", "qwen", "muse")):
@@ -422,6 +444,9 @@ for text, fine in (('{"strategy": "waterfall", "first_token_seconds": 5, "judge_
         check("config: %s" % text, fine)
     except LocalError as exc:
         check("config: %s refused" % text, not fine, exc.message)
+check("config: waterfall is the default", load_config(os.path.join(work, "no-such.json"))["strategy"] == "waterfall")
+write("config.json", '{"strategy": "ensemble"}')
+check("config: a chosen strategy is kept", load_config(os.path.join(work, "config.json"))["strategy"] == "ensemble")
 check("config: defaults keep the consult off", load_config(os.path.join(work, "no-such.json"))["consult_on_repeat"] is False)
 
 

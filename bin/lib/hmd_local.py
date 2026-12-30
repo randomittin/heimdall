@@ -2,7 +2,7 @@
 """heimdall-local -- answer with models served on this machine (llama.cpp llama-server, router mode). Nothing goes anywhere else.
 
 Usage:
-  heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
+  heimdall-local [ask] PROMPT...      print one answer (piped or redirected input is appended; with no PROMPT it is the prompt)
   heimdall-local status               the server, its models, the strategy; starts nothing
   heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
                                       start it when nothing could answer
@@ -12,12 +12,14 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "ensemble", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false}
-  base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
-  disagreement) | route (judge picks one) | fast | strong | waterfall (the fast model answers at low effort and the answer stands
-  unless it is empty, cut off, looping, a refusal, its own arithmetic is wrong, or the judge finds it inconsistent; then the strong
-  model answers at high effort). Requests with tools always go to one model, the same one for a conversation (waterfall: the fast one).
-  A request too long for the strong model goes to the fast one.
+   "threshold": 0.5, "strategy": "waterfall", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false}
+  base_url must be an http URL on this machine. strategy: waterfall (default: the fast model answers at low effort, and the answer
+  stands unless it is empty, cut off (at 12288 tokens at the latest), looping, a refusal, wrong in its own arithmetic, or judged
+  inconsistent; then the strong model answers at high effort) | ensemble (judge; hard requests to fast AND strong, the strong one
+  settles a disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a
+  conversation (waterfall: the fast one). A request too long for the strong model goes to the fast one. A strategy named here is kept.
+  Measured 2026-12-30: waterfall and ensemble were both right on 42 of 42 questions and waterfall was faster; 42 questions, one run
+  each, no coding tasks, and 26 of them had been seen while its arithmetic check was written.
 
 FAILOVER  In every strategy, a model that errors, hangs, gives no first token within first_token_seconds, is unloaded or crashes,
   answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it; the
@@ -37,7 +39,7 @@ STARTING  "serve" (optional, no default): a command that runs the server in the 
   one-off question only needs the server to answer. Progress goes to stderr.
 
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
-  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
+  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing (waterfall: the answer stands). --models-max 3 keeps all
   three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own prompt
   takes about 34,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
   --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
@@ -76,7 +78,7 @@ import hmd_local_session
 from hmd_local_llama import Llama, LocalError, config_path, load_config
 from hmd_local_strategy import Engine, answer_text
 
-CLI_MAX_TOKENS = 8192
+CLI_MAX_TOKENS = 16384  # right answers of 9677 tokens have been measured: 8192 cut them off
 
 
 def _say(line):

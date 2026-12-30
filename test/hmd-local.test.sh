@@ -138,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(500, {"error": {"code": 500, "type": "server_error", "message": "input is too large to process. increase the physical batch size"}})
             if key == "hard":
                 value = 0.97 if "HARD" in state else 0.02
+            elif key != "agree":
+                value = 0.9
             else:
                 first, second = state.split("Answer B:")
                 value = 0.9 if re.findall(r"answer=\d", first)[-1] == re.findall(r"answer=\d", second)[-1] else 0.05
@@ -207,7 +209,12 @@ PORT="$(cat "$WORK/port" 2>/dev/null)"
 # A port nothing listens on: bound and released just now.
 DEAD="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 
-config() { printf '{"base_url": "%s"%s}\n' "${1:-http://127.0.0.1:$PORT}" "${2:+, $2}" > "$HEIMDALL_HOME/local.json"; }
+# Most of this file exercises the ensemble, so a config names it unless the case names another strategy.
+config() {
+  local extra="${2:-}"
+  case "$extra" in *'"strategy"'*) ;; *) extra="\"strategy\": \"ensemble\"${extra:+, $extra}" ;; esac
+  printf '{"base_url": "%s", %s}\n' "${1:-http://127.0.0.1:$PORT}" "$extra" > "$HEIMDALL_HOME/local.json"
+}
 reset_log() { : > "$WORK/requests.jsonl"; rm -f "$WORK/served" "$WORK"/loaded-* "$WORK/load-fails"; }
 models_called() { jq -r 'select(.path=="/v1/messages") | .model' "$WORK/requests.jsonl" | sort | tr '\n' ' '; }
 judged() { jq -r 'select(.path=="/v1/systemone") | .body.questions | keys[0]' "$WORK/requests.jsonl" | tr '\n' ' '; }
@@ -266,6 +273,8 @@ reset_log
 STATUS="$("$BIN/heimdall-local" status 2>&1)"
 has "status: server, models and strategy" "$STATUS" "muse  served, context 32768"
 has "status: strategy" "$STATUS" "strategy  ensemble"
+printf '{"base_url": "http://127.0.0.1:%s"}\n' "$PORT" > "$HEIMDALL_HOME/local.json"
+has "status: waterfall when local.json names no strategy" "$("$BIN/heimdall-local" status 2>&1)" "strategy  waterfall"
 
 config "http://127.0.0.1:$DEAD"; ask "hello"
 expect "server down: fails" "$RC" "1"
@@ -808,6 +817,7 @@ elif name == "slots":
 elif name == "pings":
     import hmd_local_gateway, hmd_local_llama, hmd_local_strategy
     config = hmd_local_llama.load_config(os.path.join(work, "no-such.json"))
+    config["strategy"] = "ensemble"
     engine = hmd_local_strategy.Engine(config, hmd_local_llama.Llama("http://127.0.0.1:%s" % port))
     gateway = hmd_local_gateway.Gateway(engine, ping_after=0.2, ping_every=0.2)
     gateway.start()

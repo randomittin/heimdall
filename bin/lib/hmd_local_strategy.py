@@ -32,6 +32,9 @@ AGREE_QUESTION = "Do answer A and answer B reach the same conclusion?"
 AGREE_CUT = 0.5
 CONSISTENT_QUESTION = "Is the answer consistent with the question and with its own working: every condition met, nothing contradicted?"
 CONSISTENT_CUT = 0.5
+# waterfall's cap on a draft when the strong model can take over. Measured 2026-12-30: the longest right low-effort answer of 67 took
+# 9677 tokens; a draft that runs past this is asked of the strong model instead of being waited out.
+DRAFT_MAX_TOKENS = 12288
 REPEATS = 3  # the same failing command, or the same error, before the strong model is consulted
 ADVICE_PROMPT = ("A coding agent is stuck: this has now failed %d times. In at most 120 words, say what is most likely wrong and what to "
                  "try next. Reply with the advice only.\n\nCall:\n%s\n\nError:\n%s")
@@ -437,8 +440,11 @@ class Engine(object):
         if fast == strong:
             return self._send(fast, body, stream, served, notes)
         asked = isinstance(body.get("output_config"), dict) and body["output_config"].get("effort") in EFFORTS
+        payload = prepared(body, fast, True) if asked else at_effort(body, fast, True, "low")
+        if self._fits(strong, served, body):  # a draft with nowhere else to go gets all it was asked for
+            payload["max_tokens"] = min(payload.get("max_tokens") or DRAFT_MAX_TOKENS, DRAFT_MAX_TOKENS)
         try:
-            draft = self._complete(fast, body, prepared(body, fast, True) if asked else at_effort(body, fast, True, "low"))
+            draft = self._complete(fast, body, payload)
         except (ContextOverflow, ServerDown):
             raise
         except LocalError as exc:
@@ -459,7 +465,7 @@ class Engine(object):
             except LocalError as exc:
                 self._say(notes, "%s failed: %s; keeping %s's answer" % (strong, exc.message, fast))
             else:
-                if stream or cheap or not doubt(reply[1]):
+                if stream or not doubt(reply[1]) or (cheap and answer_text(reply[1])):
                     notes.append("answered by %s" % strong)
                     return reply
                 notes.append("%s's answer is worse (%s)" % (strong, doubt(reply[1])))

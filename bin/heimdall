@@ -2126,7 +2126,7 @@ _hmd_select_backend_interactive() {
     "Cursor CLI (cursor-agent)"
     "OpenAI Codex CLI (codex)"
     "Grok CLI (grok)"
-    "Local models (hmd ensemble)"
+    "Local models (hmd local)"
   )
   local -a display=()
   local i id lbl status host_idx=-1 first_avail=-1 bin_found

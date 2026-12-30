@@ -220,7 +220,7 @@ def scenarios():
     ids = ["claude:default", "claude:opus", "claude:sonnet", "claude:haiku", "claude:fable", "local:auto", "local:fast", "local:strong"]
     check("the choice ids", list(S.CHOICE_IDS), ids)
     model = {"claude:opus": "opus", "claude:sonnet": "sonnet[1m]", "claude:haiku": "haiku", "claude:fable": "fable"}
-    strategy = {"local:auto": "ensemble", "local:fast": "fast", "local:strong": "strong"}
+    strategy = {"local:auto": "waterfall", "local:fast": "fast", "local:strong": "strong"}
     w = World("argv", fable=True)
     for choice in ids:
         code, out, _, _ = cli("plan", "--choice", choice, "--pid", w.pid, "--session", w.sid)

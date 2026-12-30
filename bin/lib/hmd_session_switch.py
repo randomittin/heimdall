@@ -12,7 +12,7 @@ CHOICES: a closed table. A phone's choice id is only ever looked up in it; it ne
     claude:sonnet   heimdall-model-resolve sonnet         -
     claude:haiku    heimdall-model-resolve haiku          -
     claude:fable    heimdall-model-resolve fable          -     (listed only where that exits 0 for the repo)
-    local:auto      default                               local.json's strategy when ensemble/route/waterfall, else ensemble
+    local:auto      default                               local.json's strategy when ensemble/route/waterfall, else the default
     local:fast      default                               fast
     local:strong    default                               strong
 Claude windows: opus, sonnet, fable 1000000; haiku and default 200000. An unknown session size blocks every model under 1000000.
@@ -651,7 +651,7 @@ def strategy_for(choice, config):
     if choice.tier != "auto":
         return choice.tier
     configured = (config or {}).get("strategy")
-    return configured if configured in ("ensemble", "route", "waterfall") else "ensemble"
+    return configured if configured in ("ensemble", "route", "waterfall") else _sibling("hmd_local_llama").DEFAULT_STRATEGY
 
 
 def _role(choice):
