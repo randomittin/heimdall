@@ -4,14 +4,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 ./bin/heimdall-agy-hook SessionStart",
+        "command": "python3 -E ./bin/heimdall-agy-hook SessionStart",
         "timeout": 60
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 ./bin/heimdall-agy-hook PreInvocation",
+        "command": "python3 -E ./bin/heimdall-agy-hook PreInvocation",
         "timeout": 30
       }
     ],
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./bin/heimdall-agy-hook PreToolUse",
+            "command": "python3 -E ./bin/heimdall-agy-hook PreToolUse",
             "timeout": 120
           }
         ]
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./bin/heimdall-agy-hook PostToolUse",
+            "command": "python3 -E ./bin/heimdall-agy-hook PostToolUse",
             "timeout": 15
           }
         ]
@@ -42,14 +42,14 @@
     "PostInvocation": [
       {
         "type": "command",
-        "command": "python3 ./bin/heimdall-agy-hook PostInvocation",
+        "command": "python3 -E ./bin/heimdall-agy-hook PostInvocation",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./bin/heimdall-agy-hook Stop",
+        "command": "python3 -E ./bin/heimdall-agy-hook Stop",
         "timeout": 20
       }
     ]

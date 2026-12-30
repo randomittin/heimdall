@@ -30,6 +30,10 @@
 # in this repo already has a jq fallback for exactly that case. This file never installs
 # anything, never writes outside $HEIMDALL_HOME, and never fails a caller.
 
+# The scripts that source this start python inside whatever repository is open (the status line among them, whose own copy is
+# vendored): an empty or relative PYTHONPATH entry is the current directory, so drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
+
 [ -n "${_HMD_PYTHON_SH:-}" ] && return 0 2>/dev/null || true
 _HMD_PYTHON_SH=1
 

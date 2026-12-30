@@ -40,7 +40,7 @@ ALLOW = (
     ("bin/lib/hmd_repo_receipt.py", '("python3", "-m"), ("pnpm", "exec")', "a table of command words used to read a declaration, nothing is started"),
     ("bin/lib/lean_context_parity.py", "is re-recorded, after review", "advice printed to the person, never executed"),
     ("bin/heimdall-cleanup", "a bare python3 - command line carries no attribution", "a sentence printed to the person, never executed"),
-    ("bin/heimdall-render-agy", 'hook_cmd = "python3 ./bin/heimdall-agy-hook"', "Antigravity runs a plugin's hooks with the plugin root as current directory"),
+    ("bin/heimdall-render-agy", 'hook_cmd = "python3 -E ./bin/heimdall-agy-hook"', "Antigravity runs a plugin's hooks with the plugin root as current directory"),
 )
 
 # (path, text the offending line contains) in copies vendored from another repository (vendor/vendor.lock.json): they are not edited
