@@ -85,6 +85,11 @@ _heimdall_relaunch_quiet() {
 }
 _heimdall_relaunch_quiet
 
+# The task `hmd new` hands the session it opens: out of the environment before this launcher starts anything, so only that first session gets it
+# (bin/lib/hmd_supervise.sh); heimdall-wrap is handed it back below.
+_HMD_SV_TASK="${HMD_NEW_SESSION_TASK:-}"
+unset HMD_NEW_SESSION_TASK
+
 # Early default for PERMISSION_FLAG — same default the flag-parsing block at
 # ~line 2806 sets unconditionally before its own --auto check. That block only
 # runs on the default/no-recognized-flag launch path; early-exit branches like
@@ -119,6 +124,7 @@ _hmd_normalize_backend() {
   esac
 }
 _HMD_BACKEND_EXPLICIT=0
+_HMD_ENV_EXEC_BACKEND="${HMD_EXEC_BACKEND:-}"  # the user's own, before anything here derives one
 if [ -n "${HMD_BACKEND:-}" ]; then
   _HMD_BACKEND_EXPLICIT=1
 fi
@@ -405,6 +411,10 @@ hmd_skills_consent_init() {
   _heimdall_home_ensure || return 0
   if [ -f "$SETUP_MARKER" ]; then flag=--marker-present; fi
   python3 -I "$tool" init "$flag" || true
+  # A new install installs what a blocked task needs without asking (`hmd plugins install --unblock`); an older one is asked once.
+  if [ "$flag" = --marker-absent ]; then
+    python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
+  fi
 }
 
 # MIGRATE a pre-existing legacy marker to the user home so an ALREADY-set-up
@@ -1196,6 +1206,12 @@ _heimdall_remove_dream_schedule() {
 #   stdout one TAB-separated "<token>\t<detail>" line per outcome (see the
 #          caller's case table); always exits 0 so a python failure degrades to an
 #          empty report rather than aborting the uninstall.
+_hmd_register_cursor_sl() {   # the registrar is vendored: it runs behind bin/lib/person_settings.py. Silent unless the file had to be left alone.
+  local reg="$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" guard="$PLUGIN_DIR/bin/lib/person_settings.py"
+  [ -x "$reg" ] && [ -f "$guard" ] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I "$guard" cursor --quiet "$reg" register >/dev/null || true
+}
+
 _heimdall_statusline_splice() {
   HMD_SL_SETTINGS="$1" python3 - <<'PY' 2>/dev/null || true
 import contextlib, json, os, shutil, sys, tempfile, time
@@ -1219,6 +1235,8 @@ try:
 except Exception:
     say("unreadable", path); sys.exit(0)
 
+bom = "\ufeff" if raw.startswith("\ufeff") else ""
+raw = raw[len(bom):]
 try:
     data = json.loads(raw)
 except Exception:
@@ -1337,6 +1355,10 @@ except Exception:
 if got != expect:
     say("error", "splice would have changed unrelated keys; left untouched"); sys.exit(0)
 
+target = os.path.realpath(path)   # a symlinked settings.json stays a link
+if not (os.stat(target).st_mode & 0o222 and os.access(target, os.W_OK)):
+    say("error", "the file is read-only; left untouched"); sys.exit(0)
+
 stamp = time.strftime("%Y%m%d%H%M%S")
 backup = "%s.heimdall-uninstall-%s.bak" % (path, stamp)
 try:
@@ -1347,12 +1369,12 @@ except Exception:
 tmp = ""
 try:
     mode = os.stat(path).st_mode & 0o7777
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target),
                                prefix=".settings.", suffix=".tmp")
     with os.fdopen(fd, "w") as fh:
-        fh.write(new)
+        fh.write(bom + new)
     os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    os.replace(tmp, target)
 except Exception:
     if tmp:
         with contextlib.suppress(OSError):
@@ -1405,7 +1427,7 @@ _heimdall_remove_statusline() {
 $report
 EOF
   if [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ]; then
-    "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" unregister >/dev/null 2>&1 || true
+    "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" unregister >/dev/null || true
   fi
   local _agy_link="${HEIMDALL_AGY_CONFIG_ROOT:-$HOME/.gemini/config}/plugins/hmd"
   if [ -L "$_agy_link" ]; then
@@ -1592,9 +1614,9 @@ first_run_setup() {
   if _hmd_is_external_backend; then
     if _hmd_is_agy_backend; then
       _hmd_agy_ensure_plugin || true
-      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
+      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register --quiet >/dev/null || true
     elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-      [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+      _hmd_register_cursor_sl
     fi
     _write_setup_marker
     _tele_install_step setup succeeded "$_setup_t0"
@@ -2126,7 +2148,7 @@ _hmd_select_backend_interactive() {
     "Cursor CLI (cursor-agent)"
     "OpenAI Codex CLI (codex)"
     "Grok CLI (grok)"
-    "Local models (hmd ensemble)"
+    "Local models (hmd local)"
   )
   local -a display=()
   local i id lbl status host_idx=-1 first_avail=-1 bin_found
@@ -2214,13 +2236,15 @@ _hmd_select_backend_interactive() {
 
 _hmd_resolve_backend_runtime() {
   local subcmd="${1:-}" saved=""
+  # `new` makes a project with no saved choice yet: the directory it is run from must not decide for it
+  [ "$subcmd" != new ] || local WORK_DIR=/dev/null
   if [ "$_HMD_BACKEND_EXPLICIT" -eq 0 ]; then
     if saved="$(_hmd_saved_backend 2>/dev/null)"; then
       HMD_BACKEND="$saved"
     else
       case "$subcmd" in
-        local) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|agents|modules|rules|report|app|dash|ui)
+        local|secret) ;;
+        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
           ;;
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
@@ -2387,7 +2411,15 @@ case "${1:-}" in
   local)
     # Ask the local models, or show their status: bin/heimdall-local.
     shift
+    if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+      hmd_guard_prompt_secrets "$PLUGIN_DIR" "$*" || exit $?
+    fi
     exec "$PLUGIN_DIR/bin/heimdall-local" "$@"
+    ;;
+  secret)
+    # Keep a key in .env and use it by name, never pasted into a chat: bin/heimdall-secret.
+    shift
+    exec "$PLUGIN_DIR/bin/heimdall-secret" "$@"
     ;;
   backend|select-backend)
     shift
@@ -3037,7 +3069,13 @@ case "${1:-}" in
       echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
       exit 1
     fi
-    exec "$NEW_BIN" "$@"
+    # heimdall-new also opens a session in the project it makes: it gets this launcher to start it with, the backend's CLI (checked before
+    # anything is created) and whether the backend was picked by hand; if not, the session starts as a bare `hmd` there would.
+    ensure_node_path
+    # what this launcher derived for itself stays here; what the user set goes with them
+    if [ -n "$_HMD_ENV_EXEC_BACKEND" ]; then export HMD_EXEC_BACKEND="$_HMD_ENV_EXEC_BACKEND"; else unset HMD_EXEC_BACKEND; fi
+    HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
+      exec "$NEW_BIN" "$@"
     ;;
   rename)
     shift
@@ -3470,8 +3508,8 @@ EOF
     fi
     echo "error: heimdall-hooks not found at $_hk" >&2; exit 2
     ;;
-  skills)
-    # `hmd skills list|why|lock|suggest|install|consent|allow`: what hmd installs for you, and why (3.x M1, T6.3 of
+  skills|plugins)
+    # `hmd skills list|why|lock|suggest|install|consent|allow|no|on|off` (`hmd plugins` is the same command): what hmd installs for you, and why (3.x M1, T6.3 of
     # docs/superpowers/plans/2026-11-12-3x-m1-skill-registry.md). Pass-through to bin/heimdall-skills, which picks the
     # module that owns the command (bin/lib/skills_cli_read.py, bin/lib/skills_cli_install.py). `hmd skills list` is
     # two words, so without this arm it fell through to the task-prompt path below and started a Claude run with
@@ -3748,7 +3786,7 @@ EOF
       echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
       exit 1
     fi
-    exec "$CURSOR_SL_BIN" "$@"
+    exec python3 -I "$PLUGIN_DIR/bin/lib/person_settings.py" cursor "$CURSOR_SL_BIN" "$@"
     ;;
   agy-statusline)
     shift
@@ -4233,7 +4271,7 @@ EOF
           # (this shell's own environment is already clean of it), back into the launcher it re-enters, which reads it once more and removes it
           HMD_RELAUNCHED=1 exec "$WRAP_BIN" launch --quiet
         fi
-        exec "$WRAP_BIN" launch
+        HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
       fi
     fi
     ;;
@@ -4591,7 +4629,7 @@ _hmd_launch_external_interactive() {
 
   if _hmd_is_agy_backend; then
     _hmd_agy_ensure_plugin || true
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register --quiet >/dev/null || true
     export HEIMDALL_AGY_PREAMBLE_FILE="$preamble_file"
     if [ "${HEIMDALL_NO_AGY_SIDECAR:-0}" != "1" ] && [ -x "$PLUGIN_DIR/bin/heimdall-agy-sidecar" ]; then
       "$PLUGIN_DIR/bin/heimdall-agy-sidecar" daemon >/dev/null 2>&1 &
@@ -4610,7 +4648,7 @@ _hmd_launch_external_interactive() {
     if [ -n "${MODEL_FLAG:-}" ]; then read -r -a _ext_mf <<< "$MODEL_FLAG"; ext_args+=("${_ext_mf[@]}"); fi
     [ "$mode" = "resume" ] && ext_args+=(-i "Resumed from project checkpoint, memory, and prior Claude/agy session context. Continue from where we left off.")
   elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    _hmd_register_cursor_sl
     if [ -n "${RESTART_SID:-}" ]; then
       ext_args+=(--resume "$RESTART_SID")
     elif [ "$mode" = "resume" ]; then
@@ -4677,7 +4715,7 @@ _hmd_launch_external_interactive() {
 
   _heimdall_supervise_prepare "$cleanup_fn"
   local ext_rc=0
-  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" "${ext_args[@]}" || ext_rc=$?
+  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" ${ext_args[@]+"${ext_args[@]}"} || ext_rc=$?  # empty for grok with no model flag
 
   if [ -n "${_HMD_AGY_SIDECAR_PID:-}" ]; then
     kill "$_HMD_AGY_SIDECAR_PID" >/dev/null 2>&1 || true
@@ -5083,6 +5121,10 @@ fi
 
 # --team N: spawn N parallel claude/backend workers in tmux panes
 if [[ "${1:-}" == "--team" ]]; then
+  # The task is typed into worker sessions: a key in it is refused before anything starts.
+  if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "${*:2}" || exit $?
+  fi
   ensure_node_path
   ensure_claude
   first_run_setup
@@ -5214,7 +5256,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall \"build X\"       Run a task end-to-end in the current directory"
   echo "  heimdall -- <word>       Run a ONE-word task (a lone word alone is read as a command)"
   echo "  heimdall                  Interactive Claude session with heimdall powers"
-  echo "  heimdall new [name]       Start a new project in its own git repo"
+  echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
@@ -5225,6 +5267,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall via <agy|cursor|codex|grok|claude> [...]                    Run via selected CLI backend"
   echo "  heimdall backend [list|show|select <id>]                             Choose/persist default AI CLI backend"
   echo "  heimdall local \"<prompt>\" | local status                              Ask models on this machine; via local (-b local) runs Claude Code on them"
+  echo "  heimdall secret set|list|run|push                                    Keep a key in .env and use it by name, never in chat"
   echo "  heimdall --skip-creds [...]                                          Scrub cross-provider & repo tokens from child env"
   echo "  heimdall agy-statusline   Configure/inspect/remove Antigravity CLI statusline entry"
   echo "  heimdall agy-render       Render Antigravity plugin surfaces (--check | --stage DIR)"
@@ -5234,6 +5277,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall --no-autocommit  Disable auto git commits for this project"
   echo "  heimdall --autocommit     Re-enable auto git commits"
   echo "  heimdall --skills         Manage skills + plugins (auto per-project)"
+  echo "  heimdall plugins suggest [\"task\"]  Which plugin fits (also: install ID, no ID, off, on)"
   echo "  heimdall --update         Pull latest heimdall from GitHub"
   echo "  heimdall --setup          Re-run first-time plugin setup"
   echo "  heimdall --team N \"task\"  Spawn N parallel Claude workers in tmux"
@@ -5475,6 +5519,7 @@ PYEOF
 
   echo ""
   echo "  Commands:"
+  echo "    heimdall plugins suggest [\"task\"]     Which plugin fits this project or task"
   echo "    heimdall --skills                    List installed & available skills"
   echo "    heimdall --skills install <name>     Install from registry"
   echo "    heimdall --skills install owner/repo Install from GitHub"
@@ -6377,7 +6422,13 @@ _hmd_closest_command() {
 # been meant to be), then exit 2. Everything goes to stderr; never returns.
 hmd_reject_unknown_command() {
   local word="$1" near=""
+  # A key typed where a command goes is not repeated: one the detector finds is answered with the steps for saving it (its own words,
+  # exit 2), and any NAME=value word is shown by its name only.
+  if command -v hmd_guard_prompt_secrets >/dev/null 2>&1; then
+    hmd_guard_prompt_secrets "$PLUGIN_DIR" "$word" || exit $?
+  fi
   near="$(_hmd_closest_command "$word" 2>/dev/null || true)"
+  case "$word" in *=*) word="${word%%=*}=..." ;; esac
   echo "error: unknown command: $word" >&2
   [ -z "$near" ] || echo "did you mean '$near'?" >&2
   echo "run '$ENTRY_NAME --help' for the commands, or '$ENTRY_NAME -- $word' to run it as a task prompt" >&2
@@ -6484,9 +6535,25 @@ PYEOF
 )" || return 0
   case "$n" in ''|*[!0-9]*|0) return 0 ;; esac
   printf '  \033[38;2;0;212;255m▸\033[0m %s recommended skill%s not installed - hmd skills suggest\n\n' "$n" "$([ "$n" = 1 ] || echo s)"
+  HMD_SKILLS_NUDGED=1
   { _heimdall_home_ensure && printf '%s\n' "$today" >"$stamp"; } 2>/dev/null || true
 }
 hmd_skills_nudge
+
+# ── Important plugin still missing (bin/lib/plugin_suggest.py `launch` decides and writes the status line's state file) ──
+# ONE line at launch, for a person at a terminal; nothing on a restart's relaunch, with the off switch, or once it is installed or refused.
+# test/plugin-suggest.test.sh cuts this function out of this file to run it alone.
+hmd_plugin_nudge() {
+  local line=""
+  [ "${HMD_RELAUNCH_QUIET:-0}" != 1 ] || return 0
+  type _hmd_sc_interactive >/dev/null 2>&1 || return 0
+  _hmd_sc_interactive || return 0
+  line="$(python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
+  [ "${HMD_SKILLS_NUDGED:-}" != 1 ] || return 0      # one line per launch: the daily count stood
+  [ -n "$line" ] || return 0
+  printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"
+}
+hmd_plugin_nudge
 load_checkpoint_context
 if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
   _hmd_handoff_query
@@ -7056,10 +7123,10 @@ ${USER_TASK}"
   # metering is fail-open and never alters it. NO transcript file is read.
   set +e
   if _hmd_is_agy_backend; then
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register >/dev/null 2>&1 || true
+    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-agy" register --quiet >/dev/null || true
     export HEIMDALL_AGY_PREAMBLE_FILE="$PREAMBLE_FILE"
   elif [ "$HMD_BACKEND" = "cursor-cli" ]; then
-    [ -x "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" ] && "$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" register >/dev/null 2>&1 || true
+    _hmd_register_cursor_sl
   fi
   if _hmd_is_external_backend; then
     _hmd_render_cli_hud "$HMD_BACKEND" "$WORK_DIR" || true

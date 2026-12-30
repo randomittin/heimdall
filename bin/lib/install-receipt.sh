@@ -128,7 +128,7 @@ _hmd_ir_lock() {
   if [ -n "${HMD_INSTALL_WHY_RULE:-}" ]; then args+=("--rule=$HMD_INSTALL_WHY_RULE"); fi
   if [ -n "${HMD_INSTALL_WHY_EVIDENCE:-}" ]; then args+=("--evidence=$HMD_INSTALL_WHY_EVIDENCE"); fi
   case "${HMD_SKILLS_CONSENT_BASIS:-}" in
-    auto-legacy|prompt|allowlist|yes-flag|explicit) args+=("--consent=$HMD_SKILLS_CONSENT_BASIS") ;;
+    auto-legacy|prompt|allowlist|yes-flag|explicit|unblock) args+=("--consent=$HMD_SKILLS_CONSENT_BASIS") ;;
   esac
   out="$(python3 -I "$tool" "${args[@]}" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -148,10 +148,20 @@ hmd_installed_version() {
   printf '%s' "${v:-unknown}"
 }
 
+# _hmd_ir_found NAME LISTED -> "listed SOURCE" or "foreign SOURCE": what the CLI has registered under marketplace NAME, held against
+# LISTED. Nothing when nothing is, or the tree has no bin/lib/plugin_sources.py.
+_hmd_ir_found() {
+  [ -f "$_HMD_IR_LIB_DIR/plugin_sources.py" ] || return 0
+  python3 -I "$_HMD_IR_LIB_DIR/plugin_sources.py" "$1" "$2" 2>/dev/null || true
+}
+
 # hmd_plugin_install ID SOURCE PIN VIA [VERSION_HINT] — run the CLI install, receipt the attempt,
 # report a failure on stderr. Returns the CLI's exit status; the CALLER decides to continue.
 hmd_plugin_install() {
-  local id="$1" src="$2" pin="$3" via="$4" hint="${5:-}" out="" rc=0 version detail
+  local id="$1" src="$2" pin="$3" via="$4" hint="${5:-}" out="" rc=0 version detail real
+  # The receipt and the lock name the source the marketplace really has, not the one the caller expects of it.
+  real="$(_hmd_ir_found "${id##*@}" "$src")"; real="${real#* }"
+  if [ -n "$real" ] && [ "$real" != "$src" ] && ! [ "$real" -ef "$src" ]; then src="$real"; pin="$(_hmd_ir_pin "$real")"; fi
   out="$(claude plugins install "$id" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     version="$(hmd_installed_version "$id")"
@@ -171,6 +181,7 @@ hmd_marketplace_source() {
   case "${1:-}" in
     claude-plugins-official) printf '%s' "anthropics/claude-plugins-official" ;;
     heimdall-marketplace)    printf '%s' "randomittin/heimdall-marketplace" ;;
+    heimdall)                printf '%s' "randomittin/heimdall" ;;
     *)                       return 1 ;;
   esac
 }
@@ -194,19 +205,33 @@ hmd_marketplace_add() {
   return "$rc"
 }
 
+# _hmd_marketplace_listed NAME SOURCE -- stdin: `claude plugins marketplace list`. 0 when NAME itself (a bullet may precede it) or exactly
+# SOURCE is in it: heimdall-marketplace is not heimdall.
+_hmd_marketplace_listed() {
+  LC_ALL=C grep -Eq "^[[:space:]]*([^[:alnum:][:space:]]+[[:space:]]+)?$1([[:space:]]|\$)|(^|[^A-Za-z0-9._-])$2(\$|[^A-Za-z0-9._-])"
+}
+
 # hmd_install_known_plugin PLUGIN MARKETPLACE VIA — install PLUGIN@MARKETPLACE from a LISTED
 # marketplace (registering it first when absent). An unlisted MARKETPLACE is refused without
 # invoking `claude`. Returns the install's status; a failed registration is reported and receipted
 # by hmd_marketplace_add, and the install still gets its own attempt (the CLI may know the source).
+# hmd's own marketplace registered from somewhere else installs nothing unless CONFIRMED (optional) is that very source: a person
+# was asked, with it named.
 hmd_install_known_plugin() {
-  local plugin="$1" mkt="$2" via="$3" src
+  local plugin="$1" mkt="$2" via="$3" confirmed="${4:-}" src found
   if ! src="$(hmd_marketplace_source "$mkt")"; then
     hmd_install_receipt plugin "$plugin@$mkt" unknown "$mkt" none refused "$via" "marketplace $mkt is not a listed source" || true
     _hmd_ir_warn "$plugin@$mkt" "$mkt" "marketplace $mkt is not a listed source"
     return 1
   fi
-  if ! claude plugins marketplace list 2>/dev/null | grep -q "$mkt"; then
+  if ! claude plugins marketplace list 2>/dev/null | _hmd_marketplace_listed "$mkt" "$src"; then
     hmd_marketplace_add "$mkt" "$via" || true
+  fi
+  found="$(_hmd_ir_found "$mkt" "$src")"
+  if [ "$mkt" = heimdall ] && [ "${found%% *}" = foreign ] && [ "$confirmed" != "${found#foreign }" ]; then
+    hmd_install_receipt plugin "$plugin@$mkt" unknown "${found#foreign }" none refused "$via" "marketplace $mkt is not registered from $src" || true
+    _hmd_ir_warn "$plugin@$mkt" "${found#foreign }" "marketplace $mkt is not registered from $src"
+    return 1
   fi
   hmd_plugin_install "$plugin@$mkt" "$src" "$(_hmd_ir_pin "$src")" "$via"
 }

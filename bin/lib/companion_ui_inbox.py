@@ -213,10 +213,17 @@ _SECRET_RES = (
 
 
 def secret_shaped(v):
-    """True when `v` matches the secret_shaped() pattern family above."""
+    """True when `v` matches the family above, or holds what a typed prompt would be refused for (bin/lib/paste_secret_filter.py, the
+    detector the prompt filter uses). A detector that cannot load or run counts as a hit: phone text is never queued unchecked."""
     if not isinstance(v, str):
         return False
-    return any(rx.search(v) for rx in _SECRET_RES)
+    if any(rx.search(v) for rx in _SECRET_RES):
+        return True
+    detector = _sibling("paste_secret_filter")
+    try:
+        return detector is None or bool(detector.detect(v))
+    except Exception:
+        return True
 
 
 # ── control-char / ANSI-OSC scrub (A8): the single write choke-point for a
@@ -279,9 +286,8 @@ def _state():
 
 
 def link_safe():
-    """True when this copy found its helper, so it reaches repo state only without following a link. A copy of this library
-    vendored into a repo without its helper (or from before it) is not that: bin/heimdall-inbox-deliver takes a repo's copy
-    only on this, and otherwise runs its own inline implementation, which is."""
+    """True when this copy found its helper, so it reaches repo state only without following a link. A copy without its
+    helper is not that."""
     try:
         _state()
     except OSError:

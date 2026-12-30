@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "P=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; F=\"$P/bin/heimdall-secret-filter\"; [ -x \"$F\" ] || { echo \"heimdall: secret-filter not found (CLAUDE_PLUGIN_ROOT unset or stale, and no install at ~/.heimdall; the session repo is never used) - prompt allowed UNCHECKED, the pasted-credential gate did not run\" >&2; exit 0; }; exec \"$F\""
+            "command": "P=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; F=\"$P/bin/heimdall-secret-filter\"; [ -x \"$F\" ] || { echo \"heimdall: secret-filter not found (CLAUDE_PLUGIN_ROOT unset or stale, and no install at ~/.heimdall; the session repo is never used) - prompt allowed UNCHECKED, the pasted-credential gate did not run\" >&2; exit 0; }; exec \"$F\" claude-hook"
           }
         ]
       },
@@ -74,6 +74,15 @@
           {
             "type": "command",
             "command": "[ -n \"${HMD_LAUNCHER_PID:-}\" ] || exit 0; D=\"${HEIMDALL_HOME:-$HOME/.heimdall}/restart/$HMD_LAUNCHER_PID\"; [ -f \"$D/notice.json\" ] || [ -f \"$D/notice-told\" ] || exit 0; HOOK=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-switch-notice\"; [ -x \"$HOOK\" ] && \"$HOOK\" UserPromptSubmit 2>/dev/null; exit 0",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HMDP=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; [ -r \"$HMDP/bin/lib/hook-enabled.sh\" ] && . \"$HMDP/bin/lib/hook-enabled.sh\" 2>/dev/null && ! hmd_hook_enabled plugin-suggest && exit 0; HOOK=\"$HMDP/bin/heimdall-plugin-suggest\"; if [ -x \"$HOOK\" ]; then \"$HOOK\"; fi; exit 0",
             "timeout": 10
           }
         ]

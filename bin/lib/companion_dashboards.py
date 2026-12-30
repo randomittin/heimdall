@@ -199,7 +199,9 @@ def _valid_text(v):
             return False
     except UnicodeEncodeError:       # a lone surrogate
         return False
-    return not any(unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI for ch in v)
+    inbox = _sibling("companion_ui_inbox")          # the prompt filter's detector: a key never becomes a tile a model reads
+    return (not any(unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI for ch in v)
+            and inbox is not None and not inbox.secret_shaped(v))
 
 
 def _valid_project(v):

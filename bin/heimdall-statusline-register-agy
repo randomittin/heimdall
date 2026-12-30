@@ -7,7 +7,9 @@
 #   - Preserves every sibling key in settings.json (`colorScheme`, `permissions`,
 #     `trustedWorkspaces`, auth/session keys) untouched via atomic tmp + os.replace.
 #   - Never clobbers a user's own non-heimdall statusLine entry (`kept-custom`).
-#   - Missing python3 / unresolvable root / write failure / opt-out = clean `skipped`, exit 0.
+#   - Missing python3 / unresolvable root / opt-out = clean `skipped`, exit 0.
+#   - A settings.json that is not a JSON object, is read-only or cannot be written is left byte for byte: `skipped`, one line naming it, exit 1.
+#     A symlink stays a link and permissions are kept (bin/lib/person_settings.py).
 #
 # TIMING VALUES — updateIntervalMs=3000, timeoutMs=10000. agy re-runs the command every updateIntervalMs and SIGKILLs it at
 # timeoutMs ("⚠ Statusline error: command failed: signal: killed"); the vendored renderer takes 1.5-5 s under load, so the
@@ -34,6 +36,7 @@ FORCE_ROOT=""
 RENDER_CWD=""
 RENDER_WIDGET=0
 RENDER_NO_COLOR=0
+QUIET=""
 RENDER_BACKEND="agy"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
     --backend=*) RENDER_BACKEND="${1#--backend=}" ;;
     --widget) RENDER_WIDGET=1 ;;
     --no-color) RENDER_NO_COLOR=1 ;;
+    --quiet) QUIET=1 ;;
     *) : ;;
   esac
   shift
@@ -68,6 +72,14 @@ resolve_root() {
 }
 
 CFG="${HEIMDALL_AGY_CLI_CONFIG:-$HOME/.gemini/antigravity-cli/settings.json}"
+
+# The settings file is the person's own: bin/lib/person_settings.py reads and replaces it. When it has to stay as it is, the program prints why, exits 3.
+LIB="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/lib"
+left_unchanged() {   # $1=what did not happen  $2=why
+  printf 'skipped\n'
+  printf '[heimdall] agy statusline %s: %s %s, so it was left unchanged\n' "$1" "$CFG" "$2" >&2
+  exit 1
+}
 
 if [ "$SUB" = render ]; then
   ROOT="$(resolve_root)" || ROOT=""
@@ -123,8 +135,11 @@ fi
 
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped\n'; exit 0; }
-  STATE="$(HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
-import json, os, sys, tempfile
+  STATE="$(HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["HMD_SL_LIB"])
+import person_settings as ps
 
 path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
@@ -134,48 +149,23 @@ if not os.path.exists(path):
     sys.exit(0)
 
 try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        print("skipped")
-        sys.exit(0)
-except Exception:
-    print("skipped")
-    sys.exit(0)
-
-cur = data.get("statusLine")
-if cur is None:
-    print("not-registered")
-    sys.exit(0)
-
-ours = isinstance(cur, dict) and MARKER in (cur.get("command") or "")
-if not ours:
-    print("kept-custom")
-    sys.exit(0)
-
-del data["statusLine"]
-
-d = os.path.dirname(path) or "."
-tmp = None
-try:
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".agy-settings.", suffix=".tmp")
-    with os.fdopen(fd, "w") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
-except Exception:
-    if tmp:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            _ = None
-    print("skipped")
-    sys.exit(0)
-
-print("unregistered")
+    data = ps.load(path)
+    cur = data.get("statusLine")
+    if cur is None:
+        print("not-registered")
+    elif not (isinstance(cur, dict) and MARKER in (cur.get("command") or "")):
+        print("kept-custom")
+    else:
+        del data["statusLine"]
+        ps.save(path, data)
+        print("unregistered")
+except ps.Unusable as exc:
+    print(exc)
+    sys.exit(3)
 PY
-  )" || STATE="skipped"
-  [ -z "$STATE" ] && STATE="skipped"
+  )"; RC=$?
+  [ "$RC" = 3 ] && left_unchanged "not removed" "$STATE"
+  [ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
   printf '%s\n' "$STATE"
   if [ "$STATE" = unregister ] || [ "$STATE" = unregistered ]; then
     printf '[heimdall] agy statusline removed\n' >&2
@@ -194,29 +184,42 @@ if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
 fi
 
 if [ "$SUB" = status ]; then
-  HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null || printf 'skipped\n'
-import json, os
+  STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["HMD_SL_LIB"])
+import person_settings as ps
 target = os.environ["HMD_SL_TARGET"]; path = os.environ["HMD_SL_CFG"]
 MARKER = "bin/heimdall-statusline"
 want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 10000}
 try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
-    data = {}
+    data = ps.load(path)
+except ps.Unusable as exc:
+    print(exc)
+    sys.exit(3)
 sl = data.get("statusLine")
 if isinstance(sl, dict) and MARKER not in (sl.get("command") or "") and sl.get("command"):
     print("kept-custom")
+elif sl == want:
+    print("current")
+elif ps.writable(path):
+    print("would-register")
 else:
-    print("current" if sl == want else "would-register")
+    print(ps.READ_ONLY)
+    sys.exit(3)
 PY
+  )"; RC=$?
+  [ "$RC" = 3 ] && left_unchanged "not registered" "$STATE"
+  [ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
+  printf '%s\n' "$STATE"
   exit 0
 fi
 
-STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" python3 - <<'PY' 2>/dev/null
-import json, os, sys, tempfile
+STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["HMD_SL_LIB"])
+import person_settings as ps
 
 target = os.environ["HMD_SL_TARGET"]
 path   = os.environ["HMD_SL_CFG"]
@@ -225,41 +228,20 @@ MARKER = "bin/heimdall-statusline"
 want = {"type": "command", "command": target, "padding": 0, "updateIntervalMs": 3000, "timeoutMs": 10000}
 
 try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
-    data = {}
-
-cur = data.get("statusLine")
-ours = cur is None or (isinstance(cur, dict) and MARKER in (cur.get("command") or ""))
-
-wrote = custom = False
-if not ours:
-    custom = True
-elif cur != want:
-    data["statusLine"] = want
-    wrote = True
-
-if wrote:
-    d = os.path.dirname(path) or "."
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception:
-        print("skipped"); sys.exit(0)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".agy-settings.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(data, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            _ = None
-        print("skipped"); sys.exit(0)
+    data = ps.load(path)
+    cur = data.get("statusLine")
+    ours = cur is None or (isinstance(cur, dict) and MARKER in (cur.get("command") or ""))
+    wrote = custom = False
+    if not ours:
+        custom = True
+    elif cur != want:
+        data["statusLine"] = want
+        wrote = True
+    if wrote:
+        ps.save(path, data)
+except ps.Unusable as exc:
+    print(exc)
+    sys.exit(3)
 
 sl = data.get("statusLine")
 if isinstance(sl, dict) and MARKER in (sl.get("command") or ""):
@@ -269,10 +251,11 @@ elif custom:
 else:
     print("skipped")
 PY
-)" || STATE="skipped"
-[ -z "$STATE" ] && STATE="skipped"
+)"; RC=$?
+[ "$RC" = 3 ] && left_unchanged "not registered" "$STATE"
+[ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
 printf '%s\n' "$STATE"
-if [ "$STATE" = registered ]; then
+if [ "$STATE" = registered ] && [ -z "$QUIET" ]; then
   printf '[heimdall] agy statusline configured — run `hmd agy-statusline` or start next session\n' >&2
 fi
 exit 0

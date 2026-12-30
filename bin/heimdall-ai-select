@@ -26,7 +26,7 @@ BACKENDS=(
   "agy|Antigravity CLI (agy)|agy|ANTIGRAVITY_AGENT|"
   "codex|OpenAI Codex CLI (codex)|codex,openai|CODEX_CI|"
   "grok|Grok CLI (grok)|grok|GROK_CLI|"
-  "local|Local models (hmd ensemble)|claude||"
+  "local|Local models (hmd local)|claude||"
 )
 
 PROBE_AUTH=0

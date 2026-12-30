@@ -131,7 +131,7 @@ Detect these keywords in the user's prompt for automatic mode activation:
 
 When a domain need isn't covered by any installed skill, **install it through the consent gate** before starting work: `hmd skills install <plugin>` installs when the user has already consented and exits 3 (**consent required**, nothing installed) when they haven't. On 3, **ask the user**, and re-run with `--yes` only after they agree; never install around the gate. **Install BEFORE spawning agents** — an agent that needed a skill you installed after it spawned runs without that skill for its whole task.
 
-Re-evaluate on every new file you open: a `package.json` with React, a `Dockerfile`, a Prisma schema, an OpenAPI spec, `.mcp.json` each signal a plugin you may not have.
+Plugins: `hmd plugins suggest "<need>"`, offer one; no: `hmd plugins no <id>`. Only if blocked: `hmd plugins install <id> --unblock "<why>"`.
 
 → The domain → plugin → `hmd skills install` map (exit 3 = consent required: ask the user), and the mid-task discovery signal table, are in `skills/heimdall/references/plugin-autoinstall.md`. **Read it when a detected domain has no installed skill covering it, or when a file you just opened signals an uncovered stack.**
 
@@ -851,6 +851,8 @@ and the report back and grades them against this rule.
 Every commit uses a conventional prefix — `feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:` — with the sub-project ID as scope where relevant: `feat(auth): add JWT token validation`.
 
 → Branch naming (`feature/`, `release/`, `hotfix/`) and the semver bump rules are in `skills/heimdall/references/git-workflow.md`. **Read it when you are naming a branch, cutting a release, or choosing a version bump.** The pre-push gates in §7 above are not deferred — they block the push.
+
+**Keys and passwords never go in the chat.** Never ask for one. When one is needed, ask the person to run `hmd secret set NAME` in their own terminal, then use it by name: `hmd secret run NAME -- <command>`, and for a server or another machine `hmd secret push NAME user@host:/path/.env`. Never print, echo, commit or copy its value.
 
 ---
 

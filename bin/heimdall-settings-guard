@@ -44,7 +44,9 @@ FAILS OPEN, ALWAYS, ON EVERYTHING
 A missing file, unreadable file, malformed JSON, a settings file that is a
 directory, a symlink loop -- every one of those exits 0 with no finding. This
 tool's entire job is to WARN about a config defect; it must never itself become
-the reason a session cannot start. That direction is deliberate and is the
+the reason a session cannot start. A file that is there but is not a JSON
+object this can read is named in one line on stderr (still exit 0, never a
+finding): it is not called clean. That direction is deliberate and is the
 opposite of a gate: there is no failure mode here worth blocking a launch over,
 and a guard that can wedge a session is a worse bug than the one it detects.
 `check` therefore separates "found something" (exit 1, advisory) from "could
@@ -145,7 +147,7 @@ def scan_file(path):
     see, never the absence of evidence.
     """
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8-sig") as handle:
             data = json.load(handle)
     except (OSError, ValueError, UnicodeDecodeError):
         return [], None
@@ -176,7 +178,11 @@ def _remediation(path, keys):
 
 def cmd_check(args):
     results = []
+    unread = 0
     for path in settings_paths(args.repo):
+        if _unreadable(path):
+            sys.stderr.write("[heimdall] settings not checked: %s %s, so it was left unchanged\n" % (path, NOT_AN_OBJECT))
+            unread += 1
         findings, mode = scan_file(path)
         if findings:
             results.append({"path": path, "mode": mode, "findings": findings})
@@ -194,7 +200,7 @@ def cmd_check(args):
         return 1 if results else 0
 
     if not results:
-        if not args.quiet:
+        if not args.quiet and not unread:
             print("heimdall-settings-guard: clean -- no ANTHROPIC_* override in any "
                   "Claude Code settings env block")
         return 0
@@ -216,15 +222,44 @@ def cmd_check(args):
     return 1
 
 
+NOT_AN_OBJECT = "is not a JSON object this can read"
+
+
+def _unreadable(path):
+    """True for a settings file that is there and is not a JSON object this can read. An absent or empty one is not."""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            text = handle.read()
+        return bool(text.strip()) and not isinstance(json.loads(text), dict)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+def _left_alone(path, findings):
+    """Why `fix` must not rewrite this file: not a JSON object, or read-only while it holds a key to remove. "" when nothing stands in the way."""
+    if _unreadable(path):
+        return NOT_AN_OBJECT
+    if findings and not (os.stat(path).st_mode & 0o222 and os.access(path, os.W_OK)):
+        return "is read-only"
+    return ""
+
+
 def cmd_fix(args):
-    fixed = 0
+    fixed = left = 0
     for path in settings_paths(args.repo):
         findings, original_mode = scan_file(path)
+        why = _left_alone(path, findings)
+        if why:
+            print("heimdall-settings-guard fix: %s %s, so it was left unchanged" % (path, why))
+            left += 1
+            continue
         if not findings:
             continue
         keys = [key for key, _ in findings]
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, "r", encoding="utf-8-sig") as handle:
                 data = json.load(handle)
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             sys.stderr.write("heimdall-settings-guard fix: skipping %s (%s)\n" % (path, exc))
@@ -252,14 +287,15 @@ def cmd_fix(args):
         # one filesystem is the only write that cannot leave a half-written
         # settings.json behind, and a truncated settings.json is a bricked
         # Claude Code -- the exact outcome this tool exists to prevent.
-        directory = os.path.dirname(path) or "."
+        target = os.path.realpath(path)  # a symlinked settings.json stays a link
+        directory = os.path.dirname(target)
         try:
             tmp_fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".hmd-settings-")
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, indent=2)
                 handle.write("\n")
             os.chmod(tmp_path, original_mode if original_mode is not None else 0o600)
-            os.replace(tmp_path, path)
+            os.replace(tmp_path, target)
         except OSError as exc:
             sys.stderr.write("heimdall-settings-guard fix: cannot rewrite %s (%s) -- "
                              "original left intact, backup at %s\n" % (path, exc, backup))
@@ -272,7 +308,7 @@ def cmd_fix(args):
                   "un-leak the value, and the backup above still contains it")
         fixed += 1
 
-    if fixed == 0:
+    if fixed == 0 and left == 0:
         print("heimdall-settings-guard: nothing to fix")
     return 0
 

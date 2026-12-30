@@ -23,21 +23,26 @@
 #
 # SUBCOMMANDS (the SessionStart hook depends on `register` — keep the interface stable):
 #   heimdall-statusline-register [register]   idempotently wire statusLine +
-#         subagentStatusLine into ~/.claude/settings.json. Prints ONE state word,
-#         ALWAYS exits 0. Never clobbers a user's own custom statusLine.
+#         subagentStatusLine into ~/.claude/settings.json. Prints ONE state word.
+#         Never clobbers a user's own custom statusLine. Exits 0, except when the
+#         settings file had to be left unchanged (below): exit 1 and one line naming it.
 #   heimdall-statusline-register status       read-only: print what it would do.
 #
 # STATE WORDS (printed on stdout; the installer/hook surface them):
 #   registered  — wrote/refreshed our statusLine
 #   current     — already canonical; nothing written
 #   kept-custom — the user has a non-heimdall statusLine; left untouched
-#   skipped     — python3 unavailable, no resolvable root, or the write failed
+#   skipped     — python3 unavailable, no resolvable root, or the file was left unchanged
 #
 # SAFETY CONTRACT (mirrors bin/heimdall-cc-selfheal):
 #   * NEVER clobbers a user's OWN statusLine — writes only when the key is absent or
 #     already points at a heimdall statusline script (refreshing a stale path).
 #   * Atomic, key-preserving edit (tmp + os.replace) — every other settings key survives.
-#   * Missing python3 / unresolvable root / write failure = clean no-op, exit 0.
+#   * A settings file that is not a JSON object this can read, is read-only or cannot be
+#     written is left byte for byte: exit 1, one line on stderr naming it. An absent or
+#     empty file is a fresh start, a UTF-8 byte-order mark is read, a symlink stays a link
+#     (its file is updated) and permissions are kept.
+#   * Missing python3 / unresolvable root = clean no-op, exit 0.
 #   * Opt out: HEIMDALL_NO_STATUSLINE_REGISTER=1 or ${HOME}/.heimdall/no-statusline-register.
 #   * Honors $CLAUDE_CONFIG_DIR (Claude Code's config override) → $HOME/.claude.
 #   * set -uo pipefail, never set -x, never echoes a secret.
@@ -121,20 +126,71 @@ fi
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="${HEIMDALL_STATUSLINE_SETTINGS:-$CFG/settings.json}"
 
+# The settings file is the person's own. It is rewritten only when it was read as a JSON object (or is absent or empty), through the link when it
+# is a symlink, with the permissions it had, in one atomic replace. These functions are put in front of the status and register programs below.
+read -r -d '' PY_SETTINGS <<'PY' || true
+import json, os, stat, sys, tempfile
+
+UNREADABLE, READ_ONLY, UNWRITABLE = 3, 4, 5  # exit codes the shell turns into one line naming the file
+
+def refuse(code):
+    print("skipped")
+    sys.exit(code)
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+def writable(path):
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return bool(mode & 0o222) and os.access(path, os.W_OK)
+
+def save(path, data, prefix):
+    if not writable(path):
+        refuse(READ_ONLY)
+    try:
+        target = os.path.realpath(path)
+        folder = os.path.dirname(target) or "."
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", newline="\n") as fh:
+                json.dump(data, fh, indent=2)
+                fh.write("\n")
+            if os.path.exists(target):
+                os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except OSError:
+        refuse(UNWRITABLE)
+PY
+settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | "$PY3" -; }
+
 if [ "$SUB" = status ]; then
-  HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" HMD_SL_MODE=status "$PY3" - <<'PY' 2>/dev/null || printf 'skipped'
-import json, os
+  HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" HMD_SL_MODE=status settings_py <<'PY' 2>/dev/null || printf 'skipped'
 plugin = os.environ["HMD_SL_PLUGIN"]; path = os.environ["HMD_SL_SETTINGS"]
 def cmd(rel):
     p = plugin + "/" + rel
     return "bash -c '[ -x \"%s\" ] && exec bash \"%s\"; exit 0'" % (p, p)
 WANT = {"statusLine": ("hooks/statusline.sh", cmd("hooks/statusline.sh")),
         "subagentStatusLine": ("subagent-statusline.sh", cmd("hooks/subagent-statusline.sh"))}
-try:
-    data = json.load(open(path))
-    if not isinstance(data, dict): data = {}
-except Exception:
-    data = {}
+data = load(path)
+if data is None:
+    print("skipped"); raise SystemExit
 sl = data.get("statusLine")
 if isinstance(sl, dict) and "hooks/statusline.sh" not in (sl.get("command") or "") and sl.get("command"):
     print("kept-custom"); raise SystemExit
@@ -143,7 +199,7 @@ for key,(marker,val) in WANT.items():
     cur = data.get(key)
     if cur is None or (isinstance(cur, dict) and marker in (cur.get("command") or "")):
         if (cur or {}).get("command") != val: need = True
-print("would-register" if need else "current")
+print(("would-register" if writable(path) else "skipped") if need else "current")
 PY
   echo
   exit 0
@@ -153,9 +209,7 @@ fi
 # install.sh's ensure_statusline_registered so both propagation paths converge). ──
 # Capture the state word so the caller (SessionStart hook, synchronous) can surface a
 # ONE-TIME activation note — stdout stays the pure state-word contract, note goes stderr.
-STATE="$(HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" "$PY3" - <<'PY' 2>/dev/null
-import json, os, sys, tempfile
-
+STATE="$(HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" settings_py <<'PY' 2>/dev/null
 plugin = os.environ["HMD_SL_PLUGIN"]
 path   = os.environ["HMD_SL_SETTINGS"]
 
@@ -173,13 +227,9 @@ WANT = {
                            "value": {"type": "command", "command": cmd("hooks/subagent-statusline.sh")}},
 }
 
-try:
-    with open(path) as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
-    data = {}
+data = load(path)
+if data is None:
+    refuse(UNREADABLE)
 
 wrote = custom = False
 for key, spec in WANT.items():
@@ -193,21 +243,7 @@ for key, spec in WANT.items():
         wrote = True
 
 if wrote:
-    d = os.path.dirname(path) or "."
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception:
-        print("skipped"); sys.exit(0)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".settings.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(data, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except Exception:
-        try: os.unlink(tmp)
-        except OSError: pass
-        print("skipped"); sys.exit(0)
+    save(path, data, ".settings.")
 
 sl = data.get("statusLine")
 if isinstance(sl, dict) and WANT["statusLine"]["marker"] in (sl.get("command") or ""):
@@ -217,10 +253,21 @@ elif custom:
 else:
     print("skipped")
 PY
-)" || STATE="skipped"
-# Any empty capture (python vanished/failed silently) degrades to a clean no-op word.
-[ -z "$STATE" ] && STATE="skipped"
+)"
+RC=$?
+# Any failed or empty capture (python vanished/failed silently) degrades to a no-op word.
+[ "$RC" = 0 ] && [ -n "$STATE" ] || STATE="skipped"
 printf '%s\n' "$STATE"
+case "$RC" in
+  3) why="is not a JSON object this can read" ;;
+  4) why="is read-only" ;;
+  5) why="could not be written" ;;
+  *) why="" ;;
+esac
+if [ -n "$why" ]; then
+  printf '[heimdall] statusline not registered: %s %s, so it was left unchanged\n' "$SETTINGS" "$why" >&2
+  exit 1
+fi
 # Belt-and-suspenders: ONLY when this run newly wrote/refreshed the key ("registered")
 # do we surface a one-time note. Idempotent re-runs return "current" → silent. The note
 # is stderr so the stdout state-word contract stays untouched for install.sh/callers.

@@ -232,5 +232,21 @@ else
   bad "17. --repo rejected in one position (before=$rc_before after=$rc_after)"
 fi
 
+# ── 18. a file it cannot read is named in one line and never called clean ──
+H_UNREAD="$(mk_home unread '{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:20128",}}')"
+S="$H_UNREAD/.claude/settings.json"; before="$(cat "$S")"
+rc="$(run_guard "$H_UNREAD" check)"
+if [ "$rc" = "0" ] && [ "$(grep -cF "$S is not a JSON object" "$TMPROOT/err")" = "1" ] && ! grep -q 'clean' "$TMPROOT/out" && [ "$(cat "$S")" = "$before" ]; then
+  ok "18. check names a file it cannot read, exits 0, does not call it clean"
+else
+  bad "18. check on an unreadable file (rc=$rc): $(cat "$TMPROOT/out" "$TMPROOT/err")"
+fi
+rc="$(run_guard "$H_UNREAD" check --quiet)"
+if [ "$rc" = "0" ] && [ "$(grep -cF "$S is not a JSON object" "$TMPROOT/err")" = "1" ]; then
+  ok "19. the hook's --quiet says it too"
+else
+  bad "19. --quiet said nothing about the unreadable file (rc=$rc)"
+fi
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -53,41 +53,27 @@ hmd_skip_creds_env() {
   fi
 }
 
-# Scan prompt text via bin/heimdall-secret-filter before any CLI transmits it.
-# Returns 0 when clean (or HMD_SECRET_FILTER=off), 2 when a raw secret is blocked.
+# Scan task text with the detector a typed prompt goes through (bin/heimdall-secret-filter) before any CLI transmits it. It keeps no
+# pattern list of its own: a second one would fall behind the detector.
+# Returns 0 when clean (or HMD_SECRET_FILTER=off), 2 when a raw secret is blocked or the text could not be checked.
 hmd_guard_prompt_secrets() {
   local plugin_dir="$1" prompt_text="$2"
   [ "${HMD_SECRET_FILTER:-on}" = "off" ] && return 0
   [ -n "$prompt_text" ] || return 0
   local filter="$plugin_dir/bin/heimdall-secret-filter"
-  [ -x "$filter" ] || return 0
-
-  # Fast coarse check mirroring bin/heimdall-secret-filter before spawning python3.
-  local coarse='sk-|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[baprs]-|eyJ|BEGIN[A-Za-z ]*PRIVATE KEY|(api[_-]?key|apikey|secret|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret|auth[_-]?token)[A-Za-z0-9_.-]*[[:space:]]*[:=]'
-  if ! printf '%s' "$prompt_text" | LC_ALL=C grep -qiE "$coarse" 2>/dev/null; then
+  if [ ! -x "$filter" ]; then
+    printf 'heimdall: %s is missing, so this task was not checked for keys\n' "$filter" >&2
     return 0
   fi
 
-  local findings
-  findings="$(printf '%s' "$prompt_text" | "$filter" scan 2>/dev/null)" || true
-  if [ -z "$findings" ]; then
-    return 0
-  fi
-
-  local first_ref count repo_root vault
-  count="$(printf '%s\n' "$findings" | wc -l | tr -d ' ')"
-  first_ref="$(printf '%s\n' "$findings" | head -1 | cut -f2)"
-  repo_root="${HEIMDALL_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-  vault="${HEIMDALL_HOME:-$repo_root/.heimdall}/secret-vault.ndjson"
-
-  {
-    printf 'BIFROST — Heimdall blocked a credential paste before dispatch. Nothing was sent.\n\n'
-    printf '%s credential-shaped value(s) detected in task prompt; stored locally (0600) in:\n  %s\n\n' "$count" "$vault"
-    printf '%s\n' "$findings" | awk -F'\t' '{ printf "  %-22s %-20s %s\n", $2, $1, $3 }'
-    printf '\nRe-run with %s in your prompt, or inject cleanly via:\n' "$first_ref"
-    printf "  bin/heimdall-secret-filter exec '%s' MY_ENV_VAR -- hmd ...\n" "$first_ref"
-    printf '(Pass HMD_SECRET_FILTER=off only if you intentionally want raw transmission.)\n'
-  } >&2
+  local rc=0
+  printf '%s' "$prompt_text" | "$filter" check >/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10) return 2 ;;      # refused; the filter said why on stderr
+  esac
+  printf 'BIFROST — Heimdall could not check this task for keys, so it was not sent.\n' >&2
+  printf '(HMD_SECRET_FILTER=off sends it unchecked.)\n' >&2
   return 2
 }
 

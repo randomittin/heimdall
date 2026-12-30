@@ -501,6 +501,8 @@ def ensure_unchanged(doc):
 def replace_settings(doc, data):
     """doc.path := data, unless the file is no longer the one `doc` read: then Unusable, and nothing is written. The look is taken once the new file is complete in its
     temp file, as the last step before the rename, so the one change it cannot see is one landing in the instant between that look and the rename."""
+    if doc.raw is not None and not (os.stat(doc.path).st_mode & 0o222 and os.access(doc.path, os.W_OK)):
+        raise Unusable("%s is read-only, so it was left alone" % doc.path)
     write_atomic(doc.path, data, before_rename=lambda: ensure_unchanged(doc))
 
 
@@ -1220,7 +1222,8 @@ def cmd_offer(args):
         return 0
     try:
         doc = Doc(settings_path(), WINDOW)
-    except Unusable:
+    except Unusable as exc:
+        warn("the one-time compact-window question was skipped: %s" % exc)
         return 0   # a file this tool must not touch is not offered a write
     if doc.member is not None:
         answered("present")

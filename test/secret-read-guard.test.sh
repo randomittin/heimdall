@@ -36,6 +36,10 @@
 #      as (7), this time against a deliberately-crashing mutant rather than
 #      a no-op one, since the original crash trigger could not be
 #      reproduced against current code (see status report).
+#   9. SPELLING (2026-12-30: `cat "/p/.env"` was allowed while the unquoted
+#      form was denied) -- quotes, escapes, $'..', variables, redirections,
+#      substitutions, wrappers and interpreter one-liners are refused, and the
+#      forms that only NAME a file, or use a value by name, stay allowed.
 #
 # Usage: bash test/secret-read-guard.test.sh   (exit 0 = all hold)
 set -uo pipefail
@@ -202,6 +206,252 @@ expect_block "Bash: find .ssh | xargs cat (coarse xargs/dir heuristic)" \
 expect_allow "Bash: find . -name '*.ts' | xargs wc -l (uncovered reader, no sensitive dir)" \
   "$GUARD" "$(bash_payload "find $TMP -name '*.ts' | xargs wc -l")"
 
+echo "-- 4b. a reader handed to 'hmd secret run' is still a reader --"
+expect_block "Bash: hmd secret run X -- cat .env" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- cat $TMP/.env")"
+expect_block "Bash: heimdall secret run X,Y -- head -1 .env.local" \
+  "$GUARD" "$(bash_payload "heimdall secret run A,B -- head -1 $TMP/.env.local")"
+expect_block "Bash: bin/heimdall-secret run X -- grep KEY .env" \
+  "$GUARD" "$(bash_payload "$REPO/bin/heimdall-secret run A -- grep KEY $TMP/.env")"
+expect_block "Bash: hmd secret run X -- hmd secret run Y -- cat id_rsa (nested)" \
+  "$GUARD" "$(bash_payload "hmd secret run A -- hmd secret run B -- cat $TMP/id_rsa")"
+expect_allow "Bash: hmd secret run X -- npm start" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- npm start")"
+expect_allow "Bash: hmd secret run X -- cat ordinary.ts" \
+  "$GUARD" "$(bash_payload "hmd secret run API_KEY -- cat $TMP/ordinary.ts")"
+expect_allow "Bash: hmd secret push X host:/srv/.env (a remote path, nothing read here)" \
+  "$GUARD" "$(bash_payload "hmd secret push API_KEY deploy@host.example:/srv/app/.env")"
+expect_allow "Bash: hmd secret list" \
+  "$GUARD" "$(bash_payload "hmd secret list")"
+
+# The command goes through jq, so quotes, newlines and backslashes in it reach the guard exactly as written here.
+jb()  { jq -cn --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}'; }
+blk() { expect_block "$1" "$GUARD" "$(jb "$2")"; }
+alw() { expect_allow "$1" "$GUARD" "$(jb "$2")"; }
+
+mk "my dir/.env"     "FAKE_SECRET=sk-fake-space-0000000000"
+mk "sub/notes.txt"   "nothing here"
+mk "README.md"       "copy .env.example to .env"
+mk "settings.json"   '{"env":{"A":"1"}}'
+
+echo "-- 4c. spelling: the shell drops quotes and escapes, so must the guard --"
+blk 'double-quoted path (the reported bypass)'  "cat \"$TMP/.env\""
+blk 'single-quoted path'                        "cat '$TMP/.env'"
+blk 'ANSI-C quoted path'                        "cat \$'$TMP/.env'"
+blk 'ANSI-C hex escape'                         "cat \$'\\x2eenv'"
+blk 'locale-quoted name'                        'cat $".env"'
+blk 'partial double quotes'                     'cat .e"n"v'
+blk 'partial single quotes'                     "cat .e'n'v"
+blk 'backslash escape in the name'              'cat .\env'
+blk 'quoted and escaped command name'           '"c"a\t .env'
+blk 'quoted path with spaces'                   "cat \"$TMP/my dir/.env\""
+blk 'escaped space in a path'                   'cat my\ dir/.env'
+blk 'line continuation'                         $'cat \\\n".env"'
+blk 'glob that reaches the file'                'cat .en*'
+blk 'brace expansion'                           'cat .{env,nothing}'
+blk 'other letter case (case-insensitive disk)' 'cat .ENV'
+blk 'quoted renamed private key (content)'      'cat "notes-with-key.txt"'
+
+echo "-- 4d. a name held in a variable of the same command ------------------"
+blk 'f=.env; cat "$f"'                          'f=.env; cat "$f"'
+blk 'name spelled out of quoted pieces'         'f=".e""nv"; cat "$f"'
+blk 'two variables joined'                      'a=.e; b=nv; cat "$a$b"'
+blk 'directory variable'                        "D=$TMP; cat \"\${D}/.env\""
+blk 'loop over literal names'                   'for f in ordinary.ts .env; do cat "$f"; done'
+blk 'exported variable'                         'export F=.env && head -1 $F'
+blk 'default value of an unset variable'        'cat "${X:-.env}"'
+blk 'array'                                     'files=(ordinary.ts .env); cat "${files[@]}"'
+blk 'name found by find, kept in a variable'    'f=$(find . -name .env); cat "$f"'
+blk 'reader held in a variable'                 'C=cat; $C .env'
+blk 'empty array in front of the reader'        'e=(); "${e[@]}" cat ".env"'
+blk 'wrapper held in a variable'                '$SUDO cat ".env"'
+blk 'pager variable'                            '$PAGER .env'
+blk 'reader located by which'                   '$(which cat) .env'
+blk 'reader located, kept, then used'           'C=$(command -v cat); "$C" .env'
+blk 'git held in a variable still reads'        '"$REAL_GIT" show HEAD:.env'
+blk 'shell held in a variable'                  '"$SHELL" -c "cat .env"'
+blk 'listed name under an unknown directory'    'cat "$DIR/.env"'
+blk 'credential path under an unknown directory' 'bat "$X/.aws/credentials"'
+blk 'any file under an unknown ssh directory'   'cat "$SSH_DIR/deploy"'
+blk 'any file under an unknown secrets directory' 'cat "$SECRETS_DIR/prod"'
+blk 'glob under an unknown directory'           'cat "$DIR"/*.env'
+blk 'name printed out of another file'          'cat "$(cat notes/env_path)"'
+
+echo "-- 4e. redirections and substitutions ---------------------------------"
+blk 'quoted input redirect'                     'cat < ".env"'
+blk 'glued input redirect'                      'cat <.env'
+blk 'tr fed by a redirect'                      'tr a b < ".env"'
+blk 'loop that echoes every line'               'while read -r l; do echo "$l"; done < .env'
+blk 'echo of $(< file)'                         'echo "$(< .env)"'
+blk 'echo of $(cat file)'                       'echo "$(cat ".env")"'
+blk 'backticks'                                 'echo `cat .env`'
+blk 'process substitution'                      'cat <(cat ".env")'
+blk 'kept in a variable, then echoed'           'x=$(cat .env); echo "$x"'
+blk 'substitution in an unquoted heredoc'       $'cat <<EOF\n$(cat .env)\nEOF'
+
+echo "-- 4f. the usual readers ----------------------------------------------"
+for c in 'head ".env"' 'tail -n 3 ".env"' 'less ".env"' 'sed -n p ".env"' "awk 1 '.env'" 'grep . ".env"' 'grep -e . ".env"' \
+         'cp ".env" /dev/stdout' 'base64 ".env"' 'xxd ".env"' 'od -c ".env"' 'strings ".env"' 'sort ".env"' 'nl ".env"' \
+         'cut -d= -f2 ".env"' 'diff ".env" .env.example' 'dd if=".env"' 'openssl base64 -in ".env"' 'jq . "credentials.json"' \
+         'python3 -m json.tool "credentials.json"'; do
+  blk "reader: $c" "$c"
+done
+blk 'python -c open().read()'                   "python3 -c 'print(open(\".env\").read())'"
+blk 'python Path().read_text()'                 "python3 -c 'from pathlib import Path; print(Path(\".env\").read_text())'"
+blk 'python reading its argument'               "python3 -c 'import sys; print(open(sys.argv[1]).read())' .env"
+blk 'python fed by a heredoc'                   $'python3 - <<\'EOF\'\nprint(open(".env").read())\nEOF'
+blk 'python running a shell command'            "python3 -c 'import os; os.system(\"cat .env\")'"
+blk 'node -e readFileSync'                      "node -e 'console.log(require(\"fs\").readFileSync(\".env\",\"utf8\"))'"
+blk 'ruby -e File.read'                         "ruby -e 'puts File.read(\".env\")'"
+blk 'perl -ne print'                            "perl -ne 'print' \".env\""
+
+echo "-- 4g. loading a file and then printing it ----------------------------"
+blk 'source then echo'                          'source ".env" && echo "$FAKE_SECRET"'
+blk 'dot then env'                              '. ./.env; env'
+blk 'set -a, source, printenv'                  'set -a; source .env; set +a; printenv'
+blk 'xtrace prints the assignments'             'set -x; source .env'
+blk 'export $(cat) then env'                    'export $(cat .env | xargs); env'
+
+echo "-- 4h. wrappers, shells and remote commands ---------------------------"
+blk 'bash -c'                                   "bash -c 'cat .env'"
+blk 'sh -c with quotes inside'                  'sh -c "cat \".env\""'
+blk 'eval'                                      "eval 'cat \".env\"'"
+blk 'shell fed by a heredoc'                    $'bash <<\'EOF\'\ncat ".env"\nEOF'
+blk 'shell fed by a pipe'                       "echo 'cat .env' | sh"
+blk 'sudo'                                      'sudo cat ".env"'
+blk 'env, timeout and an absolute path'         'env FOO=1 timeout 5 /bin/cat ".env"'
+blk 'inside if/then'                            'if true; then cat ".env"; fi'
+blk 'after cd'                                  'cd sub && cat ../".env"'
+blk 'ssh'                                       'ssh deploy@host.example "cat /srv/app/.env"'
+blk 'docker compose exec'                       'docker compose exec web cat "/app/.env"'
+blk 'git show'                                  'git show "HEAD:.env"'
+blk 'git diff --no-index'                       'git diff --no-index /dev/null ".env"'
+blk 'curl file://'                              "curl -s \"file://$TMP/.env\""
+blk 'find -exec cat'                            "find . -name '.env' -exec cat {} \\;"
+blk 'find piped to xargs cat'                   'find . -name .env | xargs cat'
+blk 'echo piped to xargs cat'                   'echo ".env" | xargs cat'
+
+echo "-- 4i. a command that cannot be read is refused if it names a credential file --"
+blk 'unbalanced quote'                          'cat ".env'
+blk 'unterminated quote on another command'     "echo 'see .env"
+alw 'unbalanced quote, no credential named'     "echo 'unterminated"
+
+echo "-- 4j. naming a file, or using a value by name, is not reading it -----"
+alw 'ls'                                'ls -la ".env"'
+alw 'test -f'                           'test -f .env && echo yes'
+alw '[ -f ]'                            '[ -f ".env" ] || echo missing'
+alw 'stat'                              'stat ".env"'
+alw 'git check-ignore'                  'git check-ignore -v .env'
+alw 'chmod'                             'chmod 600 ".env"'
+alw 'mv'                                'mv .env .env.bak'
+alw 'wc'                                'wc -l ".env"'
+alw 'quoted .env.example'               'cat ".env.example"'
+alw 'quoted .env.sample'                "cat '.env.sample'"
+alw 'copying the example into place'    'cp .env.example .env'
+alw 'diff of two examples'              'diff .env.example .env.sample'
+alw 'writing the file from a heredoc'   $'cat > .env <<\'EOF\'\nA=1\nEOF'
+alw 'appending to the file'             'echo "A=1" >> .env'
+alw 'echo of the name'                  'echo "copy .env.example to .env"'
+alw 'grep another file for the text'    'grep -n "\.env" README.md'
+alw 'grep -r for the text'              "grep -rn '.env' sub/"
+alw 'rg with an exclude glob'           'rg "\.env" -g "!node_modules" README.md'
+alw 'sed address'                       "sed -n '/\\.env/p' README.md"
+alw 'awk pattern'                       "awk '/.env/' README.md"
+alw 'jq filter named .env'              "jq -r '.env' settings.json"
+alw 'grep -q: does the key exist'       'grep -q "^FAKE_SECRET=" .env && echo present'
+alw 'grep -c: a count only'             'grep -c = ".env"'
+alw 'cut: the names only'               'cut -d= -f1 .env'
+alw 'commit message'                    'git commit -m "fix: cat \".env\" was allowed"'
+alw 'commit message in a heredoc'       $'git commit -m "$(cat <<\'EOF\'\nfix: cat .env was allowed\nEOF\n)"'
+alw 'heredoc that only mentions it'     $'cat > notes.md <<\'EOF\'\nrun: cat .env\nEOF'
+alw 'python exists()'                   "python3 -c 'import os; print(os.path.exists(\".env\"))'"
+alw 'python write'                      "python3 -c 'open(\".env\", \"w\").write(\"A=1\")'"
+alw 'node existsSync'                   "node -e 'console.log(require(\"fs\").existsSync(\".env\"))'"
+alw 'load, then run'                    'set -a; . ./.env; set +a; npm start'
+alw 'export $(cat), then run'           'export $(cat .env | xargs) && npm start'
+alw 'value kept for one command'        'KEY=$(grep "^KEY=" .env | cut -d= -f2) npm test'
+alw 'loop that only exports'            'while IFS= read -r l; do export "$l"; done < .env'
+alw 'length, not the value'             'source .env && echo "${#FAKE_SECRET}"'
+alw 'value piped to a consumer'         'source .env && echo "$FAKE_SECRET" | docker login -u me --password-stdin'
+alw 'variable used by name'             'curl -H "Authorization: Bearer $API_KEY" https://api.example'
+alw 'hmd secret set'                    'hmd secret set API_KEY'
+alw 'git in a variable: naming only'    '"$REAL_GIT" -C "$1" check-ignore -q .env'
+alw 'a program held in a variable'      '"$APP_BIN" --env-file .env'
+alw 'plain file, unknown directory'     'head -3 "$TMPROOT/env.out"'
+alw 'script copied between directories' 'cp "$WORK/envmarks.py" "$TREE/probe.py"'
+
+echo "-- 4k. a refusal says which file and what to do instead, on one line --"
+expect_reason() {
+  desc="$1"; payload="$2"
+  run_guard "$GUARD" "$payload"; rc=$?
+  if [ "$rc" -eq 2 ] && [ "$(printf '%s\n' "$GUARD_ERR" | wc -l | tr -d ' ')" = 1 ] \
+     && printf '%s' "$GUARD_ERR" | grep -q '\.env' && printf '%s' "$GUARD_ERR" | grep -q 'variable' \
+     && printf '%s' "$GUARD_ERR" | grep -q 'hmd secret run'; then
+    ok "$desc (one stderr line: file, variable name, hmd secret run)"
+  else
+    bad "$desc (rc=$rc, stderr=[$GUARD_ERR])"
+  fi
+}
+expect_reason 'Bash refusal shows its reason' "$(jb 'cat ".env"')"
+expect_reason 'Read refusal shows its reason' "$(read_payload .env)"
+
+echo "-- 4l. home directory, two files and one override, and no python3 -----"
+for c in 'cat "$HOME/.env"' 'cat ~/".env"'; do
+  if run_guard "$GUARD" "$(jb "$c")" "$TMP/sub" "HOME=$TMP"; then bad "$c with HOME set was ALLOWED"; else ok "$c resolves and is refused"; fi
+done
+if run_guard "$GUARD" "$(jb "cat $TMP/.env $TMP/id_rsa")" "$TMP" "HMD_ALLOW_SECRET_READ=$TMP/.env"; then
+  bad "an override for .env let id_rsa through on the same command"
+else
+  ok "an override for one file does not carry the second file on the same command"
+fi
+NOPY_BIN="$TMP/.nopy-bin"
+mkdir -p "$NOPY_BIN"
+for t in bash cat grep sed awk head readlink env tr jq; do
+  real="$(command -v "$t" 2>/dev/null || true)"
+  [ -n "$real" ] && ln -sf "$real" "$NOPY_BIN/$t"
+done
+if PATH="$NOPY_BIN" command -v python3 >/dev/null 2>&1; then
+  bad "no-python check: python3 still resolves on the isolated PATH -- cannot isolate, counting as FAIL"
+else
+  jb 'cat ".env"' | jq -c --arg c "$TMP" '. + {cwd: $c}' | PATH="$NOPY_BIN" "$GUARD" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 2 ]; then ok "without python3 a quoted credential name is still refused"; else bad "without python3 cat \".env\" got rc=$rc"; fi
+  jb 'cat ordinary.ts' | jq -c --arg c "$TMP" '. + {cwd: $c}' | PATH="$NOPY_BIN" "$GUARD" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then ok "without python3 an ordinary command is still allowed"; else bad "without python3 cat ordinary.ts got rc=$rc"; fi
+fi
+
+echo "-- 4m. thousands of files behind a glob: judged in one pass, in time --"
+for d in 1 2 3 4 5 6 7 8; do
+  mkdir -p "$TMP/many/$d"
+  n=0; while [ "$n" -lt 250 ]; do n=$((n+1)); : > "$TMP/many/$d/f$n.txt"; done
+done
+now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+t0="$(now_ms)"
+alw '2,000 plain files through one glob'   'cat many/*/*.txt'
+alw 'a loop over eight directories'        'for d in many/1 many/2 many/3 many/4 many/5 many/6 many/7 many/8; do cat $d/*; done'
+took=$(( $(now_ms) - t0 ))
+# Generous on purpose (a loaded runner): one process per file took 12,000 ms here.
+if [ "$took" -lt 5000 ]; then ok "4,000 glob matches judged in ${took} ms (bound 5000)"; else bad "4,000 glob matches took ${took} ms (bound 5000)"; fi
+mk "many/8/zz.pem" "nothing secret, the name is enough"
+blk 'a credential name past match 2,000'   'cat many/*/*'
+rm -f "$TMP/many/8/zz.pem"
+mk "many/8/zz-notes" "$NOTES_KEY_BODY"
+blk 'a private key past match 2,000'       'cat many/*/*'
+rm -f "$TMP/many/8/zz-notes"
+blk 'a name far down a loop list'          "for f in $(seq -s ' ' 1 70) .env; do cat \"\$f\"; done"
+# Past the cap no file is opened, but every name is still judged.
+cap_rows() {
+  printf '%s' 'cat many/*/*' | python3 -B -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import hmd_secret_read as reader
+reader.MAX_MATCHES = 3
+sys.argv = ["reader", sys.argv[2], "", "*.pem", "", "", "PRIVATE KEY"]
+reader.main()' "$REPO/bin/lib" "$TMP"
+}
+mk "many/8/zz.pem" "nothing secret, the name is enough"
+if cap_rows | grep -q 'zz\.pem'; then ok 'past the cap a credential name is still reported'; else bad 'past the cap a credential name was dropped'; fi
+rm -f "$TMP/many/8/zz.pem"
+if [ -z "$(cap_rows)" ]; then ok 'past the cap plain files are not reported'; else bad "past the cap plain files were reported: $(cap_rows | head -3)"; fi
+
 echo "-- 5. escape hatch: allows AND always announces on stderr ------------"
 if run_guard "$GUARD" "$(read_payload .env)" "$TMP" "HMD_ALLOW_SECRET_READ=1"; then
   if printf '%s' "$GUARD_ERR" | grep -q "HMD_ALLOW_SECRET_READ"; then
@@ -275,6 +525,7 @@ expect_block "[red-proof] .env vs no-op guard"          "$NOOP" "$(read_payload 
 expect_block "[red-proof] id_rsa vs no-op guard"        "$NOOP" "$(read_payload id_rsa)"
 expect_block "[red-proof] renamed key vs no-op guard"   "$NOOP" "$(read_payload notes-with-key.txt)"
 expect_block "[red-proof] Bash cat .env vs no-op guard" "$NOOP" "$(bash_payload "cat $TMP/.env")"
+expect_block "[red-proof] quoted .env vs no-op guard"   "$NOOP" "$(jb "cat \"$TMP/.env\"")"
 
 _RED_FAILS=$((FAIL - _FAIL_SNAPSHOT))
 _RED_TOTAL=$((PASS - _PASS_SNAPSHOT + _RED_FAILS))
