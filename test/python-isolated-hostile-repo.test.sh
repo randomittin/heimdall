@@ -10,8 +10,8 @@
 # MUTANTS: an unisolated status line, the old PYTHONPATH construction, a missing entry guard and a vendored script started
 #          inside the repository each let an import through.
 #
-# HOME, HEIMDALL_HOME and the repo live under one temp dir; claude, curl, gh and friends are stubs; on macOS the network is
-# denied by sandbox-exec, elsewhere the proxies point at a closed port.
+# HOME, HEIMDALL_HOME and the repo live under one temp dir; claude, curl, gh and friends are stubs; the proxies point at a
+# closed port, and where sandbox-exec can start (macOS, not already sandboxed) the network is denied too.
 
 set -uo pipefail
 
@@ -32,14 +32,16 @@ T="$(cd "$T" && pwd -P)"
 trap 'pkill -9 -f "$T/" 2>/dev/null; rm -rf "$T"' EXIT
 
 SANDBOX=()
-if command -v sandbox-exec >/dev/null 2>&1; then
-  SANDBOX=(sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network* (local unix-socket) (remote unix-socket))')
+PROFILE='(version 1)(allow default)(deny network*)(allow network* (local unix-socket) (remote unix-socket))'
+# sandbox-exec cannot apply a profile from inside another sandbox: use it only where it starts.
+if command -v sandbox-exec >/dev/null 2>&1 && sandbox-exec -p "$PROFILE" true >/dev/null 2>&1; then
+  SANDBOX=(sandbox-exec -p "$PROFILE")
 fi
 
 # plugin <dir>: a copy of the plugin, so that everything a hook leaves running names this temp dir and can be ended.
 plugin() {
   mkdir -p "$1"
-  ( cd "$REPO" && tar -cf - bin hooks sentinels sidecars .claude-plugin ) | tar -xf - -C "$1"
+  ( cd "$REPO" && tar -cf - bin hooks sentinels sidecars .claude-plugin settings.json ) | tar -xf - -C "$1"
 }
 # drive <name> <plugin dir> [driver args]: prints the driver's report; status 0 only when nothing was imported.
 drive() {

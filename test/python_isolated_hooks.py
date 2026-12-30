@@ -128,6 +128,10 @@ def commands():
                 yield "%d:%s" % (number, event), event, group.get("matcher"), hook["command"]
     for name in ("statusline.sh", "subagent-statusline.sh"):
         yield "statusline:" + name, "Status", None, 'bash "%s"' % os.path.join(plugin, "hooks", name)
+    with open(os.path.join(plugin, "settings.json")) as handle:  # the status lines the plugin registers itself
+        settings = json.load(handle)
+    for key in ("statusLine", "subagentStatusLine"):
+        yield "statusline:plugin-" + key, "Status", None, settings[key]["command"]
 
 
 def run(item):
