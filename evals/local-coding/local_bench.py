@@ -9,8 +9,8 @@
   local_bench.py --list
 
 --work holds everything: results.jsonl, the repositories, a scratch HOME per job. Start the same command again to go on: a finished job is skipped, an
-interrupted one starts over. After a change of the prompt take a new DIR. SIGINT and SIGTERM end the session under way too. DIR must not be in a
-session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the first and reads the other one too in the second.
+interrupted one starts over. After a change of the prompt take a new DIR. SIGINT and SIGTERM end the session under way and what it left running. DIR must
+not be in a session's scratchpad or below a CLAUDE.md: Claude Code ignores the task's CLAUDE.md in the first and reads the other one too in the second.
 The model server must be up; it is never started, loaded or changed. Hidden checks are plain programs that run on a copy. No model grades anything.
 test_local_bench.py tests this program in real sessions.
 """
@@ -48,7 +48,7 @@ ARMS = collections.OrderedDict((
     ("qwen-lean-consult", {"strategy": "fast", "prompt": "lean", "consult": True}),
 ))
 KILL_AFTER = 20
-SETTLE = 60  # seconds a session's background jobs get to finish before its repository is graded
+SETTLE = 60  # seconds a session's background jobs get to finish; what still works in the job then is ended and its repository graded
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -248,20 +248,53 @@ def inside(directory):
     return found
 
 
+def left_behind(job):
+    """The process groups of what a session of this job left working in it, found by where they work, never by name. A background job leaves the
+    session's group, so end_group does not reach it. A process with a terminal is a person's, who opened a shell there; this program's own group and
+    group 1 (to end that is to signal every process) are never among them."""
+    pids = inside(job)
+    if not pids:
+        return set()
+    listed = subprocess.run(["ps", "-o", "pid=,tty=", "-p", ",".join(map(str, pids))], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    groups = set()
+    for row in (line.split() for line in listed.splitlines()):
+        if len(row) == 2 and row[1].startswith("?"):  # no terminal, as for everything under `started`
+            with contextlib.suppress(ProcessLookupError):
+                groups.add(os.getpgid(int(row[0])))
+    return groups - {0, 1, os.getpgrp()}
+
+
+def end_leftovers(job):
+    """End what left_behind finds, politely first."""
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        groups = left_behind(job)
+        if not groups:
+            return
+        for group in groups:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signum)
+        deadline = time.monotonic() + KILL_AFTER
+        while left_behind(job) and time.monotonic() < deadline:
+            time.sleep(0.5)
+
+
 def session(job, env, prompt, timeout):
-    """Run `hmd via local PROMPT` in the job's repository: (exit status, seconds, whether it ran out of time)."""
+    """Run `hmd via local PROMPT` in the job's repository: (exit status, seconds, whether it ran out of time). Nothing it started is left running."""
     begun, timed_out = time.time(), False
-    with open(os.path.join(job, "stdout"), "w") as out, open(os.path.join(job, "stderr"), "w") as err, started(
-            [os.path.join(ROOT, "bin", "heimdall"), "via", "local", prompt], cwd=os.path.join(job, "repo"), env=env, stdout=out, stderr=err) as child:
-        try:
-            child.wait(timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-    seconds = time.time() - begun
-    for _ in range(SETTLE):  # at its end hmd starts a checkpoint, which may still commit
-        if not inside(job):
-            break
-        time.sleep(1)
+    try:
+        with open(os.path.join(job, "stdout"), "w") as out, open(os.path.join(job, "stderr"), "w") as err, started(
+                [os.path.join(ROOT, "bin", "heimdall"), "via", "local", prompt], cwd=os.path.join(job, "repo"), env=env, stdout=out, stderr=err) as child:
+            try:
+                child.wait(timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        seconds = time.time() - begun
+        for _ in range(SETTLE):  # at its end hmd starts a checkpoint, which may still commit
+            if not inside(job):
+                break
+            time.sleep(1)
+    finally:
+        end_leftovers(job)  # what still works in the repository would change it while it is graded, and after
     return child.returncode, seconds, timed_out
 
 
@@ -369,9 +402,11 @@ def report(results):
 
 
 def selfcheck(tasks):
-    """Does every hidden check accept the solution and refuse everything else? Runs the scripts directly, no session."""
+    """Does every hidden check accept the solution and refuse everything else? Runs the scripts directly, no session, in a HOME of its own."""
     bad = 0
     with tempfile.TemporaryDirectory(prefix="hmd-local-coding.") as scratch:
+        os.makedirs(os.path.join(scratch, "home"))  # npm writes ~/.npm, and would ask its registry for a newer npm from every new HOME
+        os.environ.update(HOME=os.path.join(scratch, "home"), npm_config_update_notifier="false")
         for task in tasks:
             cases = [("solution", task["solution"], True, False), ("solution, hmd's own files", task["solution"], True, True), ("nothing", [], False, False)] + [
                 ("wrong: " + name, steps, False, False) for name, steps in task.get("wrong", {}).items()]

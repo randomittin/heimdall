@@ -10,9 +10,11 @@ A task is a dict:
   solution  script of tool calls that solves it; "{repo}" stands for the repository's path
   wrong     {name: script} plausible bad answers, which the check has to refuse
 """
+import contextlib
 import fnmatch
 import os
 import shutil
+import signal
 import subprocess
 
 # What an hmd session itself leaves in a repository.
@@ -26,8 +28,25 @@ def block(text):
     return text[1:] if text.startswith("\n") else text
 
 
+def environment(**more):
+    """This process's environment without git's variables: GIT_DIR and the others would point the commands here at another repository."""
+    return dict({name: value for name, value in os.environ.items() if not name.startswith("GIT_")}, **more)
+
+
+def run_group(command, timeout, given=None, **options):
+    """(exit status, output) of a command in a session of its own, fed `given`. Its whole process group is ended with it, in time or not."""
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL if given is None else subprocess.PIPE, start_new_session=True, **options) as child:
+        try:
+            output = child.communicate(given, timeout=timeout)[0]
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # nothing of it is left (macOS: or only what has ended)
+                os.killpg(child.pid, signal.SIGKILL)
+    return child.returncode, output
+
+
 def git(repo, *words):
-    done = subprocess.run(GIT + list(words), cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    done = subprocess.run(GIT + list(words), cwd=repo, env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True)
     if done.returncode:
         raise RuntimeError("git %s in %s: %s" % (" ".join(words), repo, done.stdout.strip()))
     return done.stdout
@@ -68,7 +87,7 @@ def script_for(steps, repo):
 def replay(steps, repo):
     """Do what the script's tool calls would do, without a session."""
     # All of it happens within a second, so a file edited to the same length would still look like the one Python compiled before the edit.
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = environment(PYTHONDONTWRITEBYTECODE="1")
     for step in script_for(steps, repo):
         for call in step.get("tools") or ([step] if "tool" in step else []):
             given = call["input"]
@@ -83,8 +102,7 @@ def replay(steps, repo):
                 with open(given["file_path"], "w", encoding="utf-8") as stream:
                     stream.write(text.replace(given["old_string"], given["new_string"]))
             elif call["tool"] == "Bash":
-                subprocess.run(["bash", "-c", given["command"]], cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=120)
+                run_group(["bash", "-c", given["command"]], 120, cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def leave_hmd_files(task, repo):
@@ -165,13 +183,12 @@ class Graded(object):
         settings = {"PATH": os.environ.get("PATH", ""), "HOME": self.root, "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
         settings.update(env or {})
         try:
-            done = subprocess.run(command, cwd=self.root, input=text or "", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  errors="replace", timeout=timeout, env=settings)
+            return run_group(command, timeout, text or "", cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace", env=settings)
         except subprocess.TimeoutExpired:
             return 124, "no end within %d s" % timeout
         except OSError as exc:
             return 127, str(exc)
-        return done.returncode, done.stdout
 
     def passes(self, label, *command, **options):
         """Run a hidden test; a failure is recorded with the end of its output."""

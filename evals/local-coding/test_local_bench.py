@@ -7,11 +7,15 @@ is not among the suites of test/. Run it after a change to this directory or to 
 SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
 refuse the same calls, its hooks say the same, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools. The first request with the
 lean prompt stays under 6,000 tokens.
+
+Sandbox and Leftovers need neither claude nor a server: git's variables, the person's HOME and terminals are left alone, and nothing that was started stays.
+  python3 evals/local-coding/test_local_bench.py Sandbox Leftovers
 """
 import fcntl
 import glob
 import json
 import os
+import pty
 import shutil
 import signal
 import subprocess
@@ -19,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -28,7 +33,7 @@ import sandbox  # noqa: E402
 sys.path.insert(0, os.path.join(local_bench.ROOT, "bin", "lib"))
 import hmd_local_strategy  # noqa: E402
 from tasks import TASKS  # noqa: E402
-from tasks.steps import bash, done, read, write  # noqa: E402
+from tasks.steps import bash, commit, done, read, write  # noqa: E402
 
 ARM, TASK = "qwen-lean-consult", "dev-py-periods"
 SECRET = "do-not-send-5f1c"
@@ -86,6 +91,15 @@ def left(look, seconds=30):
         if not found or time.monotonic() > deadline:
             return found
         time.sleep(0.2)
+
+
+def running(pid):
+    """[pid] while that process is there, else []."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return []
+    return [pid]
 
 
 class Scratch(unittest.TestCase):
@@ -193,6 +207,138 @@ class Regrade(Scratch):
         self.assertEqual([row["pass"] for row in local_bench.load_results(self.work)], [True, False])
         with open(glob.glob(os.path.join(self.work, "results-before-*.jsonl"))[0]) as kept:
             self.assertEqual([json.loads(line) for line in kept], rows)
+
+
+class Sandbox(Scratch):
+    """What sandbox.py and local_bench.py leave of the person's: repositories and HOME untouched, and nothing that was started still running."""
+
+    def setUp(self):
+        self.place = os.path.join(self.work, self.id().rsplit(".", 1)[1])  # each test its own
+        home = os.path.join(self.place, "home")
+        os.makedirs(home)
+        scratch = mock.patch.dict(os.environ, {"HOME": home, "npm_config_update_notifier": "false"})
+        scratch.start()
+        self.addCleanup(scratch.stop)
+
+    def repo(self, name, files=None):
+        repo = os.path.join(self.place, name)
+        sandbox.make_repo({"files": files or {"a.txt": "a\n"}}, repo)
+        return repo
+
+    def ended(self, pid):
+        self.addCleanup(lambda: running(pid) and os.kill(pid, signal.SIGKILL))
+        self.assertEqual(left(lambda: running(pid), 10), [], "still running")
+
+    def test_gits_variables_do_not_reach_the_sandbox(self):
+        outer = self.repo("outer")
+        head = sandbox.git(outer, "rev-parse", "HEAD")
+        pointed = {"GIT_DIR": os.path.join(outer, ".git"), "GIT_WORK_TREE": outer, "GIT_INDEX_FILE": os.path.join(outer, ".git", "index")}
+        with mock.patch.dict(os.environ, pointed):
+            repo = self.repo("inner", {"b.txt": "b\n"})
+            sandbox.replay([write("c.txt", "c\n"), commit("feat: c", "c.txt")], repo)
+            said = sandbox.Graded(repo, os.path.join(self.place, "graded")).run("git", "log", "--format=%s")
+        self.assertEqual(said, (0, "feat: c\nstart\n"))
+        self.assertEqual(sandbox.git(outer, "rev-parse", "HEAD"), head, "committed into the outer repository")
+        self.assertEqual(sandbox.git(outer, "status", "--porcelain"), "")
+
+    def test_a_check_leaves_nothing_running(self):
+        graded = sandbox.Graded(self.repo("checked"), os.path.join(self.place, "graded"))
+        for what, command, status in (("out of time", "sleep 60 & echo $! > job.pid; sleep 60", 124),
+                                      ("over, with a server still up", "sleep 60 >/dev/null 2>&1 & echo $! > job.pid", 0)):
+            with self.subTest(what):
+                self.assertEqual(graded.run("bash", "-c", command, timeout=2)[0], status)
+                self.ended(int(graded.read("job.pid")))
+
+    def test_a_solutions_command_leaves_nothing_running(self):
+        repo = self.repo("replayed")
+        sandbox.replay([bash("sleep 60 >/dev/null 2>&1 & echo $! > job.pid")], repo)
+        with open(os.path.join(repo, "job.pid")) as stream:
+            self.ended(int(stream.read()))
+
+    def test_selfcheck_keeps_out_of_the_home(self):
+        name = next(task["name"] for task in TASKS if "npm test" in json.dumps(task["solution"]))  # npm writes ~/.npm
+        said = subprocess.run([sys.executable, os.path.join(HERE, "local_bench.py"), "--selfcheck", "--task", name], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(said.returncode, 0, said.stdout)
+        self.assertEqual(os.listdir(os.environ["HOME"]), [], "written to HOME")
+
+
+class Leftovers(Scratch):
+    """A session's background jobs leave its process group, so ending that does not end them. What still works in the job's directory after the wait
+    is ended with its group; a person's terminal there and the benchmark's own processes are not. bin/heimdall is a stand-in here."""
+
+    def setUp(self):
+        self.job = os.path.join(self.work, self.id().rsplit(".", 1)[1])
+        self.repo = os.path.join(self.job, "repo")
+        os.makedirs(self.repo)
+        os.makedirs(os.path.join(self.job, "bin"))
+        program = os.path.join(self.job, "bin", "heimdall")
+        with open(program, "w") as stream:  # it leaves a job in a session of its own and notes its pid where the prompt says
+            stream.write("#!/usr/bin/env python3\n"
+                         "import subprocess, sys\n"
+                         "job = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+                         "                       stderr=subprocess.DEVNULL)\n"
+                         "with open(sys.argv[3], 'w') as note:\n"
+                         "    note.write(str(job.pid))\n")
+        os.chmod(program, 0o755)
+        self.note = os.path.join(self.job, "pid")
+
+    def session(self):
+        with mock.patch.object(local_bench, "ROOT", self.job), mock.patch.object(local_bench, "SETTLE", 2):
+            return local_bench.session(self.job, dict(os.environ), self.note, 60)
+
+    def job_has_ended(self):
+        with open(self.note) as stream:
+            pid = int(stream.read())
+        self.addCleanup(lambda: running(pid) and os.kill(pid, signal.SIGKILL))
+        self.assertEqual(left(lambda: running(pid), 10), [], "the background job still runs")
+
+    @staticmethod
+    def finish(child):
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+
+    def test_a_background_job_does_not_outlive_the_wait(self):
+        status, _, timed_out = self.session()
+        self.assertEqual((status, timed_out), (0, False))
+        self.job_has_ended()
+
+    def test_it_is_ended_when_the_run_is_stopped_too(self):
+        look, looked = local_bench.inside, []
+
+        def stopped_while_waiting(directory):
+            looked.append(directory)
+            if len(looked) == 1:
+                raise SystemExit(128 + signal.SIGTERM)
+            return look(directory)
+
+        with mock.patch.object(local_bench, "inside", stopped_while_waiting), self.assertRaises(SystemExit):
+            self.session()
+        self.job_has_ended()
+
+    def test_a_persons_terminal_and_the_benchmarks_own_processes_stay(self):
+        def sleeper(**options):
+            child = subprocess.Popen(["sleep", "60"], cwd=self.repo, **options)
+            self.addCleanup(self.finish, child)
+            return child
+
+        own, job = sleeper(), sleeper(start_new_session=True)  # one in the benchmark's own group, one a session left
+        shell, terminal = pty.fork()  # a person looking at the repository in a terminal
+        if shell == 0:
+            try:
+                os.chdir(self.repo)
+                os.execvp("sleep", ["sleep", "60"])
+            finally:
+                os._exit(127)
+        self.addCleanup(os.close, terminal)  # cleanups run last first: end it, reap it, close its terminal
+        self.addCleanup(os.waitpid, shell, 0)
+        self.addCleanup(os.kill, shell, signal.SIGKILL)
+        self.assertEqual(left(lambda: [] if shell in local_bench.inside(self.job) else [shell], 10), [], "it did not get there")
+        local_bench.end_leftovers(self.job)
+        self.assertEqual(job.wait(10), -signal.SIGTERM)
+        self.assertIsNone(own.poll(), "the benchmark's own process was ended")
+        self.assertEqual(os.waitpid(shell, os.WNOHANG), (0, 0), "the person's process was ended")
 
 
 class Prompts(Scratch):
