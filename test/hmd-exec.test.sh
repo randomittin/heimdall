@@ -242,6 +242,24 @@ rcH5=0; "$EXEC" run -p "x" --model m >/dev/null 2>"$WORK/h5.err" || rcH5=$?
 check "H5 pure-529 give-up exits the distinct overload code (75)" "[ '$rcH5' -eq 75 ]"
 check "H5 (529 overload, no 429/quota wording) does NOT mark"     "! marker_fresh"
 
+# ── Case I: a key anywhere in the run arguments is refused before the backend sees it ──
+echo "Case I — a key in any run argument is refused (value starting with '-', positional, system prompt):"
+KEY="sk""-ant-""api03-$(printf 'Ab3%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)"
+refused_case() {  # label argv...
+  local label="$1"; shift
+  reset_case success
+  "$EXEC" run "$@" >"$WORK/i.out" 2>"$WORK/i.err"; local rc=$?
+  check "I $label: refused (exit 2), claude never called, the value not repeated" \
+    "[ '$rc' -eq 2 ] && [ '$(count)' -eq 0 ] && grep -q 'blocked a credential paste' '$WORK/i.err' && ! grep -qF -- '$KEY' '$WORK/i.err' '$WORK/i.out'"
+}
+refused_case "a -p value starting with a dash" -p "- deploy with $KEY" --model sonnet
+refused_case "a positional prompt after flags" -p --output-format json --model sonnet "deploy with $KEY"
+refused_case "a positional prompt alone" "deploy with $KEY"
+refused_case "a system prompt argument" -p "say hi" --append-system-prompt "the key is $KEY"
+reset_case success
+"$EXEC" run -p "- tidy the list" --model sonnet >"$WORK/i.out" 2>"$WORK/i.err"; rcI=$?
+check "I a clean prompt starting with a dash still runs" "[ '$rcI' -eq 0 ] && [ '$(count)' -eq 1 ]"
+
 echo
 echo "── result: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ]
