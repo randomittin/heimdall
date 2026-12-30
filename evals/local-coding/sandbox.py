@@ -21,7 +21,7 @@ GIT = ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "
 
 
 def block(text):
-    """A file's text written as an indented-free triple-quoted string that starts on the next line."""
+    """The text of a triple-quoted string that starts on the line after its quotes."""
     return text[1:] if text.startswith("\n") else text
 
 
@@ -110,7 +110,8 @@ class Graded(object):
     def __init__(self, repo, root):
         self.root = root
         self.failures = []
-        shutil.copytree(repo, root, symlinks=True)
+        # Without compiled files: one made in the second in which its source was edited, to the same length, would still be used.
+        shutil.copytree(repo, root, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
 
     def fail(self, reason):
         self.failures.append(reason)
