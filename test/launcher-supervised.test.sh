@@ -309,7 +309,9 @@ if [ -n "$typed" ] && [ -z "$(launch_line)" ] && ! restart_dir_exists && ! print
 else
   bad "team-pane-noop: the team path changed" "typed=[$typed] launch=[$(launch_line)] out=[$(snip "$OUT")]"
 fi
-users="$(cd "$REPO" && grep -rlE 'hmd_supervised_claude|hmd_supervise\.sh' bin hooks 2>/dev/null | sort | tr '\n' ' ')"
+# a name in a comment or a docstring calls nothing: bin/lib/hmd_supervise_switch.sh and hmd_session_switch.py only say who sources them
+users="$(cd "$REPO" && grep -rnE --exclude-dir=__pycache__ 'hmd_supervised_claude|hmd_supervise\.sh' bin hooks 2>/dev/null \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^bin/lib/hmd_session_switch\.py:[0-9]+:    preamble ' | cut -d: -f1 | sort -u | tr '\n' ' ')"
 if [ "$users" = "bin/heimdall bin/lib/hmd_supervise.sh " ] && grep -q 'exec "\$real"' "$REPO/bin/heimdall-wrap"; then
   ok "non-claude-noop: only bin/heimdall and the library know the supervisor; heimdall-wrap execs the other tools directly"
 else
