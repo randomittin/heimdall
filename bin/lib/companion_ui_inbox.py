@@ -512,10 +512,13 @@ def append(root, text):
     record = {"id": str(uuid.uuid4()), "ts": time.time(), "text": text, "source": "companion"}
     typed_on_phone = not text.lstrip().startswith(SYSTEM_NOTICE_PREFIX)
     ask = open_ask(root) if typed_on_phone and _in_paired_relay_client(root) else None
-    key = _seal_key() if ask is not None else None
-    if key is not None:
+    key, line_seal = _seal_key(), _sibling("hmd_inbox_seal")
+    if key is None or line_seal is None:   # an unsealed line is never delivered: say so to the sender now
+        raise InboxError("unsealed", "cannot seal the message: no usable key under $HEIMDALL_HOME/app, nothing written")
+    if ask is not None:
         record["answers"] = ask["id"]
         record["sig"] = _seal(key, record["id"], record["ts"], text, ask["id"])
+    record["seal"] = line_seal.line_seal(key, root, record)
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
     state = _state()
     with state.lock(root, UI_DIR, LOCK_NAME):

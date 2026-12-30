@@ -1170,6 +1170,44 @@ def format_delivery(msgs):
     return "%s\n\n%s\n%s\n%s\n%s" % (head, count_line, fence, body, fence)
 
 
+REJECTED = []   # popped lines that were not delivered: no valid seal, or a second delivery
+
+
+def unsealed_notice():
+    return ("hmd: %d queued message(s) in this repository's inbox were not delivered: they carry no unused seal from this machine "
+            "(queued by an hmd older than this update, or not written by hmd at all). They are kept in "
+            ".heimdall/ui/inbox-delivered.jsonl. If they were yours, restart the phone link (hmd app disconnect, then hmd app connect) "
+            "and send them again." % len(REJECTED))
+
+
+def accept(root, items):
+    # Only lines hmd itself sealed for this repository, each once (bin/lib/hmd_inbox_seal.py). Everything else is
+    # dropped here, before any delivery path sees it, so none can be shown as the person's words.
+    if not items:
+        return []
+    try:
+        seals = load_plugin_lib("hmd_inbox_seal.py")
+        key = seals.read_key(STATE)
+        good = [it for it in items if seals.sealed(key, root, it)]
+        fresh = seals.claim(STATE, [it["seal"] for it in good]) if good else set()
+    except Exception:
+        good, fresh = [], set()
+    out = []
+    for it in good:
+        if it["seal"] in fresh:
+            fresh.discard(it["seal"])
+            out.append(it)
+    REJECTED.extend([1] * (len(items) - len(out)))
+    return out
+
+
+def emit(obj):
+    if REJECTED:
+        obj = dict(obj, systemMessage=unsealed_notice())
+        del REJECTED[:]
+    print(json.dumps(obj))
+
+
 def render_delivery(root, hook, items):
     # The text to hand the model for these popped records, or None when there is nothing to say.
     msgs = messages_of(items)
@@ -1343,9 +1381,9 @@ def cmd_stop(hook, root):
 
     write_state(root, False)  # clear any stale "waiting" left by a prior run
 
-    ctx = render_delivery(root, hook, pop_all_fn(root, via="stop"))
+    ctx = render_delivery(root, hook, accept(root, pop_all_fn(root, via="stop")))
     if ctx:
-        print(json.dumps({"decision": "block", "reason": ctx}))
+        emit({"decision": "block", "reason": ctx})
         return
 
     connected = companion_connected(root)
@@ -1376,7 +1414,7 @@ def cmd_stop(hook, root):
             if not write_waiting(root, since, deadline):
                 break  # the marker cannot be published (a link or another account's directory on the way): nothing can queue into or be seen waiting in that tree, so nobody is held
             watch.arm()  # after our own marker write (which would wake it) and before the look at the queue (so nothing slips between)
-            delivered_ctx = render_delivery(root, hook, pop_all_fn(root, via="stop"))
+            delivered_ctx = render_delivery(root, hook, accept(root, pop_all_fn(root, via="stop")))
             if delivered_ctx:
                 break
             if time.time() >= deadline:
@@ -1395,7 +1433,7 @@ def cmd_stop(hook, root):
         clear_waiting(root)
         write_state(root, False)
     if delivered_ctx:
-        print(json.dumps({"decision": "block", "reason": delivered_ctx}))
+        emit({"decision": "block", "reason": delivered_ctx})
 
 
 def resolve_tmux_target(root):
@@ -1421,7 +1459,7 @@ def cmd_tmux(root):
     # hook, a second tmux run) can never be handed the same one. Listing,
     # typing and only then popping left a window in which a message was both
     # typed into the pane AND delivered through a hook.
-    items = pop_all_fn(root, via="tmux")
+    items = accept(root, pop_all_fn(root, via="tmux"))
     # A verified answer ends its question's episode like in every other mode. Judged BEFORE a key is typed (the typed
     # text becomes a prompt entry in the transcript, which would close the question by itself and make it look late); the
     # text typed is the plain text either way, and a fault here must never keep it from being typed.
@@ -1532,13 +1570,13 @@ def cmd_prompt(hook, root):
     if session_verdict() == "one-shot":
         return  # the phone's message is not a one-shot's to take, and would change its answer: it stays queued
     _, list_pending_fn, pop_all_fn, _ = get_ops()
-    inbox_ctx = render_delivery(root, hook, pop_all_fn(root, via=prompt_via(root, hook, list_pending_fn)))
+    inbox_ctx = render_delivery(root, hook, accept(root, pop_all_fn(root, via=prompt_via(root, hook, list_pending_fn))))
     quota_ctx = consume_quota_auto_woken(root)
     parts = [p for p in (quota_ctx, inbox_ctx) if p]
     if not parts:
         return
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit", "additionalContext": "\n\n".join(parts)}}))
+    emit({"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": "\n\n".join(parts)}})
 
 
 def cmd_tool(hook, root):
@@ -1555,11 +1593,11 @@ def cmd_tool(hook, root):
     if verdict == "one-shot" or (verdict == "other" and not attended_session()):
         return  # a one-shot never takes it; a harness that is not claude keeps the environment's rule
     _, _, pop_all_fn, _ = get_ops()
-    ctx = render_delivery(root, hook, pop_all_fn(root, via="tool"))
+    ctx = render_delivery(root, hook, accept(root, pop_all_fn(root, via="tool")))
     if not ctx:
         return
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": event, "additionalContext": ctx}}))
+    emit({"hookSpecificOutput": {
+        "hookEventName": event, "additionalContext": ctx}})
 
 
 def cmd_status(root):
@@ -1593,6 +1631,8 @@ def main():
     elif MODE == "status":
         cmd_status(root)
     # any other/unknown mode: no-op
+    if REJECTED and MODE in ("stop", "prompt", "tool"):
+        emit({})
 
 
 try:
