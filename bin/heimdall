@@ -3037,7 +3037,11 @@ case "${1:-}" in
       echo "  Reinstall: curl -fsSL https://runheimdall.dev/install | bash" >&2
       exit 1
     fi
-    exec "$NEW_BIN" "$@"
+    # heimdall-new also opens a session in the project it makes: it gets this launcher to start it with, the backend's CLI (checked before
+    # anything is created) and whether the backend was picked by hand; if not, the session starts as a bare `hmd` there would.
+    ensure_node_path
+    HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
+      exec "$NEW_BIN" "$@"
     ;;
   rename)
     shift
@@ -4677,7 +4681,7 @@ _hmd_launch_external_interactive() {
 
   _heimdall_supervise_prepare "$cleanup_fn"
   local ext_rc=0
-  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" "${ext_args[@]}" || ext_rc=$?
+  hmd_supervised_launch "$HMD_BACKEND" "$ext_bin" ${ext_args[@]+"${ext_args[@]}"} || ext_rc=$?  # empty for grok with no model flag
 
   if [ -n "${_HMD_AGY_SIDECAR_PID:-}" ]; then
     kill "$_HMD_AGY_SIDECAR_PID" >/dev/null 2>&1 || true
@@ -5214,7 +5218,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall \"build X\"       Run a task end-to-end in the current directory"
   echo "  heimdall -- <word>       Run a ONE-word task (a lone word alone is read as a command)"
   echo "  heimdall                  Interactive Claude session with heimdall powers"
-  echo "  heimdall new [name]       Start a new project in its own git repo"
+  echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"

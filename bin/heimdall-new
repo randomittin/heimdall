@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# heimdall-new — start a new project cleanly in its own git repository.
+# heimdall-new — start a new project in its own git repository, and open a session in it.
 #
 # Usage:
-#   hmd new [name] [--dir <parent>]
+#   hmd new [name] ["task"] [--dir <parent>] [--no-open]
 #   hmd new -h | --help
 #
 # Creates <parent>/<name> (or hmd-project-<YYYYMMDD-HHMM> when [name] is omitted,
 # marked pending rename), runs `git init` and `heimdall-init` inside it, and
-# prints the created path. Refuses nested `git init` inside an existing repo and
-# falls back from `/` to `$HOME/Downloads` or `$HOME`.
+# prints the created path. Never nests a repository: inside one, the project goes
+# beside it (in its root's parent). Falls back from `/` to `$HOME/Downloads` or `$HOME`.
 #
-# Exit: 0 = created & initialized; 1 = IO/repo error; 2 = usage / invalid name.
+# bin/heimdall's `new` says how to start a session in it (HMD_NEW_LAUNCHER, HMD_NEW_CLI,
+# HMD_NEW_EXPLICIT, HMD_BACKEND):
+#   at a terminal       the backend's hmd session opens in the new directory, the task its first prompt
+#   without a terminal  a task runs one-shot there; with no task nothing starts
+# Run directly, or with --no-open, the project is only created.
+#
+# Exit: 0 = created, or the status of the session/run that followed; 1 = IO/repo error
+# or the backend is not there; 2 = usage / invalid name.
 set -euo pipefail
 
 SELF="$0"
@@ -21,25 +28,42 @@ while [ -h "$SELF" ]; do
 done
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 PROJ_LIB="$BIN_DIR/lib/project-dir.sh"
+GUARDS_LIB="$BIN_DIR/lib/hmd-harness-guards.sh"
 INIT_BIN="$BIN_DIR/heimdall-init"
+
+LAUNCHER="${HMD_NEW_LAUNCHER:-}"
+CLI="${HMD_NEW_CLI:-}"
+EXPLICIT="${HMD_NEW_EXPLICIT:-0}"
+unset HMD_NEW_LAUNCHER HMD_NEW_CLI HMD_NEW_EXPLICIT
+# A repository named by the environment (a git hook's GIT_DIR) must not stand in for the one being created.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 usage() {
   cat <<'EOF'
-heimdall-new — start a new project cleanly in its own git repository
+heimdall-new — start a new project in its own git repository, and open a session in it
 
 Usage:
-  hmd new [name] [--dir <parent>]
+  hmd new [name] ["task"] [--dir <parent>] [--no-open]
+  hmd via <backend> new [name] ["task"]     (claude, agy, cursor, codex, grok, local)
   hmd new -h | --help
+
+Arguments:
+  name             Project folder name (letters, digits, '.', '_', '-')
+  "task"           What to build, quoted. A single argument with spaces is a task, not a name
 
 Options:
   --dir <parent>   Create the project folder inside <parent> (default: current dir)
+  --no-open        Only create the project
   -h, --help       Show this help
 
 Notes:
+  - At a terminal your backend's session opens in the new folder, starting with the task if
+    you gave one. When it ends, hmd prints the path and its `cd` line (it cannot move your shell).
+  - Without a terminal (pipes, CI) no session opens; a task runs one-shot in the new folder.
   - When [name] is omitted, creates hmd-project-<YYYYMMDD-HHMM> (with -2, -3...
     on collision) and marks .heimdall/pending-rename until renamed with `hmd rename`.
   - When run from `/`, falls back cleanly to ~/Downloads (or ~) instead of `/`.
-  - Refuses to create a nested `.git` inside an existing git repository.
+  - Never puts a repository inside another: inside one, the project goes beside it.
 EOF
 }
 
@@ -51,13 +75,17 @@ fi
 . "$PROJ_LIB"
 
 ARG_DIR=""
-NAME=""
-HAS_NAME=0
+NO_OPEN=0
+WORDS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help|help)
       usage
       exit 0
+      ;;
+    --no-open)
+      NO_OPEN=1
+      shift
       ;;
     --dir)
       [ $# -ge 2 ] || { echo "  Error: --dir requires a directory path" >&2; exit 2; }
@@ -68,11 +96,14 @@ while [ $# -gt 0 ]; do
       ARG_DIR="${1#*=}"
       shift
       ;;
+    *[[:space:]]*)
+      WORDS+=("$1")
+      shift
+      ;;
     -*)
-      if [ "$HAS_NAME" -eq 0 ] && [ $# -eq 1 ]; then
+      if [ "${#WORDS[@]}" -eq 0 ] && [ $# -eq 1 ]; then
         # Let hmd_validate_project_name reject flag-shaped names like `-bad` cleanly.
-        NAME="$1"
-        HAS_NAME=1
+        WORDS+=("$1")
         shift
       else
         echo "  Error: unknown option: $1" >&2
@@ -81,22 +112,49 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      if [ "$HAS_NAME" -eq 1 ]; then
-        echo "  Error: unexpected extra argument: $1" >&2
-        usage >&2
-        exit 2
-      fi
-      NAME="$1"
-      HAS_NAME=1
+      WORDS+=("$1")
       shift
       ;;
   esac
 done
 
+NAME=""
+HAS_NAME=0
+TASK=""
+case "${#WORDS[@]}" in
+  0) ;;
+  1)
+    # words with spaces between them are a task; a blank argument is still a (rejected) name
+    if [[ "${WORDS[0]}" == *[[:space:]]* && "${WORDS[0]}" == *[![:space:]]* ]]; then
+      TASK="${WORDS[0]}"
+    else
+      NAME="${WORDS[0]}"; HAS_NAME=1
+    fi
+    ;;
+  2) NAME="${WORDS[0]}"; HAS_NAME=1; TASK="${WORDS[1]}" ;;
+  *)
+    echo "  Error: unexpected extra argument: ${WORDS[2]} (put the task in quotes)" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$TASK" != *[![:space:]]* ]]; then TASK=""; fi
+
 if [ "$HAS_NAME" -eq 1 ]; then
   if ! hmd_validate_project_name "$NAME"; then
     echo "  Error: invalid project name '$NAME' (use letters, digits, '.', '_', '-'; no path separators, whitespace, '..', or leading '-' / '.')" >&2
     exit 2
+  fi
+fi
+
+# What follows the creation: "session" (a terminal), "once" (a task, no terminal) or nothing.
+START=""
+if [ -n "$LAUNCHER" ] && [ "$NO_OPEN" -eq 0 ]; then
+  if [ -t 0 ] && [ -t 1 ]; then
+    START=session
+  elif [ -n "$TASK" ]; then
+    START=once
   fi
 fi
 
@@ -107,10 +165,53 @@ if [ ! -d "$RAW_BASE" ]; then
 fi
 
 if git -C "$RAW_BASE" rev-parse --git-dir >/dev/null 2>&1; then
-  OUTER="$(git -C "$RAW_BASE" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$RAW_BASE")"
-  echo "  Error: current directory is already inside a git repository ($OUTER)." >&2
-  echo "  cd outside that repository (e.g. ~/Downloads or ~/projects) or pass --dir <parent>." >&2
-  exit 1
+  OUTER="$(git -C "$RAW_BASE" rev-parse --show-toplevel 2>/dev/null || true)"
+  BESIDE=""
+  if [ -z "$ARG_DIR" ] && [ -n "$OUTER" ]; then
+    BESIDE="$(dirname "$OUTER")"
+    if [ ! -w "$BESIDE" ] || git -C "$BESIDE" rev-parse --git-dir >/dev/null 2>&1; then
+      BESIDE=""
+    fi
+  fi
+  if [ -z "$BESIDE" ]; then
+    echo "  Error: current directory is already inside a git repository (${OUTER:-$RAW_BASE})." >&2
+    echo "  cd outside that repository (e.g. ~/Downloads or ~/projects) or pass --dir <parent>." >&2
+    exit 1
+  fi
+  printf '  Note: %s is a git repository; creating the project beside it, in %s\n' "$OUTER" "$BESIDE"
+  RAW_BASE="$BESIDE"
+fi
+
+# Everything that can stop the session is asked BEFORE a directory exists, so a refusal leaves nothing behind.
+if [ -n "$START" ]; then
+  if ! command -v "$CLI" >/dev/null 2>&1; then
+    case "${HMD_BACKEND:-claude-code}" in
+      agy)        GET="https://antigravity.google/download (or set HMD_AGY_BIN)" ;;
+      cursor-cli) GET="https://cursor.com/cli (or set HMD_CURSOR_BIN)" ;;
+      codex)      GET="npm install -g @openai/codex (or set HMD_CODEX_BIN)" ;;
+      grok)       GET="xAI's Grok CLI from https://x.ai (or set HMD_GROK_BIN)" ;;
+      *)          GET="npm install -g @anthropic-ai/claude-code" ;;
+    esac
+    printf "  Error: the %s CLI ('%s') is not installed, so no project was created.\n" "${HMD_BACKEND:-claude-code}" "$CLI" >&2
+    printf '  Get it: %s\n  Or only create the project: hmd new --no-open\n' "$GET" >&2
+    exit 1
+  fi
+  # local also needs a model server: one that answers, or one hmd knows how to start.
+  if [ "${HMD_BACKEND:-}" = local ] && ! SERVER="$("$BIN_DIR/heimdall-local" status 2>/dev/null)"; then
+    case "$SERVER" in
+      *"serve     configured:"*) ;;
+      *)
+        echo "  Error: the local model server is not running and no way to start it is configured, so no project was created." >&2
+        echo "  Get it: start llama-server, or set \"serve\" in hmd's local.json (hmd local status says where)." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  if [ -n "$TASK" ] && [ -r "$GUARDS_LIB" ]; then
+    # shellcheck source=lib/hmd-harness-guards.sh
+    . "$GUARDS_LIB"
+    hmd_guard_prompt_secrets "$BIN_DIR/.." "$TASK" || exit $?
+  fi
 fi
 
 RAW_PHYS="$(hmd_phys_dir "$RAW_BASE")" || { echo "  Error: cannot resolve directory: $RAW_BASE" >&2; exit 1; }
@@ -161,5 +262,35 @@ printf '  Created project: %s\n' "$TARGET"
 if [ "$IS_DEFAULT" -eq 1 ]; then
   printf "  Pending rename: default name '%s' — run 'hmd rename <name>' once project context is clear.\n" "$(basename "$TARGET")"
 fi
-printf '  Next: cd "%s"\n' "$TARGET"
-exit 0
+
+if [ -z "$START" ]; then
+  [ -z "$TASK" ] || echo "  The task was not started."
+  printf '  Next: cd "%s"\n' "$TARGET"
+  exit 0
+fi
+
+# The launcher starts as it would after `cd` into the new project: nothing it or its session reads may still mean the old directory.
+cd "$TARGET"
+unset OLDPWD HMD_PROJECT HMD_CTX_REPO HMD_RUN_ID
+for var in HEIMDALL_REPO_ROOT HEIMDALL_WORK_DIR SUPERX_WORK_DIR CLAUDE_PROJECT_DIR; do
+  if [ -n "${!var+set}" ]; then export "$var=$TARGET"; fi
+done
+
+ARGS=()
+if [ "$EXPLICIT" = 1 ]; then
+  ARGS+=(-b "$HMD_BACKEND")
+else
+  unset HMD_BACKEND  # exported by the launcher that called this; the one started now resolves the default itself, as a bare `hmd` does
+fi
+if [ "$START" = once ]; then
+  ARGS+=(-- "$TASK")
+elif [ -n "$TASK" ]; then
+  export HMD_NEW_SESSION_TASK="$TASK"  # taken by the first session's launch (bin/lib/hmd_supervise.sh)
+fi
+
+# Ctrl-C belongs to the session; this shell only waits, to say where the project is afterwards.
+trap ':' INT QUIT
+rc=0
+"$LAUNCHER" ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+printf '\n  Project: %s\n  cd "%s"\n' "$TARGET" "$TARGET"
+exit "$rc"
