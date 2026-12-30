@@ -4,6 +4,7 @@
   local_bench.py --selfcheck                      every task: its solution passes the hidden check, doing nothing and each wrong answer fail (no session)
   local_bench.py --work DIR --arm A [--arm B] --split dev|held|all [--task NAME] [--repeat N]
   local_bench.py --work DIR --report              the table so far
+  local_bench.py --work DIR --regrade             run the hidden checks again on the repositories the jobs left, after a check was corrected
   local_bench.py --work DIR --fake solution|nothing ...   the same sessions against a scripted server instead of a model
   local_bench.py --list
 
@@ -240,8 +241,18 @@ def session(job, env, prompt, timeout):
     return child.returncode, time.time() - begun, timed_out
 
 
+def job_directory(work, arm, name, attempt):
+    return os.path.join(work, "jobs", "%s--%s--%d" % (arm, name, attempt))
+
+
+def verdict(task, repo, scratch):
+    """What the hidden check and the repository itself say about a finished job."""
+    failures = sandbox.grade(task, repo, scratch)
+    return {"pass": not failures, "failures": failures, "unwanted": sandbox.unwanted(task, repo), "committed": sandbox.committed(repo)}
+
+
 def run_job(args, template, arm, task, attempt):
-    job = os.path.join(args.work, "jobs", "%s--%s--%d" % (arm, task["name"], attempt))
+    job = job_directory(args.work, arm, task["name"], attempt)
     shutil.rmtree(job, ignore_errors=True)
     os.makedirs(job)
     repo = os.path.join(job, "repo")
@@ -251,11 +262,10 @@ def run_job(args, template, arm, task, attempt):
         env = session_env(job, template, dict(ARMS[arm], base_url=url))
         swap = swap_used_mb()
         status, seconds, timed_out = session(job, env, task["prompt"], args.timeout)
-    failures = sandbox.grade(task, repo, os.path.join(job, "graded"))
     result = {"arm": arm, "task": task["name"], "split": task["split"], "kind": task["kind"], "lang": task["lang"], "attempt": attempt,
-              "pass": not failures, "failures": failures, "seconds": round(seconds, 1), "status": status, "timed_out": timed_out,
-              "unwanted": sandbox.unwanted(task, repo), "committed": sandbox.committed(repo), "swap_mb_before": swap, "swap_mb_after": swap_used_mb(),
+              "seconds": round(seconds, 1), "status": status, "timed_out": timed_out, "swap_mb_before": swap, "swap_mb_after": swap_used_mb(),
               "fake": args.fake}
+    result.update(verdict(task, repo, os.path.join(job, "graded")))
     result.update(measure(env["HOME"]))
     for name in ("home", "tmp", "graded"):  # the repository, the transcript below and the output stay for reading
         if name == "home":
@@ -271,6 +281,33 @@ def load_results(work):
             return [json.loads(line) for line in lines if line.endswith("\n")]
     except FileNotFoundError:
         return []
+
+
+def regrade(work):
+    """Run the hidden checks again on what the finished jobs left. The verdicts in results.jsonl are replaced; the file as it was is kept beside it."""
+    rows, known, changed = load_results(work), {task["name"]: task for task in TASKS}, 0
+    last = {(row["arm"], row["task"], row["attempt"]): number for number, row in enumerate(rows)}  # a job's directory holds its last run
+    with tempfile.TemporaryDirectory(prefix="hmd-local-coding.") as scratch:
+        for number, row in enumerate(rows):
+            job = row["arm"], row["task"], row["attempt"]
+            repo = os.path.join(job_directory(work, *job), "repo")
+            if row["task"] not in known or last[job] != number or not os.path.isdir(repo):
+                print("%s %s %d: left as it was, its repository is not there" % job)
+                continue
+            before = row["pass"]
+            row.update(verdict(known[row["task"]], repo, os.path.join(scratch, str(number))))
+            if row["pass"] != before:
+                changed += 1
+                print("%s %s %d: %s" % (job + ("FAIL -> pass" if row["pass"] else "pass -> FAIL",)))
+    if rows:
+        path = os.path.join(work, "results.jsonl")
+        shutil.copy(path, os.path.join(work, "results-before-%s.jsonl" % time.strftime("%Y%m%d-%H%M%S")))
+        with open(path + ".partial", "w") as stream:
+            stream.writelines(json.dumps(row) + "\n" for row in rows)
+        os.replace(path + ".partial", path)
+    print("%d jobs graded again, %d verdicts changed" % (len(rows), changed))
+    report(rows)
+    return 0
 
 
 def report(results):
@@ -312,12 +349,14 @@ def selfcheck(tasks):
     bad = 0
     with tempfile.TemporaryDirectory(prefix="hmd-local-coding.") as scratch:
         for task in tasks:
-            cases = [("solution", task["solution"], True), ("nothing", [], False)] + [
-                ("wrong: " + name, steps, False) for name, steps in task.get("wrong", {}).items()]
-            for number, (name, steps, should_pass) in enumerate(cases):
+            cases = [("solution", task["solution"], True, False), ("solution, hmd's own files", task["solution"], True, True), ("nothing", [], False, False)] + [
+                ("wrong: " + name, steps, False, False) for name, steps in task.get("wrong", {}).items()]
+            for number, (name, steps, should_pass, own_files) in enumerate(cases):
                 place = os.path.join(scratch, "%s-%d" % (task["name"], number))
                 sandbox.make_repo(task, place)
                 sandbox.replay(steps, place)
+                if own_files:
+                    sandbox.leave_hmd_files(task, place)
                 failures = sandbox.grade(task, place, place + "-graded")
                 extra = sandbox.unwanted(task, place) if should_pass else []
                 good = (not failures and not extra) if should_pass else bool(failures)
@@ -326,6 +365,17 @@ def selfcheck(tasks):
                                              "" if good and should_pass else "; ".join(failures + ["unwanted " + path for path in extra])[:200]))
     print("%d tasks (%d held out), %d wrong" % (len(tasks), sum(task["split"] == "held" for task in tasks), bad))
     return 1 if bad else 0
+
+
+@contextlib.contextmanager
+def hold(work):
+    """Keep other runs and --regrade away from `work`: one job at a time."""
+    with open(os.path.join(work, "lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fail("another run is using %s: one job at a time" % work)
+        yield
 
 
 def main():
@@ -338,7 +388,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=1800, help="seconds for one session")
     parser.add_argument("--url", default="http://127.0.0.1:8080")
     parser.add_argument("--fake", choices=("solution", "nothing"))
-    for flag in ("--selfcheck", "--report", "--list"):
+    for flag in ("--selfcheck", "--report", "--regrade", "--list"):
         parser.add_argument(flag, action="store_true")
     args = parser.parse_args()
     unknown = set(args.task or ()) - {task["name"] for task in TASKS}
@@ -357,13 +407,19 @@ def main():
     if args.report:
         report(load_results(args.work))
         return 0
+    if args.regrade:
+        if not os.path.isdir(args.work):
+            fail("there is no %s" % args.work)
+        with hold(args.work):
+            return regrade(args.work)
     check_work(args.work)
     os.makedirs(args.work, exist_ok=True)
-    lock = open(os.path.join(args.work, "lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fail("another run is using %s: one job at a time" % args.work)
+    with hold(args.work):
+        return run_jobs(args, tasks)
+
+
+def run_jobs(args, tasks):
+    """Every job that has no result yet, one after the other."""
     for signum in STOPPING:
         if signum != signal.SIGHUP or signal.getsignal(signum) != signal.SIG_IGN:  # nohup keeps its meaning
             signal.signal(signum, stopped)

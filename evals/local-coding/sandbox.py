@@ -17,6 +17,7 @@ import subprocess
 
 # What an hmd session itself leaves in a repository.
 HMD_FILES = (".heimdall/*", ".planning/*", "heimdall-state.json", ".gitignore", ".claude/*", ".heimdall-*")
+HMD_OWN = (".heimdall", ".planning", "heimdall-state.json")  # of these, what is never part of an answer
 GIT = ["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
 
 
@@ -84,6 +85,14 @@ def replay(steps, repo):
                                stderr=subprocess.DEVNULL, timeout=120)
 
 
+def leave_hmd_files(task, repo):
+    """What an hmd session leaves in a repository, here with every word the task started with: no check may go by it."""
+    for path in (".planning/journal/notes.md", ".heimdall/notes.md", "heimdall-state.json"):
+        put(repo, path, "notes\n" + "\n".join(task["files"].values()))
+    git(repo, "add", "-f", "--", *HMD_OWN)
+    git(repo, "commit", "-q", "-m", "journal: notes")
+
+
 def changed_files(repo):
     """Every path that differs from the start, committed or not, without what hmd itself writes."""
     paths = set(git(repo, "diff", "--name-only", "--no-renames", "task-start").splitlines())
@@ -110,8 +119,14 @@ class Graded(object):
     def __init__(self, repo, root):
         self.root = root
         self.failures = []
-        # Without compiled files: one made in the second in which its source was edited, to the same length, would still be used.
-        shutil.copytree(repo, root, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+
+        def left_out(directory, names):
+            # Compiled files: one made in the second in which its source was edited, to the same length, would still be used.
+            # hmd's own: its journal of the session names whatever the task renames or removes, and a check that searches the tree would find it there.
+            return [name for name in names if name == "__pycache__" or (directory == repo and name in HMD_OWN)]
+
+        shutil.copytree(repo, root, symlinks=True, ignore=left_out)
+        git(root, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", *HMD_OWN)
 
     def fail(self, reason):
         self.failures.append(reason)
@@ -168,8 +183,12 @@ class Graded(object):
         return self.passes(label, "node", "-e", block(code), **options)
 
     def message(self):
-        """The last commit's subject, "" when nothing was committed."""
-        return git(self.root, "log", "-1", "--format=%s", "task-start..HEAD").strip()
+        """The last commit's subject, "" when nothing was committed. hmd's own commits, which hold only its files, do not count."""
+        for commit in git(self.root, "log", "--format=%H", "task-start..HEAD").split():
+            paths = git(self.root, "show", "--name-only", "--format=", commit).splitlines()
+            if any(path and not any(fnmatch.fnmatch(path, pattern) for pattern in HMD_FILES) for path in paths):
+                return git(self.root, "log", "-1", "--format=%s", commit).strip()
+        return ""
 
 
 def grade(task, repo, scratch):

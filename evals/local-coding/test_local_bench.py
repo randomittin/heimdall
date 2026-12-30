@@ -7,6 +7,7 @@ is not among the suites of test/. Run it after a change to this directory or to 
 SIGTERM and SIGINT end everything a run started, the interrupted job is done again, the consult arm asks the strong model. With either prompt hmd's guards
 refuse the same calls, CLAUDE.md arrives, and the requests differ in nothing but the text and the tools.
 """
+import fcntl
 import glob
 import json
 import os
@@ -168,6 +169,33 @@ class Runner(Scratch):
         parent.wait()
         self.assertEqual(len(below), 1)
         self.assertEqual(left(lambda: alive(below)), [])
+
+
+class Regrade(Scratch):
+    def test_the_verdict_follows_the_repository(self):
+        task = next(task for task in TASKS if task["name"] == "dev-py-rename")
+        rows = []
+        for arm, steps in (("qwen-full", task["solution"]), ("qwen-lean", [])):
+            repo = os.path.join(local_bench.job_directory(self.work, arm, task["name"], 1), "repo")
+            sandbox.make_repo(task, repo)
+            sandbox.replay(steps, repo)
+            sandbox.leave_hmd_files(task, repo)
+            rows.append({"arm": arm, "task": task["name"], "split": "dev", "attempt": 1, "fake": None, "pass": not steps, "failures": ["old"], "unwanted": [],
+                         "committed": False, "timed_out": False, "seconds": 1, "output_tokens": 1, "peak_context": 1, "tool_errors": 0, "models": {}})
+        path = os.path.join(self.work, "results.jsonl")
+        with open(path, "w") as stream:
+            stream.writelines(json.dumps(row) + "\n" for row in rows)
+        command = [sys.executable, os.path.join(HERE, "local_bench.py"), "--work", self.work, "--regrade"]
+        with open(os.path.join(self.work, "lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            refused = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual((refused.returncode, "another run is using" in refused.stdout), (2, True), refused.stdout)
+        self.assertEqual(local_bench.load_results(self.work), rows)
+        said = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual((said.returncode, "2 jobs graded again, 2 verdicts changed" in said.stdout), (0, True), said.stdout)
+        self.assertEqual([row["pass"] for row in local_bench.load_results(self.work)], [True, False])
+        with open(glob.glob(os.path.join(self.work, "results-before-*.jsonl"))[0]) as kept:
+            self.assertEqual([json.loads(line) for line in kept], rows)
 
 
 class Prompts(Scratch):
