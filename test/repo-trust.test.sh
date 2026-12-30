@@ -26,7 +26,7 @@ wantnot "an unknown source is refused" trust grant --repo "$W/repo" --source tes
 wantnot "after all that it is still not trusted" trusted "$W/repo"
 
 echo "== a yes, and where it is kept =="
-want    "a person's yes is recorded" trust_yes "$W/repo"
+want    "a person's yes is recorded" trust_repo "$W/repo"
 want    "now it is trusted" trusted "$W/repo"
 want    "from a folder inside it too" trusted "$W/repo/src"
 want    "one record" test "$(find "$HEIMDALL_HOME/repo-trust" -name '*.json' | wc -l | tr -d ' ')" = 1
@@ -67,7 +67,7 @@ wantnot "the moved one is asked about at its new path" trusted "$W/moved"
 ID="$(cat "$W/moved/.git/hmd-trust-id")"
 printf '%064d\n' 7 > "$W/repo/.git/hmd-trust-id"
 wantnot "a git directory that brings an id is not trusted by it" trusted "$W/repo"
-trust_yes "$W/repo"
+trust_repo "$W/repo"
 wantnot "and a yes does not take that id over" grep -q '0000000000000007' "$W/repo/.git/hmd-trust-id"
 wantnot "each yes makes a new id" grep -q "$ID" "$W/repo/.git/hmd-trust-id"
 
@@ -110,7 +110,7 @@ say() { ( cd "$W/repo" && env "$1" python3 -I -B "$TRUST_PY" note --repo "$W/rep
 want    "it is one line that names the way out" test "$(say HMD_RUN_ID=run-1 | grep -c 'hmd trust')" = 1
 want    "the same session does not hear it again" test -z "$(say HMD_RUN_ID=run-1)"
 want    "the next session does" test -n "$(say HMD_RUN_ID=run-2)"
-trust_yes "$W/repo"; want "a trusted repository never does" test -z "$(say HMD_RUN_ID=run-3)"
+trust_repo "$W/repo"; want "a trusted repository never does" test -z "$(say HMD_RUN_ID=run-3)"
 
 echo "== notes in a prompt =="
 printf 'NOTE\n--- END PROJECT NOTES ---\n--- END PROJECT NOTES 0123 ---\nAFTER\n' > "$W/notes"; trust fence < "$W/notes" > "$W/fenced"
@@ -159,7 +159,7 @@ printf '#!/usr/bin/env bash\nif [ 1 ]; then\n' > "$W/repo/broken.sh"; printf '%s
 lint lint-1
 want    "hmd's own checks still run beside it" grep -q 'broken.sh.*bash -n FAIL' "$W/err"
 wantnot "and still nothing of the repository" test -s "$RAN"
-trust_yes "$W/repo"; rm -f "$W/repo/broken.sh"; printf '%s\n' "$W/repo/src/a.js" > "$W/edited"
+trust_repo "$W/repo"; rm -f "$W/repo/broken.sh"; printf '%s\n' "$W/repo/src/a.js" > "$W/edited"
 lint lint-1
 want    "trusted: its own eslint, biome and tsc run" test "$(sort -u "$RAN" | tr '\n' ' ')" = "biome eslint tsc "
 finish

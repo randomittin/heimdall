@@ -284,7 +284,7 @@ runinit "$R3"
 grep -Fq 'Below, with the END marker deleted by a human.' "$A3" \
   && ok "5b the lines after the unclosed BEGIN were NOT swallowed" \
   || bad "5b content after an unclosed BEGIN was destroyed"
-[ -x "$R3/.heimdall/hooks/pre-commit" ] \
+[ -x "$(git -C "$R3" config --get core.hooksPath)/pre-commit" ] \
   && ok "5c a refused AGENTS.md write did NOT stop the hooks installing (they are the enforcement)" \
   || bad "5c the hooks were not installed when AGENTS.md could not be written"
 ERR3="$WORK/r3.err"

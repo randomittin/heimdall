@@ -151,6 +151,13 @@ TOOL_OUT="$WORK/tool.log"
 : > "$TOOL_OUT"
 
 # new_repo NAME — a throwaway git repo. Echoes its path.
+# has_hooks REPO: the pre-commit hook is where git looks for it: hmd's own folder, or .heimdall/hooks in a repository that is trusted
+has_hooks() {
+  local d; d="$(git -C "$1" config --get core.hooksPath)" || return 1
+  case "$d" in /*) ;; *) d="$1/$d" ;; esac
+  [ -x "$d/pre-commit" ]
+}
+
 new_repo() {
   local d="$WORK/repos/$1"
   mkdir -p "$d"
@@ -250,7 +257,7 @@ else
   bad "1b wrap changed nothing — the round-trip proof would be vacuous"
 fi
 
-if [ -f "$R1/.heimdall/hooks/pre-commit" ]; then
+if has_hooks "$R1"; then
   ok "1c wrap installed the Layer-0 hooks"
 else
   bad "1c no pre-commit hook after wrap"
@@ -565,7 +572,7 @@ if command -v script >/dev/null 2>&1; then
     PATH="$SHIMDIR:$TOOLBIN:$PATH" HMD_TOOL_OUT="$TOOL_OUT" HMD_STUB_OUT="$STUB_OUT" \
     HEIMDALL_NO_INTRO=1 \
     perl -e 'alarm 60; exec @ARGV or exit 127' -- script -q /dev/null "$SHIM" ) >/dev/null 2>&1
-  if [ -f "$R4c/.heimdall/hooks/pre-commit" ]; then
+  if has_hooks "$R4c"; then
     ok "4i under a real TTY a bare invocation DOES wrap (the shim's whole point)"
   else
     bad "4i the shim never wraps even on a TTY — 4h passes vacuously"

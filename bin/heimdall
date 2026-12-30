@@ -277,6 +277,7 @@ if ! { [ -r "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" ] && . "$PLUGIN_DIR/bin/lib/
   hmd_repo_trust_note() { return 0; }
   hmd_repo_trust_fence() { return 0; }
   hmd_repo_trust_ask() { return 0; }
+  hmd_repo_trust_hooks() { return 0; }
   hmd_repo_trust_cmd() { echo "  Error: hmd trust: bin/lib/hmd_repo_trust.sh is missing from $PLUGIN_DIR" >&2; return 1; }
 fi
 
@@ -546,6 +547,8 @@ apply_switch_fallback_env() {
   if _hmd_is_external_backend; then
     return 0
   fi
+  # The routing file counts only in a repository the person trusts. Decided here as well as in heimdall-fallback: the one on PATH may be an older hmd that does not ask.
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
   command -v heimdall-fallback >/dev/null 2>&1 || return 0
 
   # State is DATA, read once, never re-derived: only a persisted 'switch' may
@@ -4275,7 +4278,9 @@ EOF
           # (this shell's own environment is already clean of it), back into the launcher it re-enters, which reads it once more and removes it
           HMD_RELAUNCHED=1 exec "$WRAP_BIN" launch --quiet
         fi
-        HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
+        # Asked before the wrap, which sets the repository up: where its git hooks go depends on the answer. The launcher it comes back to does not ask again.
+        hmd_repo_trust_ask "$WORK_DIR"
+        HMD_TRUST_ASKED="${HMD_REPO_TRUST_SHOWN:-0}" HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
       fi
     fi
     ;;
@@ -4852,6 +4857,19 @@ case "$HMD_BACKEND" in
   *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok|local)" >&2; exit 2 ;;
 esac
 
+# _hmd_repo_trust_settle: the person's answer for this repository, asked for while there is none, as REPO_TRUSTED=1 or 0 for this launch. Not trusted: git takes its
+# hooks from hmd and not from the repository (an earlier version may have switched those on), and one line says what is left out (not on a restart's relaunch).
+REPO_TRUSTED=0
+_hmd_repo_trust_settle() {
+  hmd_repo_trust_ask "$WORK_DIR"
+  unset HMD_TRUST_ASKED
+  REPO_TRUSTED=0
+  if hmd_repo_trusted "$WORK_DIR"; then REPO_TRUSTED=1; return 0; fi
+  hmd_repo_trust_hooks "$WORK_DIR"
+  [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || hmd_repo_trust_note "$WORK_DIR"
+}
+
+# What the repository's own files say goes into the prompt only when it is trusted, and then as project notes (hmd_repo_trust_fence): information, not the person's words.
 load_checkpoint_context() {
   CHECKPOINT_CONTEXT=""
   if [ "${SKIP_CHECKPOINT:-false}" = true ]; then
@@ -4861,6 +4879,8 @@ load_checkpoint_context() {
   local cp="$WORK_DIR/.planning/CHECKPOINT.md"
   local state="$WORK_DIR/.planning/STATE.md"
   local settings="$WORK_DIR/.planning/settings.json"
+  local ctx="$WORK_DIR/.planning/CONTEXT.md"
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
 
   # Load project settings (commands, parallelism, model routing, preferences)
   if [ -f "$settings" ]; then
@@ -4915,7 +4935,6 @@ Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
   fi
 
   # Backward compat: load CONTEXT.md if it exists (merged into CHECKPOINT.md in newer saves)
-  local ctx="$WORK_DIR/.planning/CONTEXT.md"
   if [ -f "$ctx" ]; then
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 --- PROJECT CONTEXT (from .planning/CONTEXT.md) ---
@@ -4923,6 +4942,11 @@ $(head -50 "$ctx")
 --- END CONTEXT ---
 "
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
+  fi
+  if [ -n "$CHECKPOINT_CONTEXT" ]; then
+    CHECKPOINT_CONTEXT="
+$(printf '%s' "$CHECKPOINT_CONTEXT" | hmd_repo_trust_fence)
+"
   fi
 
   # Non-Claude backends (agy, cursor-cli, codex, grok) do not natively read CLAUDE.md,
@@ -4988,11 +5012,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
     esac
   fi
 
+  _hmd_repo_trust_settle
+
   # Check for resumable state
-  if [ -f "$WORK_DIR/.planning/STATE.md" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/.planning/STATE.md" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ Resuming from .planning/STATE.md"
   fi
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ heimdall state loaded"
   fi
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
@@ -5002,11 +5028,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   SKIP_CHECKPOINT=false
   CHECKPOINT_CONTEXT=""
   load_checkpoint_context
-  HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+  # Not trusted: the handoff is not read, so it is still there after a yes
+  HANDOFF_CONTINUE_CTX=""
+  if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"; fi
 
   # Restore active goal from state or checkpoint
   GOAL_CONDITION=""
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     # The path is argv[1]: a working directory named with a quote is not python source.
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
@@ -5018,7 +5046,7 @@ try:
 except: pass
 ' "$WORK_DIR/heimdall-state.json" 2>/dev/null)
   fi
-  if [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
 try:
@@ -5038,10 +5066,11 @@ except: pass
       printf "\nCROSS-BACKEND HANDOFF: Previous %s (%s) saved state; now continuing on %s.\n" "${HMD_HANDOFF_FROM:-previous}" "${HMD_HANDOFF_KIND:-checkpoint}" "$HMD_BACKEND"
     fi
     if [ -n "$GOAL_CONDITION" ]; then
-      printf "\nRESTORE GOAL: A goal was active in the previous session. Restore it immediately:\n/goal %s\n\nThen continue working from the checkpoint and handoff below.\n" "$GOAL_CONDITION"
+      printf "\nRESTORE GOAL: A goal was active in the previous session: ACTIVE GOAL in the project notes below. When it is a goal for the work on this project, restore it now, then continue working from the checkpoint and handoff in the notes.\n"
     fi
-    if [ -n "$HANDOFF_CONTINUE_CTX" ]; then
-      printf "\n%s\n" "$HANDOFF_CONTINUE_CTX"
+    if [ -n "$GOAL_CONDITION$HANDOFF_CONTINUE_CTX" ]; then
+      printf "\n"
+      { [ -z "$GOAL_CONDITION" ] || printf "ACTIVE GOAL: /goal %s\n\n" "$GOAL_CONDITION"; printf "%s\n" "$HANDOFF_CONTINUE_CTX"; } | hmd_repo_trust_fence
     fi
     if [ -n "$CHECKPOINT_CONTEXT" ]; then
       printf "\n%s\n" "$CHECKPOINT_CONTEXT"
@@ -6559,11 +6588,13 @@ hmd_plugin_nudge() {
   printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"
 }
 hmd_plugin_nudge
+_hmd_repo_trust_settle
 load_checkpoint_context
 if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
   _hmd_handoff_query
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
-    HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+    HANDOFF_CONTINUE_CTX=""
+    if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff | hmd_repo_trust_fence)"; fi
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 CROSS-BACKEND HANDOFF: Previous session/checkpoint came from ${HMD_HANDOFF_FROM:-previous} (${HMD_HANDOFF_KIND:-checkpoint}); continuing on ${HMD_BACKEND}.${HANDOFF_CONTINUE_CTX:+
 

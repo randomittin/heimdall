@@ -37,6 +37,11 @@ while [ -h "$SELF" ]; do
 done
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 PLUGIN_DIR="$(cd "$BIN_DIR/.." && pwd)"
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+fi
 
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -129,12 +134,23 @@ STUBEOF
   fi
 fi
 
+# ── The two gates below run programs the REPOSITORY brings (evals/oracles/*/run.sh, also for the corpus), so they wait for the person's trust
+#    (lib/hmd_repo_trust.py). Everything above is hmd's own and has run already. What is left out is said once per session and recorded in the verdict
+#    as `skipped`: a check that did not run never reads as one that passed.
+SKIPPED=""
+if [ "$DENY" = 0 ]; then
+  for D in "$REPO/evals/oracles"/*/fixtures/mutants; do [ -d "$D" ] && { SKIPPED='"oracles"'; break; }; done
+  [ -f "$REPO/evals/corpus/INDEX.json" ] && SKIPPED="${SKIPPED}${SKIPPED:+,}\"corpus\""
+  if [ -n "$SKIPPED" ] && hmd_repo_trusted "$REPO"; then SKIPPED=""; fi
+  [ -z "$SKIPPED" ] || hmd_repo_trust_note "$REPO"
+fi
+
 # ── 1. Oracle falsifiability gates over the REPO's own oracle domains ─────────
 #    Identical to the plugin push gate: for each domain with mutant fixtures,
 #    `falsify <domain> --assert-score 1.0` must hold (the gate can still go red).
 #    A non-falsifiable gate (score < 1.0) DENIES — a green suite over a dead gate
 #    must not ship.
-if [ "$DENY" = 0 ] && [ -x "$FALSIFY" ] && [ -d "$REPO/evals/oracles" ]; then
+if [ "$DENY" = 0 ] && [ -z "$SKIPPED" ] && [ -x "$FALSIFY" ] && [ -d "$REPO/evals/oracles" ]; then
   for D in "$REPO/evals/oracles"/*/; do
     [ -d "$D/fixtures/mutants" ] || continue
     DOM="$(basename "$D")"
@@ -154,7 +170,7 @@ fi
 
 # ── 2. Corpus regression gate ─────────────────────────────────────────────────
 #    A case the gates once caught must still be caught (CI-inversion guard).
-if [ "$DENY" = 0 ] && [ -x "$CORPUS" ] && [ -f "$REPO/evals/corpus/INDEX.json" ]; then
+if [ "$DENY" = 0 ] && [ -z "$SKIPPED" ] && [ -x "$CORPUS" ] && [ -f "$REPO/evals/corpus/INDEX.json" ]; then
   OUT="$( cd "$REPO" && CORPUS_DIR="$REPO/evals/corpus" ORACLES_DIR="$REPO/evals/oracles" "$CORPUS" run 2>&1 )"; rc=$?
   # honest detail: the corpus pass count "N/M", read from the runner's MACHINE-READABLE
   # contract line (`corpus-catch-rate: N/M`, column 0) — never scraped from the human
@@ -188,15 +204,16 @@ if [ "$HAVE_JQ" = 1 ]; then
   GATES_ARR="$(printf '%s' "$GATES_NDJSON" | jq -sc '.' 2>/dev/null || echo '[]')"
   VERDICT_JSON="$(jq -cn --arg v "$VERDICT" --arg ph "$PHASE" --arg ts "$TS" \
          --arg gate "$FAIL_GATE" --arg file "$TOP_FILE" --arg reasons "$REASONS" \
-         --argjson gates "$GATES_ARR" \
+         --argjson gates "$GATES_ARR" --argjson skipped "[$SKIPPED]" \
     '{verdict:$v, phase:$ph, ts:$ts, gate:($gate // ""), file:$file,
-      reasons: ($reasons | if . == "" then [] else split("\n") end), gates:$gates}' \
+      reasons: ($reasons | if . == "" then [] else split("\n") end), gates:$gates}
+     + (if $skipped == [] then {} else {skipped:$skipped} end)' \
     2>/dev/null || true)"
 fi
 if [ -z "$VERDICT_JSON" ]; then
   # jq-less fallback: a minimal, valid one-line object. gates:[] (structured recording needs jq).
-  VERDICT_JSON="$(printf '{"verdict":"%s","phase":"%s","ts":"%s","gate":"%s","file":"%s","gates":[]}' \
-    "$VERDICT" "$PHASE" "$TS" "$FAIL_GATE" "$TOP_FILE")"
+  VERDICT_JSON="$(printf '{"verdict":"%s","phase":"%s","ts":"%s","gate":"%s","file":"%s","gates":[]%s}' \
+    "$VERDICT" "$PHASE" "$TS" "$FAIL_GATE" "$TOP_FILE" "${SKIPPED:+,\"skipped\":[$SKIPPED]}")"
 fi
 printf '%s\n' "$VERDICT_JSON" > "$VFILE" 2>/dev/null || true
 

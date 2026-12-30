@@ -963,6 +963,9 @@ CB_ALOG="$CB_ROOT/agy.log"
 mkdir -p "$CB_HOME" "$CB_HH" "$CB_WS/.planning" "$CB_STUB"
 touch "$CB_HH/setup-done"
 git -C "$CB_WS" init -q
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" trust_repo "$CB_WS"
 git -C "$CB_WS" config user.email "cb@test.local"
 git -C "$CB_WS" config user.name "CB Test"
 printf 'hello\n' > "$CB_WS/README.md"
@@ -1077,6 +1080,7 @@ mkdir -p "$LG_HOME" "$LG_HH" "$LG_WS/.planning/journal" "$LG_WS/.claude/rules" "
 mkdir -p "$LG_HOME/.claude/projects/$LG_SLUG/memory"
 touch "$LG_HH/setup-done"
 git -C "$LG_WS" init -q
+HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" trust_repo "$LG_WS"
 git -C "$LG_WS" config user.email "lg@test.local"
 git -C "$LG_WS" config user.name "LG Test"
 printf 'base\n' > "$LG_WS/README.md"

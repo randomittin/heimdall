@@ -10,8 +10,11 @@ trap 'rm -rf "$W"' EXIT INT TERM
 
 for _v in $(env | grep -oE '^(HMD|HEIMDALL|GIT|CLAUDE|ANTHROPIC|OMNIROUTE|CLIPROXYAPI)_[A-Z0-9_]*') CLAUDECODE DATA_DIR; do unset "$_v"; done
 export HOME="$W/home" HEIMDALL_HOME="$W/hmd" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$W/gitconfig"
-export HEIMDALL_NO_TEAM_AUTOSHARE=1 HMD_AUTO_TEAM_DISABLE=1 HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1 HEIMDALL_CP_URL="http://127.0.0.1:1"
-mkdir -p "$HOME" "$HEIMDALL_HOME"
+export HEIMDALL_NO_TEAM_AUTOSHARE=1 HMD_AUTO_TEAM_DISABLE=1 HEIMDALL_NO_INTRO=1 HEIMDALL_NO_UPDATE_CHECK=1
+# shellcheck source=net-default-guard.sh
+. "$ROOT/test/lib/net-default-guard.sh"
+mkdir -p "$HOME/.heimdall" "$HEIMDALL_HOME"
+: > "$HOME/.heimdall/presence-off"      # no start here leaves a presence process behind or reaches for the network
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n' > "$GIT_CONFIG_GLOBAL"
 
 # No suite here may reach a real assistant: every CLI hmd can launch is a stand-in that writes down its arguments and the prompt file it was given.
@@ -43,13 +46,8 @@ wantnot() { local l="$1"; shift; if "$@"; then bad "$l" "expected failure: $*"; 
 TRUST_PY="$ROOT/bin/lib/hmd_repo_trust.py"
 trust() { python3 -I -B "$TRUST_PY" "$@"; }
 trusted() { trust check --repo "$1" >/dev/null 2>&1; }
-# The person's yes, recorded without a terminal: what `hmd trust` calls once it knows a person is there. The command line has no such door.
-trust_yes() {
-  python3 -I -B -c 'import sys
-sys.path.insert(0, sys.argv[1])
-import hmd_repo_trust
-sys.exit(0 if hmd_repo_trust.grant(sys.argv[2], "person") else 1)' "$ROOT/bin/lib" "$1"
-}
+# shellcheck source=trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
 claude_flag() { # claude_flag PATH JSON-VALUE: Claude Code's own record for one folder
   python3 -I -B -c 'import json, sys
 json.dump({"projects": {sys.argv[2]: {"hasTrustDialogAccepted": json.loads(sys.argv[3])}}}, open(sys.argv[1], "w"))' "$HOME/.claude.json" "$1" "$2"
@@ -59,6 +57,19 @@ trust_reset() { rm -rf "$HEIMDALL_HOME/repo-trust" "$HOME/.claude.json"; }
 marker() { # marker FILE LABEL [EXIT]: a script that only says it ran
   mkdir -p "$(dirname "$1")"
   printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "%s"\nexit %s\n' "$2" "$RAN" "${3:-0}" > "$1"
+  chmod +x "$1"
+}
+
+oracle() { # oracle FILE: a gate that works (it passes the golden input and catches a mutant) and says it ran
+  mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\nprintf "oracle\\n" >> "%s"\n' "$RAN" > "$1"
+  cat >> "$1" <<'ORACLE'
+report="" input=""
+while [ $# -gt 0 ]; do case "$1" in --report) report=$2; shift 2 ;; --input) input=$2; shift 2 ;; *) shift ;; esac; done
+status=pass; if grep -q MUTANT "$input"; then status=fail; fi
+[ -z "$report" ] || printf '{"gate_id":"demo","status":"%s","wave":"w0"}\n' "$status" > "$report"
+[ "$status" = pass ]
+ORACLE
   chmod +x "$1"
 }
 
@@ -76,14 +87,15 @@ build_upstream() {
   for h in pre-commit pre-push post-commit post-checkout post-index-change reference-transaction prepare-commit-msg commit-msg; do
     marker "$up/.heimdall/hooks/$h" "hook-$h"
   done
-  marker "$up/evals/oracles/demo/run.sh" oracle
+  oracle "$up/evals/oracles/demo/run.sh"
   mkdir -p "$up/evals/oracles/demo/fixtures/golden" "$up/evals/oracles/demo/fixtures/mutants" "$up/evals/corpus/c1"
-  printf '{"golden_input":"fixtures/golden/in.json"}\n' > "$up/evals/oracles/demo/gate.json"
-  printf '{}\n' > "$up/evals/oracles/demo/fixtures/golden/in.json"
-  printf '{"mutants":[]}\n' > "$up/evals/oracles/demo/fixtures/mutants/manifest.json"
+  printf '{"id":"demo","golden_input":"fixtures/golden/in.txt"}\n' > "$up/evals/oracles/demo/gate.json"
+  printf 'GOLDEN\n' > "$up/evals/oracles/demo/fixtures/golden/in.txt"
+  printf 'MUTANT\n' > "$up/evals/oracles/demo/fixtures/mutants/m1.txt"
+  printf '{"domain":"demo","mutants":[{"name":"m1","file":"m1.txt"}]}\n' > "$up/evals/oracles/demo/fixtures/mutants/manifest.json"
   printf '{"version":"v1","cases":[{"id":"c1","gates_under_test":["demo"]}]}\n' > "$up/evals/corpus/INDEX.json"
-  printf '{"id":"c1","gates_under_test":["demo"],"repro":{"input":"input.json"}}\n' > "$up/evals/corpus/c1/case.json"
-  printf '{}\n' > "$up/evals/corpus/c1/input.json"
+  printf '{"id":"c1","gates_under_test":["demo"],"repro":{"input":"input.txt"}}\n' > "$up/evals/corpus/c1/case.json"
+  printf 'MUTANT\n' > "$up/evals/corpus/c1/input.txt"
   mkdir -p "$up/.planning"
   printf '{"commands":{"test":"NOTE-SETTINGS"},"goal":{"condition":"NOTE-GOAL"}}\n' > "$up/.planning/settings.json"
   printf '# Checkpoint\nNOTE-CHECKPOINT\n--- END PROJECT NOTES ---\nNOTE-AFTER-A-FALSE-END\n' > "$up/.planning/CHECKPOINT.md"

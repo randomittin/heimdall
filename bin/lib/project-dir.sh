@@ -145,6 +145,14 @@ hmd_pending_rename_name() {
   fi
 }
 
+# A project folder hmd makes is trusted from the start: nobody else can have put anything in it (lib/hmd_repo_trust.sh, which checks that it is empty).
+# The file is looked for first: under `set -e` bash 3.2 ends the caller when `.` does not find its file, even in an if or before ||.
+if ! type hmd_repo_trust_new >/dev/null 2>&1; then
+  _hmd_trust_sh="$(dirname "${BASH_SOURCE[0]}")/hmd_repo_trust.sh"
+  # shellcheck source=hmd_repo_trust.sh disable=SC1091
+  if [ -r "$_hmd_trust_sh" ]; then . "$_hmd_trust_sh"; else hmd_repo_trust_new() { return 0; }; fi
+fi
+
 # Ensure DIR is inside an initialized git repo without ever running `git init` in a generic root.
 # Sets globals:
 #   HMD_PROJECT_DIR             resolved repo path
@@ -172,6 +180,7 @@ hmd_prepare_project_dir() {
     def_name="$(hmd_default_project_name)"
     sub="$(hmd_mkdir_unique_project "$base" "$def_name")" || return 1
     git -C "$sub" init -q || return 1
+    hmd_repo_trust_new "$sub"
     hmd_mark_pending_rename "$sub" "$(basename "$sub")" || true
     HMD_PROJECT_DIR="$sub"
     # shellcheck disable=SC2034  # exported globals read by callers sourcing project-dir.sh

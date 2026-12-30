@@ -6,6 +6,9 @@
 #   1. Installs git hooks via `core.hooksPath=.heimdall/hooks` so a repo's own
 #      user hooks are NOT clobbered — any pre-existing hooksPath/hooks is CHAINED
 #      (a prior pre-commit STILL runs, first, and its failure still blocks).
+#      In a repository the person has not trusted (`hmd trust`) core.hooksPath
+#      names a folder of hmd's own instead: the same hooks and gates run, and
+#      nothing the repository keeps in .heimdall/hooks does.
 #        pre-commit / pre-push : run the configured gates headless (heimdall-gate-run).
 #                                DENY = nonzero + a BIFRÖST block on stderr.
 #                                Escape: HMD_SKIP=1 git commit … (logs an unproven
@@ -38,6 +41,7 @@
 #
 # Usage:
 #   heimdall-init [--force]               install (or refresh) the hooks in the current repo
+#   heimdall-init --refresh-hooks         where hmd's hooks are installed: write them again where the trust answer puts them (nothing else)
 #   heimdall-init --agents-only           re-render ONLY the AGENTS.md fence (no hooks, no config)
 #   heimdall-init --no-cursor-statusline  skip the Cursor CLI statusline auto-registration step
 #   -h, --help
@@ -56,11 +60,12 @@ while [ -h "$SELF" ]; do
 done
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^# Exit:/p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # shellcheck disable=SC2034  # Accepted CLI flag for backwards compatibility
 FORCE=""
 AGENTS_ONLY=""
+REFRESH_ONLY=""
 NO_CURSOR_STATUSLINE=""
 NO_AGY_STATUSLINE=""
 # shellcheck disable=SC2034  # FORCE is retained with --force for caller compatibility
@@ -68,6 +73,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1; shift ;;
     --agents-only) AGENTS_ONLY=1; shift ;;
+    --refresh-hooks) REFRESH_ONLY=1; shift ;;
     --no-cursor-statusline) NO_CURSOR_STATUSLINE=1; shift ;;
     --no-agy-statusline) NO_AGY_STATUSLINE=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -82,6 +88,7 @@ if [ -r "$PROJ_LIB" ]; then
 fi
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[ -n "$REPO" ] || [ -z "$REFRESH_ONLY" ] || exit 0
 if [ -z "$REPO" ]; then
   if command -v hmd_prepare_project_dir >/dev/null 2>&1 && hmd_prepare_project_dir "$PWD"; then
     REPO="$HMD_PROJECT_DIR"
@@ -231,35 +238,72 @@ if [ -n "$AGENTS_ONLY" ]; then
   exit 1
 fi
 
+# ── which folder git takes its hooks from ─────────────────────────────────────
+# Trusted (lib/hmd_repo_trust.py): .heimdall/hooks in the working tree, as a relative path, which survives a move and which every worktree resolves for itself.
+# Whatever else the repository keeps in that folder runs too, which is why it takes the person's yes. Not trusted: a folder of hmd's own for this repository, outside
+# it, by its absolute path, that holds the hooks written below and nothing else. The gates run either way.
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_is_own() { return 1; }
+  hmd_repo_trust_where() { printf '%s\n' "$1"; }
+fi
 HOOKS_REL=".heimdall/hooks"
-HOOKS_DIR="$REPO/$HOOKS_REL"
+MAIN="$(hmd_repo_trust_where "$REPO")"
+OWN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/repo-trust/hooks"
+case "$OWN_ROOT" in /*) ;; *) OWN_ROOT="$PWD/$OWN_ROOT" ;; esac
+OWN_HOOKS="$OWN_ROOT/$(printf '%s' "$MAIN" | git hash-object --stdin)"
+TRUSTED=""
+if hmd_repo_trusted "$REPO"; then
+  TRUSTED=1; HOOKS_PATH="$HOOKS_REL"; HOOKS_DIR="$REPO/$HOOKS_REL"
+else
+  HOOKS_PATH="$OWN_HOOKS"; HOOKS_DIR="$OWN_HOOKS"
+fi
+
+# One of the folders hmd's own hooks live in, however it is written (a repository that was moved still names the one for its old place): never the "prior" one,
+# so never chained.
+is_own_hooks() {
+  case "$1" in "$HOOKS_REL"|"$REPO/$HOOKS_REL"|"$MAIN/$HOOKS_REL"|"$OWN_ROOT"/*) return 0 ;; esac
+  return 1
+}
 
 # ── CHAINING: capture the prior hooksPath BEFORE we take it over ───────────────
 # git resolves core.hooksPath relative to the repo root; the default is .git/hooks.
 PRIOR="$(git -C "$REPO" config --get core.hooksPath 2>/dev/null || true)"
-if [ -n "$PRIOR" ]; then
-  case "$PRIOR" in /*) PRIOR_ABS="$PRIOR" ;; *) PRIOR_ABS="$REPO/$PRIOR" ;; esac
-else
-  PRIOR_ABS="$REPO/.git/hooks"
-fi
+# A refresh is for a repository that has hmd's hooks. Anybody else's setting, or none, stays as it is.
+if [ -n "$REFRESH_ONLY" ] && ! is_own_hooks "$PRIOR"; then exit 0; fi
 # On re-init our own dir is already the hooksPath — do NOT record ourselves as the
 # chain target (that would drop the real prior hooks and never self-chain). Keep the
 # chain we saved the first time.
-if [ "$PRIOR_ABS" = "$HOOKS_DIR" ]; then
-  PRIOR_ABS="$(git -C "$REPO" config --get heimdall.prevHooksPath 2>/dev/null || echo "$REPO/.git/hooks")"
+if is_own_hooks "$PRIOR"; then
+  PRIOR="$(git -C "$REPO" config --get heimdall.prevHooksPath 2>/dev/null || true)"
+  if is_own_hooks "$PRIOR"; then PRIOR=""; fi
 fi
+case "$PRIOR" in
+  '') PRIOR_ABS="$REPO/.git/hooks" ;;
+  /*) PRIOR_ABS="$PRIOR" ;;
+  *)  PRIOR_ABS="$REPO/$PRIOR" ;;
+esac
 git -C "$REPO" config heimdall.prevHooksPath "$PRIOR_ABS"
-
-mkdir -p "$HOOKS_DIR"
 
 # The absolute plugin bin dir embedded into the generated hooks so they run
 # STANDALONE from a git-hook process with no reliance on PATH or a plugin runtime.
 PLUGIN_BIN="$BIN_DIR"
 
+# Where a generated hook looks for the gate runner, before PATH. Only hmd's own checkout, which may have been moved or renamed since, is also asked for its own
+# bin/heimdall-gate-run; in any other repository a file of that name is the repository's, and no replacement for hmd's.
+# shellcheck disable=SC2016  # the hook expands these, not this script
+RUNNERS='"$HMD_BIN/heimdall-gate-run"'
+# shellcheck disable=SC2016
+if hmd_repo_is_own "$REPO"; then RUNNERS="$RUNNERS"' "$REPO/bin/heimdall-gate-run"'; fi
+
+# hook_ready NAME FILE: FILE becomes the hook in one step. A commit in another worktree may be running the previous one.
+hook_ready() { chmod +x "$2" && mv -f "$2" "$HOOKS_DIR/$1"; }
+
 # ── emit the hooks ────────────────────────────────────────────────────────────
 # A shared gate hook body (pre-commit and pre-push are identical except the name).
 write_gate_hook() {
-  local name="$1" out="$HOOKS_DIR/$1"
+  local name="$1" out="$HOOKS_DIR/.$1.$$"
   cat > "$out" <<EOF
 #!/usr/bin/env bash
 # Generated by \`hmd init\` — Heimdall universal git core (Layer 0). Do not edit;
@@ -292,7 +336,7 @@ fi
 #    candidate, never the only one — a heimdall checkout that is moved or renamed
 #    still resolves the runner from its own repo, and a PATH install still works.
 GATE=""
-for _c in "\$HMD_BIN/heimdall-gate-run" "\$REPO/bin/heimdall-gate-run"; do
+for _c in $RUNNERS; do
   if [ -x "\$_c" ]; then GATE="\$_c"; break; fi
 done
 [ -n "\$GATE" ] || GATE="\$(command -v heimdall-gate-run 2>/dev/null || true)"
@@ -301,8 +345,8 @@ done
 #    unverifiable invariant is never allowed to read as a pass. Say what could not be
 #    resolved, then refuse — a gate that silently passes when it is absent is not a gate.
 if [ -z "\$GATE" ] || [ ! -x "\$GATE" ]; then
-  printf '\033[1;31m🛑 BIFRÖST — heimdall %s BLOCKED: cannot resolve the gate runner heimdall-gate-run (tried %s/heimdall-gate-run, %s/bin/heimdall-gate-run, and PATH) — the gates were NEVER EVALUATED, which is not a pass.\033[0m\n' \\
-    "\$HOOK" "\$HMD_BIN" "\$REPO" >&2
+  printf '\033[1;31m🛑 BIFRÖST — heimdall %s BLOCKED: cannot resolve the gate runner heimdall-gate-run (tried %s and PATH) — the gates were NEVER EVALUATED, which is not a pass.\033[0m\n' \\
+    "\$HOOK" "\$HMD_BIN" >&2
   printf '   reinstall with:  hmd init   ·   bypass explicitly (logged, never silent):  HMD_SKIP=1 git …\n' >&2
   exit 1
 fi
@@ -311,11 +355,11 @@ fi
 "\$GATE" --phase "\$HOOK" || exit \$?
 exit 0
 EOF
-  chmod +x "$out"
+  hook_ready "$name" "$out"
 }
 
 write_post_commit() {
-  local out="$HOOKS_DIR/post-commit"
+  local out="$HOOKS_DIR/.post-commit.$$"
   cat > "$out" <<EOF
 #!/usr/bin/env bash
 # Generated by \`hmd init\` — Heimdall presence beat (Layer 0). Never blocks.
@@ -347,7 +391,7 @@ if [ -n "\$PRES" ] && [ -x "\$PRES" ]; then
 fi
 exit 0
 EOF
-  chmod +x "$out"
+  hook_ready post-commit "$out"
 }
 
 # prepare-commit-msg — appends the hmd co-author trailer (CLAUDE.md "Commit
@@ -381,7 +425,7 @@ EOF
 # @runheimdall.dev is also the human owner's own author/committer address and
 # must never be touched.
 write_prepare_commit_msg() {
-  local out="$HOOKS_DIR/prepare-commit-msg"
+  local out="$HOOKS_DIR/.prepare-commit-msg.$$"
   cat > "$out" <<EOF
 #!/usr/bin/env bash
 # Generated by \`hmd init\` — Heimdall commit-attribution trailer (Layer 0). Do not
@@ -487,16 +531,25 @@ fi
 rm -f "\$TMP" 2>/dev/null
 exit 0
 EOF
-  chmod +x "$out"
+  hook_ready prepare-commit-msg "$out"
 }
 
-write_gate_hook pre-commit
-write_gate_hook pre-push
-write_post_commit
-write_prepare_commit_msg
+# install_hooks DIR: the four hooks in DIR, all of them or an error.
+install_hooks() {
+  HOOKS_DIR="$1"
+  mkdir -p "$HOOKS_DIR" && write_gate_hook pre-commit && write_gate_hook pre-push && write_post_commit && write_prepare_commit_msg
+}
 
-# ── take over the hooksPath (relative — portable across clones of THIS checkout) ─
-git -C "$REPO" config core.hooksPath "$HOOKS_REL"
+# The setting below is one for all worktrees, and the relative path means a different folder in each: from a linked worktree the main checkout gets its hooks too
+# (heimdall-hooks-link bridges the other worktrees to them).
+if ! install_hooks "$HOOKS_DIR" || { [ -n "$TRUSTED" ] && [ -d "$MAIN/.git" ] && ! [ "$MAIN" -ef "$REPO" ] && ! install_hooks "$MAIN/$HOOKS_REL"; }; then
+  echo "  hmd init: could not write the git hooks into $HOOKS_DIR" >&2
+  exit 1
+fi
+
+# ── take over the hooksPath ───────────────────────────────────────────────────
+git -C "$REPO" config core.hooksPath "$HOOKS_PATH"
+[ -z "$REFRESH_ONLY" ] || exit 0
 
 # ── keep the transient local state out of the repo's own git noise ─────────────
 # The file belongs to the repo, so the ONLY edit we ever make to a line we did not
@@ -578,7 +631,8 @@ fi
 # ── done — the watchman is keeping watch ───────────────────────────────────────
 printf '\n'
 printf "  ${G}${B}✓ Heimdall is watching this repo.${R}\n"
-printf "  ${D}hooks →${R} %s ${D}(pre-commit · pre-push · post-commit · prepare-commit-msg)${R}\n" "$HOOKS_REL"
+printf "  ${D}hooks →${R} %s ${D}(pre-commit · pre-push · post-commit · prepare-commit-msg)${R}\n" "$HOOKS_PATH"
+[ -n "$TRUSTED" ] || printf "  ${D}not trusted: the hooks, oracles and linters this repository brings stay off until you run${R} ${C}hmd trust${R}\n"
 if [ "$PRIOR_ABS" != "$REPO/.git/hooks" ] || { [ -x "$PRIOR_ABS/pre-commit" ] || [ -x "$PRIOR_ABS/pre-push" ] || [ -x "$PRIOR_ABS/post-commit" ]; }; then
   printf "  ${D}chained  →${R} %s ${D}(your existing hooks still run)${R}\n" "$PRIOR_ABS"
 fi

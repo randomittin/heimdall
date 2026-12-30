@@ -224,7 +224,7 @@ do_wrap() {
   local init_bin="$BIN_DIR/heimdall-init"
   if [ -x "$init_bin" ]; then
     if ( cd "$REPO" && "$init_bin" >/dev/null 2>&1 ); then
-      say "  ${G}✓${R} git hooks ${D}.heimdall/hooks (pre-commit · pre-push · post-commit)${R}\n"
+      say "  ${G}✓${R} git hooks ${D}%s (pre-commit · pre-push · post-commit)${R}\n" "$(git -C "$REPO" config --get core.hooksPath 2>/dev/null || true)"
       say "  ${G}✓${R} AGENTS.md ${D}fenced block — every coding agent reads that this repo is gated${R}\n"
     else
       die "hmd init failed inside $REPO — nothing was wrapped"

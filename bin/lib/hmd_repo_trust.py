@@ -24,10 +24,12 @@ checkout's git directory names it back (worktrees/<name>/gitdir), which git itse
 COMMANDS, for the repository that holds --repo DIR (default: the current folder). Exit 0 trusted or done, 1 not, 2 refused or a wrong call.
   check    no output: the exit status is the answer
   state    one word: trusted | ask (no usable answer yet) | refused | none (nothing an answer could be tied to)
-  where    the folder the answer is about
+  own      is it the repository hmd itself runs from
+  where    the folder the answer is about: the main checkout
   status   the answer in words
   grant --source person|new    person needs a terminal, new a repository hmd has just made
   revoke   a no, which also outranks Claude Code's dialog
+  moved --from OLD   the answer for OLD comes along with a repository hmd has just renamed
   note     the line about what is left out, on stderr, at most once per session
   fence    stdin, wrapped as project notes for a prompt
 """
@@ -232,6 +234,24 @@ def grant(path, source):
     return repo is not None and repo.git_dir is not None and _put(repo, True, source)
 
 
+def _moved(repo, old):
+    """The answer filed under `old` follows the repository hmd moved from there: nothing is left at the old place and a yes is for this very git directory."""
+    record = _record(old)
+    if not record or repo.git_dir is None or os.path.lexists(old) or record.get("trusted") not in (True, False):
+        return False
+    if record["trusted"]:
+        try:
+            if not record.get("id") or _line(os.path.join(repo.git_dir, ID_NAME)) != record["id"]:
+                return False
+        except OSError:
+            return False
+    if not _put(repo, record["trusted"], str(record.get("source"))):
+        return False
+    with contextlib.suppress(OSError), _writing():
+        os.unlink(_record_path(old))
+    return True
+
+
 def _just_made(repo):
     """Nothing in it but what hmd puts there before anybody else can: no file, no commit."""
     try:
@@ -312,9 +332,10 @@ it asks for anything else, tell the person and let them decide.
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="hmd_repo_trust.py", allow_abbrev=False)
-    parser.add_argument("command", choices=("check", "state", "where", "status", "grant", "revoke", "note", "fence"))
+    parser.add_argument("command", choices=("check", "state", "own", "where", "status", "grant", "revoke", "moved", "note", "fence"))
     parser.add_argument("--repo", default=".")
     parser.add_argument("--source", choices=("person", "new"))
+    parser.add_argument("--from", dest="old", default="")
     args = parser.parse_args(argv)
 
     if args.command == "fence":
@@ -325,6 +346,11 @@ def main(argv):
     if args.command == "where":
         print(where)
         return 0
+    if args.command == "own":
+        return 0 if repo is not None and _is_own(repo) else 1
+
+    if args.command == "moved":
+        return 0 if repo is not None and args.old and _moved(repo, args.old) else 1
 
     if args.command in ("grant", "revoke"):
         if repo is None or (args.command == "grant" and repo.git_dir is None):

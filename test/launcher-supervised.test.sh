@@ -117,6 +117,10 @@ printf '{"parallelism": 4}\n' > "$WORK_PLANNED/.planning/settings.json"
 printf 'current_phase: 2\n' > "$WORK_PLANNED/.planning/STATE.md"
 printf '{"goal": {"condition": "the tests pass"}}\n' > "$WORK_PLANNED/heimdall-state.json"
 git -C "$WORK_PLANNED" init -q 2>/dev/null
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+HOME="$HOME_DIR" HEIMDALL_HOME="$HOME_DIR/.heimdall" trust_repo "$WORK_PLANNED"
+cp "$REPO/bin/lib/hmd_repo_trust.sh" "$REPO/bin/lib/hmd_repo_trust.py" "$FAKE/bin/lib/"      # without them the launcher takes no repository as trusted
 printf '#!/bin/sh\necho SAFE\n' > "$STUBS/gate"
 printf '#!/bin/sh\necho "hmd 2.4.2 2.4.3"\n' > "$STUBS/pending"
 printf '#!/bin/sh\nexit 0\n' > "$STUBS/ckpt"
