@@ -2,7 +2,7 @@
 """Coding tasks through the real one-shot session, `hmd via local "task"`, one at a time. Python 3.7+, stdlib only.
 
   local_bench.py --selfcheck                      every task: its solution passes the hidden check, doing nothing and each wrong answer fail (no session)
-  local_bench.py --work DIR --arm A [--arm B] --split dev|held|all [--task NAME] [--repeat N]
+  local_bench.py --work DIR --arm A [--arm B] --split dev|held|fresh|all [--task NAME] [--repeat N]
   local_bench.py --work DIR --report              the table so far
   local_bench.py --work DIR --regrade             run the hidden checks again on the repositories the jobs left, after a check was corrected
   local_bench.py --work DIR --fake solution|nothing ...   the same sessions against a scripted server instead of a model
@@ -342,12 +342,11 @@ def report(results):
         print("no results yet")
         return
     arms = [arm for arm in ARMS if any(row["arm"] == arm for row in results)]
-    for split in ("dev", "held"):
+    for split, title in (("dev", "DEV (the prompt may be tuned on these; do not report them)"), ("held", "HELD-OUT"), ("fresh", "FRESH")):
         rows = [row for row in results if row["split"] == split]
         if not rows:
             continue
-        print("\n%s%s" % ("HELD-OUT" if split == "held" else "DEV (the prompt may be tuned on these; do not report them)",
-                          "  (scripted server, not a model)" if any(row["fake"] for row in rows) else ""))
+        print("\n%s%s" % (title, "  (scripted server, not a model)" if any(row["fake"] for row in rows) else ""))
         print("%-21s %9s %9s %8s %9s %9s %8s %7s %9s" % ("arm", "pass", "clean", "seconds", "tokens", "peak ctx", "tool err", "extra", "committed"))
         for arm in arms:
             mine = [row for row in rows if row["arm"] == arm]
@@ -390,7 +389,8 @@ def selfcheck(tasks):
                 bad += not good
                 print("%s %-22s %-28s %s" % ("ok  " if good else "FAIL", task["name"], name,
                                              "" if good and should_pass else "; ".join(failures + ["unwanted " + path for path in extra])[:200]))
-    print("%d tasks (%d held out), %d wrong" % (len(tasks), sum(task["split"] == "held" for task in tasks), bad))
+    print("%d tasks (%d held out, %d fresh), %d wrong" % (len(tasks), sum(task["split"] == "held" for task in tasks),
+                                                    sum(task["split"] == "fresh" for task in tasks), bad))
     return 1 if bad else 0
 
 
@@ -409,7 +409,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work")
     parser.add_argument("--arm", action="append", choices=list(ARMS))
-    parser.add_argument("--split", choices=("dev", "held", "all"), default="all")
+    parser.add_argument("--split", choices=("dev", "held", "fresh", "all"), default="all")
     parser.add_argument("--task", action="append")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=1800, help="seconds for one session")
