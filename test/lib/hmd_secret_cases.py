@@ -272,4 +272,13 @@ rc, out = cli(repo, "--help")
 check(rc == 0 and all(w in out for w in ("set NAME", "list", "run NAME", "push NAME", "gh secret set")), "--help shows the four verbs and the stdin patterns", out)
 rc, out = cli(repo, "get", "API_KEY")
 check(rc != 0 and val2 not in out, "there is no command that prints a value", out)
+
+# ── the agents are told, and the doc says how ──
+for prompt in ("heimdall.md", "heimdall-lean.md"):
+    rule = read(os.path.join(REPO, "agents", prompt))
+    check(all(w in rule for w in ("never go in the chat", "hmd secret set NAME", "hmd secret run NAME", "hmd secret push NAME")),
+          "agents/%s tells the agent never to ask for a key, and how to use one by name" % prompt)
+doc = read(os.path.join(REPO, "docs", "secret-paste-filter.md"))
+check(all(w in doc for w in ("hmd secret set", "hmd secret list", "hmd secret run", "hmd secret push", "wrangler secret put")),
+      "docs/secret-paste-filter.md documents the safe way")
 print("CASES-DONE")

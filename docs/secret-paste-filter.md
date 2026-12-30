@@ -128,6 +128,31 @@ Because (b) is impossible, seamless substitution cannot be built. The honest des
 Less seamless than substitution, but it genuinely prevents transmission — which
 substitution-by-hook cannot do at all, because it does not exist.
 
+## Keeping a key out of the chat: `hmd secret`
+
+The safe way is to never paste the value: keep it in the project's `.env` and refer to it by name.
+
+| Command | What it does |
+|---|---|
+| `hmd secret set NAME` | You type or paste the value at your own terminal (hidden). Writes `.env` at the git root with mode 0600, makes git ignore it, refuses when `.env` is tracked, updates an existing NAME. Editing `.env` by hand works too. |
+| `hmd secret list` | The names in `.env`, never the values. |
+| `hmd secret run NAME[,NAME2] -- command` | Puts the values in that one command's environment and masks them (also base64, hex, percent and JSON forms) in what it prints. |
+| `hmd secret push NAME user@host:/path/.env` | Sends the value over ssh stdin, never as an argument; the remote file is 0600 and the line is updated, not repeated. |
+
+For a tool that reads a secret from stdin, go through `run` (`printf` is a shell builtin, so the value is in no process's arguments):
+
+```
+hmd secret run X -- sh -c 'printf %s "$X" | gh secret set X'
+hmd secret run X -- sh -c 'printf %s "$X" | wrangler secret put X'
+hmd secret run X -- sh -c 'printf %s "$X" | vercel env add X production'
+hmd secret run X -- sh -c 'printf %s "$X" | docker login -u USER --password-stdin'
+hmd secret run X -- sh -c 'printf %s "$X" | kubectl create secret generic app --from-file=X=/dev/stdin'
+```
+
+No command prints a value, and `secret-read-guard` still blocks reading `.env`, also behind `hmd secret run … -- cat .env`. Masking cannot catch
+a command that transforms a value before printing it (reverses or encrypts it) or sends it somewhere itself, and `run` gives the command pipes,
+not a terminal, for its output.
+
 ## Limitations — read this before trusting the filter
 
 - **Nothing client-side can un-send a value already transmitted.** If a secret was
