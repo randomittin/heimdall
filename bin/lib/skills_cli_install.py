@@ -69,6 +69,7 @@ LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
 import hmd_profile  # noqa: E402
 import plugin_segment  # noqa: E402
+import plugin_sources  # noqa: E402
 import plugin_suggest  # noqa: E402
 import skills_config  # noqa: E402
 import skills_lock  # noqa: E402
@@ -143,7 +144,7 @@ def ref_of(entry):
 
 def source_of(doc, entry):
     if entry["kind"] == "plugin":
-        return doc["marketplaces"].get(entry["marketplace"], {}).get("source", "unknown")
+        return entry.get("real_source") or doc["marketplaces"].get(entry["marketplace"], {}).get("source", "unknown")
     if entry["kind"] == "bundled":
         return "bundled"  # as skills_cli_read.declared gives it
     return "github.com/" + entry["repo"]
@@ -306,12 +307,34 @@ def run_install(entry, env):
     offset = os.path.getsize(path) if path and os.path.exists(path) else 0
     if entry["kind"] == "plugin":
         done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "plugin", entry["ref"].split("@")[0], entry["marketplace"], VIA,
-                                         entry.get("real_source", "")], env)
+                                         entry.get("confirmed_source", "")], env)
         kind, name = "plugin", entry["ref"]
     else:
         done = run_bash(INSTALL_SCRIPT, [RECEIPT_SH, "skill", entry["id"], os.path.expanduser("~/.claude/skills"), VIA, entry["repo"]], env)
         kind, name = "skill", entry["id"]
     return done.returncode, (receipt_line(path, offset, kind, name) if done.returncode == 0 and path else None)
+
+
+def terminal():
+    """A person at a terminal who can see a question. HMD_SKILLS_ASSUME=tty, which pretends one, is not honoured here."""
+    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) and os.environ.get("HMD_SKILLS_ASSUME") != "notty"
+
+
+def confirm_source(ident, real, listed):
+    """A plugin of hmd's own marketplace, registered here from somewhere else, is installed only on a yes given at a terminal to a
+    question that names that source: no flag and nothing in the environment answers it."""
+    name = plugin_suggest.OWN_MARKETPLACE
+    what = "the marketplace %s on this machine comes from %s, not from %s" % (name, real, listed)
+    if real == plugin_sources.UNTOLD:  # nothing to name, so nothing to confirm
+        warn("not installing %s: %s. Remove it (claude plugin marketplace remove %s) and add it again." % (ident, what, name))
+        return False
+    if not terminal():
+        warn("not installing %s: %s. Remove it (claude plugin marketplace remove %s), or run this at a terminal to confirm that "
+             "source." % (ident, what, name))
+        return False
+    sys.stderr.write("\n  hmd: %s, and a plugin runs code on this machine. Install %s from there? [y/N] " % (what, ident))
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
 def install_one(doc, entry, yes, present):
@@ -326,7 +349,21 @@ def install_one(doc, entry, yes, present):
     if ident in present:
         print("%s is already installed" % ident)
         return "already"
-    outcome, basis = ask_consent(entry, yes)
+    foreign_own = ""
+    if entry["kind"] == "plugin":
+        listed = plugin_suggest.listed_source(doc, entry["marketplace"])
+        # The file, not the CLI: nothing is started before consent. The installer asks the CLI again (hmd_install_known_plugin).
+        real, ok = plugin_sources.check(entry["marketplace"], listed, cli=False)
+        entry = dict(entry, real_source=real)
+        if not ok and entry["marketplace"] == plugin_suggest.OWN_MARKETPLACE:
+            foreign_own = real
+    if foreign_own:
+        if not confirm_source(ident, foreign_own, listed):
+            return "refused"
+        entry["confirmed_source"] = foreign_own
+        outcome, basis = "proceed", "prompt"
+    else:
+        outcome, basis = ask_consent(entry, yes)
     if outcome == "error":
         warn("the consent gate (%s) gave no answer: nothing was installed" % CONSENT_SH)
         return "failed"
@@ -503,7 +540,9 @@ def cmd_suggest(args):
     else:
         print("no skills to suggest: what is recommended here is installed or declined")
     if own:  # a block of its own: the first line's count (the launch nudge reads it) stays the project's
-        print("%d optional plugin(s) of hmd's own:" % len(own))
+        elsewhere = own[0][0].get("foreign")
+        heading = "the marketplace heimdall, registered here from %s" % elsewhere if elsewhere else "hmd's own"
+        print("%d optional plugin(s) of %s:" % (len(own), heading))
         for entry, label in own:
             print(row(doc, entry, label))
     if put_back:
@@ -633,6 +672,10 @@ def main(argv):
         parser.error("install takes one skill id or --recommended, not both and not neither")
     try:
         return HANDLERS[args.command](args)
+    except KeyboardInterrupt:  # at a question: nothing was answered, so nothing is installed or recorded
+        sys.stderr.write("\n")
+        warn("cancelled")
+        return 130
     except skills_resolver.ResolverError as exc:
         warn(str(exc))
         return 1

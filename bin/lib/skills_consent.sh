@@ -80,6 +80,9 @@ _HMD_SC_PY_LOOKUP='import json, os, re, sys
 def clean(value, cap):
     return re.sub(r"[^ -~]", "?", value).strip()[:cap] if isinstance(value, str) else ""
 
+def listed(market):
+    return market["source"] + ("#" + market["pin"] if market.get("pin") else "")
+
 rows = []
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
@@ -88,7 +91,7 @@ try:
         if entry["id"] == sys.argv[2]:
             repo = entry.get("repo")
             if entry["kind"] == "plugin":
-                source = doc["marketplaces"][entry["marketplace"]]["source"]
+                source = listed(doc["marketplaces"][entry["marketplace"]])
             else:
                 source = "github.com/" + repo if repo else None
             rows = [entry["kind"], entry.get("ref") or repo, source, entry.get("why")]
@@ -96,13 +99,13 @@ try:
     if not rows:  # a plugin the entries do not list: named by the `suggest` block, or one of hmd own marketplace
         for item in doc.get("suggest", []):
             if item["id"] == sys.argv[2] and "ref" in item:
-                rows = ["plugin", item["ref"], doc["marketplaces"][item["marketplace"]]["source"], item["does"]]
+                rows = ["plugin", item["ref"], listed(doc["marketplaces"][item["marketplace"]]), item["does"]]
         own = os.path.join(os.path.dirname(sys.argv[1]), ".claude-plugin", "marketplace.json")
         if not rows and sys.argv[2] != "hmd" and os.path.isfile(own):
             with open(own, encoding="utf-8") as handle:
                 for item in json.load(handle)["plugins"]:
                     if item["name"] == sys.argv[2]:
-                        rows = ["plugin", item["name"] + "@heimdall", doc["marketplaces"]["heimdall"]["source"], item.get("description")]
+                        rows = ["plugin", item["name"] + "@heimdall", listed(doc["marketplaces"]["heimdall"]), item.get("description")]
 except Exception as exc:
     sys.exit("skills-consent: cannot read the manifest %s: %s" % (sys.argv[1], type(exc).__name__))
 for value in rows:
@@ -127,12 +130,20 @@ _hmd_sc_scope_of() {
   return 0
 }
 
-# ID -> _HMD_SC_KIND / _REF / _SOURCE / _WHY from the manifest; all empty when it does not list the id.
+# ID -> _HMD_SC_KIND / _REF / _SOURCE / _WHY from the manifest; all empty when it does not list the id. A plugin's _SOURCE is what
+# the CLI really has registered under its marketplace's name; _LISTED then holds hmd's, when the two differ.
 _hmd_sc_lookup() {
-  local out=""
-  _HMD_SC_KIND=""; _HMD_SC_REF=""; _HMD_SC_SOURCE=""; _HMD_SC_WHY=""
+  local out="" real=""
+  _HMD_SC_KIND=""; _HMD_SC_REF=""; _HMD_SC_SOURCE=""; _HMD_SC_WHY=""; _HMD_SC_LISTED=""
   out="$(python3 -I -c "$_HMD_SC_PY_LOOKUP" "$_HMD_SKILLS_MANIFEST" "$1")" || return 0
   { IFS= read -r _HMD_SC_KIND || true; IFS= read -r _HMD_SC_REF || true; IFS= read -r _HMD_SC_SOURCE || true; IFS= read -r _HMD_SC_WHY || true; } <<<"$out"
+  if [ "$_HMD_SC_KIND" = plugin ] && [ -f "$_HMD_SKILLS_LIB_DIR/plugin_sources.py" ]; then
+    real="$(python3 -I "$_HMD_SKILLS_LIB_DIR/plugin_sources.py" "${_HMD_SC_REF##*@}" "$_HMD_SC_SOURCE" --file 2>/dev/null)" || real=""
+    case "$real" in
+      "foreign "*) _HMD_SC_LISTED="$_HMD_SC_SOURCE"; _HMD_SC_SOURCE="${real#foreign }" ;;
+      "listed "*) _HMD_SC_SOURCE="${real#listed }" ;;
+    esac
+  fi
   return 0
 }
 
@@ -246,7 +257,7 @@ _hmd_sc_prompt() {
   fi
   _hmd_sc_lookup "$1"
   header="hmd: install skill $1"
-  if [ -n "$_HMD_SC_REF" ]; then header="$header ($_HMD_SC_REF${_HMD_SC_SOURCE:+, from $_HMD_SC_SOURCE})"; fi
+  if [ -n "$_HMD_SC_REF" ]; then header="$header ($_HMD_SC_REF${_HMD_SC_SOURCE:+, from $_HMD_SC_SOURCE}${_HMD_SC_LISTED:+, NOT the listed $_HMD_SC_LISTED})"; fi
   header="$header?"
   if [ -n "$_HMD_SC_WHY" ]; then header="$header $_HMD_SC_WHY"; fi
   if [ "${HMD_SKILLS_ASSUME:-}" = tty ]; then

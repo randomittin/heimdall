@@ -32,7 +32,6 @@ case "$src" in *"#$3") ;; *) exit 1 ;; esac
 
 SOURCE_SCRIPT = '. "$1" && hmd_marketplace_source "$2"'
 ADD_SCRIPT = '. "$1" && hmd_marketplace_add "$2" "$3"'
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # this install: bin/lib is two below it
 
 
 def find(doc, ident):
@@ -48,19 +47,13 @@ def sha_pinned(doc, entry):
 
 
 def marketplace(name):
-    """-> (what the CLI has registered under `name`, or None when nothing is; why nothing may be installed from it unasked, or '')."""
+    """-> (the source the CLI has registered under `name`, "" when none is; why nothing may be installed from it unasked, or '')."""
     done = install.run_bash(SOURCE_SCRIPT, [install.RECEIPT_SH, name], dict(os.environ), capture=True)
-    repo, _, pin = (done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else "").partition("#")
-    try:
-        found = plugin_sources.registered(name)
-    except plugin_sources.Unknown as exc:
-        return None, "where the marketplace %s comes from cannot be told (%s)" % (name, install.plain(str(exc)))
-    if found is None:
-        return None, ""
-    if repo and plugin_sources.trusted(found, repo, ROOT if name == plugin_suggest.OWN_MARKETPLACE else None, pin):
-        return found, ""
-    return None, "the marketplace %s on this machine comes from %s, not from %s" % (
-        name, install.plain(plugin_sources.describe(found)), repo or "a listed source")
+    listed = done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+    real, ok = plugin_sources.check(name, listed, strict=True)
+    if ok:
+        return real, ""
+    return real, "the marketplace %s on this machine comes from %s, not from %s" % (name, real, listed or "a listed source")
 
 
 def permission(ident):
@@ -80,12 +73,6 @@ def permission(ident):
     if "allowlist" in (said, stored) and ident not in skills_config.resolve("allowlist"):
         return "ask", "consent is allowlist and it is not on the list"
     return "go", ""
-
-
-def terminal():
-    """A person at a terminal who can see the question. The seam that pretends one is not honoured here, only the one that says
-    there is none."""
-    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)) and os.environ.get("HMD_SKILLS_ASSUME") != "notty"
 
 
 def settle():
@@ -136,13 +123,13 @@ def unblock(ident, reason):
                      "hmd plugins install %s --yes" % (ident, ident))
         return install.EXIT["deferred"]
     name = entry["marketplace"]
-    found, refusal = marketplace(name)
+    real, refusal = marketplace(name)
     if refusal:
         install.warn("not installing %s: %s (claude plugin marketplace remove %s removes it)" % (ident, refusal, name))
         return install.EXIT["refused"]
     verdict, why = permission(ident)
     if verdict == "settle":
-        if not terminal():
+        if not install.terminal():
             install.warn("not installing %s unasked: no answer is recorded, and an ask stored by an older hmd may be yours. Ask the "
                          "person, then run: hmd plugins unblock on (install what a blocked task needs) or hmd plugins unblock off "
                          "(ask each time); for this one only: hmd plugins install %s --yes" % (ident, ident))
@@ -155,21 +142,20 @@ def unblock(ident, reason):
         os.environ.pop("HMD_SKILLS_YES", None)  # nothing in the environment says yes here, or pretends a terminal
         if os.environ.get("HMD_SKILLS_ASSUME") == "tty":
             del os.environ["HMD_SKILLS_ASSUME"]
-        source = plugin_sources.describe(found) if found else ""
-        outcome = install.install_one(doc, dict(entry, real_source=source), False, present)
+        outcome = install.install_one(doc, entry, False, present)
         if outcome == "deferred":
             install.warn("consent required to install %s: ask the person, then run: hmd plugins install %s --yes" % (ident, ident))
         return install.EXIT[outcome]
     who = plugin_suggest.maker_of(entry) if own else "%s; %s" % (plugin_suggest.maker_of(entry), plugin_suggest.origin_of(doc, entry))
     print("hmd: installing %s to unblock (%s): %s; by %s; it runs code on this machine. Undo: hmd plugins remove %s"
           % (ident, reason, plugin_suggest.does_of(entry), who, ident), flush=True)
-    if found is None:  # not added yet: add the listed source, then look at what was registered
+    if not real:  # not added yet: add the listed source, then look at what was registered
         install.run_bash(ADD_SCRIPT, [install.RECEIPT_SH, name, install.VIA], dict(os.environ))
-        found, refusal = marketplace(name)
-        if found is None:
+        real, refusal = marketplace(name)
+        if refusal or not real:
             install.warn("not installing %s: %s" % (ident, refusal or "the marketplace %s was not added" % name))
             return install.EXIT["refused"]
-    entry = dict(entry, real_source=plugin_sources.describe(found))
+    entry = dict(entry, real_source=real)
     os.environ.update(HMD_INSTALL_WHY_RULE="unblock", HMD_INSTALL_WHY_EVIDENCE=reason, HMD_SKILLS_CONSENT_BASIS="unblock")
     status, receipt = install.run_install(entry, dict(os.environ))
     install.write_row(doc, entry, "failed" if status else "installed", "unblock", receipt)

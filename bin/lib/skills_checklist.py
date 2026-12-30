@@ -62,7 +62,8 @@ def show(groups):
         sys.stderr.write("\n  %s\n" % title)
         for entry in entries:
             number += 1
-            sys.stderr.write("  %2d) %-*s  %s\n" % (number, width, entry["id"], install.shown_why(entry)))
+            note = " (from %s)" % entry["foreign"] if entry.get("foreign") else ""  # not where hmd lists it from
+            sys.stderr.write("  %2d) %-*s  %s%s\n" % (number, width, entry["id"], install.shown_why(entry), note))
     sys.stderr.write("\n")
 
 
@@ -100,7 +101,7 @@ def main(argv):
         return 2
     try:
         doc = skills_resolver.load_manifest(install.MANIFEST)
-        recommended, left_out = offered(doc)
+        recommended, left_out = offered(install.known(doc))
         here = for_project(doc, {entry["id"] for entry in recommended + left_out})
     except Exception as exc:  # reported with a non-zero status, never a traceback: the launcher falls back to its one question
         sys.stderr.write("skills checklist: %s: %s\n" % (type(exc).__name__, exc))
@@ -112,7 +113,11 @@ def main(argv):
     entries = [entry for _, group in groups for entry in group]
     ids = [entry["id"] for entry in entries if ID_RE.fullmatch(entry["id"])]
     show(groups)
-    action, numbers = ask(len(entries))
+    try:
+        action, numbers = ask(len(entries))
+    except KeyboardInterrupt:  # nothing was picked
+        sys.stderr.write("\n")
+        return 130
     print("listed " + " ".join(ids))
     if action == "pick":
         print("pick " + " ".join(entries[number - 1]["id"] for number in numbers if ID_RE.fullmatch(entries[number - 1]["id"])))

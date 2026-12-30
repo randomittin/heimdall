@@ -34,6 +34,7 @@ sys.dont_write_bytecode = True
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
 import plugin_segment  # noqa: E402
+import plugin_sources  # noqa: E402
 import skills_config  # noqa: E402
 import skills_manifest  # noqa: E402
 import skills_resolver  # noqa: E402
@@ -133,6 +134,30 @@ def own_entries(path=MARKETPLACE):
     return found
 
 
+def listed_source(doc, name):
+    """"owner/repo[#ref]" of marketplace `name` as the manifest lists it, or ""."""
+    market = doc["marketplaces"].get(name) or {}
+    source, pin = market.get("source") or "", market.get("pin") or ""
+    return "%s#%s" % (source, pin) if source and pin else source
+
+
+def as_registered(doc, entry, seen):
+    """`entry` as this machine has it: when the marketplace registered under its name is not the one hmd lists, "foreign" says
+    where it comes from, and a plugin from there is not called hmd's own."""
+    name = entry.get("marketplace")
+    if entry["kind"] != "plugin" or not name:
+        return entry
+    if name not in seen:
+        real, ok = plugin_sources.check(name, listed_source(doc, name), cli=False)  # a file read: the prompt hook comes here
+        seen[name] = "" if ok else real
+    if not seen[name]:
+        return entry
+    entry = dict(entry, foreign=seen[name])
+    if entry.get("hint"):
+        entry["hint"] = dict(entry["hint"], own=False, maker="")
+    return entry
+
+
 def all_entries(doc, marketplace=MARKETPLACE):
     """Every entry a plugin command knows: the manifest's (each with its `suggest` hint, or none), then the plugins only the
     `suggest` block names, then hmd's own. An id is listed once; the manifest wins."""
@@ -144,7 +169,9 @@ def all_entries(doc, marketplace=MARKETPLACE):
             taken.add(ident)
             merged.append({"id": ident, "kind": "plugin", "ref": hint["ref"], "marketplace": hint["marketplace"], "install": True,
                            "tier": "extra", "why": hint["does"], "legacy": [], "explicit_consent": True, "hint": hint})
-    return merged + [entry for entry in own_entries(marketplace) if entry["id"] not in taken]
+    merged += [entry for entry in own_entries(marketplace) if entry["id"] not in taken]
+    seen = {}
+    return [as_registered(doc, entry, seen) for entry in merged]
 
 
 def _named(name, want):
@@ -241,9 +268,11 @@ def maker_of(entry):
 
 
 def origin_of(doc, entry):
-    """`source, pin` of a third-party entry, from the pinned manifest only."""
+    """`source, pin` of a third-party entry: the manifest's, or what is really registered here when that differs."""
     if entry["kind"] == "github-skill":
         return "source github.com/%s, pin none" % clean(entry["repo"], 80)
+    if entry.get("foreign"):
+        return "source %s, not the listed %s" % (entry["foreign"], listed_source(doc, entry.get("marketplace")) or "one")
     market = doc["marketplaces"].get(entry.get("marketplace"), {})
     return "source %s, pin %s" % (clean(market.get("source"), 80) or "unknown", clean(market.get("pin"), 40) or "none")
 
@@ -353,7 +382,7 @@ def important(doc, project, local):
         if has_files(entry, files) or (entry["tier"] == "detected" and installer.fired(doc, entry, project, files)):
             fits.append((entry, "this project's files call for it"))
         elif entry["tier"] == "own":
-            own.append((entry, "it is hmd's own"))
+            own.append((entry, "the marketplace heimdall lists it" if entry.get("foreign") else "it is hmd's own"))
         elif entry["tier"] == "recommended" and not auto:
             recommended.append((entry, "it is in the recommended set"))
     return fits + own + recommended
@@ -373,6 +402,8 @@ def refresh(project):
 
 def launch_line(entry):
     who = "" if (entry.get("hint") or {}).get("own") else " (third party)"
+    if entry.get("foreign"):
+        who = " (from %s)" % entry["foreign"]
     return "plugin: %s%s -> hmd plugins install %s   (never: hmd plugins no %s)" % (entry["id"], who, entry["id"], entry["id"])
 
 

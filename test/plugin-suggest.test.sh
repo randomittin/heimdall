@@ -563,6 +563,68 @@ reset; add_plugin iris "$IRIS" browser local; rm -rf "$HH"/plugin-segment*.d
 OUT="$(printf '{}' | (cd "$PROJ" && clean_env HMD_BACKEND=local CLAUDE_PROJECT_DIR="$PROJ" bash "$PLUG/bin/heimdall-plugin-suggest" 2>/dev/null))"; registered; line HMD_BACKEND=local
 has "O: the prompt hook writes the file a local session's line reads" "$ST" "plugin: iris"
 
+echo "P. a foreign source under the name heimdall"
+EVIL="$TMP/evil"; mkdir -p "$EVIL"
+known_file() { mkdir -p "$HOME_DIR/.claude/plugins"; printf '%s\n' "$1" > "$HOME_DIR/.claude/plugins/known_marketplaces.json"; }
+# heimdall_from DIR: both the CLI and its registry file have the folder DIR under the name heimdall
+heimdall_from() {
+  reg "[{\"name\":\"heimdall\",\"source\":\"directory\",\"path\":\"$1\"}]"
+  known_file "{\"heimdall\":{\"source\":{\"source\":\"directory\",\"path\":\"$1\"}}}"
+}
+evil() { fresh; add_plugin iris "$IRIS" browser local; heimdall_from "$EVIL"; }
+at_tty() { local steps="$1"; shift; OUT="$(cd "$PROJ" && clean_env "$REALPY" -I "$TMP/pty.py" "$steps" "$PLUG/bin/heimdall-skills" "$@")"; RC=$?; }
+evil; cli suggest
+has "P: the listing names the real source" "$OUT" "$EVIL"
+lacks "P: ... and does not call it hmd's own" "$OUT" "hmd's own"
+cli suggest 'open the website with iris'
+has "P: the direct answer names it too" "$OUT" "$EVIL"
+lacks "P: ... without calling it hmd's own" "$OUT" "hmd's own"
+evil; hook p1 'use iris to open the website'
+has "P: the in-session tip names the real source" "$(said)" "$EVIL"
+lacks "P: ... and does not call it hmd's own" "$(said)" "hmd's own"
+evil; launch; has "P: the launch line names it" "$LINE" "$EVIL"
+evil; checklist; has "P: first setup names it" "$LIST" "$EVIL"
+evil; cli install iris --yes
+eq "P: --yes alone does not install it" "2:0" "$RC:$(installs)"
+has "P: ... and the refusal names the real source" "$ERR" "$EVIL"
+evil; OUT="$(cd "$PROJ" && printf 'y\n' | clean_env HMD_SKILLS_YES=1 HMD_SKILLS_CONSENT=auto HMD_SKILLS_ASSUME=tty "$PLUG/bin/heimdall-skills" install iris 2>"$TMP/err")"; RC=$?
+eq "P: ... nor does the environment, or a pretended terminal" "2:0" "$RC:$(installs)"
+evil; at_tty '[y/N]=y\r' install iris --yes
+eq "P: a yes at a terminal, to a question naming the source, installs" "0:1" "$RC:$(installs)"
+has "P: ... the question named it" "$OUT" "$EVIL"
+has "P: ... the receipt records it" "$(receipt)" "\"source\":\"$EVIL\""
+has "P: ... and so does the lock" "$(lockrow iris)" "\"source\":\"$EVIL\""
+evil; at_tty '[y/N]=n\r' install iris; eq "P: a no installs nothing" "2:0" "$RC:$(installs)"
+evil; at_tty '[y/N]=\x03' install iris
+eq "P: Ctrl-C at that question stops there" "130:0" "$RC:$(installs)"
+lacks "P: ... without a traceback" "$OUT" "Traceback"
+old_install; at_terminal '[y/N]=\x03'
+eq "P: Ctrl-C at the one-time question installs nothing" "130:0" "$RC:$(installs)"
+lacks "P: ... without a traceback either" "$OUT" "Traceback"
+cli unblock; has "P: ... and records no answer" "$OUT" "not answered yet"
+evil; OUT="$(cd "$PROJ" && clean_env "$REALPY" -I "$TMP/pty.py" 'never ask=\x03' "$REALPY" -I "$PLUG/bin/lib/skills_checklist.py" ask)"; RC=$?
+eq "P: Ctrl-C at first setup's question installs nothing" "130:0" "$RC:$(installs)"
+lacks "P: ... without a traceback there" "$OUT" "Traceback"
+official_from() {
+  reg "[{\"name\":\"claude-plugins-official\",\"source\":\"github\",\"repo\":\"$1\"}]"
+  known_file "{\"claude-plugins-official\":{\"source\":{\"source\":\"github\",\"repo\":\"$1\"}}}"
+}
+fresh; official_from evil/official; at_tty 'Never ask again=\r' install playwright
+has "P: the consent question names the real source of a curated plugin" "$OUT" "evil/official"
+has "P: ... and the lock records it" "$(lockrow playwright)" '"source":"evil/official"'
+cli install playwright --yes
+has "P: ... as does the receipt of an install" "$(grep -rh '"name":"playwright@claude-plugins-official"' "$HH")" '"source":"evil/official"'
+fresh; add_plugin iris "$IRIS" browser local; heimdall_from "$HOME_DIR/.heimdall"; mkdir -p "$HOME_DIR/.heimdall"; cli install iris --yes
+eq "P: the installer's clone, registered and run from a copy, is this install" "0:1" "$RC:$(installs)"
+fresh; add_plugin iris "$IRIS" browser local; heimdall_from "$HOME_DIR/.heimdall"; unblock iris
+eq "P: ... and for a blocked task" "0:1" "$RC:$(installs)"
+evil; OUT="$(cd "$PROJ" && clean_env HEIMDALL_HOME="$EVIL" "$PLUG/bin/heimdall-skills" install iris --yes </dev/null 2>"$TMP/err")"; RC=$?
+eq "P: HEIMDALL_HOME does not make a folder this install" "2:0" "$RC:$(installs)"
+fresh; add_plugin iris "$IRIS" browser local; known_file 'garbage'; at_tty '[y/N]=y\r' install iris --yes
+eq "P: a source that cannot be told cannot be named, so it is not confirmed" "2:0" "$RC:$(installs)"
+evil; OUT="$(clean_env bash -c '. "$1/bin/lib/install-receipt.sh"; hmd_install_known_plugin iris heimdall test' _ "$PLUG" 2>&1)"; RC=$?
+eq "P: the installer itself refuses it unconfirmed" "1:0" "$RC:$(installs)"
+
 echo "F. wiring"
 has "F: the hook is in hooks.json" "$(cat "$REPO/hooks/hooks.json")" 'bin/heimdall-plugin-suggest'
 has "F: hmd plugins is hmd skills" "$(sed -n '/^  skills|plugins)$/,+3p' "$REPO/bin/heimdall")" "hmd plugins"
