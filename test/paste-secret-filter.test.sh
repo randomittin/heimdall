@@ -242,6 +242,28 @@ if command -v jq >/dev/null 2>&1; then
   grep -qF -- '{{HMD_SECRET' "$TMP/err.txt" && bad "the refusal still offers a stored reference" || ok "the refusal offers no stored reference"
   [ -z "$(find "$V3" -type f 2>/dev/null)" ] && ok "the hook stored nothing" || bad "the hook wrote a file under HEIMDALL_HOME"
 
+  # What to do next, in plain words, under the name that fits the kind of key.
+  says() { grep -qF -- "$1" "$2" && ok "the refusal says: $3" || bad "the refusal does not say: $3"; }
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/err.txt" "save it in .env with hmd secret set, under a fitting name"
+  says '.env' "$TMP/err.txt" "where it is saved"
+  says 'by hand' "$TMP/err.txt" "editing .env by hand works too"
+  says '$ANTHROPIC_API_KEY' "$TMP/err.txt" "send again with the variable name"
+  says 'hmd secret run ANTHROPIC_API_KEY -- ' "$TMP/err.txt" "how a command uses it without showing it"
+  says 'hmd secret push ANTHROPIC_API_KEY user@host:' "$TMP/err.txt" "how to set it on a server"
+  says 'rotate' "$TMP/err.txt" "rotate a value that was already sent"
+  says 'HMD_SECRET_FILTER=off' "$TMP/err.txt" "the bypass, and that it sends the value"
+  grep -qE 'sha256:[0-9a-f]{12}' "$TMP/err.txt" && bad "the refusal prints a fingerprint of the value" || ok "no fingerprint of the value"
+
+  printf '%s' "keys $F_GITHUB and $F_ANTHROPIC" | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}' \
+    | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/two.txt"
+  says 'hmd secret set GITHUB_TOKEN' "$TMP/two.txt" "one name per key (the first of two)"
+  says 'hmd secret set ANTHROPIC_API_KEY' "$TMP/two.txt" "one name per key (the second of two)"
+  says 'hmd secret run GITHUB_TOKEN,ANTHROPIC_API_KEY -- ' "$TMP/two.txt" "both names in one run"
+
+  printf '%s' "$F_PEM" | jq -Rs '{prompt: ., hook_event_name: "UserPromptSubmit"}' \
+    | HEIMDALL_HOME="$V3" "$FILTER" >/dev/null 2>"$TMP/pem.txt"
+  says 'file' "$TMP/pem.txt" "a private key stays in a file, referred to by path"
+
   # A classifier that crashes must not let the prompt through.
   BROKEN="$TMP/broken/bin"; mkdir -p "$BROKEN/lib"
   cp "$FILTER" "$BROKEN/heimdall-secret-filter"

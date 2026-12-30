@@ -69,14 +69,38 @@ def _stdin_text() -> str:
     return sys.stdin.buffer.read().decode("utf-8", "replace")     # whatever the locale says: a decoding error must not decide anything
 
 
+PLAIN = {"generic-assignment": "a value given to a key or password name",
+         "value-after-cue": "a value after a password or key word",
+         "random-value-near-cue": "a long random value next to a key word"}
+
+
 def refusal(found) -> str:
-    """What the person is told, from secret_shapes.findings. It holds no part of any value."""
+    """What the person is told, from secret_shapes.findings: what happened, and the .env way to go on. It holds no part of any value."""
     shapes = [shape for shape, _value, _name in found]
-    kinds = ", ".join("%s x%d" % (s, shapes.count(s)) if shapes.count(s) > 1 else s for s in dict.fromkeys(shapes))
-    return ("BIFROST — Heimdall blocked a credential paste. Nothing was sent, and nothing was stored.\n"
-            "Found: %s.\n"
-            "Save it in .env instead (hmd secret set NAME), then refer to it as $NAME.\n"
-            "Bypass (SENDS the value): HMD_SECRET_FILTER=off\n" % kinds)
+    kinds = ", ".join(PLAIN.get(s, s) + (" x%d" % shapes.count(s) if shapes.count(s) > 1 else "") for s in dict.fromkeys(shapes))
+    names = []
+    for shape, _value, name in found:
+        if shape != "private-key-pem":
+            taken = sum(1 for n in names if n == name or n.startswith(name + "_"))
+            names.append("%s_%d" % (name, taken + 1) if taken else name)
+    shown = names[:6]
+    lines = ["BIFROST — Heimdall blocked a credential paste. Nothing was sent, and nothing was stored.", "Found: %s." % kinds, ""]
+    if names:
+        lines.append("1. Save it in .env first. In your own terminal, in this project folder:")
+        lines += ["     hmd secret set %s" % n for n in shown]
+        if len(names) > len(shown):
+            lines.append("     ... and %d more, one name each" % (len(names) - len(shown)))
+        lines += ["   It asks for the value without showing it, and writes a .env that only you can read and git ignores.",
+                  "   Editing .env by hand works too: add the line %s=..." % names[0],
+                  "2. Send your message again with %s where the value was." % " and ".join("$" + n for n in shown),
+                  "   A command uses it without showing it:  hmd secret run %s -- <command>" % ",".join(shown),
+                  "   For a server or another machine:       hmd secret push %s user@host:/path/to/.env" % names[0]]
+    if "connection-url-password" in shapes:
+        lines.append("For a connection URL, save the whole URL as the value.")
+    if "private-key-pem" in shapes:
+        lines.append("A private key belongs in its own file (chmod 600, outside git): send the file's path, not its content.")
+    lines += ["If the value has already been sent anywhere, rotate it.", "Bypass (SENDS the value): HMD_SECRET_FILTER=off"]
+    return "\n".join(lines) + "\n"
 
 
 def cmd_check() -> int:
