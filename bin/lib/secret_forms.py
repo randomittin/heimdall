@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.append(HERE)          # loaded by path, or run with -I: the sibling modules are not on sys.path by themselves
 from secret_code import placeholder, reference  # noqa: E402
-from secret_values import FIXTURE_NAMES, PROSE_BEFORE_RX, cue_findings, env_name, kind_of, trim, words_of, written_out  # noqa: E402
+from secret_values import FIXTURE_NAMES, PROSE_BEFORE_RX, cue_findings, env_name, kind_of, trim, unwrapped, words_of, written_out  # noqa: E402
 
 _VALUE = (r"(?:[bBrRuUfFnNeE]{1,2}(?=[\"']))?"
           r"(?:\"(?P<dq>[^\"\n]{1,256})\"|'(?P<sq>[^'\n]{1,256})'|(?P<bare>[^\s\"'`,;]{1,256}))")
@@ -52,10 +52,10 @@ _ESCAPED_QUOTE_RX = re.compile(r"\\{1,16}(?=[\"'])")
 
 
 def _taken(m):
-    """(group name, value) of the value a _VALUE-shaped pattern matched."""
+    """(group name, value, where it starts) of the value a _VALUE-shaped pattern matched, without the markup around it."""
     group = next(g for g in ("dq", "sq", "bare") if m.groupdict().get(g) is not None)
-    text = m.group(group)
-    return group, trim(text) if group == "bare" else text
+    skip, text = unwrapped(m.group(group))
+    return group, trim(text) if group == "bare" else text, m.start(group) + skip
 
 
 def _stand_in(value):
@@ -69,10 +69,10 @@ def _named(view):
             kind = kind_of(name.rsplit("/", 1)[-1])
             if not kind or FIXTURE_NAMES.intersection(words_of(name)):
                 continue
-            group, text = _taken(m)
+            group, text, begin = _taken(m)
             # On a line of its own the value is YAML: an unquoted word is the value, not a variable.
             if text and written_out(text, kind, group != "bare", bare_words=bool(m.groupdict().get("break"))):
-                yield m.start(group), m.start(group) + len(text), "generic-assignment", env_name(name.rsplit("/", 1)[-1], kind)
+                yield begin, begin + len(text), "generic-assignment", env_name(name.rsplit("/", 1)[-1], kind)
 
 
 def _then_quoted(view):
@@ -81,7 +81,9 @@ def _then_quoted(view):
         kind = kind_of(name)
         if kind not in ("password", "secret", "lone"):
             continue
-        group, text = _taken(m)
+        group, text, begin = _taken(m)
+        if re.match(r"[\"'][ \t]{1,4}(?:not found|already exists|is forbidden)\b", view[m.end(group):m.end(group) + 24]):
+            continue                                            # Kubernetes: secret "web-tls-2025" not found
         line = view[max(0, m.start() - 100):m.start()]
         line = line[line.rfind("\n") + 1:]
         if PROSE_BEFORE_RX.search(line):
@@ -91,28 +93,30 @@ def _then_quoted(view):
         else:
             hit = written_out(text, kind, True)
         if hit:
-            yield m.start(group), m.start(group) + len(text), "value-after-cue", env_name(name, kind)
+            yield begin, begin + len(text), "value-after-cue", env_name(name, kind)
 
 
 def _identified(view):
     for m in _IDENTIFIED_RX.finditer(view):
-        group, text = _taken(m)
+        group, text, begin = _taken(m)
         if not text or _stand_in(text):
             continue
         if not _TYPED_RX.search(text):
             line = view[max(0, m.start() - 120):m.start()]
             if group == "bare" or not (m.group("verb").isupper() or _ACCOUNT_RX.search(line[line.rfind("\n") + 1:])):
                 continue                                        # "identified by the user id", "identified by 'email'"
-        yield m.start(group), m.start(group) + len(text), "value-after-cue", "DB_PASSWORD"
+        yield begin, begin + len(text), "value-after-cue", "DB_PASSWORD"
 
 
 def _called(view):
     for m in _CALLED_RX.finditer(view):
         noun = m.group("noun")
         kind = "password" if "pass" in noun.lower() else "secret"
-        group, text = _taken(m)
+        group, text, begin = _taken(m)
+        if re.fullmatch(r"[A-Za-z ]{1,40}[:?] ?", text):
+            continue                                            # a prompt: password("Password:")
         if written_out(text, kind, True):
-            yield m.start(group), m.start(group) + len(text), "generic-assignment", env_name(noun, kind)
+            yield begin, begin + len(text), "generic-assignment", env_name(noun, kind)
 
 
 def _env_style(view):
@@ -122,10 +126,10 @@ def _env_style(view):
             kind = kind_of(name)
             if not kind or FIXTURE_NAMES.intersection(words_of(name)):
                 continue
-            group, text = _taken(m)
+            group, text, begin = _taken(m)
             # A digit or a mark is asked for: ("API_KEY", "DB_PASSWORD") lists names, get("DB_PASSWORD", "postgres") gives a default word.
             if _TYPED_RX.search(text) and written_out(text, kind, True):
-                yield m.start(group), m.start(group) + len(text), "generic-assignment", env_name(name, kind)
+                yield begin, begin + len(text), "generic-assignment", env_name(name, kind)
 
 
 def form_findings(view):
