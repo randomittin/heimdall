@@ -960,7 +960,7 @@ def engine(s):
         def noul(self, *_):
             return 0.0
 
-        def stream(self, body, timeout=None):
+        def stream(self, body, timeout=None, stop=None):
             self.during()
             events = ({"type": "message_start", "message": {"model": body["model"]}},
                       {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "ok"}},

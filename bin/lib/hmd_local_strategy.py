@@ -24,7 +24,7 @@ import time
 
 from hmd_local_checks import answer_text, doubt
 from hmd_local_llama import STRATEGIES, ContextOverflow, LocalError, ServerDown
-from hmd_local_stream import HOLD_TOOL_CHARS, Guard
+from hmd_local_stream import Guard, Turns, Unusable, first_token, plain, session, visible_text, whole
 
 HARD_QUESTION = ("Does answering this request correctly need careful multi-step reasoning or calculation, "
                  "rather than simple recall or a one-step answer?")
@@ -106,8 +106,23 @@ def has_history(body):
 
 
 def estimate_tokens(body):
-    """A low estimate (four characters a token), used only to skip a model that clearly cannot hold the request."""
-    return len(json.dumps([body.get("system"), body.get("messages"), body.get("tools")], ensure_ascii=False)) // 4
+    """A safe estimate (three bytes a token, so CJK text is not counted short), used to skip a model that cannot hold the request."""
+    text = json.dumps([body.get("system"), body.get("messages"), body.get("tools")], ensure_ascii=False)
+    return len(text.encode("utf-8", "replace")) // 3
+
+
+def _silent(reply):
+    """Whether a reply has ended with no text in it (the model only thought)."""
+    kind, made = reply
+    if kind == "message":
+        return not answer_text(made)
+    return made[0].answer.done and not made[0].answer.chars
+
+
+def _drop(reply):
+    if reply[0] == "stream":
+        for part in reply[1]:
+            part.close()
 
 
 def prepared(body, model, stream):
@@ -184,6 +199,8 @@ class Engine(object):
         self._consulted = collections.OrderedDict()
         self.hints = {}  # setup problems and takeovers met on the way, once each, in order
         client.judge_timeout = config["judge_seconds"]
+        self._turns = Turns()  # our calls in flight, per model
+        self._request = threading.local()  # .stop: shut when the request's client is gone
 
     # -- models ---------------------------------------------------------------
 
@@ -270,13 +287,13 @@ class Engine(object):
 
     # -- answering ------------------------------------------------------------
 
-    def _send(self, model, body, stream, served, notes, pins=None):
+    def _send(self, model, body, stream, served, notes, pins=None, payload=None):
         """One model answers; one that fails is replaced by the other. A context overflow moves the request to the fast model. With
         `pins` the conversation belongs to the model it was given: a takeover does not move it, an overflow does."""
         home, refused = model, None
         try:
             try:
-                reply = self._call(model, body, stream)
+                reply = self._first(model, body, stream, served, payload)
             except ContextOverflow as exc:
                 if exc.ctx:
                     self._learned_ctx[model] = exc.ctx
@@ -285,7 +302,7 @@ class Engine(object):
                     raise
                 notes.append("too long for %r; using %r" % (model, fast))
                 refused, model, home = model, fast, fast
-                reply = self._call(model, body, stream)
+                reply = self._first(model, body, stream, served, refused=refused)
         except (ContextOverflow, ServerDown):
             raise  # claude compacts, or there is no server for either model
         except LocalError as exc:
@@ -300,51 +317,74 @@ class Engine(object):
         other = self.name("strong" if model == self.name("fast") else "fast")
         return other if other != model and other in served else None
 
+    def _backup(self, model, served, body, refused=None):
+        """The model that could take this request over from `model`, or None. `refused`: one that already said it is too long."""
+        other = self._other(model, served)
+        return other if other is not None and other != refused and self._fits(other, served, body) else None
+
+    def _first(self, model, body, stream, served, payload=None, refused=None):
+        """The chosen model's reply: held back, timed and checked only while another model could take over."""
+        ready = (session if is_tool_request(body) else plain) if self._backup(model, served, body, refused) else None
+        return self._call(model, body, stream, payload or prepared(body, model, True), ready)
+
     def _take_over(self, model, failure, body, stream, served, notes, effort=None, refused=None):
-        """(model, reply) of the other model for the request `model` could not answer. Once: its failure is final. `refused`: a
-        model that has already said the request is too long for it."""
+        """(model, reply) of the other model for the request `model` could not answer. Once: nothing takes over from the other one.
+        A complete reply of `model` that cannot be used is still better than an error: it is passed on when the other does no better."""
         other = self._other(model, served)
         if other is None:
             raise failure
-        if other == refused or not self._fits(other, served, body):
+        if not self._backup(model, served, body, refused):
             raise LocalError("%s failed (%s) and the request does not fit %s (about %d tokens, it holds %d)"
                              % (model, failure.message, other, estimate_tokens(body), self._ctx(other, served)), failure.status, failure.kind)
         self._say(notes, "%s failed: %s; %s takes over" % (model, failure.message, other))
+        first = failure.reply if isinstance(failure, Unusable) else None
+        ready = first_token if first is None else session if is_tool_request(body) else plain
+        payload = at_effort(body, other, True, effort) if effort else prepared(body, other, True)
         try:
-            return other, self._call(other, body, stream, effort)
-        except ServerDown:
-            raise
+            return other, self._call(other, body, stream, payload, ready)
         except LocalError as exc:
+            if first is not None:
+                self._say(notes, "%s did no better (%s); %s's reply is passed on as it came" % (other, exc.message, model))
+                return model, first
+            if isinstance(exc, Unusable):
+                self._say(notes, "%s's reply cannot be used either (%s); passed on as it came" % (other, exc.message))
+                return other, exc.reply
+            if isinstance(exc, ServerDown):
+                raise
             raise LocalError("%s failed (%s) and so did %s (%s)" % (model, failure.message, other, exc.message), failure.status, failure.kind)
 
-    def _guard(self, model, body, payload, hold):
-        """The model's stream, its start read: Failed while nothing of it has been shown."""
-        limit = self.config["first_token_seconds"]
-        deadline = time.monotonic() + limit
-        response, connection = self.client.stream(payload, limit)
-        guard = Guard(response, connection, body, limit, deadline)
+    def _call(self, model, body, stream, payload, ready):
+        """("stream", (response, connection)) or ("message", dict): one model's answer to `payload`. `ready` says when a stream may be
+        shown; None: no other model could take over, so nothing is held, timed or checked."""
+        stop = getattr(self._request, "stop", None)
+        if stop is not None and stop.stopped:
+            raise LocalError("the client went away")
+        limit = None if ready is None else self.config["first_token_seconds"]
+        guard = Guard(self._turns, model, body, limit, stop).send(self.client, payload)
         try:
-            return guard.open(hold), connection
-        except LocalError:
+            if stream:
+                if ready is not None:
+                    guard.open(ready)
+                return "stream", (guard, guard.connection)
+            guard.open(whole, check=ready is not None)
+        except BaseException as exc:
             guard.close()
-            connection.close()
+            guard.connection.close()
+            if isinstance(exc, Unusable):  # complete, so it can still be handed over as it is
+                exc.reply = ("stream", (guard, guard.connection)) if stream else ("message", guard.answer.readable())
             raise
+        guard.close()
+        guard.connection.close()
+        return "message", guard.answer.readable()
 
     def _complete(self, model, body, payload=None):
         """The model's whole answer, read as a stream so that a hang or a crash is seen while it can still be replaced."""
-        guard, connection = self._guard(model, body, payload or prepared(body, model, True), None)
-        guard.close()
-        connection.close()
-        return guard.answer.message
+        return self._call(model, body, False, payload or prepared(body, model, True), whole)[1]
 
-    def _call(self, model, body, stream, effort=None):
-        payload = at_effort(body, model, True, effort) if effort else prepared(body, model, True)
-        if stream:
-            return "stream", self._guard(model, body, payload, HOLD_TOOL_CHARS if is_tool_request(body) else 1)
-        return "message", self._complete(model, body, payload)
-
-    def handle(self, body, stream, notes):
-        """("message", dict) or ("stream", (response, connection)). `notes` collects what happened, for the person at a terminal."""
+    def handle(self, body, stream, notes, stop=None):
+        """("message", dict) or ("stream", (response, connection)). `notes` collects what happened, for the person at a terminal.
+        `stop` (a Stop) is shut when the client is gone, which ends the models' work on this request."""
+        self._request.stop = stop
         served = self.client.models()
         strategy, pins, pin = self._current(conversation_key(body))
         tools = is_tool_request(body)
@@ -397,9 +437,13 @@ class Engine(object):
             return "message", drafts[strong]
         sent = arbitration(body, (answer_text(drafts[fast]), answer_text(drafts[strong])), True, strong)
         try:
-            reply = ("stream", self._guard(strong, body, sent, 1)) if stream else ("message", self._complete(strong, body, sent))
+            reply = self._call(strong, body, stream, sent, visible_text)
         except LocalError as exc:
             notes.append("arbitration on %r failed (%s); answered by its first draft" % (strong, exc.message))
+            return "message", drafts[strong]
+        if _silent(reply):
+            _drop(reply)
+            notes.append("arbitration on %r gave no answer; answered by its first draft" % strong)
             return "message", drafts[strong]
         notes.append("%s and %s disagree; arbitrated by %s" % (fast, strong, strong))
         return reply
@@ -407,8 +451,10 @@ class Engine(object):
     def _candidates(self, body, models):
         """Each model's complete answer, asked in parallel: ({model: message}, {model: error})."""
         drafts, failures = {}, {}
+        stop = getattr(self._request, "stop", None)
 
         def ask(model):
+            self._request.stop = stop
             try:
                 message = self._complete(model, body)
                 if not answer_text(message):
@@ -441,8 +487,10 @@ class Engine(object):
             return self._send(fast, body, stream, served, notes)
         asked = isinstance(body.get("output_config"), dict) and body["output_config"].get("effort") in EFFORTS
         payload = prepared(body, fast, True) if asked else at_effort(body, fast, True, "low")
-        if self._fits(strong, served, body):  # a draft with nowhere else to go gets all it was asked for
-            payload["max_tokens"] = min(payload.get("max_tokens") or DRAFT_MAX_TOKENS, DRAFT_MAX_TOKENS)
+        if not self._fits(strong, served, body):  # nothing to ask or to take over: the answer is passed on as it is made
+            self._say(notes, "the request does not fit %s, so %s's answer is not checked" % (strong, fast))
+            return self._send(fast, body, stream, served, notes, payload=payload)
+        payload["max_tokens"] = min(payload.get("max_tokens") or DRAFT_MAX_TOKENS, DRAFT_MAX_TOKENS)
         try:
             draft = self._complete(fast, body, payload)
         except (ContextOverflow, ServerDown):
@@ -453,22 +501,23 @@ class Engine(object):
             return reply
         cheap = doubt(draft)
         reason = cheap or self._inconsistent(served, body, draft, notes)
-        if reason and not self._fits(strong, served, body):
-            self._say(notes, "%s's answer is doubtful (%s) but the request does not fit %s; it stands" % (fast, reason, strong))
-            reason = None
         if reason:
             notes.append("%s's answer is doubtful (%s); asking %s at high effort" % (fast, reason, strong))
             try:
-                reply = self._call(strong, body, stream, "high")
+                reply = self._call(strong, body, stream, at_effort(body, strong, True, "high"), visible_text)
             except ServerDown:
                 raise
             except LocalError as exc:
                 self._say(notes, "%s failed: %s; keeping %s's answer" % (strong, exc.message, fast))
             else:
-                if stream or not doubt(reply[1]) or (cheap and answer_text(reply[1])):
+                if _silent(reply):
+                    _drop(reply)
+                    self._say(notes, "%s gave no answer; keeping %s's" % (strong, fast))
+                elif stream or not doubt(reply[1]) or (cheap and answer_text(reply[1])):
                     notes.append("answered by %s" % strong)
                     return reply
-                notes.append("%s's answer is worse (%s)" % (strong, doubt(reply[1])))
+                else:
+                    notes.append("%s's answer is worse (%s)" % (strong, doubt(reply[1])))
         notes.append("answered by %s" % fast)
         return "message", draft
 

@@ -189,7 +189,7 @@ class Llama(object):
         self.broken = set()  # models that failed to load: models() leaves them out
         self.judge_timeout = DEFAULT_JUDGE_SECONDS
 
-    def _open(self, method, path, payload, timeout):
+    def _open(self, method, path, payload, timeout, stop=None):
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         headers = {"Host": self.target.netloc, "Content-Type": "application/json"}
         failure, refused = None, True
@@ -198,6 +198,8 @@ class Llama(object):
             try:
                 connection.connect()
                 connection.hmd_sock = connection.sock  # http.client drops its own reference, the stream reader still needs the timeout
+                if stop is not None:
+                    stop.add(connection.hmd_sock)
             except OSError as exc:
                 failure = exc
                 refused = refused and isinstance(exc, ConnectionRefusedError)
@@ -252,9 +254,9 @@ class Llama(object):
     def message(self, payload, path="/v1/messages"):
         return self._json("POST", path, payload, GENERATE_TIMEOUT)
 
-    def stream(self, payload, timeout=GENERATE_TIMEOUT):
-        """(response, connection) of a server-sent-event answer; the caller reads it and closes both."""
-        return self._open("POST", "/v1/messages", payload, timeout)
+    def stream(self, payload, timeout=GENERATE_TIMEOUT, stop=None):
+        """(response, connection) of a server-sent-event answer; the caller reads it and closes both. `stop.add` gets its socket."""
+        return self._open("POST", "/v1/messages", payload, timeout, stop)
 
     def noul(self, model, key, question, state):
         """The decision model's probability that the answer to `question` about `state` is yes."""

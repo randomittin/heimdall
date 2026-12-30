@@ -28,10 +28,11 @@ mkdir -p "$HOME" "$HEIMDALL_HOME"
 
 # The fake llama-server. behave-<model> holds one word; the file "judge" holds ok, down or hang.
 cat > "$WORK/fake.py" <<'PY'
-import json, os, sys, time
+import json, os, select, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 work = sys.argv[1]
 CTX = {"qwen": 65536, "muse": 32768, "decide": 8192}
+LOCKS = {name: threading.Lock() for name in CTX}  # one slot each, for behave "queue"
 
 
 def read(name, default=""):
@@ -100,6 +101,9 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(3)
             self.close_connection = True
             return None
+        if how == "queue":
+            LOCKS[model].acquire()
+            time.sleep(0.3)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -111,6 +115,34 @@ class Handler(BaseHTTPRequestHandler):
         self.event("message_start", {"type": "message_start", "message": start})
         if how == "slowfirst":
             time.sleep(3)
+        if how == "startslow":
+            time.sleep(1.0)
+        if how == "holdopen":  # says nothing more; notes when the other side hangs up
+            for _ in range(80):
+                if select.select([self.connection], [], [], 0.05)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                    open(os.path.join(work, "closed-" + model), "w").close()
+                    break
+            return None
+        if how == "thinkslow":
+            self.event("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+            self.event("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "let me see "}})
+            time.sleep(1.0)
+            self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
+            self.event("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+            self.event("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "done"}})
+            self.event("content_block_stop", {"type": "content_block_stop", "index": 1})
+            self.event("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})
+            self.event("message_stop", {"type": "message_stop"})
+            return self.chunk(b"")
+        if how == "bigtool":
+            self.event("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "Read", "input": {}}})
+            self.event("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"file_path": "' + "y" * 300}})
+            time.sleep(1.0)
+            self.event("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '"}'}})
+            self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
+            self.event("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 3}})
+            self.event("message_stop", {"type": "message_stop"})
+            return self.chunk(b"")
         if how == "thinkonly":  # spends every token thinking and never answers
             self.event("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
             self.event("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "still going "}})
@@ -119,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
             self.event("message_stop", {"type": "message_stop"})
             return self.chunk(b"")
         tool = {"badtool": ("Nope", '{"a": 1}'), "emptytool": ("Read", "{}"), "junktool": ("Read", "{not json"),
-                "goodtool": ("Read", '{"file_path": "/x"}')}.get(how)
+                "goodtool": ("Read", '{"file_path": "/x"}'), "noarg": ("Now", "")}.get(how)
         if tool:
             self.event("content_block_start", {"type": "content_block_start", "index": 0,
                                                "content_block": {"type": "tool_use", "id": "t1", "name": tool[0], "input": {}}})
@@ -143,9 +175,13 @@ class Handler(BaseHTTPRequestHandler):
             if how == "long" and "SLOW" in json.dumps(body["messages"]):
                 time.sleep(0.8)
             stop = "max_tokens" if how == "partial" else "end_turn"
+            if how == "queue":
+                time.sleep(0.4)  # under the limit between tokens; two ahead of you is over it before your first
         self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
         self.event("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 3}})
         self.event("message_stop", {"type": "message_stop"})
+        if how == "queue":
+            LOCKS[model].release()
         self.chunk(b"")
 
 
@@ -164,11 +200,12 @@ PORT="$(cat "$WORK/port" 2>/dev/null)"
 DEAD="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 
 cat > "$WORK/checks.py" <<'PY'
-import http.client, json, os, sys, time
+import http.client, json, os, sys, threading, time
 lib, work, port, dead = sys.argv[1:5]
 sys.path.insert(0, lib)
 import hmd_local_checks as checks
 import hmd_local_gateway
+from hmd_local_stream import Stop
 from hmd_local_llama import Llama, LocalError, ServerDown, load_config
 from hmd_local_strategy import Engine, answer_text
 
@@ -186,7 +223,7 @@ def write(name, text):
 
 def reset(judge="ok", **behave):
     for name in os.listdir(work):
-        if name.startswith("behave-") or name in ("served", "judge"):
+        if name.startswith(("behave-", "closed-")) or name in ("served", "judge"):
             os.remove(os.path.join(work, name))
     write("requests.jsonl", "")
     write("judge", judge)
@@ -209,7 +246,7 @@ def engine(strategy="waterfall", url=None, **over):
     return Engine(config, Llama(url or "http://127.0.0.1:%s" % port))
 
 
-TOOLS = [{"name": "Read", "input_schema": {"type": "object", "required": ["file_path"]}}]
+TOOLS = [{"name": "Read", "input_schema": {"type": "object", "required": ["file_path"]}}, {"name": "Now", "input_schema": {"type": "object"}}]
 
 
 def body(text, tools=False, turns=0, **extra):
@@ -418,6 +455,116 @@ reply, notes, error = run(eng, body("pinned task", tools=True, turns=2))
 check("pinned: the conversation returns to its model at the next request", called() == ["qwen"], (called(), error))
 reset(qwen="error")
 check("count_tokens: the other model counts when the first cannot", engine("fast").count_tokens(body("x"), []) == {"input_tokens": 12})
+
+# -- sessions are never worse off than without takeovers -------------------------
+LONG = "x" * 150000  # too long for the strong model, as hmd's own session prompt is
+for how, want in (("badtool", [("Nope", {"a": 1})]), ("emptytool", [("Read", {})]), ("junktool", [("Read", {})]), ("empty", [])):
+    reset(qwen=how)
+    reply, notes, error = run(engine("fast"), body(LONG, tools=True))
+    check("no takeover possible: a %s reply reaches the client as it came" % how,
+          error is None and name_tools(reply) == want and called() == ["qwen"], (error, name_tools(reply), called()))
+    stream, notes, error = run(engine("fast"), body(LONG, tools=True), stream=True)
+    check("no takeover possible: a %s reply streams as it came" % how,
+          error is None and "message_stop" in str(stream) and str(stream).count("event: message_start") == 1, (error, stream))
+reset(qwen="badtool", muse="error")
+reply, notes, error = run(engine("fast"), body("go", tools=True))
+check("the takeover fails: the first reply reaches the client as it came",
+      error is None and name_tools(reply) == [("Nope", {"a": 1})] and called() == ["qwen", "muse"], (error, reply, called()))
+reset(qwen="badtool", muse="emptytool")
+stream, notes, error = run(engine("fast"), body("go", tools=True), stream=True)
+check("the takeover is no better: the first reply streams as it came", error is None and "Nope" in str(stream), (error, stream))
+reset(qwen="noarg")
+reply, notes, error = run(engine("fast"), body("go", tools=True))
+check("a call with no arguments is a good call", name_tools(reply) == [("Now", {})] and called() == ["qwen"], (reply, called()))
+
+
+# -- a client that goes away -------------------------------------------------------
+def leaves(eng, made):
+    """Whether the model was told to stop soon after the client hung up."""
+    gate = hmd_local_gateway.Gateway(eng, ping_after=5, ping_every=5)
+    gate.start()
+    client = http.client.HTTPConnection("127.0.0.1", int(gate.url.rsplit(":", 1)[1]), timeout=10)
+    client.request("POST", "/v1/messages", json.dumps(made).encode(), {"Authorization": "Bearer " + gate.token})
+    time.sleep(0.3)
+    client.close()
+    end = time.time() + 1.5
+    while not os.path.exists(os.path.join(work, "closed-qwen")) and time.time() < end:
+        time.sleep(0.02)
+    stopped = os.path.exists(os.path.join(work, "closed-qwen"))
+    time.sleep(0.3)
+    gate.stop()
+    return stopped
+
+
+for label, strategy, made in (("a held tool session", "fast", body("go", tools=True, stream=True)),
+                              ("a waterfall draft", "waterfall", body("go", stream=True)),
+                              ("a request not streamed", "fast", body("go", tools=True)),
+                              ("a request nothing could take over", "fast", body(LONG, tools=True, stream=True))):
+    reset(qwen="holdopen")
+    stopped = leaves(engine(strategy, first_token_seconds=5), made)
+    check("disconnect: %s is stopped at once, no other model asked" % label, stopped and called() == ["qwen"], (stopped, called()))
+
+# -- waiting for a slot is not waiting for a first token ---------------------------
+reset(qwen="queue")
+eng, got = engine("fast"), []
+threads = [threading.Thread(target=lambda: got.append(run(eng, body("parallel")))) for _ in range(3)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+check("requests queued behind our own do not time out", [said(r) for r, n, e in got] == ["qwen answer=7"] * 3 and called() == ["qwen"] * 3,
+      ([(said(r), e, n) for r, n, e in got], called()))
+
+
+reset()
+eng, stop = engine("fast"), Stop()
+eng.handle(body(LONG, tools=True), True, [], stop)  # its client goes away with none of it read
+stop.stop()
+reset(qwen="hang")
+started = time.time()
+reply, notes, error = run(eng, body("go"))
+check("an answer nobody read does not leave the next request untimed", said(reply) == "muse answer=7" and time.time() - started < 2,
+      (said(reply), error, time.time() - started))
+
+# -- only what a takeover could use is held ----------------------------------------
+def arrives(eng, made, marker):
+    started = time.time()
+    try:
+        kind, reply = eng.handle(made, True, [])
+    except LocalError as exc:
+        return False, exc
+    seen = b""
+    while marker not in seen:
+        part = reply[0].read1(65536)
+        if not part:
+            break
+        seen += part
+    took = time.time() - started
+    reply[0].close()
+    reply[1].close()
+    return marker in seen and took < 0.7, took
+
+
+reset(qwen="thinkslow")
+check("sessions: thinking streams at once", *arrives(engine("fast"), body("go", tools=True), b"thinking_delta"))
+reset(qwen="startslow")
+check("no takeover possible: nothing is held", *arrives(engine("fast"), body(LONG, tools=True), b"message_start"))
+reset(qwen="bigtool")
+check("sessions: a long tool call is held no further than 240 characters", *arrives(engine("fast"), body("go", tools=True), b"input_json_delta"))
+
+# -- the rest of the review ---------------------------------------------------------
+reset(qwen="doubt", muse="thinkonly")
+stream, notes, error = run(engine(), body("what is it"), stream=True)
+check("waterfall streaming: the strong model only thinks: the draft, with a note",
+      said(stream) == "qwen doubtme answer=1" and any("no answer" in n for n in notes), (stream, notes))
+reset()
+run(engine("strong"), body("\u6f22" * 40000))
+check("a CJK request too long for the strong model is not sent to it", called() == ["qwen"], called())
+try:
+    doubted("total = 2 " + "-" * 3000 + " 1 = 3")
+    check("checks: thousands of dashes do not recurse away", True)
+except RecursionError:
+    check("checks: thousands of dashes do not recurse away", False, "RecursionError")
 
 # -- through the gateway ---------------------------------------------------------
 reset(qwen="hang")

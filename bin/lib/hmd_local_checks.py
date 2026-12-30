@@ -14,6 +14,7 @@ LINE_REPEATS = 6
 _EQUATION = re.compile(r"[0-9()+\-*/^!.=][0-9()+\-*/^!.= ]*")
 _TOKEN = re.compile(r"\d+(?:\.\d+)?|[()+\-*/^!]")
 _CONTINUED = re.compile(r"\s*\(?\s*(?:mod|rem|remainder)\b", re.IGNORECASE)
+MAX_SUM_CHARS = 200  # a longer run of arithmetic characters is a rule or data, not a sum to check
 
 
 def answer_text(message):
@@ -144,7 +145,7 @@ def _miscalculated(text):
             run, start = found.group(0).rstrip(), found.start()
             end = start + len(run)
             before, after = line[start - 1:start] if start else "", line[end:end + 1]
-            if "=" not in run or "!=" in run or before in ("<", ">", ":", "\\") or re.search(r"\d:\s?$", line[:start]):
+            if len(run) > MAX_SUM_CHARS or "=" not in run or "!=" in run or before in ("<", ">", ":", "\\") or re.search(r"\d:\s?$", line[:start]):
                 continue
             parts = [part.strip().rstrip(".").strip() for part in run.split("=")]
             for index in range(len(parts) - 1):
