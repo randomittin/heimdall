@@ -191,6 +191,10 @@ esac
 #      hookSpecificOutput.additionalContext so the agent relays it, never a permissionDecision. It says why a full run is (or is not) worth it, the exact command, what it costs in time and tokens (labelled estimates) and that the call is the developer's. It never blocks and never speaks for any other command. While the advice is printed the parallelism tracker's own
 #      output goes to stderr, so stdout stays one JSON object. OPERATOR OVERRIDE: HMD_SWEEP_ADVICE=off (also 0, false, no), read from THIS hook's environment (an inline prefix reaches the command, not this hook); `hmd guardrails off sweep-advice` (a recommended row of guardrails.manifest.json) turns it off too, asked through gp_guard_on beside the override. FAILS OPEN: a helper
 #      that is missing (silent), crashes or times out, or a command it cannot read, is one stderr line at most. The pre-filter is two builtin `case`s (merge|push|pull, then git|gh); the one statement a matching command runs before python is `[ -r helper ]`, which test/heimdall-precheck-bash.test.sh's equiv() drops on purpose. Proof: test/sweep-advice.test.sh.
+#  11. LOCAL SESSION GUARD (2026-12-30; from a real `hmd via local` session: after an adjudication deny a local model ran the review on paid Claude in the cloud, with the project's code). Inside a local session only, a command that
+#      starts claude after the session's routing or credential variables were removed or replaced, or through hmd_gate_exec / hmd_signed_exec, or a judgment through hmd-route-claude, is denied. bin/lib/hmd_local_cloud_guard.py is
+#      the one definition (its docstring has the rule and what it cannot see): it reads the command the way a shell does by reusing the kill guard's lexer. Best effort, not a security boundary: a script file, another interpreter
+#      or an older installed hmd run as usual is not read. Proof: test/local-session-cloud-leak.test.sh.
 deny() { printf '%s' "$1"; printf '%s\n' "$1" >&2; exit 2; }
 
 INPUT=$(cat)
@@ -234,6 +238,31 @@ case $GP_CI_NORM in
         deny "$(printf '{"error": "BLOCKED: hmd CI waste guard: %s. Every empty commit, re-run or re-dispatch pays GitHub Actions minutes for the same code (2026-10: an agent in a client repo pushed an empty commit and re-ran the workflow twice instead of fixing one flaky test). A test must not depend on the wall-clock speed of a shared runner. If a re-run is wanted on purpose, the OPERATOR sets HMD_CI_RERUN_ALLOW=1 in the environment Claude Code runs in: an inline HMD_CI_RERUN_ALLOW=1 in front of the command is seen by that command only, not by this hook, which reads its own environment and has already said no. This guard is best-effort cost control, not a security boundary."}' "$GP_CI_ESC")" ;;
       4) printf 'heimdall ci guard: %s -- no CI-waste check for this command, allowing\n' "$GP_CI_WHY" >&2 ;;
       *) printf 'heimdall ci guard: the guard itself failed (exit %s) -- no CI-waste check for this command, allowing\n' "$GP_CI_RC" >&2 ;;
+    esac ;;
+esac
+# LOCAL SESSION GUARD (delta 11 in the header above), before git-guard so a refused command starts nothing. Only inside `hmd via local`: HMD_LOCAL_SESSION_URL is read from THIS
+# hook's environment, so what a command unsets or overrides does not reach the guard itself; every other session runs the one builtin `case` and nothing else. In a local session,
+# a command that mentions claude (quotes and backslashes removed first, as the kill guard does) is read by bin/lib/hmd_local_cloud_guard.py: exit 3 denies; 4 (could not read)
+# and anything else (a crash, python3 absent) is ONE stderr line and an allow, and only a form it READ is denied. No operator switch: a local session sends nothing off the machine.
+# The statements here are builtins and GP_ assignments, whose xtrace lines test/heimdall-precheck-bash.test.sh's equiv() already drops.
+case ${HMD_LOCAL_SESSION_URL:-} in
+  '') ;;
+  *)
+    GP_LS_NORM=$(tr -d "'\"\\\\" <<<"$CMD")
+    case $GP_LS_NORM in
+      *[Cc][Ll][Aa][Uu][Dd][Ee]*)
+        if [ -r "$PLUGIN/bin/lib/hmd_local_cloud_guard.py" ]; then
+          GP_LS_WHY=$(python3 -I -S "$PLUGIN/bin/lib/hmd_local_cloud_guard.py" <<<"$CMD" 2>/dev/null)
+          GP_LS_RC=$?
+          case $GP_LS_RC in
+            0) ;;
+            3)
+              GP_LS_ESC=$(printf '%s' "$GP_LS_WHY" | jq -Rsa . | sed -e 's/^"//' -e 's/"$//')
+              deny "$(printf '{"error": "BLOCKED: hmd local session guard: %s. This is a local session (hmd via local): nothing may leave this machine, and judgment does not run on local models. Do not start Claude another way. Do the work yourself, say that no judge has verified it, and tell the user they can switch this session to Claude or run it outside the session. This deny has no bypass flag."}' "$GP_LS_ESC")" ;;
+            4) printf 'heimdall local session guard: %s -- this command was not checked, allowing\n' "$GP_LS_WHY" >&2 ;;
+            *) printf 'heimdall local session guard: the guard itself failed (exit %s) -- this command was not checked, allowing\n' "$GP_LS_RC" >&2 ;;
+          esac
+        fi ;;
     esac ;;
 esac
 if [ -x "$GITGUARD" ] && printf '%s\n' "$CMD" | grep -qE '(^|[;&|]|[[:space:]])git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(add|commit|merge|rebase|stash|cherry-pick|revert|am|apply|pull)([[:space:]]|$)'; then
