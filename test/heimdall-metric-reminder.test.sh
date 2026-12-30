@@ -52,6 +52,9 @@
 #      the next Stop event, not locked in for the rest of the session).
 #   8. Fast: a representative invocation completes well inside a generous
 #      bound, measured here, not assumed.
+#   9. A non-interactive run (claude -p, SDK, CI: CLAUDE_CODE_ENTRYPOINT) gets
+#      no reminder and no marker, so print mode takes no extra turn and shows
+#      the person's answer; an interactive one is reminded as before.
 #
 # Usage:  bash test/heimdall-metric-reminder.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
@@ -65,6 +68,10 @@ METRIC_SRC="$REPO/bin/heimdall-metric"
 PASS=0; FAIL=0
 ok()  { printf '  \033[32mPASS\033[0m %s\n' "$1"; PASS=$((PASS+1)); }
 bad() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
+
+# Hermetic: the cases below assert the INTERACTIVE behaviour. A caller running this suite from a headless `claude -p`
+# session would otherwise (correctly) silence the reminder in every one of them.
+export CLAUDE_CODE_ENTRYPOINT=cli
 
 echo "heimdall-metric-reminder harness  repo=$REPO"
 echo "--------------------------------------------------------------------"
@@ -278,6 +285,22 @@ chmod 644 "$METRICS"
 [ ! -e "$PROJECT/.heimdall/stop-hook/reminded-session-unreadable" ] \
   && ok "no marker written when the ledger is unreadable (would wrongly lock in a guess)" \
   || bad "a marker was written despite the ledger being unreadable"
+
+# --- 7b. a non-interactive one-shot run takes no extra turn ------------------
+# `claude -p` (what `hmd "<task>"` and `hmd via local "<task>"` run) prints only the LAST turn, and additionalContext at
+# Stop makes one more: the reminder would replace the person's answer. CLAUDE_CODE_ENTRYPOINT is how Claude Code says
+# nobody is typing.
+rm -f "$METRICS"
+for EP in sdk-cli sdk-ts sdk-py mcp claude-code-github-action; do
+  OUT=$(CLAUDE_CODE_ENTRYPOINT="$EP" run_hook "$(jq -cn --arg sid "one-shot-$EP" '{session_id:$sid}')")
+  [ -z "$OUT" ] && ok "one-shot ($EP): no reminder, so no extra turn" || bad "one-shot ($EP): the reminder forced another turn: $OUT"
+  [ ! -e "$PROJECT/.heimdall/stop-hook/reminded-one-shot-$EP" ] && ok "one-shot ($EP): no marker written" || bad "one-shot ($EP): marker written"
+done
+OUT=$(run_hook "$(jq -cn --arg sid "one-shot-sdk-cli" '{session_id:$sid}')")
+printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("heimdall-metric")' >/dev/null 2>&1 \
+  && ok "interactive (cli): the same conversation resumed by a person is still reminded" || bad "interactive (cli): reminder lost: '$OUT'"
+OUT=$(unset CLAUDE_CODE_ENTRYPOINT; run_hook "$(jq -cn --arg sid "no-entrypoint" '{session_id:$sid}')")
+[ -n "$OUT" ] && ok "no CLAUDE_CODE_ENTRYPOINT at all counts as interactive: still reminded" || bad "unset entrypoint silenced the reminder"
 
 # --- 8. latency: a representative invocation is fast ------------------------
 rm -f "$METRICS"

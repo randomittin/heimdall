@@ -79,7 +79,9 @@
 #     action) and an hmd sub-session (HMD_JUDGMENT truthy, HMD_AGENT_TYPE set)
 #     never count as "companion connected": hmd's own automation spawns those
 #     in the same repo with the same plugin hooks, and each would otherwise
-#     stall 5 minutes at the end of its run. They keep the pre-A2 behaviour.
+#     stall 5 minutes at the end of its run. `stop` gives them nothing at all, no
+#     wait and no delivery: decision:block is one more turn, print mode shows only
+#     the last one, so the message would replace the run's answer. It stays queued.
 #   WHO IS LISTENING. While it waits, the long-poll rewrites
 #     <repo>/.heimdall/ui/inbox-waiting (0600; JSON pid/since/until/ts) every
 #     poll and removes it on exit. `hmd ui` turns a fresh one (mtime within 2x
@@ -296,8 +298,10 @@ Delivers messages queued by the hmd companion app
 (<repo>/.heimdall/ui/inbox.jsonl) into a running Claude Code session.
 
 Modes:
-  stop     Claude Code Stop-hook contract (hook JSON on stdin). If a message
-           is queued, pops it and prints {"decision":"block","reason":"..."}
+  stop     Claude Code Stop-hook contract (hook JSON on stdin). An unattended
+           session (headless claude -p / SDK, hmd sub-session) gets no output and
+           pops nothing: a delivery would be one more turn, replacing the answer
+           print mode shows. Otherwise: if a message is queued, pops it and prints {"decision":"block","reason":"..."}
            -- reason is always the fixed companion-inbox provenance marker
            followed by a fenced, capped block of the delivered text(s) --
            so Claude Code continues with it as the next instruction, clearly
@@ -1334,6 +1338,8 @@ class InboxWatch(object):
 def cmd_stop(hook, root):
     if hook.get("stop_hook_active") is True:
         return  # silent loop guard: no output, no queue mutation at all
+    if not attended_session():
+        return  # decision:block is one more turn, whose text replaces the answer `claude -p` prints: the message stays queued
 
     _, _, pop_all_fn, _ = get_ops(root)
 

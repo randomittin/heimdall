@@ -566,6 +566,26 @@ T1="$(now_s)"
 if f_ge "$(secs "$T0" "$T1")" 1.8; then ok "HMD_JUDGMENT=0 is not a judge: the attended wait still applies ($(secs "$T0" "$T1")s)"; else bad "HMD_JUDGMENT=0 skipped the wait ($(secs "$T0" "$T1")s)"; fi
 rm -rf "$D"
 
+echo "25b. one-shot / sub-sessions take nothing at Stop: a delivery is decision:block, one more turn whose text replaces the answer -p prints:"
+for CASE in "CLAUDE_CODE_ENTRYPOINT=sdk-cli" "CLAUDE_CODE_ENTRYPOINT=sdk-ts" "CLAUDE_CODE_ENTRYPOINT=sdk-py" "CLAUDE_CODE_ENTRYPOINT=mcp" "CLAUDE_CODE_ENTRYPOINT=claude-code-github-action" "HMD_AGENT_TYPE=hmd:coder" "HMD_JUDGMENT=1"; do
+  D="$(make_project)"
+  seed_inbox "$D" "for the operator only"
+  OUT="$(printf '%s' "$(stop_payload "$D" false "mango")" | env "$CASE" "$BIN" stop --repo "$D")"
+  if [ -z "$OUT" ] && grep -q "for the operator only" "$(inbox_of "$D")" 2>/dev/null && [ ! -e "$(delivered_of "$D")" ]; then
+    ok "$CASE: no block, the message stays queued for the operator's own session"
+  else
+    bad "$CASE: out='$OUT'"
+  fi
+  rm -rf "$D"
+done
+D="$(make_project)"
+: > "$(inbox_of "$D")"
+T0="$(now_s)"
+OUT="$(printf '%s' "$(stop_payload "$D" false "Should I proceed?")" | env CLAUDE_CODE_ENTRYPOINT=sdk-cli HMD_INBOX_WAIT_S=4 "$BIN" stop --repo "$D")"
+T1="$(now_s)"
+if [ -z "$OUT" ] && f_lt "$(secs "$T0" "$T1")" 3; then ok "one-shot answer ending in '?' is not held for a reply ($(secs "$T0" "$T1")s)"; else bad "one-shot question was held $(secs "$T0" "$T1")s: '$OUT'"; fi
+rm -rf "$D"
+
 echo "26. A2: every dequeue stamps delivered_at into the archive (the receipt), inline fallback AND shared library:"
 # The checker lives in a temp file written by a plain heredoc -- a heredoc nested
 # in $(...) is the construct bash 3.2's paren-matching scan chokes on (same

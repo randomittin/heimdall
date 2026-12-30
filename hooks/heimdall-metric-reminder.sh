@@ -95,6 +95,12 @@ done
 
 input="$(cat 2>/dev/null || true)"
 [ -n "$input" ] || exit 0
+
+# NEVER IN A NON-INTERACTIVE RUN. `claude -p` (what `hmd "<task>"` runs) prints only the LAST turn, and additionalContext
+# at Stop makes one more: the nudge would replace the person's answer with a metric report. Claude Code says nobody is
+# typing in CLAUDE_CODE_ENTRYPOINT (bin/heimdall-app and bin/heimdall-inbox-deliver read the same list). No marker is
+# written, so the same conversation resumed by a person still gets its one nudge.
+case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-cli|sdk-ts|sdk-py|mcp|claude-code-github-action) exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || exit 0
 
 session_id="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)"
