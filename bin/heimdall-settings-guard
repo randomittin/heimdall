@@ -44,7 +44,9 @@ FAILS OPEN, ALWAYS, ON EVERYTHING
 A missing file, unreadable file, malformed JSON, a settings file that is a
 directory, a symlink loop -- every one of those exits 0 with no finding. This
 tool's entire job is to WARN about a config defect; it must never itself become
-the reason a session cannot start. That direction is deliberate and is the
+the reason a session cannot start. A file that is there but is not a JSON
+object this can read is named in one line on stderr (still exit 0, never a
+finding): it is not called clean. That direction is deliberate and is the
 opposite of a gate: there is no failure mode here worth blocking a launch over,
 and a guard that can wedge a session is a worse bug than the one it detects.
 `check` therefore separates "found something" (exit 1, advisory) from "could
@@ -176,7 +178,11 @@ def _remediation(path, keys):
 
 def cmd_check(args):
     results = []
+    unread = 0
     for path in settings_paths(args.repo):
+        if _unreadable(path):
+            sys.stderr.write("[heimdall] settings not checked: %s %s, so it was left unchanged\n" % (path, NOT_AN_OBJECT))
+            unread += 1
         findings, mode = scan_file(path)
         if findings:
             results.append({"path": path, "mode": mode, "findings": findings})
@@ -194,7 +200,7 @@ def cmd_check(args):
         return 1 if results else 0
 
     if not results:
-        if not args.quiet:
+        if not args.quiet and not unread:
             print("heimdall-settings-guard: clean -- no ANTHROPIC_* override in any "
                   "Claude Code settings env block")
         return 0
@@ -216,18 +222,25 @@ def cmd_check(args):
     return 1
 
 
-def _left_alone(path, findings):
-    """Why `fix` must not rewrite this file: not a JSON object, or read-only while it holds a key to remove. "" when nothing stands in the way."""
-    if not os.path.isfile(path):
-        return ""
+NOT_AN_OBJECT = "is not a JSON object this can read"
+
+
+def _unreadable(path):
+    """True for a settings file that is there and is not a JSON object this can read. An absent or empty one is not."""
     try:
         with open(path, "r", encoding="utf-8-sig") as handle:
             text = handle.read()
-        readable = not text.strip() or isinstance(json.loads(text), dict)
+        return bool(text.strip()) and not isinstance(json.loads(text), dict)
+    except FileNotFoundError:
+        return False
     except (OSError, ValueError, RecursionError):
-        readable = False
-    if not readable:
-        return "is not a JSON object this can read"
+        return True
+
+
+def _left_alone(path, findings):
+    """Why `fix` must not rewrite this file: not a JSON object, or read-only while it holds a key to remove. "" when nothing stands in the way."""
+    if _unreadable(path):
+        return NOT_AN_OBJECT
     if findings and not (os.stat(path).st_mode & 0o222 and os.access(path, os.W_OK)):
         return "is read-only"
     return ""

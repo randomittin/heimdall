@@ -65,7 +65,8 @@
 #   * The ONLY package it ever uninstalls is the exact conflict `@anthropic-ai/claude-code`.
 #   * NEVER blocks SessionStart (detached + throttled + fast-exit); offline/missing-tools =
 #     silent no-op, exit 0. Idempotent: a healthy machine is a pure no-op.
-#   * Atomic, key-preserving edit of ~/.claude.json (tmp+rename). NEVER touches credentials,
+#   * Atomic, key-preserving edit of ~/.claude.json (tmp+rename, through a symlink, mode kept). One that
+#     is not a JSON object is left byte for byte and named. NEVER touches credentials,
 #     never echoes/stores a secret. `set -uo pipefail`, never `set -x`.
 #   * Opt out: HEIMDALL_NO_SELFHEAL=1 or ${HOME}/.heimdall/no-selfheal.
 #
@@ -140,6 +141,17 @@ npm_conflict_present() {
   command -v npm >/dev/null 2>&1 || return 1
   npm ls -g --depth=0 "$NPM_CONFLICT" >/dev/null 2>&1
 }
+
+# claude.json is the person's (login, projects, history). One that is there but is not a JSON object this can read is left byte for byte, and said so.
+claude_json_unreadable() {
+  [ -e "$CLAUDE_JSON" ] && command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c "import json,sys
+try:
+    text=open(sys.argv[1],encoding='utf-8-sig').read()
+    sys.exit(1 if not text.strip() or isinstance(json.loads(text),dict) else 0)
+except (OSError,ValueError,RecursionError): sys.exit(0)" "$CLAUDE_JSON" 2>/dev/null
+}
+unreadable_line() { printf '%s is not a JSON object this can read, so it was left unchanged (autoUpdates not checked)' "$CLAUDE_JSON"; }
 
 # autoUpdates explicitly false in claude.json?
 autoupdates_false() {
@@ -240,19 +252,22 @@ detect_unhealthy() {
   return 1
 }
 
-set_autoupdates_true() {  # atomic, key-preserving
+set_autoupdates_true() {  # atomic, key-preserving, through a symlink, mode kept; a file that is not a JSON object stays and this fails
   [ -w "$CLAUDE_JSON" ] || [ ! -e "$CLAUDE_JSON" ] || return 1
   command -v python3 >/dev/null 2>&1 || return 1
   python3 - "$CLAUDE_JSON" <<'PY' 2>/dev/null || return 1
-import json,os,sys,tempfile
-p=sys.argv[1]
-try: d=json.load(open(p))
-except Exception: d={}
+import json,os,stat,sys,tempfile
+p=os.path.realpath(sys.argv[1])
+try:
+    with open(p,encoding="utf-8-sig") as f: text=f.read()
+except FileNotFoundError: text=""
+d=json.loads(text) if text.strip() else {}
+if not isinstance(d,dict): sys.exit(1)
 if d.get("autoUpdates") is True: sys.exit(0)
 d["autoUpdates"]=True
-dirp=os.path.dirname(p) or "."
-fd,tmp=tempfile.mkstemp(dir=dirp,prefix=".claude.",suffix=".tmp")
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p) or ".",prefix=".claude.",suffix=".tmp")
 with os.fdopen(fd,"w") as f: json.dump(d,f,indent=2)
+if os.path.exists(p): os.chmod(tmp,stat.S_IMODE(os.stat(p).st_mode))
 os.replace(tmp,p)
 PY
 }
@@ -296,8 +311,10 @@ repair() {
       log "WARN: npm uninstall $NPM_CONFLICT failed (left as-is)"
     fi
   fi
-  if autoupdates_false; then
-    set_autoupdates_true && { log "repaired: set autoUpdates=true in claude.json"; did=1; } || log "WARN: could not set autoUpdates"
+  if claude_json_unreadable; then
+    log "WARN: $(unreadable_line)"
+  elif autoupdates_false; then
+    set_autoupdates_true && { log "repaired: set autoUpdates=true in claude.json"; did=1; } || log "WARN: could not set autoUpdates, $CLAUDE_JSON left unchanged"
   fi
   # Re-stage ONLY if we genuinely repaired something. Issuing `claude update` when there
   # was nothing to fix is not a no-op: it races the auto-update poll of every live
@@ -317,6 +334,8 @@ throttled() {  # true if checked within the window (skip)
 }
 
 cmd_status() {  # read-only
+  local unread=0
+  claude_json_unreadable && { unread=1; echo "cc-selfheal: $(unreadable_line)"; }
   if ! is_native; then echo "cc-selfheal: not a native Claude Code install — skipped"; return 0; fi
   local issues="" detail
   npm_conflict_present && issues="${issues} npm-conflict($NPM_CONFLICT)"
@@ -331,7 +350,7 @@ cmd_status() {  # read-only
     fi
   fi
   autoupdates_false && issues="${issues} autoUpdates:false"
-  if [ -n "$issues" ]; then echo "cc-selfheal: UNHEALTHY —$issues (would repair)"; else echo "cc-selfheal: healthy"; fi
+  if [ -n "$issues" ]; then echo "cc-selfheal: UNHEALTHY —$issues (would repair)"; elif [ "$unread" = 0 ]; then echo "cc-selfheal: healthy"; fi
   cmd_pin_notice || true
 }
 
@@ -451,6 +470,7 @@ cmd_check() {  # throttled + DETACHED; never blocks the session
   opted_out && exit 0
   is_native || exit 0
   [ "${1:-}" = "--force" ] || ! throttled || exit 0
+  claude_json_unreadable && printf '[heimdall] %s\n' "$(unreadable_line)" >&2
   mkdir -p "$HMD_HOME" 2>/dev/null || exit 0
   : > "$STAMP" 2>/dev/null || true   # claim the window BEFORE the detached run
   # detached so SessionStart returns instantly; the detect+repair (incl `claude update`)
