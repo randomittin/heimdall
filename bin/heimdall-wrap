@@ -340,7 +340,8 @@ launch_tool() {
   # it would only plant HEIMDALL_WRAP_LAUNCHED=1 in that tool's environ and in
   # every descendant, disarming bare `hmd` for the rest of the session.
   if [ -n "$NEW_TASK" ]; then
-    case "$tool:${real##*/}" in  # one prompt argument each; bin/heimdall-new refuses a task for any other tool before it creates anything
+    local named; named="$(real_binary "$tool" as-named)"  # by its name on PATH: an npm install links codex to codex.js
+    case "$tool:${named##*/}" in  # one prompt argument each; bin/heimdall-new refuses a task for any other tool before it creates anything
       codex:codex|grok:grok|cursor:cursor-agent|cursor:agent)
         case "$NEW_TASK" in -*) NEW_TASK=" $NEW_TASK" ;; esac  # a prompt, never an option
         exec "$real" "$NEW_TASK"
@@ -388,8 +389,8 @@ real_binary() {
   done
   [ -n "$resolved" ] || return 1
   case "$resolved" in /*) : ;; *) return 1 ;; esac
-  # Resolve symlinks so the shim pins the file the tool actually is.
-  if command -v readlink >/dev/null 2>&1; then
+  # Resolve symlinks so the shim pins the file the tool actually is. `real_binary TOOL as-named` keeps the path as PATH names it.
+  if [ "${2:-}" != as-named ] && command -v readlink >/dev/null 2>&1; then
     resolved="$(readlink -f "$resolved" 2>/dev/null || printf '%s' "$resolved")"
   fi
   printf '%s' "$resolved"

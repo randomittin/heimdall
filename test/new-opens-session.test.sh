@@ -330,6 +330,21 @@ expect "no session" "$(launches)" 0
 has "it says how to give the task anyway" "$(out)" "hmd via claude new"
 rm -f "$HOME_DIR/.heimdall/wrap-default"
 
+echo "== npm-style installs: the tool on PATH is a symlink to a file of another name =="
+mkdir -p "$T/npm/bin" "$T/npm/lib"
+for pair in codex:codex.js cursor-agent:cursor-agent-cli.js grok:grok-macos; do
+  cp "$STUBS/claude" "$T/npm/lib/${pair#*:}"; ln -s "../lib/${pair#*:}" "$T/npm/bin/${pair%%:*}"
+done
+for pair in codex:codex.js cursor:cursor-agent-cli.js grok:grok-macos; do
+  tool="${pair%%:*}"; file="${pair#*:}"
+  printf '%s\n' "$tool" > "$HOME_DIR/.heimdall/wrap-default"
+  run tty "$W" PATH="$T/npm/bin:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" -- new "linked-$tool" "$TASK"
+  S="$(blocks "$file")"
+  has "$tool linked to $file: opened in the new project" "$S" "CWD<$W/linked-$tool>"
+  has "$tool linked to $file: with the task" "$S" "ARG<build a todo app>"
+done
+rm -f "$HOME_DIR/.heimdall/wrap-default"
+
 echo "== a task stays out of everything the launcher starts =="
 run tty "$W" HEIMDALL_NO_AGY_SIDECAR=0 -- via agy new quiet-env "$TASK"
 has "the agy sidecar ran" "$(cat "$T/sidecar-calls")" "sidecar"
