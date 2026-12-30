@@ -68,6 +68,11 @@ collect_args "$@"
 
 [ -n "$OUTDIR" ] || OUTDIR="$PROJECT/.planning/reels"
 [ -n "$NAME" ] || NAME="reel-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo run)"
+# Inside the project's own .planning nothing is written through a link: every artifact name is checked first.
+if [ "$OUTDIR" = "$PROJECT/.planning/reels" ]; then
+  python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" check "$PROJECT" .planning/reels/ ".planning/reels/$NAME.cast" ".planning/reels/$NAME.gif" \
+    ".planning/reels/$NAME.mp4" ".planning/reels/$NAME.txt" ".planning/reels/$NAME.json" || exit 1
+fi
 mkdir -p "$OUTDIR" 2>/dev/null || true
 
 CAST="$OUTDIR/$NAME.cast"

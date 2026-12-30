@@ -490,6 +490,7 @@ if [ -z "$TEAM_DIR" ]; then
 fi
 TEAM_FILE="$TEAM_DIR/team.json"
 SHARED_FILE="$TEAM_DIR/team.shared.json"   # LEGACY committed secret (read-only back-compat)
+export HMD_TEAM_LIB="$LIB"                  # the team.json writers below never follow a link
 TEAM_SECRET=""
 # READ the team secret — precedence IDENTICAL to heimdall-team `_resolve` so both readers
 # agree byte-for-byte: an EXPLICIT team.json (source new|join|rotate — a deliberate mint/join,
@@ -1008,6 +1009,10 @@ def _read(p):
     return s if isinstance(s, str) else ""
 
 try:
+    sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+    import hmd_nofollow_write   # the repository controls team_dir: refused when it or team.json is a link
+    where = os.path.abspath(path)
+    hmd_nofollow_write.check(os.path.dirname(os.path.dirname(where)), [os.path.basename(os.path.dirname(where)) + "/", os.path.basename(os.path.dirname(where)) + "/team.json"])
     os.makedirs(team_dir, mode=0o700, exist_ok=True)
     sec = secrets.token_urlsafe(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1056,6 +1061,11 @@ d = os.environ["HMD_TEAM_DIR_W"]
 p = os.environ["HMD_TEAM_FILE_W"]
 tid = os.environ["HMD_TEAM_ID_W"]
 try:
+    sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+    import hmd_nofollow_write   # the repository controls .heimdall: refused when it or team.json is a link
+    top = os.path.dirname(os.path.dirname(os.path.abspath(p)))
+    rel = os.path.basename(os.path.dirname(os.path.abspath(p)))
+    hmd_nofollow_write.check(top, [rel + "/", rel + "/team.json"])
     os.makedirs(d, mode=0o700, exist_ok=True)
     # MERGE (not O_EXCL-create): a FRESH repo (no file) -> {team_id, source:auto-github, NO secret};
     # a repo whose team.json ALREADY carries a committed bearer secret -> that secret is PRESERVED

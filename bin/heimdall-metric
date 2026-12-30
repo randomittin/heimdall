@@ -399,7 +399,12 @@ def cmd_task(args):
         try:
             if not os.path.isdir(os.path.dirname(path)):
                 raise OSError("metrics directory absent: %s" % os.path.dirname(path))
-            _append(path, raw)
+            if path == os.path.join(args.repo, ".planning", "metrics.jsonl"):
+                sys.path.insert(0, LIB)
+                import hmd_nofollow_write   # the repository controls this path: never through a link
+                hmd_nofollow_write.append(args.repo, ".planning", "metrics.jsonl", raw, 0o644)
+            else:
+                _append(path, raw)
             wrote += 1
         except OSError as exc:
             last_exc = exc

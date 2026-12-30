@@ -240,9 +240,12 @@ def device_id_of(device_pub):
     return "unknown"
 
 
-def _ensure_dir(path):
-    os.makedirs(path, exist_ok=True)
-    os.chmod(path, 0o700)
+def _private():
+    """bin/lib/hmd_private_state: every write under the repository goes through it, never through a link."""
+    state = _sibling("hmd_private_state")
+    if state is None:
+        raise OSError("cannot reach the repository's state safely")
+    return state
 
 
 def _read_json(path, cap=65536):
@@ -328,24 +331,11 @@ def controls_enabled(root):
 
 def set_enabled(root, enabled):
     """`hmd app controls on|off`: remove / create the kill-switch file. Idempotent."""
-    path = os.path.join(root, KILL_SWITCH_REL)
+    rel, name = os.path.split(KILL_SWITCH_REL)
     if enabled:
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            return
+        _private().remove(root, rel, name)
         return
-    _ensure_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n").encode("ascii"))
-    finally:
-        os.close(fd)
-
-
-# -- audit ------------------------------------------------------------------------------------------------------
-_AUDIT_OFF = set()
-_LAST_CACHE = {}
+    _private().write(root, rel, name, (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n").encode("ascii"))
 
 
 def _iso(t):
@@ -500,20 +490,10 @@ def _pending_stop(root, now):
 
 
 def _write_stop(root, record):
-    _ensure_dir(os.path.join(root, ".heimdall", "ui"))
-    path = _stop_path(root)
-    # A temp file of its own per call (mkstemp: unique, O_EXCL, 0600): two stop requests handled on two threads of one
-    # process (a double click, the laptop and a phone) must not share one temp name, or one rename pulls the file out
-    # from under the other.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".tmp.")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    # hmd_private_state writes through a temp name of its own per call, so two stop requests handled at once (a double
+    # click, the laptop and a phone) cannot pull the file out from under each other.
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
+    _private().write(root, rel, name, json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
 def consume_stop_request(root, now=None):
@@ -521,30 +501,28 @@ def consume_stop_request(root, now=None):
     STOP_TTL_S) and is now renamed to stop-request.consumed; None when there was none, another hook already took it, it
     was too old (deleted) or unreadable (deleted). The claim is an atomic rename, so two hooks cannot both stop."""
     now = time.time() if now is None else now
-    path = _stop_path(root)
-    claim = "%s.claim.%d" % (path, os.getpid())
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
+    claim = "%s.claim.%d" % (name, os.getpid())
     try:
-        os.rename(path, claim)
+        state = _private()
+        state.rename(root, rel, name, claim)
     except OSError:
         return None
-    record = _read_json(claim)
+    record = state.read_json(root, rel, claim, 65536, forbidden=0)
     if record is not None and _stop_fresh(record, now):
-        os.replace(claim, os.path.join(root, STOP_CONSUMED_REL))
+        state.rename(root, rel, claim, os.path.basename(STOP_CONSUMED_REL))
         return record
-    try:
-        os.unlink(claim)
-    except OSError:
-        return None
+    state.remove(root, rel, claim)
     return None
 
 
 def clear_stop_request(root):
     """UserPromptSubmit's half: drop a pending request so a stale one can never stop the NEXT turn."""
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
     try:
-        os.unlink(_stop_path(root))
+        return _private().remove(root, rel, name)
     except OSError:
         return False
-    return True
 
 
 # -- parameter rules --------------------------------------------------------------------------------------------
@@ -715,9 +693,8 @@ def _checkpoint_written_at(root):
         return int(time.time())
 
 
-def _acquire_lock(path, deadline):
-    _ensure_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+def _acquire_lock(root, deadline):
+    fd = _private().open_lockfile(root, *os.path.split(CHECKPOINT_LOCK_REL))
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -730,7 +707,7 @@ def _acquire_lock(path, deadline):
 
 
 def _do_save_checkpoint(root, fields, ctx):
-    fd = _acquire_lock(os.path.join(root, CHECKPOINT_LOCK_REL), ctx.deadline)
+    fd = _acquire_lock(root, ctx.deadline)
     try:
         last = _CHECKPOINTS.get(root)
         if last is not None and time.monotonic() - last[0] < CHECKPOINT_COALESCE_S:

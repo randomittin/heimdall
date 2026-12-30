@@ -117,6 +117,7 @@ if command -v readlink >/dev/null 2>&1; then
 fi
 BIN_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)"
 LIB_DIR="$BIN_DIR/lib"
+export HMD_TEAM_LIB="$LIB_DIR"   # for the team.json writers below (never through a link)
 # The SIGNED-PATH scrub — /team/auto carries an Ed25519 key-POSSESSION assertion, so a local
 # REWRITING proxy in this path invalidates the proof of possession. hmd_signed_exec drops
 # the rewriters and keeps a corporate CONNECT proxy (it tunnels TLS and cannot rewrite).
@@ -218,13 +219,15 @@ oname = os.environ.get("HMD_TEAM_OWNER_HANDLE") or ""
 if oh or oname:
     rec["owner"] = {"handle": oname, "haid": oh}
 data = json.dumps(rec) + "\n"
-# O_CREAT|O_TRUNC at 0600 so the secret is never momentarily world-readable.
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+# 0600 from the first byte, replaced atomically, and refused when the file or .heimdall is a link.
+import sys
+sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+import hmd_nofollow_write
+where = os.path.dirname(os.path.abspath(path))
 try:
-    os.write(fd, data.encode("utf-8"))
-finally:
-    os.close(fd)
-os.chmod(path, 0o600)
+    hmd_nofollow_write.write(os.path.dirname(where), os.path.basename(where), os.path.basename(path), data.encode("utf-8"), 0o600)
+except OSError as exc:
+    sys.exit("heimdall-team: team.json not written: %s" % exc)
 PYEOF
   then
     echo "heimdall-team: failed to write $TEAM_FILE" >&2
@@ -610,12 +613,14 @@ rec["auto"] = {
     "joined": int(time.time()),
 }
 data = json.dumps(rec) + "\n"
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+import sys
+sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+import hmd_nofollow_write
+where = os.path.dirname(os.path.abspath(path))
 try:
-    os.write(fd, data.encode("utf-8"))
-finally:
-    os.close(fd)
-os.chmod(path, 0o600)
+    hmd_nofollow_write.write(os.path.dirname(where), os.path.basename(where), os.path.basename(path), data.encode("utf-8"), 0o600)
+except OSError as exc:
+    sys.exit("heimdall-team: team.json not written: %s" % exc)
 PYEOF
 }
 

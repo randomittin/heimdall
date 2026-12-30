@@ -223,8 +223,6 @@ cmd_add() {
   jdir="$top/.planning/journal"
   file="$jdir/${date}-${slug}.md"
 
-  mkdir -p "$jdir" 2>/dev/null || { echo "heimdall-journal: add: cannot create $jdir" >&2; return 1; }
-
   local is_new=0
   [ -f "$file" ] || is_new=1
 
@@ -236,7 +234,8 @@ cmd_add() {
     printf '%s\n' "$body"
     [ -n "$evidence" ] && printf '\n**Evidence:** %s\n' "$evidence"
     printf '**By:** %s\n\n' "$by"
-  } >> "$file" || { echo "heimdall-journal: add: write failed: $file" >&2; return 1; }
+  } | python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" append --root "$top" --rel .planning/journal --name "${date}-${slug}.md" --mode 644 \
+    || { echo "heimdall-journal: add: write failed: $file" >&2; return 1; }
 
   if _no_autocommit "$top"; then
     printf '%s\n' "$file"
