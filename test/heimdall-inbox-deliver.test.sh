@@ -91,9 +91,12 @@ bounded_stop() {
   rm -f "$pl"
   return "$rc"
 }
-# with_module DIR -- make DIR carry bin/lib/companion_ui_inbox.py, so the tool
-# under test takes the shared-library path instead of the inline fallback.
-with_module() { mkdir -p "$1/bin/lib"; cp "$REPO/bin/lib/companion_ui_inbox.py" "$1/bin/lib/companion_ui_inbox.py"; cp "$REPO/bin/lib/hmd_private_state.py" "$1/bin/lib/hmd_private_state.py"; }
+# The tool loads the inbox library beside itself, never a repo's, so its inline fallback runs only in a copy of the plugin that
+# lacks bin/lib/companion_ui_inbox.py: INLINE_BIN is that copy (every other helper linked). "module" cases run "$BIN" as it is.
+INLINE_BIN="$TMPDIR/inline-plugin/bin/heimdall-inbox-deliver"
+mkdir -p "$TMPDIR/inline-plugin/bin/lib"
+cp "$BIN" "$INLINE_BIN"
+for f in "$REPO"/bin/lib/*.py; do [ "${f##*/}" = companion_ui_inbox.py ] || ln -s "$f" "$TMPDIR/inline-plugin/bin/lib/"; done
 # set_atime FILE AGE_S -- stamp FILE's access time AGE_S seconds in the past, mtime
 # untouched: the stand-in for "the terminal was last read AGE_S ago". Python, not
 # touch -d, so it means the same thing on BSD and GNU.
@@ -283,17 +286,16 @@ if [ -n "$REASON_LEN" ] && [ "$REASON_LEN" -le 5000 ]; then ok "joined reason ca
 if [ "$RC" -eq 0 ]; then ok "exit 0"; else bad "exit $RC (want 0)"; fi
 rm -rf "$D"
 
-# N2 (MEDIUM): with no bin/lib/companion_ui_inbox.py importable, every test
-# above already runs the inline fallback -- companion_ui_inbox.py's own
+# N2 (MEDIUM): without its library the tool runs the inline fallback -- companion_ui_inbox.py's own
 # _ensure_dir/_open_append_0600 force the ui dir to 0700 and its files to
 # 0600 because phone messages are private to the repo owner; the fallback
 # must carry the same floor instead of os.makedirs()/open()'s 0755/0644
 # defaults.
-echo "14. N2: fallback writer enforces 0700 dir / 0600 files (no bin/lib present):"
+echo "14. N2: fallback writer enforces 0700 dir / 0600 files (plugin copy without the inbox library):"
 D="$(make_project)"
-if [ ! -d "$D/bin/lib" ]; then ok "fixture has no bin/lib -- confirms the inline fallback (not the library) is what ran"; else bad "fixture unexpectedly ships bin/lib"; fi
+if [ -x "$INLINE_BIN" ] && [ ! -e "$TMPDIR/inline-plugin/bin/lib/companion_ui_inbox.py" ]; then ok "the plugin copy under test has no inbox library -- confirms the inline fallback is what runs"; else bad "the inline plugin copy is not as built"; fi
 seed_inbox "$D" "perm check"
-OUT="$(printf '%s' "$(stop_payload "$D" false "working on it")" | "$BIN" stop --repo "$D")"
+OUT="$(printf '%s' "$(stop_payload "$D" false "working on it")" | "$INLINE_BIN" stop --repo "$D")"
 RC=$?
 if [ "$RC" -eq 0 ]; then ok "exit 0"; else bad "exit $RC (want 0)"; fi
 if [ "$(mode_of "$D/.heimdall/ui")" = "700" ]; then ok "ui dir is 0700"; else bad "ui dir mode is $(mode_of "$D/.heimdall/ui") (want 700)"; fi
@@ -638,7 +640,7 @@ stamped = isinstance(rec.get("delivered_at"), (int, float)) and t0 - 1 <= rec["d
 kept = (rec.get("id"), rec.get("text"), rec.get("source"), rec.get("ts")) == ("seed-1", "receipt check", "test", 1)
 print("OK" if stamped and kept else "BAD %r" % rec)
 PYEOF
-receipts_case() {   # $1 label, $2 project dir (with or without bin/lib)
+receipts_case() {   # $1 label, $2 project dir
   local label="$1" d="$2" t0 t1 verdict
   seed_inbox "$d" "receipt check"
   t0="$(now_s)"
@@ -650,10 +652,10 @@ receipts_case() {   # $1 label, $2 project dir (with or without bin/lib)
   if [ "$(mode_of "$d/.heimdall/ui")" = "700" ]; then ok "$label: ui dir is 0700"; else bad "$label: ui dir mode is $(mode_of "$d/.heimdall/ui") (want 700)"; fi
 }
 D="$(make_project)"
-if [ ! -d "$D/bin/lib" ]; then ok "inline fixture has no bin/lib"; else bad "inline fixture unexpectedly ships bin/lib"; fi
-receipts_case "inline" "$D"
+if [ ! -e "$TMPDIR/inline-plugin/bin/lib/companion_ui_inbox.py" ]; then ok "inline plugin copy has no inbox library"; else bad "the inline plugin copy unexpectedly has the library"; fi
+BIN="$INLINE_BIN" receipts_case "inline" "$D"
 rm -rf "$D"
-D="$(make_project)"; with_module "$D"
+D="$(make_project)"
 receipts_case "module" "$D"
 rm -rf "$D" "$RECEIPT_CHK"
 
@@ -678,9 +680,9 @@ dup_case() {   # $1 label, $2 project dir
   rm -f "$o1" "$o2"
 }
 D="$(make_project)"
-dup_case "inline" "$D"
+BIN="$INLINE_BIN" dup_case "inline" "$D"
 rm -rf "$D"
-D="$(make_project)"; with_module "$D"
+D="$(make_project)"
 dup_case "module" "$D"
 rm -rf "$D"
 
@@ -1223,7 +1225,7 @@ if python3 -c 'import json, re, sys; c = json.load(open(sys.argv[1]))["hookSpeci
 rm -rf "$D" "$OUTF"
 
 echo "41. TOOL mode: every dequeue stamps delivered_at (the receipt), inline fallback AND shared library, files 0600 / dir 0700:"
-tool_receipts_case() {   # $1 label, $2 project dir (with or without bin/lib)
+tool_receipts_case() {   # $1 label, $2 project dir
   local label="$1" d="$2" t0 t1 v of
   of="$(mktemp)"
   seed_inbox "$d" "tool receipt check"
@@ -1237,10 +1239,10 @@ tool_receipts_case() {   # $1 label, $2 project dir (with or without bin/lib)
   rm -f "$of"
 }
 D="$(make_project)"
-if [ ! -d "$D/bin/lib" ]; then ok "inline fixture has no bin/lib"; else bad "inline fixture unexpectedly ships bin/lib"; fi
-tool_receipts_case "inline" "$D"
+if [ ! -e "$TMPDIR/inline-plugin/bin/lib/companion_ui_inbox.py" ]; then ok "inline plugin copy has no inbox library"; else bad "the inline plugin copy unexpectedly has the library"; fi
+BIN="$INLINE_BIN" tool_receipts_case "inline" "$D"
 rm -rf "$D"
-D="$(make_project)"; with_module "$D"
+D="$(make_project)"
 tool_receipts_case "module" "$D"
 rm -rf "$D"
 
@@ -1264,9 +1266,9 @@ tool_dup_case() {   # $1 label, $2 project dir
   if [ -z "$again" ]; then ok "$label: a later tool boundary / prompt delivers nothing again"; else bad "$label: re-delivered: $again"; fi
 }
 D="$(make_project)"
-tool_dup_case "inline" "$D"
+BIN="$INLINE_BIN" tool_dup_case "inline" "$D"
 rm -rf "$D"
-D="$(make_project)"; with_module "$D"
+D="$(make_project)"
 tool_dup_case "module" "$D"
 rm -rf "$D"
 
@@ -1290,21 +1292,21 @@ probe_case() {
 }
 
 echo "44. idle hold wakes on the inbox file changing, not on a 2s sleep (6 messages landing 0.3-1.2s into a hold):"
-probe_case "kqueue where available, shared library" 0.6 --scenario idle-hold --library module --trials 6
-probe_case "kqueue where available, inline fallback" 0.6 --scenario idle-hold --library inline --trials 6
-probe_case "HMD_INBOX_WATCH=poll (the stat fallback), inline fallback" 0.6 --scenario idle-hold --library inline --watch poll --trials 6
-probe_case "HMD_INBOX_WATCH=poll (the stat fallback), shared library" 0.6 --scenario idle-hold --library module --watch poll --trials 6
+probe_case "kqueue where available, repo with bin/lib" 0.6 --scenario idle-hold --library module --trials 6
+probe_case "kqueue where available, repo without bin/lib" 0.6 --scenario idle-hold --library inline --trials 6
+probe_case "HMD_INBOX_WATCH=poll (the stat fallback), repo without bin/lib" 0.6 --scenario idle-hold --library inline --watch poll --trials 6
+probe_case "HMD_INBOX_WATCH=poll (the stat fallback), repo with bin/lib" 0.6 --scenario idle-hold --library module --watch poll --trials 6
 
 echo "45. a hold with the inbox file absent (the first message creates it) is woken by the creation:"
 for LIB in inline module; do
   D="$(make_project)"
-  [ "$LIB" = "module" ] && with_module "$D"
+  HOOK_BIN="$BIN"; [ "$LIB" = "inline" ] && HOOK_BIN="$INLINE_BIN"
   mark_companion "$D"
   rm -f "$(inbox_of "$D")"
   ( await_marker "$D"; sleep 0.7; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import companion_ui_inbox as i; r = i.append(sys.argv[2], "created the file"); open(sys.argv[3], "w").write(repr(r["ts"]))' "$REPO/bin/lib" "$D" "$D/sent.ts" ) &
   BGPID=$!
   OUTF="$(mktemp)"
-  bounded_stop "$D" "Done." "$OUTF" 30
+  BIN="$HOOK_BIN" bounded_stop "$D" "Done." "$OUTF" 30
   RC=$?
   OUT="$(cat "$OUTF")"; rm -f "$OUTF"
   wait "$BGPID" 2>/dev/null || true
@@ -1367,11 +1369,11 @@ PYEOF
 for CASE in "inline quiet 6" "module quiet 6" "inline churn 4" "module churn 4"; do
   read -r LIB MODE HOLD <<< "$CASE"
   D="$(make_project)"
-  [ "$LIB" = "module" ] && with_module "$D"
+  HOOK_BIN="$BIN"; [ "$LIB" = "inline" ] && HOOK_BIN="$INLINE_BIN"
   mark_companion "$D"
   : > "$(inbox_of "$D")"
   PL="$(mktemp)"; stop_payload "$D" false "Done." > "$PL"
-  RES="$(python3 "$HOLDCPU" "$BIN" "$D" "$PL" "$HOLD" "$MODE" 2>&1)"
+  RES="$(python3 "$HOLDCPU" "$HOOK_BIN" "$D" "$PL" "$HOLD" "$MODE" 2>&1)"
   CPU="$(printf '%s' "$RES" | sed -n 's/.*cpu=\([0-9.]*\).*/\1/p')"
   AGE="$(printf '%s' "$RES" | sed -n 's/.*max_age=\([-0-9.]*\).*/\1/p')"
   if [ "$MODE" = "quiet" ]; then
@@ -1386,7 +1388,7 @@ echo "47. TOOL mode: a refusal stays cheap: no python for a subagent, only the s
 REALPY="$(command -v python3)"
 SHIM="$(mktemp -d)"
 SPAWNED="$SHIM/spawned"
-printf '#!/bin/sh\necho "spawned $1" >> "%s"\nexec "%s" "$@"\n' "$SPAWNED" "$REALPY" > "$SHIM/python3"
+printf '#!/bin/sh\necho "spawned $1 $2" >> "%s"\nexec "%s" "$@"\n' "$SPAWNED" "$REALPY" > "$SHIM/python3"
 chmod +x "$SHIM/python3"
 D="$(make_project)"
 OUTF="$(mktemp)"
@@ -1411,7 +1413,7 @@ for CASE in "CLAUDE_CODE_ENTRYPOINT=sdk-cli" "HMD_AGENT_TYPE=hmd:coder" "HMD_JUD
   seed_inbox "$D" "stale message"
   rm -f "$SPAWNED"
   OUT="$(export "$CASE"; SESSIONS="$SHIM"; PATH="$SHIM:$PATH" as_claude tool "$D" -p "do the task")"
-  if [ -z "$OUT" ] && queued "$D" "stale message" && ! grep -q '^spawned -c' "$SPAWNED"; then ok "one-shot, $CASE: refused by the small check, the delivery program never starts"; else bad "one-shot, $CASE: out='$OUT' spawned=$(cat "$SPAWNED" 2>/dev/null)"; fi
+  if [ -z "$OUT" ] && queued "$D" "stale message" && ! grep -q '^spawned -I -c' "$SPAWNED"; then ok "one-shot, $CASE: refused by the small check, the delivery program never starts"; else bad "one-shot, $CASE: out='$OUT' spawned=$(cat "$SPAWNED" 2>/dev/null)"; fi
   seed_inbox "$D" "stale message"
   tool_run "$D" PostToolUse "$OUTF" "" "$CASE"
   if [ ! -s "$OUTF" ] && queued "$D" "stale message"; then ok "$CASE, not run by claude: still refused"; else bad "$CASE: out='$(cat "$OUTF")'"; fi

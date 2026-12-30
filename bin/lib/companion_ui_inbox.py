@@ -286,9 +286,8 @@ def _state():
 
 
 def link_safe():
-    """True when this copy found its helper, so it reaches repo state only without following a link. A copy of this library
-    vendored into a repo without its helper (or from before it) is not that: bin/heimdall-inbox-deliver takes a repo's copy
-    only on this, and otherwise runs its own inline implementation, which is."""
+    """True when this copy found its helper, so it reaches repo state only without following a link. A copy without its
+    helper is not that."""
     try:
         _state()
     except OSError:

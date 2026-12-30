@@ -49,13 +49,22 @@ make_project() {
   printf '{"mode":"relay","pid_ui":%s,"pid_client":%s,"port":1,"relay":"x","started_at":"t"}\n' "$$" "$$" > "$d/.heimdall/app/connect.json"
   printf '%s' "$d"
 }
-with_module() { mkdir -p "$1/bin/lib"; cp "$REPO/bin/lib/companion_ui_inbox.py" "$1/bin/lib/companion_ui_inbox.py"; cp "$REPO/bin/lib/hmd_private_state.py" "$1/bin/lib/hmd_private_state.py"; }
+# The hook loads the inbox library beside itself, never a repo's: its inline fallback runs only in a copy of the plugin that
+# lacks bin/lib/companion_ui_inbox.py.
+INLINE_PLUGIN="$(mktemp -d)"
+trap 'rm -rf "$INLINE_PLUGIN"' EXIT
+mkdir -p "$INLINE_PLUGIN/bin/lib"
+cp "$HOOK" "$INLINE_PLUGIN/bin/"
+cp "$REPO/bin/lib/hmd_private_state.py" "$REPO/bin/lib/hmd_one_shot.py" "$INLINE_PLUGIN/bin/lib/"
+MODULE_HOOK="$HOOK"
+# use_flavour inline|module -- which implementation the next hook run exercises.
+use_flavour() { if [ "$1" = inline ]; then HOOK="$INLINE_PLUGIN/bin/heimdall-inbox-deliver"; else HOOK="$MODULE_HOOK"; fi; }
 inode_of() { python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$1" 2>/dev/null || echo gone; }
 
 echo "1. a pop of an EMPTY inbox leaves the file where it is (same inode), with and without the real module:"
 for FLAVOUR in inline module; do
   D="$(make_project)"
-  [ "$FLAVOUR" = module ] && with_module "$D"
+  use_flavour "$FLAVOUR"
   : > "$D/.heimdall/ui/inbox.jsonl"
   BEFORE="$(inode_of "$D/.heimdall/ui/inbox.jsonl")"
   OUT="$(printf '{}' | "$HOOK" prompt --repo "$D" 2>&1)"
@@ -93,7 +102,7 @@ os.close(fd)
 echo "2. a writer that creates inbox.jsonl and writes a second later still reaches the Stop hold (no flock taken by the writer):"
 for FLAVOUR in inline module; do
   D="$(make_project)"
-  [ "$FLAVOUR" = module ] && with_module "$D"
+  use_flavour "$FLAVOUR"
   run_straddle "$D"
   if printf '%s' "$OUT" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then ok "$FLAVOUR: decision:block delivered"; else bad "$FLAVOUR: no delivery after ${ELAPSED}s: $OUT"; fi
   if printf '%s' "$OUT" | grep -q "slow writer hello"; then ok "$FLAVOUR: the reason carries the slow writer's text"; else bad "$FLAVOUR: text missing from: $OUT"; fi

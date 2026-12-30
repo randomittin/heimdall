@@ -47,9 +47,9 @@
 # answer to an open question, see ANSWER FRAMING). A sibling
 # tool, bin/lib/companion_ui_inbox.py, owns writing that file for real and
 # exposes append(root,text) / list_pending(root) / pop_all(root) /
-# peek(root). This script imports it when present; when it is not (so this
-# script's own tests run standalone, and so a fresh checkout missing that
-# file still works), it falls back to an inline implementation of the same
+# peek(root). This script loads the plugin's own copy, the one beside it (ONLY
+# THE PLUGIN'S OWN CODE, below); when that copy cannot load, it falls back to
+# an inline implementation of the same
 # protocol: read lines, and pop atomically via `rename` (under an exclusive
 # `fcntl.flock` on inbox.jsonl.lock) followed by appending the renamed
 # content onto inbox-delivered.jsonl -- the archive of what was delivered.
@@ -167,7 +167,7 @@
 # deliver a record whose seal verifies as THE OPERATOR'S ANSWER to that question -- the question (a JSON
 # string), its ask id, the answer in the usual quoted block, and no untrusted-data caution -- while that
 # question is still the open one, re-derived at delivery from the transcript of the session being
-# served (bin/lib/companion_ui_attention.py; the copy beside this script first). That derivation is the
+# served (bin/lib/companion_ui_attention.py, the copy beside this script). That derivation is the
 # only source of the question's text: the record carries none, and a field "ask" in one is never read,
 # so a late message names the ask id only. Once it is not
 # (answered at the laptop, closed, a newer question asked) the message is an ordinary operator
@@ -223,8 +223,16 @@
 # truncated, locked, renamed, unlinked or written through a link, and nothing a link leads to is believed. A refusal is no
 # queue: reads are empty, the pop is refused with every message still pending (the archive is vetted before the inbox is
 # claimed), the status files are not written, and a Stop hold that cannot publish its inbox-waiting marker stands down at
-# once rather than hold a turn nobody can reach. The hook still exits 0, with no output. A shared-library copy found in a
-# repo is used only if it is link-safe too (companion_ui_inbox.link_safe); otherwise the inline implementation runs.
+# once rather than hold a turn nobody can reach. The hook still exits 0, with no output.
+#
+# ONLY THE PLUGIN'S OWN CODE. This runs on every prompt, stop and tool call of every session that loads the plugin, in
+# whatever repository is open, so no file of that repository is ever imported or run. Modules are loaded by path from bin/lib
+# beside THIS script and from nowhere else: a copy a repository ships in its own bin/lib is never looked at. Python runs
+# isolated (-I: no current directory on sys.path, no PYTHONPATH or PYTHONSTARTUP, no user site-packages), so a json.py or
+# select.py in the repo is not imported in place of the stdlib's. The quota continuation's resume tool starts python from
+# stdin, so it runs from the root directory, without PYTHONPATH or PYTHONSTARTUP. Developing hmd inside its own checkout
+# needs no switch: run that checkout's script, or load the plugin from the checkout, and the bin/lib beside it is the
+# checkout's.
 #
 # TOOL-BOUNDARY DELIVERY (hmdapp docs/HANDOFF-TO-HEIMDALL-zero-lag-sync.md, ask 2).
 # Measured on the operator's Mac, queued -> delivered_at was 75s, 110s and 808s: a
@@ -467,7 +475,7 @@ MODE, REPO_EXPLICIT, DEFAULT_REPO = sys.argv[1], sys.argv[2], sys.argv[3]
 # argv[4] is the pid of the shell that launched this script (PPID in the bash
 # wrapper below) -- the long-poll watches it, see hook_orphaned.
 HOOK_SHELL_PID = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else 0
-# argv[5] is the path this script was run by: bin/lib/companion_ui_attention.py is found beside it.
+# argv[5] is the path this script was run by: the plugin's bin/lib is found beside it.
 SELF_PATH = sys.argv[5] if len(sys.argv) > 5 else ""
 
 MAX_MSG_CHARS = 2000
@@ -736,27 +744,17 @@ def inline_pop_all(root, via=None):
             os.close(archive)
 
 
-def load_inbox_module(root):
-    lib_dir = os.path.join(root, "bin", "lib")
-    if os.path.isdir(lib_dir) and lib_dir not in sys.path:
-        sys.path.insert(0, lib_dir)
-    m = None
+def load_inbox_module():
+    # bin/lib/companion_ui_inbox.py beside THIS script -- the plugin's own copy, never one a repo supplies (that would be its
+    # code run on every prompt). None when it cannot load: the inline implementation above takes over.
     try:
-        import companion_ui_inbox as _m
-        m = _m
+        return load_plugin_lib("companion_ui_inbox.py")
     except Exception:
-        m = None  # sibling module absent/broken -- inline fallback covers it
-    # Only a copy that can reach repo state without following a link (it found its hmd_private_state: link_safe) is
-    # trusted with the queue; a copy vendored without its helper, or from before it, is not, and the inline
-    # implementation above -- which is -- takes over.
-    if (m is not None and all(hasattr(m, fn) for fn in ("append", "list_pending", "pop_all", "peek"))
-            and callable(getattr(m, "link_safe", None)) and m.link_safe()):
-        return m
-    return None
+        return None
 
 
-def get_ops(root):
-    m = load_inbox_module(root)
+def get_ops():
+    m = load_inbox_module()
     if m is not None:
         return m.append, m.list_pending, m.pop_all, m.peek
     return inline_append, inline_list_pending, inline_pop_all, inline_peek
@@ -1047,25 +1045,13 @@ def messages_of(items):
     return out
 
 
-def load_attention(root):
-    # bin/lib/companion_ui_attention.py: the copy beside this script first (the plugin's own, the version
-    # that stamped the record), the repo's own bin/lib second. None when neither loads.
-    from importlib.util import module_from_spec, spec_from_file_location
-    libs = [os.path.join(root, "bin", "lib")]
-    if SELF_PATH:
-        libs.insert(0, os.path.join(os.path.dirname(os.path.realpath(SELF_PATH)), "lib"))
-    for lib in libs:
-        path = os.path.join(lib, "companion_ui_attention.py")
-        if not os.path.isfile(path):
-            continue
-        try:
-            spec = spec_from_file_location("companion_ui_attention", path)
-            mod = module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-        except Exception:
-            continue
-    return None
+def load_attention():
+    # bin/lib/companion_ui_attention.py beside THIS script (the plugin's own, the version that stamped the record), never a
+    # repo's. None when it cannot load.
+    try:
+        return load_plugin_lib("companion_ui_attention.py")
+    except Exception:
+        return None
 
 
 def open_ask(root, hook):
@@ -1073,7 +1059,7 @@ def open_ask(root, hook):
     # own attention slice is, but pinned to the session this hook serves (hmd_session_resolve honours an
     # inherited session id only when it names a transcript of this repo, so a payload id from anywhere else
     # changes nothing).
-    attention = load_attention(root)
+    attention = load_attention()
     if attention is None:
         return None
     sid = hook.get("session_id")
@@ -1191,15 +1177,6 @@ def render_delivery(root, hook, items):
         return None
     label_messages(root, hook, msgs)
     return format_delivery(msgs)
-
-
-def pop_with(pop_all_fn, root, via):
-    # pop_all with the delivery path recorded, for a library that knows how; an older copy of the library
-    # (a repo that vendors bin/lib) is called as it always was.
-    code = getattr(pop_all_fn, "__code__", None)
-    if code is not None and "via" in code.co_varnames[:code.co_argcount]:
-        return pop_all_fn(root, via=via)
-    return pop_all_fn(root)
 
 
 def read_last_assistant_text(path):
@@ -1362,11 +1339,11 @@ def cmd_stop(hook, root):
     if session_verdict() == "one-shot":
         return  # decision:block is one more turn, whose text replaces the answer `claude -p` prints: the message stays queued
 
-    _, _, pop_all_fn, _ = get_ops(root)
+    _, _, pop_all_fn, _ = get_ops()
 
     write_state(root, False)  # clear any stale "waiting" left by a prior run
 
-    ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, "stop"))
+    ctx = render_delivery(root, hook, pop_all_fn(root, via="stop"))
     if ctx:
         print(json.dumps({"decision": "block", "reason": ctx}))
         return
@@ -1399,7 +1376,7 @@ def cmd_stop(hook, root):
             if not write_waiting(root, since, deadline):
                 break  # the marker cannot be published (a link or another account's directory on the way): nothing can queue into or be seen waiting in that tree, so nobody is held
             watch.arm()  # after our own marker write (which would wake it) and before the look at the queue (so nothing slips between)
-            delivered_ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, "stop"))
+            delivered_ctx = render_delivery(root, hook, pop_all_fn(root, via="stop"))
             if delivered_ctx:
                 break
             if time.time() >= deadline:
@@ -1438,13 +1415,13 @@ def cmd_tmux(root):
     target = resolve_tmux_target(root)
     if not target or not shutil.which("tmux"):
         return  # no target configured, or tmux unavailable -- no-op
-    _, _, pop_all_fn, _ = get_ops(root)
+    _, _, pop_all_fn, _ = get_ops()
     # Dequeue FIRST, then type what was dequeued: the pop is the one atomic
     # claim on a message, so a concurrent consumer (a Stop long-poll, a prompt
     # hook, a second tmux run) can never be handed the same one. Listing,
     # typing and only then popping left a window in which a message was both
     # typed into the pane AND delivered through a hook.
-    items = pop_with(pop_all_fn, root, "tmux")
+    items = pop_all_fn(root, via="tmux")
     # A verified answer ends its question's episode like in every other mode. Judged BEFORE a key is typed (the typed
     # text becomes a prompt entry in the transcript, which would close the question by itself and make it look late); the
     # text typed is the plain text either way, and a fault here must never keep it from being typed.
@@ -1534,9 +1511,12 @@ def consume_quota_auto_woken(root):
         os.path.join(os.path.dirname(os.path.realpath(SELF_PATH)), "heimdall-agent-resume") if SELF_PATH else ""
     )
     if ar_bin and os.path.isfile(ar_bin) and os.access(ar_bin, os.X_OK):
+        # It and its helpers start python from stdin, which puts their current directory first on sys.path: they get the root
+        # directory (the repo is their --repo argument) and none of the variables that would add a directory of its choosing.
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONSTARTUP")}
         try:
             done = subprocess.run(
-                [ar_bin, "reinitiate-plan", "--repo", root],
+                [os.path.abspath(ar_bin), "reinitiate-plan", "--repo", root], cwd=os.sep, env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
             plan_txt = done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
             if plan_txt:
@@ -1551,8 +1531,8 @@ def consume_quota_auto_woken(root):
 def cmd_prompt(hook, root):
     if session_verdict() == "one-shot":
         return  # the phone's message is not a one-shot's to take, and would change its answer: it stays queued
-    _, list_pending_fn, pop_all_fn, _ = get_ops(root)
-    inbox_ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, prompt_via(root, hook, list_pending_fn)))
+    _, list_pending_fn, pop_all_fn, _ = get_ops()
+    inbox_ctx = render_delivery(root, hook, pop_all_fn(root, via=prompt_via(root, hook, list_pending_fn)))
     quota_ctx = consume_quota_auto_woken(root)
     parts = [p for p in (quota_ctx, inbox_ctx) if p]
     if not parts:
@@ -1574,8 +1554,8 @@ def cmd_tool(hook, root):
     verdict = session_verdict()
     if verdict == "one-shot" or (verdict == "other" and not attended_session()):
         return  # a one-shot never takes it; a harness that is not claude keeps the environment's rule
-    _, _, pop_all_fn, _ = get_ops(root)
-    ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, "tool"))
+    _, _, pop_all_fn, _ = get_ops()
+    ctx = render_delivery(root, hook, pop_all_fn(root, via="tool"))
     if not ctx:
         return
     print(json.dumps({"hookSpecificOutput": {
@@ -1583,7 +1563,7 @@ def cmd_tool(hook, root):
 
 
 def cmd_status(root):
-    _, list_pending_fn, _, _ = get_ops(root)
+    _, list_pending_fn, _, _ = get_ops()
     try:
         items = list_pending_fn(root)
     except OSError:
@@ -1623,5 +1603,5 @@ sys.exit(0)
 PYEOF
 )
 
-printf '%s' "$INPUT" | python3 -c "$PY_SRC" "$MODE" "$REPO_EXPLICIT" "$DEFAULT_REPO" "$PPID" "${BASH_SOURCE[0]}"
+printf '%s' "$INPUT" | python3 -I -c "$PY_SRC" "$MODE" "$REPO_EXPLICIT" "$DEFAULT_REPO" "$PPID" "${BASH_SOURCE[0]}"
 exit 0
