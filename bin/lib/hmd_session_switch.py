@@ -140,7 +140,8 @@ _AS_LAST_REASON = {"session-size-unknown": "session-too-large", "context-too-sma
                    "fallback-switch-on": "cloud-probe-failed", "laptop-consent-needed": "cloud-probe-failed", "unknown-id": None}
 
 ANSWER_RESERVE = 31072  # hmd_local_session.ANSWER_RESERVE: room for the answer
-MIN_ROOM = 40000        # hmd's own prompt takes about 34000 tokens
+MIN_ROOM = 40000        # hmd's own full prompt takes about 37000 tokens
+LEAN_ROOM = 16000       # the lean one about 5000 (hmd_local_prompt)
 FULL_WINDOW = 1000000   # no conversation outgrows it, so its size need not be known
 # the account's default model is not known to hmd, so it is taken as the small one
 WINDOWS = {"default": 200000, "opus": FULL_WINDOW, "sonnet": FULL_WINDOW, "haiku": 200000, "fable": FULL_WINDOW}
@@ -682,13 +683,22 @@ def _served(base_url):
     return served
 
 
-def size_reason(context, tokens):
+def size_reason(context, tokens, room=MIN_ROOM):
     """Why a model holding `context` tokens cannot take a conversation of `tokens` (section 1.2), or None."""
-    if context is None or context - ANSWER_RESERVE < MIN_ROOM:
+    if context is None or context - ANSWER_RESERVE < room:
         return "context-too-small"
     if tokens is None:
         return "session-size-unknown"
     return "session-too-large" if tokens > context - ANSWER_RESERVE else None
+
+
+def _local_room(config):
+    """The room a local model must leave a conversation: less when its sessions get the lean prompt."""
+    llama = _sibling("hmd_local_llama")
+    try:
+        return LEAN_ROOM if llama.prompt_profile(config) == "lean" else MIN_ROOM
+    except llama.LocalError:
+        return MIN_ROOM
 
 
 def _cloud_reason(choice, record, tokens, consent):
@@ -717,7 +727,7 @@ def _local_reason(choice, config, tokens):
     model = config["roles"][_role(choice)]
     if model not in served:
         return "local-down"
-    return size_reason(served[model], tokens)
+    return size_reason(served[model], tokens, _local_room(config))
 
 
 def _reason(choice, record, tokens, home):
@@ -1083,7 +1093,7 @@ def _preflight_local(record, choice, session, local_bin, home, env, log):
         if state is None or state.get("failed"):
             return "local-model-missing"
         talk = _conversation(record, session, env) if record else transcript_info(session, env)
-        if size_reason(client.models().get(model), talk["tokens"]):
+        if size_reason(client.models().get(model), talk["tokens"], _local_room(config)):
             return "session-too-large"
         client._json("POST", "/v1/messages", {"model": model, "max_tokens": 1,
                                                "messages": [{"role": "user", "content": "Reply OK"}]}, LOCAL_REQUEST_TIMEOUT)

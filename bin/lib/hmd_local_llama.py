@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 DEFAULT_STRATEGY = "ensemble"
 STRATEGIES = ("ensemble", "route", "fast", "strong")
 ROLE_NAMES = ("fast", "strong", "judge")
+PROMPTS = ("full", "lean")
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 DEFAULT_ROLES = {"fast": "qwen", "strong": "muse", "judge": "decide"}
 DEFAULT_THRESHOLD = 0.5
@@ -63,7 +64,7 @@ def load_config(path=None):
     """local.json merged over the documented defaults. A file that cannot be understood is an error, never silently ignored."""
     path = path or config_path()
     config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY,
-              "serve": None}
+              "serve": None, "prompt": "full", "consult": False}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -77,6 +78,14 @@ def load_config(path=None):
     config.update({key: value for key, value in data.items() if key != "roles"})
     config["roles"].update(data.get("roles", {}))
     return config
+
+
+def prompt_profile(config, env=None):
+    """Which prompt a session gets: HMD_LOCAL_PROMPT, else "prompt" of local.json. Neither profile is an error, never silently the other one."""
+    chosen = (os.environ if env is None else env).get("HMD_LOCAL_PROMPT") or config["prompt"]
+    if chosen not in PROMPTS:
+        raise LocalError("HMD_LOCAL_PROMPT must be one of %s, not %r" % (", ".join(PROMPTS), chosen), 500)
+    return chosen
 
 
 def _config_problem(data, config):
@@ -97,6 +106,10 @@ def _config_problem(data, config):
         return "threshold must be a number from 0 to 1"
     if data.get("strategy", DEFAULT_STRATEGY) not in STRATEGIES:
         return "strategy must be one of %s" % ", ".join(STRATEGIES)
+    if data.get("prompt", "full") not in PROMPTS:
+        return "prompt must be one of %s" % ", ".join(PROMPTS)
+    if not isinstance(data.get("consult", False), bool):
+        return "consult must be true or false"
     serve = data.get("serve")
     if "serve" in data and not (isinstance(serve, list) and serve and all(isinstance(item, str) for item in serve) and serve[0]):
         return "serve must be a non-empty list of strings: a command and its arguments, run without a shell"

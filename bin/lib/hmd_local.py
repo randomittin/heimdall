@@ -3,6 +3,7 @@
 
 Usage:
   heimdall-local [ask] PROMPT...      print one ensemble answer (piped or redirected input is appended; with no PROMPT it is the prompt)
+  heimdall-local ask --strong PROMPT  the same from the strong model alone, whatever the strategy is
   heimdall-local status               the server, its models, the strategy; starts nothing
   heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
                                       start it when nothing could answer
@@ -12,10 +13,14 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "ensemble"}
+   "threshold": 0.5, "strategy": "ensemble", "prompt": "full", "consult": false}
   base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
   disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
   A request too long for the strong model goes to the fast one.
+  prompt: what a session (hmd via local) tells the model. full: what a cloud session gets, about 37,000 tokens, written for an orchestrator with
+  parallel agents. lean: about 5,000, written for one model that does the work itself; no subagents, no skills list, no MCP servers. Hooks and
+  guards are the same in both. HMD_LOCAL_PROMPT=lean|full overrides it. consult (lean only): tell the model it may ask the strong model once
+  when a test still fails after its second fix.
 
 STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
   e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it
@@ -27,8 +32,8 @@ STARTING  "serve" (optional, no default): a command that runs the server in the 
 
 SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
   512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing. --models-max 3 keeps all
-  three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own prompt
-  takes about 34,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
+  three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own
+  full prompt takes about 37,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
   --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
 
 LOCAL SESSION (hmd via local, or local as the backend)
@@ -62,7 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import hmd_local_server
 import hmd_local_session
-from hmd_local_llama import Llama, LocalError, config_path, load_config
+from hmd_local_llama import Llama, LocalError, config_path, load_config, prompt_profile
 from hmd_local_strategy import Engine, answer_text
 
 CLI_MAX_TOKENS = 8192
@@ -89,7 +94,8 @@ def _stdin_extra(have_prompt):
 
 
 def ask(words):
-    prompt = " ".join(words)
+    strong = words[:1] == ["--strong"]
+    prompt = " ".join(words[1:] if strong else words)
     extra = _stdin_extra(bool(prompt))
     if extra.strip():
         prompt = "%s\n\n%s" % (prompt, extra) if prompt else extra
@@ -100,6 +106,10 @@ def ask(words):
     hmd_local_server.ready(config, engine.client)  # starts the server when it is down
     notes = []
     body = {"max_tokens": CLI_MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
+    if strong:
+        config["strategy"] = "strong"
+        os.environ.pop("HMD_LOCAL_STRATEGY_FILE", None)  # asked inside a session: its own choice of model is not for this question
+        body["extra_params"] = {"chat_template_kwargs": {"reasoning_effort": "high"}}
     try:
         _, message = engine.handle(body, False, notes)
     finally:
@@ -134,6 +144,7 @@ def status(words):
     path = config_path()
     out = sys.stdout.write
     out("strategy  %s (threshold %s)\n" % (config["strategy"], config["threshold"]))
+    out("prompt    %s\n" % prompt_profile(config))
     out("config    %s%s\n" % (path, "" if os.path.isfile(path) else " (not present: defaults)"))
     try:
         served = Llama(config["base_url"]).models()
@@ -204,11 +215,12 @@ def run(words):
         _say("run: give the command after --")
         return 2
     config, engine = _build()
+    lean = {"consult": config["consult"]} if prompt_profile(config) == "lean" else None
     failed, context = _preflight(config, engine.client)
     if failed:
         return failed
     try:
-        return hmd_local_session.run(engine, command, context)
+        return hmd_local_session.run(engine, command, context, lean)
     except FileNotFoundError as exc:
         _say("cannot start %s: %s" % (command[0], exc))
         return 127
