@@ -352,7 +352,7 @@ def resolve_repo(flag):
 # ---- the secret gate --------------------------------------------------------------------------------------------------------------------------
 def scan_hits(sections):
     """[(shape, where)] over (label, text, is_doc) sections, by bin/lib/paste_secret_filter.py. Any trouble with the scanner is a Stop(1): not clean, not sent.
-    The whole text goes in one call (a PEM block spans lines), under one deadline: the scanner's regexes are quadratic on a very long unbroken run."""
+    The whole text goes in one call (a PEM block spans lines), under one deadline: a large document takes the scanner a while, and a scan that does not finish is not a pass."""
     try:
         import paste_secret_filter as scanner
     except Exception as exc:
@@ -374,7 +374,7 @@ def scan_hits(sections):
                 else:
                     hits.append((shape, label))
     except ScanTimeout:
-        raise Stop(1, "the secret scan did not finish within %gs (a very long unbroken line?); refusing to send, nothing was sent" % limit)
+        raise Stop(1, "the secret scan did not finish within %gs (a very large document?); refusing to send, nothing was sent" % limit)
     except Exception as exc:
         raise Stop(1, "the secret scan failed (%s); refusing to send, nothing was sent" % type(exc).__name__)
     finally:

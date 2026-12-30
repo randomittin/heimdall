@@ -141,7 +141,7 @@ expect_clean "docs placeholder"          'ANTHROPIC_API_KEY=your-api-key-here'
 expect_clean "angle-bracket placeholder" 'apiKey: "<YOUR_API_KEY_GOES_HERE>"'
 expect_clean "changeme placeholder"      'password: "changeme-before-deploying"'
 expect_clean "x-run placeholder"         'SECRET_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxx'
-expect_clean "short password"            'password=hunter2'
+expect_detect "a short password after a cue" generic-assignment "password=hunter2"
 expect_clean "snake_case identifier value" "const AUTH_TOKEN_KEY = 'auth_token_storage_key';"
 expect_clean "function call value"       'private_key = rsa.generate_private_key(public_exponent=65537)'
 expect_clean "secrets module call"       'SECRET_KEY = secrets.token_urlsafe(32)'
@@ -164,20 +164,16 @@ expect_clean "dotted base64 without jwt payload" \
 # is not a superset, the fast path silently drops real detections — the worst
 # possible failure for this feature, and an invisible one.
 echo ""
-echo "[3] the cheap pre-filter never misses what the classifier catches"
-COARSE="$(sed -n "s/^COARSE='\(.*\)'$/\1/p" "$FILTER")"
-if [ -n "$COARSE" ]; then
-  ok "extracted the live COARSE regex from the filter (no drifting copy)"
-  superset_ok=1
-  for fx in "$F_ANTHROPIC" "$F_OPENAI_PROJ" "$F_OPENAI_BARE" "$F_GITHUB" "$F_GITHUB_PAT" \
-            "$F_AWS_ID" "$F_GOOGLE" "$F_SLACK" "$F_JWT" "$F_PEM" \
-            "AWS_SECRET_ACCESS_KEY=$F_AWS_SECRET" "DATABASE_PASSWORD=$F_DB_PASS"; do
-    printf '%s' "$fx" | LC_ALL=C grep -qiE "$COARSE" || { superset_ok=0; bad "pre-filter MISSES a detected fixture"; }
-  done
-  [ "$superset_ok" = 1 ] && ok "every positive fixture also passes the pre-filter"
-else
-  bad "could not extract COARSE from $FILTER — the superset property is unpinned"
-fi
+echo "[3] the cheap pre-filter never hides what the classifier catches"
+superset_ok=1
+for fx in "$F_ANTHROPIC" "$F_OPENAI_PROJ" "$F_OPENAI_BARE" "$F_GITHUB" "$F_GITHUB_PAT" \
+          "$F_AWS_ID" "$F_GOOGLE" "$F_SLACK" "$F_JWT" "$F_PEM" \
+          "AWS_SECRET_ACCESS_KEY=$F_AWS_SECRET" "DATABASE_PASSWORD=$F_DB_PASS" "password=hunter2"; do
+  python3 -c 'import json,sys; print(json.dumps({"prompt": sys.argv[1], "hook_event_name": "UserPromptSubmit"}))' "$fx" \
+    | HEIMDALL_HOME="$TMP/vsup" "$FILTER" >/dev/null 2>&1
+  [ $? = 2 ] || { superset_ok=0; bad "the hook let a detected fixture through (starts ${fx:0:6})"; }
+done
+[ "$superset_ok" = 1 ] && ok "every positive fixture is refused by the hook itself, pre-filter included"
 
 # ── 4. VAULT: 0600, GITIGNORED, AND THE VALUE IS RECOVERABLE ──
 echo ""
@@ -262,6 +258,21 @@ if command -v jq >/dev/null 2>&1; then
 else
   bad "jq is required for the end-to-end hook test"
 fi
+
+# ── 5c. KINDS x POSITIONS, AND THE PROMPTS THAT MUST PASS ──
+echo ""
+echo "[5c] every kind of key in every position; ordinary prompts pass"
+TABLE="$(python3 "$SELF_DIR/lib/secret_kinds.py" "$REPO/bin/lib" "$FILTER" "$TMP" 2>&1)"
+[ -n "$TABLE" ] || bad "the table script printed nothing"
+while IFS= read -r line; do
+  case "$line" in
+    "PASS "*) ok "${line#PASS }" ;;
+    "FAIL "*) bad "${line#FAIL }" ;;
+    *) bad "table script: $line" ;;
+  esac
+done <<EOF_TABLE
+$TABLE
+EOF_TABLE
 
 # ── 6. RED-PROOF 1 — a no-op detector must break the positive suite ──
 echo ""

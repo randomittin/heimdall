@@ -522,6 +522,7 @@ bin/lib/runhmd_receipt.py
 bin/lib/runhmd_receipt_cli.py
 bin/lib/runhmd_receipt_site.py
 bin/lib/runhmd_schema.py
+bin/lib/secret_shapes.py
 bin/lib/select.sh
 bin/lib/session-liveness.sh
 bin/lib/skill_restore.py

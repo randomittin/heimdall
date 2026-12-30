@@ -1,235 +1,29 @@
 #!/usr/bin/env python3
-"""paste_secret_filter — credential detection + local vault for pasted secrets.
+"""paste_secret_filter — the verbs behind bin/heimdall-secret-filter, plus the local vault.
 
-This is the classification half of `bin/heimdall-secret-filter`. The shell half
-runs a cheap grep pre-filter on every prompt and only invokes this module when
-something credential-shaped is present, so interpreter startup is not paid on
-the ~99.9% of prompts that contain no candidate at all.
+This is the classification half of `bin/heimdall-secret-filter`. The shell half runs a cheap pre-filter on every prompt and only invokes this
+module when something in the prompt could be a secret. What counts as one is bin/lib/secret_shapes.py.
 
-DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code
-`UserPromptSubmit` hook CANNOT rewrite prompt text — measured against 2.1.251,
-no such field exists. It can only block or append context. So the only way to
-keep a pasted credential off the wire is to refuse the whole prompt. This module
-therefore mints a reference, stores the value locally, and reports what to say
-instead; it never pretends a substitution happened.
+DESIGN CONSTRAINT (see docs/secret-paste-filter.md): a Claude Code `UserPromptSubmit` hook CANNOT rewrite prompt text — measured against
+2.1.251, no such field exists. It can only block or append context. So the only way to keep a pasted credential off the wire is to refuse the
+whole prompt. This module therefore mints a reference, stores the value locally, and reports what to say instead; it never pretends a
+substitution happened.
 
-PRECISION OVER RECALL, deliberately. False positives are the failure mode that
-kills this feature: a filter that fires on ordinary code gets turned off, and
-then it protects nothing. Entropy is a SECONDARY signal only — it gates the
-generic `KEY=value` rule and nothing else. A named-prefix shape (sk-ant-, AKIA,
-ghp_) is recognized on shape alone; a bare high-entropy blob is never flagged
-without a credential-ish key name in front of it.
-
-NEVER prints a stored value except via the explicit `get` / `exec` verbs. The
-`scan` and `list` verbs emit references, shapes and fingerprints only.
+NEVER prints a stored value except via the explicit `get` / `exec` verbs. The `scan` and `list` verbs emit references, shapes and
+fingerprints only.
 """
 
 import base64
 import hashlib
 import json
-import math
 import os
-import re
 import sys
-from collections import Counter
 from datetime import datetime, timezone
 
-# ── Named credential shapes ──────────────────────────────────────────────────
-# Each of these is recognized on SHAPE ALONE. They are specific enough that a
-# match is a credential or a deliberate imitation of one; entropy is not
-# consulted. Ordering does not matter — overlapping matches are de-duplicated by
-# span containment below.
-NAMED_PATTERNS = [
-    # Anthropic. The api03/admin01 infix form is the current issued shape; the
-    # looser second form catches older/other infixes without matching the short
-    # `sk-ant-api03-YOUR-KEY-HERE` placeholder that appears throughout docs.
-    ("anthropic-api-key", re.compile(r"sk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_\-]{20,}")),
-    ("anthropic-api-key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{28,}")),
-    # OpenAI. `sk-proj-` is the current project-scoped form. The bare `sk-` form
-    # requires 32+ UNBROKEN alphanumerics, which `sk-ant-...` can never satisfy
-    # (it hits a `-` after three chars), so the vendors do not collide.
-    ("openai-api-key", re.compile(r"sk-proj-[A-Za-z0-9_\-]{20,}")),
-    ("openai-api-key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
-    # GitHub: ghp_ (classic PAT), gho_ (OAuth), ghu_/ghs_ (app), ghr_ (refresh).
-    ("github-token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
-    ("github-pat", re.compile(r"github_pat_[A-Za-z0-9_]{60,}")),
-    # AWS key ids are fixed-width and unmistakable. The 40-char SECRET key has no
-    # distinguishing shape, so it is reached only via the generic rule below
-    # (i.e. it must appear as AWS_SECRET_ACCESS_KEY=...).
-    ("aws-access-key-id", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")),
-    ("google-api-key", re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
-    ("slack-token", re.compile(r"xox[baprs]-[0-9A-Za-z\-]{10,}")),
-    # JWT. Requiring the PAYLOAD to also start with eyJ (base64 of '{"') is what
-    # makes this precise: arbitrary dotted base64 does not match, but a real JWT
-    # — whose header and payload are both base64-encoded JSON objects — always does.
-    ("jwt", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    # PEM private key block, captured whole (it spans lines).
-    (
-        "private-key-pem",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-    ),
-]
-
-# ── Generic `SOMETHING_KEY = value` rule ─────────────────────────────────────
-# The only rule that consults entropy, and the only one that can fire on a value
-# with no distinguishing shape. Every guard below exists to keep it off ordinary
-# code.
-GENERIC_ASSIGN = re.compile(
-    r"(?P<key>[A-Za-z0-9_.\-]*"
-    r"(?:api[_\-]?key|apikey|secret|token|password|passwd|"
-    r"private[_\-]?key|access[_\-]?key|client[_\-]?secret|auth[_\-]?token)"
-    r"[A-Za-z0-9_.\-]*)"
-    r"\s*[:=]\s*"
-    # Brackets, parens and quotes are excluded from the value: an issued
-    # credential never contains them, but a function call does. Without this,
-    # `private_key = rsa.generate_private_key(public_exponent=65537)` is a
-    # 3-character-class, high-entropy "value".
-    r"(?P<q>[\"']?)(?P<val>[^\s\"',;(){}\[\]]{16,})(?P=q)",
-    re.IGNORECASE,
-)
-
-MIN_GENERIC_LEN = 16
-MIN_GENERIC_ENTROPY = 3.6
-
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
-# A dotted version string is digit+alpha, three character classes and ~3.9
-# bits/char — it clears every other guard. `TOKEN_LIB_VERSION=1.24.7-beta.3+build`
-# is a false positive without this, and version pins next to token/secret key
-# names are everywhere in lockfiles and CI config.
-VERSION_RE = re.compile(r"^v?[0-9]+(\.[0-9]+)+([.\-+][A-Za-z0-9.\-+]*)?$")
-
-# Substrings that mark a value as a reference, a template, or a documentation
-# placeholder rather than a real credential.
-_NOT_A_SECRET_SUBSTRINGS = (
-    "process.env",
-    "os.environ",
-    "os.getenv",
-    "getenv(",
-    "import.meta.env",
-    "config.get",
-    "secrets.token",
-    "your_",
-    "your-",
-    "yourkey",
-    "changeme",
-    "change_me",
-    "placeholder",
-    "redacted",
-    "insert_",
-    "replace_with",
-    "_here",
-    "xxxxxxxx",
-)
-
-_NOT_A_SECRET_PREFIXES = ("$", "%", "<", "{{", "{%", "data:", "http://", "https://", "/", "./", "../", "~/")
-
-
-def shannon_entropy(s: str) -> float:
-    """Shannon entropy in bits per character."""
-    if not s:
-        return 0.0
-    n = len(s)
-    return -sum((c / n) * math.log2(c / n) for c in Counter(s).values())
-
-
-def charset_classes(s: str) -> int:
-    """How many of {lower, upper, digit, symbol} the value draws on."""
-    return sum(
-        bool(re.search(p, s))
-        for p in (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^A-Za-z0-9]")
-    )
-
-
-def looks_machine_generated(s: str) -> bool:
-    """True when the value mixes character classes the way issued keys do.
-
-    An issued credential is essentially always either mixed-case or
-    alphanumeric-with-digits. A snake_case identifier is neither, which is what
-    separates a real key from `AUTH_TOKEN_KEY = 'auth_token_storage_key'` — a
-    22-character, entropy-3.6 value that a naive threshold happily flags.
-    """
-    has_lower = bool(re.search(r"[a-z]", s))
-    has_upper = bool(re.search(r"[A-Z]", s))
-    has_digit = bool(re.search(r"[0-9]", s))
-    has_alpha = has_lower or has_upper
-    return (has_digit and has_alpha) or (has_lower and has_upper)
-
-
-def is_template_or_placeholder(value: str) -> bool:
-    """True when the value is plainly a reference/template, not a credential."""
-    low = value.lower()
-    if value.startswith(_NOT_A_SECRET_PREFIXES):
-        return True
-    if "${" in value or "{{" in value or "<%" in value:
-        return True
-    return any(tok in low for tok in _NOT_A_SECRET_SUBSTRINGS)
-
-
-def generic_value_is_secretlike(value: str) -> bool:
-    """Guards for the generic KEY=value rule. Precision-first; see module docstring.
-
-    Each rejection below maps to a real false positive this would otherwise
-    produce on ordinary source code or prose.
-    """
-    if len(value) < MIN_GENERIC_LEN:
-        return False
-    if is_template_or_placeholder(value):
-        return False
-    # A git SHA, a sha256 digest and a UUID are all high-entropy by the naive
-    # measure and are ubiquitous in ordinary code. Excluding them costs us
-    # hex-shaped secrets; that trade is documented and deliberate.
-    if UUID_RE.match(value) or PURE_HEX_RE.match(value):
-        return False
-    if VERSION_RE.match(value):
-        return False
-    if value.isdigit():
-        return False
-    # Real keys mix character classes; dictionary words and identifiers do not.
-    if charset_classes(value) < 2:
-        return False
-    if not looks_machine_generated(value):
-        return False
-    return shannon_entropy(value) >= MIN_GENERIC_ENTROPY
-
-
-def detect(text: str):
-    """Return [(shape, value)] for every credential found, de-duplicated.
-
-    Overlapping matches are resolved by span containment (a JWT found inside
-    `TOKEN=eyJ...` is reported once), then by exact value.
-    """
-    spans = []  # (start, end, shape, value)
-
-    for shape, pattern in NAMED_PATTERNS:
-        for m in pattern.finditer(text):
-            val = m.group(0)
-            # Angle brackets and long X-runs are unambiguous doc placeholders and
-            # cannot occur in an issued credential.
-            if "<" in val or ">" in val or re.search(r"[Xx]{8,}", val):
-                continue
-            spans.append((m.start(), m.end(), shape, val))
-
-    for m in GENERIC_ASSIGN.finditer(text):
-        val = m.group("val")
-        if generic_value_is_secretlike(val):
-            spans.append((m.start("val"), m.end("val"), "generic-assignment", val))
-
-    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-
-    kept = []
-    for start, end, shape, val in spans:
-        if any(start >= ks and end <= ke for ks, ke, _, _ in kept):
-            continue  # contained in a match we already kept
-        kept.append((start, end, shape, val))
-
-    out, seen = [], set()
-    for _, _, shape, val in kept:
-        if val in seen:
-            continue
-        seen.add(val)
-        out.append((shape, val))
-    return out
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.append(HERE)          # loaded by path, or run with -I: the sibling module is not on sys.path by itself
+from secret_shapes import detect, shannon_entropy  # noqa: E402,F401  (shannon_entropy: the suite's entropy mutant uses it)
 
 
 # ── Local vault ──────────────────────────────────────────────────────────────
