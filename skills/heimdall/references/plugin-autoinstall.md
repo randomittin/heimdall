@@ -52,6 +52,11 @@ install command, the source and the pin. Use it instead of naming a plugin from 
 `hmd plugins no <id>` and it is never suggested again. hmd may already have shown the person a one-line suggestion this session:
 do not repeat it.
 
+Blocked (the task cannot go on without the plugin, not merely nicer with it): `hmd plugins install <id> --unblock "<what cannot be
+done without it>"` installs without asking and says first what it is, who makes it, why and how to undo. It covers hmd's own plugins
+and commit-pinned curated ones; for any other, or when the person chose to be asked, it exits 3: ask them. Undo: `hmd plugins remove
+<id>`. The plugin loads with `/reload-plugins` or in a new session (`hmd --continue`): carry on with what works now and tell them.
+
 ## Mid-Task Plugin Discovery
 
 Plugin needs aren't always obvious from the initial prompt. During execution, if you encounter ANY of these signals, **stop and get the relevant plugin installed through the same consent gate immediately**:

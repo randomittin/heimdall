@@ -32,6 +32,13 @@ real history is in git:
 - `hmd plugins` is the same command as `hmd skills`; `hmd plugins suggest "what I want to do"` answers a direct question. hmd's own optional plugins are read from
   its marketplace file, so a new one appears by itself. Third-party entries come only from `skills.manifest.json` (newly curated: `supabase`, `duckdb-skills`),
   shown with source and pin; a plugin that sends data to a cloud service is left out of `hmd via local` sessions, and so is an own plugin not tagged `local`.
+- **A missing important plugin is named** (what this project's files call for, hmd's own, the recommended set): first setup asks about it in its one question, a
+  launch prints one line, and a running session shows `plugin: <id> -> hmd plugins install <id>` in the status line until it is installed or refused. Same off switch.
+- **Install to unblock.** `hmd plugins install <id> --unblock "why"` installs without asking when a task cannot go on without it: hmd's own plugins and curated
+  ones pinned to a commit only (no curated entry is pinned today), one line first, a receipt and a lock row (`consent: unblock`), undone with
+  `hmd plugins remove <id>`. It asks when you chose `ask`, the id is not on your allowlist or suggestions are off, and never installs a cloud plugin in a local
+  session or one you refused or removed.
+- An own plugin whose name contains `hmd` or `heimdall` fails manifest validation and is never offered.
 - `hmd plugins install` and `hmd skills install` now ask unless you chose a consent mode yourself (`hmd skills consent auto`): the `auto` of an older install
   no longer counts as a yes to a command. What hmd installs by itself at first launch is unchanged.
 

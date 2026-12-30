@@ -493,8 +493,8 @@ Derived with: `for f in bin/*; do [ -f "$f" ] && printf '%s\t%s\n' "$(basename $
 | `skill-manager` / `detect-skills` / `discover-skills` / `authenticity-check` | plugin lifecycle; installed-skill scan; mid-session gap detection; publisher trust score |
 | `stack-detect` / `stack-pack` | detect tech stack; resolve knowledge packs |
 | `designmatch` / `-behavioral-diff` / `-regen-log` / `-target` | Claude Design ↔ React Native parity harness and its seams |
-| `heimdall-plugin-suggest` | `UserPromptSubmit` hook: at most one plugin suggestion per session, once per plugin per project (`bin/lib/plugin_suggest.py`, words in `plugin_intents.txt`); installs and sends nothing |
-| `heimdall-skills` | `hmd skills list\|why\|lock\|suggest\|install\|consent\|allow\|no\|on\|off` (also `hmd plugins`): the skill registry CLI. Reads `skills.manifest.json`, writes `skills.lock` (`.planning/` per project, `$HEIMDALL_HOME` per machine) and `$HEIMDALL_HOME/skills-config.json`. Behind flag `skills.registry` (default off; env `HMD_SKILLS_REGISTRY`) |
+| `heimdall-plugin-suggest` | `UserPromptSubmit` hook: at most one plugin suggestion per session, once per plugin per project (`bin/lib/plugin_suggest.py`, words in `plugin_intents.txt`), and keeps the status line's missing-plugin note fresh (`bin/lib/plugin_segment.py`); installs and sends nothing |
+| `heimdall-skills` | `hmd skills list\|why\|lock\|suggest\|install\|remove\|consent\|allow\|no\|on\|off` (also `hmd plugins`): the skill registry CLI. Reads `skills.manifest.json`, writes `skills.lock` (`.planning/` per project, `$HEIMDALL_HOME` per machine) and `$HEIMDALL_HOME/skills-config.json`. Behind flag `skills.registry` (default off; env `HMD_SKILLS_REGISTRY`) |
 | `heimdall-guardrails` | `hmd guardrails list\|why\|off\|on`: tiers from `guardrails.manifest.json`. `core` guards are always on (`off` exits 2, writes nothing); `off` on a hook row delegates to `heimdall-hooks disable`; `off` on a sub-guard writes `$HEIMDALL_HOME/guardrails-off` |
 | `conflict-log` | skill-conflict log in heimdall-state.json |
 | `heimdall-connector` | pluggable source-adapter seam |
