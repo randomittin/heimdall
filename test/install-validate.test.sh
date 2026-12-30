@@ -379,6 +379,133 @@ else
   bad "RED install: still declared ready despite a broken part: $(grep -iE 'NOT READY|Run:.*demo' <<<"$OUTH" | tr '\n' ' ' | cut -c1-160)"
 fi
 
+# ══ SETTINGS SAFETY — a person's settings file that cannot be read, or may not be written, is left byte for byte ══
+# Every writer of settings.json / cli-config.json in install.sh and bin/. A broken file (a stray comma) stays as it is and one line names it; a
+# parsable one is rewritten atomically, through a symlink, keeping its mode.
+S="$TMP_ROOT/settings"; CURSOR_BIN="$S/cursor-bin"; mkdir -p "$CURSOR_BIN"
+printf '#!/bin/sh\nexit 0\n' > "$CURSOR_BIN/cursor-agent"; chmod +x "$CURSOR_BIN/cursor-agent"
+BROKEN='{"model": "opus", "permissions": {"allow": ["Bash(ls)"]},}'
+digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
+mode_of() { "$REAL_PY" -c 'import os,sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+has() { "$REAL_PY" -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8-sig")); sys.exit(0 if eval(sys.argv[2], {}, {"d": d}) else 1)' "$1" "$2" 2>/dev/null; }
+named() { [ "$(grep -cF "$2" "$1")" -eq 1 ]; }                                                 # exactly one line of $1 names $2
+put() { mkdir -p "$(dirname "$1")"; printf '%s' "$2" > "$1"; chmod "${3:-600}" "$1"; }         # FILE CONTENT [MODE]
+linked() { put "$(dirname "$1")/dot/$(basename "$1")" "$2" 640; ln -s "dot/$(basename "$1")" "$1"; }
+kept_link() { [ -L "$1" ] && [ "$(mode_of "$1")" = 640 ]; }
+same() { [ "$(digest "$1")" = "$2" ]; }
+t() { local label="$1"; shift; if "$@"; then ok "$label"; else bad "$label"; fi; }
+all() { local c; for c in "$@"; do eval "$c" || return 1; done; }
+inst() { local home="$1"; shift    # one function of install.sh, run against that HOME
+  env -i HOME="$home" TERM=dumb PATH="$CURSOR_BIN:$FAKE_PATH" CLAUDE_CONFIG_DIR="$home/.claude" HEIMDALL_INSTALL_SOURCE_ONLY=1 \
+    bash -c '. "$1"; shift; "$@"' _ "$INSTALLER" "$@"; }
+pick() { bash -c 'eval "$(sed -n "/^$2() {/,/^}/p" "$1")"; shift 2; eval "$1"' _ "$@"; }        # FILE FUNCTION SCRIPT
+
+# install.sh: the statusline registration
+H="$S/s1"; F="$H/.claude/settings.json"; put "$F" "$BROKEN"; B="$(digest "$F")"
+W="$(inst "$H" ensure_statusline_registered "$REPO" 2>"$H/err")"
+t "install statusline: an unparsable settings.json is left byte for byte, one line names it" all '[ "$W" = unchanged ]' 'same "$F" "$B"' 'named "$H/err" "$F"'
+H="$S/s2"; F="$H/.claude/settings.json"; put "$F" '{"model":"opus"}' 444; B="$(digest "$F")"
+W="$(inst "$H" ensure_statusline_registered "$REPO" 2>"$H/err")"
+t "install statusline: a read-only settings.json is left as it is, one line names it" all '[ "$W" = unchanged ]' 'same "$F" "$B"' 'named "$H/err" "$F"'
+H="$S/s3"; F="$H/.claude/settings.json"; mkdir -p "$H/.claude"; linked "$F" '{"model":"opus"}'
+W="$(inst "$H" ensure_statusline_registered "$REPO" 2>"$H/err")"
+t "install statusline: a symlinked settings.json stays a link with its mode, the target is edited" all '[ "$W" = registered ]' 'kept_link "$F"' 'has "$F" "d[\"model\"] == \"opus\" and \"statusLine\" in d"'
+H="$S/s4"; F="$H/.claude/settings.json"; put "$F" "$(printf '\357\273\277{"model":"opus"}')"
+W="$(inst "$H" ensure_statusline_registered "$REPO" 2>"$H/err")"
+t "install statusline: a UTF-8 byte-order mark is read, no key is lost" all '[ "$W" = registered ]' 'has "$F" "d[\"model\"] == \"opus\""'
+chmod 444 "$F"; W="$(inst "$H" ensure_statusline_registered "$REPO" 2>"$H/err")"
+t "install statusline: read-only and already current is current, no complaint" all '[ "$W" = current ]' '[ ! -s "$H/err" ]'
+
+# install.sh: the lean prompt selection (--reset)
+LP="$S/leanplugin"; put "$LP/agents/heimdall-lean.md" lean
+put "$LP/evals/lean/prompt-parity.receipt.json" "{\"verdict\":\"green\",\"lean_prompt_sha256\":\"$(digest "$LP/agents/heimdall-lean.md")\"}"
+git -C "$LP" init -q && git -C "$LP" add -A && git -C "$LP" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm p --no-verify
+H="$S/l1"; F="$H/.claude/settings.json"; put "$F" '{"model":"opus"}' 444; B="$(digest "$F")"
+W="$(inst "$H" lean_reset_prompt "$LP" 2>"$H/err")"
+t "lean prompt: a read-only settings.json is left as it is" all '[ "$W" = skipped ]' 'same "$F" "$B"'
+
+# install.sh -> the Cursor CLI registrar
+H="$S/c1"; F="$H/.cursor/cli-config.json"; put "$F" '{"authInfo":{"email":"a@example.com"},}'; B="$(digest "$F")"
+W="$(inst "$H" ensure_cursor_statusline_registered "$REPO" 2>"$H/err")"
+t "cursor: an unparsable cli-config.json (holds the login) is left byte for byte, one line names it" all '[ "$W" = skipped ]' 'same "$F" "$B"' 'named "$H/err" "$F"'
+H="$S/c2"; F="$H/.cursor/cli-config.json"; mkdir -p "$H/.cursor"; linked "$F" '{"authInfo":{"email":"a@example.com"}}'
+W="$(inst "$H" ensure_cursor_statusline_registered "$REPO" 2>"$H/err")"
+t "cursor: a symlinked cli-config.json stays a link with its mode, the login is kept" all '[ "$W" = registered ]' 'kept_link "$F"' 'has "$F" "d[\"authInfo\"][\"email\"] == \"a@example.com\" and \"statusLine\" in d"'
+
+# the agy registrar
+agy() { env -i HOME="$1" PATH="$SYS" HEIMDALL_AGY_CLI_CONFIG="$2" "$REPO/bin/heimdall-statusline-register-agy" "$3" 2>"$1/err"; }
+H="$S/a1"; F="$H/agy.json"; put "$F" "$BROKEN"; B="$(digest "$F")"
+W="$(agy "$H" "$F" register)"; RC=$?
+t "agy: an unparsable settings.json is left byte for byte, exit 1, one line names it" all '[ "$W" = skipped ]' '[ "$RC" = 1 ]' 'same "$F" "$B"' 'named "$H/err" "$F"'
+H="$S/a2"; F="$H/agy.json"; mkdir -p "$H"; linked "$F" '{"colorScheme":"dark"}'
+W="$(agy "$H" "$F" register)"
+t "agy: a symlinked settings.json stays a link with its mode" all '[ "$W" = registered ]' 'kept_link "$F"' 'has "$F" "d[\"colorScheme\"] == \"dark\""'
+
+# hmd uninstall: the statusLine splice
+OURS_SL='{"model":"opus","statusLine":{"type":"command","command":"x/hooks/statusline.sh"}}'
+H="$S/u1"; F="$H/settings.json"; mkdir -p "$H"; linked "$F" "$OURS_SL"
+pick "$REPO/bin/heimdall" _heimdall_statusline_splice "_heimdall_statusline_splice '$F'" >"$H/out"
+t "uninstall: a symlinked settings.json stays a link with its mode" all 'kept_link "$F"' 'has "$F" "\"statusLine\" not in d"'
+H="$S/u2"; F="$H/settings.json"; put "$F" "$OURS_SL" 444; B="$(digest "$F")"
+pick "$REPO/bin/heimdall" _heimdall_statusline_splice "_heimdall_statusline_splice '$F'" >"$H/out"
+t "uninstall: a read-only settings.json is left as it is and reported" all 'same "$F" "$B"' 'grep -q read-only "$H/out"'
+
+# hmd settings-guard fix
+GENV='{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"},"model":"opus"}'
+guard() { env HOME="$1" "$REAL_PY" "$REPO/bin/heimdall-settings-guard" --repo "$1/repo" fix >"$1/out" 2>&1; }
+H="$S/g1"; F="$H/.claude/settings.json"; mkdir -p "$H/.claude"; linked "$F" "$GENV"; guard "$H"
+t "settings-guard: fix edits through a symlink, the link stays" all 'kept_link "$F"' 'has "$F" "\"env\" not in d"'
+H="$S/g2"; F="$H/.claude/settings.json"; put "$F" "$GENV" 444; B="$(digest "$F")"; guard "$H"
+t "settings-guard: fix leaves a read-only settings.json and names it" all 'same "$F" "$B"' 'grep -qF "$F is read-only" "$H/out"'
+H="$S/g3"; F="$H/.claude/settings.json"; put "$F" "$BROKEN"; B="$(digest "$F")"; guard "$H"
+t "settings-guard: fix leaves an unparsable settings.json and names it" all 'same "$F" "$B"' 'grep -qF "$F is not a JSON object" "$H/out"'
+
+# skill-manager (every launch pauses skills in settings.json)
+skills() { env HOME="$1" HEIMDALL_HOME="$1/.heimdall" "$REAL_PY" "$REPO/bin/lib/skill_restore.py" activate "$1/config.json" "$1/.claude/settings.json" "$1" "$1/state/1.json" "$1/state" >"$1/out" 2>&1; }
+H="$S/k1"; F="$H/.claude/settings.json"; put "$H/config.json" '{"permanent":[]}'; put "$F" '{"enabledPlugins":{"a@b":true}}'; ln "$F" "$H/held"; skills "$H"
+t "skill-manager: settings.json is replaced atomically (a reader's copy is not rewritten under it)" all 'has "$F" "d[\"enabledPlugins\"][\"a@b\"] is False"' 'has "$H/held" "d[\"enabledPlugins\"][\"a@b\"] is True"'
+H="$S/k2"; F="$H/.claude/settings.json"; put "$H/config.json" '{"permanent":[]}'; put "$F" "$BROKEN"; B="$(digest "$F")"; skills "$H"
+t "skill-manager: an unparsable settings.json is left byte for byte, one line names it" all 'same "$F" "$B"' 'named "$H/out" "$F"'
+H="$S/k3"; F="$H/.claude/settings.json"; put "$H/config.json" '{"permanent":[]}'; put "$F" '{"enabledPlugins":{"a@b":true}}' 444; B="$(digest "$F")"; skills "$H"
+t "skill-manager: a read-only settings.json is left as it is" all 'same "$F" "$B"' 'grep -qF "$F is read-only" "$H/out"'
+
+# hmd compact-window
+cw() { env HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" HEIMDALL_HOME="$H/.heimdall" "$REPO/bin/heimdall-compact-window" "$@"; }
+H="$S/w1"; F="$H/.claude/settings.json"; put "$F" '{"model":"opus"}' 444; B="$(digest "$F")"; cw on --yes >"$H/out" 2>&1
+t "compact-window: on leaves a read-only settings.json and names it" all 'same "$F" "$B"' 'grep -q "read-only" "$H/out"'
+H="$S/w2"; F="$H/.claude/settings.json"; put "$F" "$BROKEN"; B="$(digest "$F")"
+env HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" HEIMDALL_HOME="$H/.heimdall" "$REAL_PY" -c 'import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0: os.execv(sys.argv[1], [sys.argv[1], "offer"])
+out = b""
+try:
+    while True:
+        chunk = os.read(fd, 1024)
+        if not chunk: break
+        out += chunk
+except OSError: pass
+os.waitpid(pid, 0); sys.stdout.write(out.decode("utf-8", "replace"))' "$REPO/bin/heimdall-compact-window" >"$H/out" 2>&1
+t "compact-window: the one-time offer says in one line that it left an unparsable file" all 'same "$F" "$B"' 'grep -q "left alone" "$H/out"'
+
+# hmd headroom: the proxy mount in the env block
+mnt() { pick "$REPO/bin/heimdall-headroom" settings_mount "SETTINGS_PY='$REAL_PY'; OURS=http://127.0.0.1:9; settings_mount $1 '$2'"; }
+H="$S/h1"; F="$H/settings.json"; put "$F" "$BROKEN"; B="$(digest "$F")"; mnt check "$F"; RC=$?
+t "headroom: an unparsable settings.json is told apart (exit 12) and left as it is" all '[ "$RC" = 12 ]' 'same "$F" "$B"'
+H="$S/h2"; F="$H/settings.json"; put "$F" "$GENV" 444; B="$(digest "$F")"; mnt strip "$F"; RC=$?
+t "headroom: a read-only settings.json is not rewritten" all '[ "$RC" = 1 ]' 'same "$F" "$B"'
+
+# the doctor must never advise the command that rewrites a file it cannot read
+H="$S/d1"; F="$H/.claude/settings.json"; seed_home "$H" n enabled; put "$F" "$BROKEN"
+OUT="$(run_doctor "$H" FAKE_CRYPTO_OK=1 --)"
+t "doctor: an unparsable settings.json is named, and no register command is advised for it" all 'grep -qF "$F is not a JSON object" <<<"$OUT"' '! grep -q "heimdall-statusline-register register" <<<"$OUT"'
+
+# the whole installer over a broken settings.json
+HI="$S/install"; F="$HI/.claude/settings.json"; mkdir -p "$HI/.heimdall"; : > "$HI/.heimdall/presence-off"; put "$F" "$BROKEN"; B="$(digest "$F")"
+OUTI="$(run_install "$HI" "$TMP_ROOT/mark-i" FAKE_CRYPTO_OK=1 CC_MARK="$HI/cc.mark")"
+t "install: a broken settings.json survives the whole install byte for byte" same "$F" "$B"
+t "install: exactly one line says the statusline was skipped, and names the file" all '[ "$(grep -cF "statusline not registered: $F" <<<"$OUTI")" = 1 ]'
+t "install: the rest still installs (success card), with no headless claude run over the broken file" all 'grep -qiE "Heimdall v[0-9].* installed" <<<"$OUTI"' '[ ! -e "$HI/cc.mark" ]'
+
 # ══ HERMETIC — the install runs left the source checkout's bin/ pristine ══════
 # Byte-for-byte over EVERY file under bin/ (not just the git-tracked ones), against a
 # private clone no other process can touch — so a mismatch here can only have been

@@ -163,7 +163,8 @@ rc_scan() {
 }
 
 # settings_mount check|strip <file> — the proxy's URL as env.ANTHROPIC_BASE_URL in a Claude settings file. Only a value
-# that equals ours is ever touched. Exit 0: it was there (for strip: and is gone), 11: nothing to do, 1: the rewrite failed.
+# that equals ours is ever touched. Exit 0: it was there (for strip: and is gone), 11: nothing to do, 12: the file is not a JSON object this can read
+# (left as it is), 1: the rewrite failed or the file is read-only.
 # The rewrite is atomic (temp file in the same directory, then rename), keeps the file's mode and indentation, and follows
 # a symlinked dotfile to its target rather than replacing the link.
 settings_mount() {
@@ -172,11 +173,15 @@ import json, os, sys, tempfile
 mode, path, url = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     path = os.path.realpath(path)
-    raw = open(path, encoding="utf-8").read()
-    d = json.loads(raw)
-except (OSError, ValueError):
+    raw = open(path, encoding="utf-8-sig").read()
+    d = json.loads(raw) if raw.strip() else {}
+except FileNotFoundError:
     sys.exit(11)
-env = d.get("env") if isinstance(d, dict) else None
+except (OSError, ValueError):
+    sys.exit(12)
+if not isinstance(d, dict):
+    sys.exit(12)
+env = d.get("env")
 v = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
 ours = isinstance(v, str) and v.rstrip("/") == url.rstrip("/")  # FALSIFIER:ours
 if not ours:
@@ -192,6 +197,8 @@ for line in raw.splitlines():
         indent = line[: len(line) - len(line.lstrip(" \t"))]
         break
 st = os.stat(path)
+if not (st.st_mode & 0o222 and os.access(path, os.W_OK)):
+    sys.exit(1)
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".hmd-headroom-off.")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -273,7 +280,11 @@ cmd_status() {
   for f in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/settings.local.json"; do
     [ -f "$f" ] || continue
     if settings_python; then
-      settings_mount check "$f" && mounts="${mounts}    $f: env.ANTHROPIC_BASE_URL is the proxy"$'\n'
+      settings_mount check "$f"
+      case $? in
+        0)  mounts="${mounts}    $f: env.ANTHROPIC_BASE_URL is the proxy"$'\n' ;;
+        12) mounts="${mounts}    $f: NOT CHECKED (not a JSON object this can read; left unchanged)"$'\n' ;;
+      esac
     else
       mounts="${mounts}    $f: NOT CHECKED (no usable python3)"$'\n'
     fi
@@ -354,7 +365,12 @@ EOF
   module_installed && ! optout_record && plan_optout=1
   for f in "$SETTINGS_DIR/settings.json" "$SETTINGS_DIR/settings.local.json"; do
     [ -f "$f" ] || continue
-    if settings_python; then settings_mount check "$f" && mount_files+=("$f")
+    if settings_python; then
+      settings_mount check "$f"
+      case $? in
+        0)  mount_files+=("$f") ;;
+        12) left "$f is not a JSON object this can read, so it was left unchanged: check it for ANTHROPIC_BASE_URL=$OURS by hand" ;;
+      esac
     else unchecked="${unchecked}${unchecked:+; }$f"; fi
   done
   # Stopping anything is allowed only when nothing can lose its route by it.

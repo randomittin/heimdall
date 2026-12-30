@@ -302,6 +302,7 @@ BAK8C_COUNT="$(find "$CFG8cDIR" -maxdepth 1 -name '*.bak' 2>/dev/null | grep -c 
 echo "== 9) DISPATCH: hmd cursor-statusline routes through bin/heimdall, args forwarded =="
 FAKE="$WORK/fake"; mkdir -p "$FAKE/bin" "$FAKE/home" "$FAKE/.claude-plugin"
 cp "$REAL_HEIMDALL" "$FAKE/bin/heimdall"; chmod +x "$FAKE/bin/heimdall"
+mkdir -p "$FAKE/bin/lib"; cp "$BIN/lib/person_settings.py" "$FAKE/bin/lib/"   # the arm runs the registrar behind it
 touch "$FAKE/home/setup-done"
 cat > "$FAKE/bin/claude" <<'E'
 #!/usr/bin/env bash
