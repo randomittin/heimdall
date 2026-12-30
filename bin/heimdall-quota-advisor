@@ -137,13 +137,14 @@ _qa_tier_headroom_line() {
   local repo="$1"
   local log="$repo/.planning/metrics.jsonl" total sonnet pct
   if [ -r "$log" ] && command -v jq >/dev/null 2>&1; then
-    total="$(jq -s '[.[] | select(.metric=="task" and .model)] | length' "$log" 2>/dev/null)"
+    # Claude tiers only: a row of work done on local models names that model (or "local"), and is no part of the share.
+    total="$(jq -s '[.[] | select(.metric=="task" and (.model=="haiku" or .model=="sonnet" or .model=="opus"))] | length' "$log" 2>/dev/null)"
     case "$total" in ''|*[!0-9]*) total=0 ;; esac
     if [ "$total" -gt 0 ] 2>/dev/null; then
       sonnet="$(jq -s '[.[] | select(.metric=="task" and .model=="sonnet")] | length' "$log" 2>/dev/null)"
       case "$sonnet" in ''|*[!0-9]*) sonnet=0 ;; esac
       pct=$((sonnet * 100 / total))
-      printf '   This repo already runs %d%% of %d recorded task records on sonnet (the\n   standing default coding tier) -- likely little headroom left to drop\n   further for routine coding work.\n' "$pct" "$total"
+      printf '   This repo already runs %d%% of %d recorded Claude task records on sonnet (the\n   standing default coding tier) -- likely little headroom left to drop\n   further for routine coding work.\n' "$pct" "$total"
       return 0
     fi
   fi

@@ -59,6 +59,11 @@
 #        honest-omission contract (never a fabricated 0); a MEASURED zero stays
 #        a real 0, distinguishable from "unmeasured"; a negative value is
 #        Rejected exactly like any other malformed field (4).
+#   (18) LOCAL SESSIONS — in a session on local models the row is never a Claude
+#        tier, whatever --model says (the model itself, the SubagentStop hook, a
+#        phone switch to local); a switch back to Claude records Claude again;
+#        self-improve counts no local row for a tier; the local model is named
+#        only where the setup says which one answered.
 
 set -euo pipefail
 
@@ -78,7 +83,14 @@ PY="$(command -v python3 || command -v python)"
 [ -x "$CLI" ] || { echo "FATAL: $CLI not executable" >&2; exit 2; }
 
 WORK="$(mktemp -d -t hmd-metric-test)"
-trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+FAKE_LLAMA_PID=""
+trap '[ -z "$FAKE_LLAMA_PID" ] || kill "$FAKE_LLAMA_PID" 2>/dev/null || true; chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+
+# A suite started from inside `hmd local` inherits its markers, and every row below would then read as local. Cases that are about
+# a local session set them themselves (18).
+unset HMD_LOCAL_SESSION_URL HMD_LOCAL_SESSION_SETTINGS HMD_BACKEND HMD_EXEC_BACKEND HMD_LOCAL_STRATEGY_FILE 2>/dev/null || true
+export HOME="$WORK/home"
+mkdir -p "$HOME"
 
 # HERMETIC: the emitter writes BOTH the repo's .planning and dream's relocated state dir
 # under $HEIMDALL_HOME (bin/lib/dream_data.py), so that the nightly LaunchAgent — which
@@ -423,6 +435,136 @@ BEFORE17="$(rows "$R17")"
 [ "$(rows "$R17")" = "$BEFORE17" ] \
   && ok "(17) without --strict, the same bad --tokens is a silent no-op (no row, no crash)" \
   || bad "(17) bad tokens wrote a row anyway"
+
+# ── (18) LOCAL SESSIONS — work done on local models is never a Claude tier ────
+# Reproduced: in `hmd via local` the model (qwen) logged its own work with --model opus and self-improve then credited opus with it.
+# What a session runs on is read from how hmd marks the process at hand, never from what --model says or how the session began.
+# The model server is the only fake here: `hmd local`'s gateway, the SubagentStop hook and the phone switch's own functions are real.
+cat > "$WORK/llama.py" <<'PY'
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOADED = {"value": "loaded", "args": ["llama-server", "--ctx-size", "262144"]}
+MODELS = [{"id": name, "status": LOADED} for name in ("qwen", "muse", "decide")]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        """The test reads the rows, not a server log."""
+        return None
+
+    def do_GET(self):
+        data = json.dumps({"data": MODELS}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server.daemon_threads = True
+with open(sys.argv[1] + ".tmp", "w") as handle:
+    handle.write(str(server.server_address[1]))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+server.serve_forever()
+PY
+"$PY" "$WORK/llama.py" "$WORK/llama-port" & FAKE_LLAMA_PID=$!
+for _ in $(seq 1 100); do [ -s "$WORK/llama-port" ] && break; sleep 0.05; done
+[ -s "$WORK/llama-port" ] || { echo "FATAL: the fake model server did not start" >&2; exit 2; }
+local_config() { printf '{"base_url": "http://127.0.0.1:%s"%s}\n' "$(cat "$WORK/llama-port")" "${1:+, $1}" > "$HEIMDALL_HOME/local.json"; }
+local_config
+
+# Stands for claude: it logs its own work as opus (the bug), then one of its coder subagents stops.
+cat > "$WORK/fake-claude" <<EOF
+#!/usr/bin/env bash
+"$CLI" --repo "\$SESSION_REPO" task --type code --model opus --outcome pass --source orchestrator
+printf '{"agent_type":"coder"}' | "$ROOT/bin/heimdall-metric-hook" stop --repo "\$SESSION_REPO"
+EOF
+chmod +x "$WORK/fake-claude"
+models() { jq -r '.model' "$1/.planning/metrics.jsonl" 2>/dev/null | tr '\n' ' '; }
+
+R18="$(mk_repo localsession)"
+SESSION_REPO="$R18" "$ROOT/bin/heimdall-local" run -- "$WORK/fake-claude" </dev/null >"$WORK/local.log" 2>&1 \
+  || bad "(18) the local session did not run: $(cat "$WORK/local.log")"
+[ "$(models "$R18")" = "local local " ] \
+  && ok "(18) in a local session neither the model's own '--model opus' row nor the SubagentStop hook's row is a Claude tier" \
+  || bad "(18) local work was recorded as: $(models "$R18")"
+[ "$(jq -r '.source' "$R18/.planning/metrics.jsonl" 2>/dev/null | tr '\n' ' ')" = "orchestrator subagentstop " ] \
+  && ok "(18) both rows are still written, by their own lanes" || bad "(18) a row went missing: $(cat "$R18/.planning/metrics.jsonl" 2>/dev/null)"
+
+# A claude session, as bin/heimdall marks it: unchanged.
+R19="$(mk_repo cloudsession)"
+HMD_BACKEND=claude-code "$CLI" --repo "$R19" task --type code --model sonnet --outcome fail --escalated-to opus >/dev/null
+printf '%s' "$(last "$R19")" | jq -e '.model=="sonnet" and .escalated_to=="opus"' >/dev/null \
+  && ok "(18) a claude session records the tier and escalation the caller gave" || bad "(18) a claude row changed: $(last "$R19")"
+
+# The phone switches a running session. The real switch functions compose the next child's command and environment.
+switched() {  # $1 repo, $2 the launcher's HMD_BACKEND, $3 the plan the switch was given
+  (
+    export SESSION_REPO="$1" HMD_BACKEND="$2" HMD_EXEC_BACKEND=claude-code
+    if [ "$2" = local ]; then export HMD_LOCAL_STRATEGY_FILE="$WORK/sw/local-strategy"; fi
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/lib/hmd_supervise_switch.sh"
+    _HMD_SW_CLOUD=claude _HMD_SW_EXEC="" _HMD_SW_DIR="$WORK/sw" _HMD_SW_CLAUDE="$WORK/fake-claude"
+    _HMD_SW_LOCAL="$ROOT/bin/heimdall-local" _HMD_SW_BASE=() _HMD_SW_NEW="$3"
+    _hmd_sw_use new
+    "$_HMD_SV_BIN" ${_HMD_SV_ARGS[@]+"${_HMD_SV_ARGS[@]}"} </dev/null >"$WORK/switch.log" 2>&1
+  )
+}
+R20="$(mk_repo switchback)"
+switched "$R20" local $'ai=claude\nchoice=claude:opus\narg=--model\narg=claude-opus-5' || bad "(18) the switch to claude failed: $(cat "$WORK/switch.log")"
+[ "$(models "$R20")" = "opus sonnet " ] \
+  && ok "(18) a session switched from local back to Claude records Claude" || bad "(18) after the switch to Claude: $(models "$R20")"
+R21="$(mk_repo switchlocal)"
+switched "$R21" claude-code $'ai=local\nchoice=local:auto\nstrategy=ensemble' || bad "(18) the switch to local failed: $(cat "$WORK/switch.log")"
+[ "$(models "$R21")" = "local local " ] \
+  && ok "(18) a session switched from Claude to local records local" || bad "(18) after the switch to local: $(models "$R21")"
+
+# self-improve judges routing from these rows: local ones are in no Claude tier's pass rate.
+R22="$(mk_repo localevidence)"
+for i in 1 2 3; do
+  HMD_BACKEND=local "$CLI" --repo "$R22" task --type code --model haiku --outcome fail >/dev/null
+done
+HMD_LOCAL_SESSION_URL=http://127.0.0.1:1 "$CLI" --repo "$R22" task --type code --model opus --outcome fail >/dev/null
+"$CLI" --repo "$R22" task --type code --model haiku --outcome pass >/dev/null
+C="$("$PY" "$SI" --repo "$R22" collect)"
+[ "$(printf '%s' "$C" | jq -r '[.cells[] | select(.model=="haiku" or .model=="sonnet" or .model=="opus") | "\(.model):\(.passes)/\(.samples)"] | join(",")')" = "haiku:1/1" ] \
+  && ok "(18) self-improve counts only the cloud row for a Claude tier" \
+  || bad "(18) local rows reached a Claude tier: $(printf '%s' "$C" | jq -c '.cells')"
+[ "$("$PY" "$SI" --repo "$R22" hypotheses --min-samples 3 | jq -r '.count')" = "0" ] \
+  && ok "(18) failures on local models propose no tier escalation" || bad "(18) self-improve proposed a change from local rows"
+
+# The local model is named only where the setup says which one answered, never from what the caller typed.
+R23="$(mk_repo localnames)"
+named() { HMD_BACKEND=local "$CLI" --repo "$R23" "$@" >/dev/null 2>&1; }
+printf 'fast\n' > "$WORK/strategy"
+HMD_LOCAL_STRATEGY_FILE="$WORK/strategy" named task --model opus
+[ "$(last "$R23" | jq -r '.model')" = "qwen" ] \
+  && ok "(18) with the fast strategy the phone chose, the row names the fast model" || bad "(18) fast strategy: $(last "$R23")"
+local_config '"roles": {"fast": "qwen2.5-coder", "strong": "qwen2.5-coder"}'
+named task --model sonnet
+[ "$(last "$R23" | jq -r '.model')" = "qwen2.5-coder" ] \
+  && ok "(18) a setup with one model names it, dots and all" || bad "(18) one-model setup: $(last "$R23")"
+named task --model unknown
+last "$R23" | jq -e '.model==null' >/dev/null \
+  && ok "(18) --model unknown claims no model and stays null (the gate runner's rows)" || bad "(18) unknown: $(last "$R23")"
+local_config '"roles": {"fast": "claude-opus-5", "strong": "claude-opus-5"}'
+named task --model opus
+[ "$(last "$R23" | jq -r '.model')" = "local" ] \
+  && ok "(18) a local model that carries a Claude name is recorded as local" || bad "(18) Claude-named alias: $(last "$R23")"
+local_config
+named task --model qwen --outcome fail --escalated-to opus
+printf '%s' "$(last "$R23")" | jq -e '.model=="local" and .escalated_to=="local" and .outcome=="fail"' >/dev/null \
+  && ok "(18) an off-ladder --model is not dropped in a local session, and an escalation there stayed local" \
+  || bad "(18) escalation / typed name: $(last "$R23")"
+printf 'not json\n' > "$HEIMDALL_HOME/local.json"
+BEFORE18="$(rows "$R23")"
+set +e
+OUT="$(HMD_BACKEND=local "$CLI" --repo "$R23" task --model opus 2>&1)"; RC=$?
+set -e
+[ "$RC" = "0" ] && [ -z "$OUT" ] && [ "$(rows "$R23")" = "$((BEFORE18 + 1))" ] && [ "$(last "$R23" | jq -r '.model')" = "local" ] \
+  && ok "(18) an unreadable local.json still records local, silently and at exit 0" \
+  || bad "(18) broken local.json: rc=$RC out=$OUT row=$(last "$R23")"
 
 echo
 echo "-----------------------------------"

@@ -208,10 +208,13 @@ REPO_DATA="$WORK/repo-data"; mkdir -p "$REPO_DATA/.planning"
   echo '{"ts":"2026-08-24T00:02:00Z","metric":"task","schema":1,"task_type":"code","model":"sonnet","effort":"default","outcome":"pass","final":"pass","retries":0,"escalated_to":null,"wall_secs":10,"source":"cli","session":"t1"}'
   echo '{"ts":"2026-08-24T00:03:00Z","metric":"task","schema":1,"task_type":"review","model":"opus","effort":"default","outcome":"pass","final":"pass","retries":0,"escalated_to":null,"wall_secs":10,"source":"cli","session":"t1"}'
   echo '{"ts":"2026-08-24T00:04:00Z","metric":"parallelism","schema":1,"agents":3}'
+  # Work done on local models (bin/heimdall-metric names the model or "local"): no Claude tier, so no part of the share.
+  echo '{"ts":"2026-08-24T00:05:00Z","metric":"task","schema":1,"task_type":"code","model":"local","effort":"default","outcome":"pass","final":"pass","retries":0,"escalated_to":null,"wall_secs":10,"source":"cli","session":"t1"}'
+  echo '{"ts":"2026-08-24T00:06:00Z","metric":"task","schema":1,"task_type":"code","model":"qwen","effort":"default","outcome":"pass","final":"pass","retries":0,"escalated_to":null,"wall_secs":10,"source":"cli","session":"t1"}'
 } > "$REPO_DATA/.planning/metrics.jsonl"
 out_data="$(cd "$REPO_DATA" && "$CLI" check --text "$MSG_6PM")"
-if printf '%s' "$out_data" | grep -q "already runs 75% of 4 recorded task records on sonnet"; then
-  ok "metrics.jsonl present -> LIVE 75% of 4 task records (the 5th, non-task parallelism record correctly excluded)"
+if printf '%s' "$out_data" | grep -q "already runs 75% of 4 recorded Claude task records on sonnet"; then
+  ok "metrics.jsonl present -> LIVE 75% of 4 Claude task records (the parallelism record and the two local rows excluded)"
 else
   bad "expected a live 75%-of-4 computation — got: $out_data"
 fi
