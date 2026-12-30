@@ -229,8 +229,8 @@ AU_VER_LINE=$(grep -n '^  \. "\$verlib" || {' "$ROOT/bin/heimdall-autoupdate" | 
 assert_site NOT-AFF bin/heimdall-autoupdate "${AU_LIB_LINE:-0}"
 assert_site NOT-AFF bin/heimdall-autoupdate "${AU_VER_LINE:-0}"
 assert_site NOT-AFF bin/lib/hmd-route-claude 52
-assert_site NOT-AFF bin/lib/hmd-route-claude 81
-assert_site NOT-AFF bin/lib/hmd-route-claude 101
+assert_site NOT-AFF bin/lib/hmd-route-claude 87
+assert_site NOT-AFF bin/lib/hmd-route-claude 108
 
 # The actual regression lock: zero AFFECTED anywhere in the tree, named if that ever
 # stops being true.

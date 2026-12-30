@@ -49,4 +49,22 @@ fb set auto
 want    "and it can be changed" test "$(state)" = auto
 trust revoke --repo "$R"
 want    "until the yes is taken back" test "$(state)" = off
+
+echo "== hmd route asks the heimdall-fallback that ships with it, not another one on PATH =="
+export PATH="$STUBS:$ROOT/bin:$PATH" HMD_HEADROOM_DISABLE=1
+printf '#!/bin/sh\ncase "$*" in *base-url*) echo http://127.0.0.1:20998 ;; *model*) echo elsewhere/other-model ;; esac\n' > "$STUBS/heimdall-fallback"; chmod +x "$STUBS/heimdall-fallback"
+route() { ( cd "$R" && "$ROOT/bin/heimdall-route" "$@" ) </dev/null >"$W/out" 2>"$W/err"; }
+route --url
+wantnot "an older one on PATH cannot send the session anywhere" grep -q 2099 "$W/out"
+route --status
+wantnot "nor have it reported" grep -q 'ROUTED TO FALLBACK' "$W/out"
+: > "$W/claude.env"; route claude --append-system-prompt-file /dev/null
+want    "the session starts" grep -q -- '--append-system-prompt-file' "$CLAUDE_LOG"
+wantnot "at its usual address" grep -q ANTHROPIC_BASE_URL "$W/claude.env"
+trust_repo "$R"; fb set switch; route --url
+want    "in a trusted repository the file is what counts" test "$(cat "$W/out")" = http://127.0.0.1:20999
+marker "$STUBS/heimdall-route" other-route; mkdir -p "$W/part/bin/lib"; cp "$ROOT/bin/lib/hmd-route-claude" "$W/part/bin/lib/"
+: > "$CLAUDE_LOG"; ( cd "$R" && "$W/part/bin/lib/hmd-route-claude" -p hello ) </dev/null >/dev/null 2>&1
+wantnot "a copy of hmd without heimdall-route does not take another one from PATH" ran other-route
+want    "and starts claude directly" grep -qxF 'claude -p hello' "$CLAUDE_LOG"
 finish

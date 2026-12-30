@@ -324,10 +324,7 @@ echo "== Section F: bin/hmd-exec --role -> HMD_AGENT_TYPE -> real coop routing (
 # [hmd:coder], a throwaway sqlite omniroute db, assumed-reachable). Unlike
 # Sections B-E above (which only exercise the judgment short-circuit, never
 # the real routing chain), these cases go all the way through the real
-# bin/heimdall-route -> bin/heimdall-fallback resolution -- so, per that
-# suite's own "ONE WRINKLE" header comment, REPO_ROOT/bin must be on PATH
-# (heimdall-route resolves heimdall-fallback via bare `command -v`, never
-# repo-relative).
+# bin/heimdall-route, which asks the bin/heimdall-fallback beside it.
 #
 # Hermeticity: bin/heimdall-fallback resolves its config as a plain
 # os.path.join(repo, ".heimdall", "fallback.json") off whatever directory the

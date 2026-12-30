@@ -24,14 +24,12 @@
 #
 # ONE WRINKLE, PROVEN LIVE BEFORE THIS FILE WAS WRITTEN, NOT ASSUMED FROM READING
 # THE SOURCE: bin/heimdall-route (which bin/lib/hmd-route-claude's generation
-# branch execs into for --print-endpoint / a real launch) resolves ITS OWN
-# `heimdall-fallback` call via bare `command -v` (never repo-relative) and reads
-# `$PWD` for --repo (heimdall-route has no --repo flag of its own) -- so any
-# assertion that runs through hmd-route-claude must `cd` into the sandbox repo AND
-# put this repo's own bin/ first on PATH, or it silently consults a DIFFERENT
-# heimdall-fallback checkout (whichever the ambient PATH resolves) against this
-# worktree's cwd instead of the sandbox. Both are handled once, below, and
-# restored immediately after the cases that need them.
+# branch execs into for --print-endpoint / a real launch) asks the
+# `heimdall-fallback` beside it and reads `$PWD` for --repo (heimdall-route has no
+# --repo flag of its own) -- so any assertion that runs through hmd-route-claude
+# must `cd` into the sandbox repo, or it silently consults this worktree's cwd
+# instead. That is handled once, below, and restored immediately after the cases
+# that need it.
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

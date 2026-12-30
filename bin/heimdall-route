@@ -55,6 +55,10 @@ fi
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 PLUGIN_DIR="$(cd "$BIN_DIR/.." && pwd)"
 
+# The fallback gate is the one that ships with this file, never another heimdall-fallback on PATH: an older install's does not ask whether the person trusts the
+# repository whose .heimdall/fallback.json it goes by.
+FALLBACK="$BIN_DIR/heimdall-fallback"
+
 if [ -t 2 ]; then G='\033[32m'; D='\033[90m'; R='\033[0m'; else G=''; D=''; R=''; fi
 
 usage() {
@@ -108,8 +112,8 @@ case "${1:-}" in
     # The fallback gate outranks headroom on a real launch, so --url must answer for the
     # same destination a launch would use -- otherwise a shell function or editor config
     # built on `hmd route --url` points somewhere the actual session does not go.
-    if command -v heimdall-fallback >/dev/null 2>&1; then
-      _fb="$(heimdall-fallback --repo "$PWD" base-url 2>/dev/null || true)"
+    if [ -x "$FALLBACK" ]; then
+      _fb="$("$FALLBACK" --repo "$PWD" base-url 2>/dev/null || true)"
       case "$_fb" in
         http://127.0.0.1:*|http://localhost:*) printf '%s\n' "$_fb"; exit 0 ;;
       esac
@@ -122,8 +126,8 @@ case "${1:-}" in
       printf 'LOCAL SESSION — model calls go to the hmd local gateway at %s\n' "$HMD_LOCAL_SESSION_URL"
       exit 0
     fi
-    if command -v heimdall-fallback >/dev/null 2>&1; then
-      _fb="$(heimdall-fallback --repo "$PWD" base-url 2>/dev/null || true)"
+    if [ -x "$FALLBACK" ]; then
+      _fb="$("$FALLBACK" --repo "$PWD" base-url 2>/dev/null || true)"
       case "$_fb" in
         http://127.0.0.1:*|http://localhost:*)
           printf 'ROUTED TO FALLBACK — OmniRoute at %s; headroom compression is OFF while the fallback gate says ROUTE\n' "$_fb"
@@ -207,8 +211,8 @@ fi
 # does nothing, and the Headroom path below runs exactly as it did before.
 FALLBACK_URL=""
 FALLBACK_TOKEN_FILE=""
-if command -v heimdall-fallback >/dev/null 2>&1; then
-  FALLBACK_URL="$(heimdall-fallback --repo "$PWD" base-url 2>/dev/null || true)"
+if [ -x "$FALLBACK" ]; then
+  FALLBACK_URL="$("$FALLBACK" --repo "$PWD" base-url 2>/dev/null || true)"
   case "$FALLBACK_URL" in
     http://127.0.0.1:*|http://localhost:*|http://'['::1']':*) ;;
     *) FALLBACK_URL="" ;;   # never export anything that is not a loopback URL
@@ -232,7 +236,7 @@ if [ -n "$FALLBACK_URL" ]; then
     exit 3
   fi
   unset _fb_rc
-  FALLBACK_TOKEN_FILE="$(heimdall-fallback --repo "$PWD" token-file 2>/dev/null || true)"
+  FALLBACK_TOKEN_FILE="$("$FALLBACK" --repo "$PWD" token-file 2>/dev/null || true)"
   if [ -n "$FALLBACK_TOKEN_FILE" ] && [ -r "$FALLBACK_TOKEN_FILE" ]; then
     # Read into the child's env only. Never echoed, never logged, never in argv.
     ANTHROPIC_AUTH_TOKEN="$(cat "$FALLBACK_TOKEN_FILE")"
@@ -248,7 +252,7 @@ if [ -n "$FALLBACK_URL" ]; then
   # at claude/claude-web, so this can never pin Tier-1. An operator-set
   # ANTHROPIC_MODEL is never overridden.
   if [ -z "${ANTHROPIC_MODEL:-}" ]; then
-    _fbmodel="$(heimdall-fallback --repo "$PWD" model 2>/dev/null || true)"
+    _fbmodel="$("$FALLBACK" --repo "$PWD" model 2>/dev/null || true)"
     if [ -n "$_fbmodel" ]; then
       export ANTHROPIC_MODEL="$_fbmodel"
       printf "  ${D}· fallback: pinned ANTHROPIC_MODEL=%s (hmd fallback model)${R}\n" "$_fbmodel" >&2
@@ -270,7 +274,7 @@ if [ -n "$FALLBACK_URL" ]; then
   # a fabricated context bound.
   if [ -z "${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-}" ] && [ -n "${ANTHROPIC_MODEL:-}" ]; then
     _ctx="$(
-      _tf2="$(heimdall-fallback --repo "$PWD" token-file 2>/dev/null || true)"
+      _tf2="$("$FALLBACK" --repo "$PWD" token-file 2>/dev/null || true)"
       [ -n "$_tf2" ] && [ -r "$_tf2" ] || exit 0
       curl -s --max-time 5 -H "Authorization: Bearer $(cat "$_tf2")" \
         "$FALLBACK_URL/v1/models" 2>/dev/null |
@@ -305,8 +309,8 @@ fi
 # it is a bearer credential for a different service and Anthropic is not its audience.
 # Compared against the token file's own contents so only that exact value is dropped —
 # an operator's real Anthropic token in the same variable is left untouched.
-if command -v heimdall-fallback >/dev/null 2>&1 && [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
-  _tf="$(heimdall-fallback --repo "$PWD" token-file 2>/dev/null || true)"
+if [ -x "$FALLBACK" ] && [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+  _tf="$("$FALLBACK" --repo "$PWD" token-file 2>/dev/null || true)"
   if [ -n "$_tf" ] && [ -r "$_tf" ] && [ "$ANTHROPIC_AUTH_TOKEN" = "$(cat "$_tf")" ]; then
     unset ANTHROPIC_AUTH_TOKEN
     printf '  %b· fallback: dropped the OmniRoute gateway token from this unrouted launch (wrong audience)%b\n' "$D" "$R" >&2
