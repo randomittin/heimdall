@@ -11,10 +11,10 @@ index 3a0db76..20244f6 100644
 +++ b/vendor/vendor.lock.json
 @@ -36,7 +36,7 @@
        "repo": "git@github.com:randomittin/hmd-statusline.git",
-       "tag": "v1.0.1",
-       "commit": "481422b925b463f215a89fe089816456f795aa56",
--      "tree_sha256": "750b50734f9058f9471c47120287607663e4f7cfd0473c762e57a3e57dc3f7cb",
-+      "tree_sha256": "750b50734f9058f9471c4712d287607663e4f7cfd0473c762e57a3e57dc3f7cb",
+       "tag": "v1.0.2",
+       "commit": "817342f1ff7de8c80547d7ea0cc673177aefab5b",
+-      "tree_sha256": "d294315606b11079d918871d598951070e7985315b1117ce86836ab68da39288",
++      "tree_sha256": "d294315606b1107d9918871d598951070e7985315b1117ce86836ab68da39288",
        "paths": [
          "bin/heimdall-sigil",
          "bin/heimdall-sigil-png",
