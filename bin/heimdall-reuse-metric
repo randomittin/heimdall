@@ -21,7 +21,10 @@
 #   heimdall-reuse-metric [options]
 #
 #   --repo <dir>        repo to analyze            (default: cwd)
-#   --base <ref>        the BEFORE commit/ref      (default: HEAD)
+#   --base <ref>        the BEFORE commit/tree/ref (default: HEAD)
+#   --snapshot          print a git tree of the working tree as it is now, for a
+#                       later --base (uncommitted + untracked source included, the
+#                       index untouched); prints nothing when it cannot
 #   --task <str>        task label for the record  (default: derived)
 #   --run-id <id>       output file stem           (default: timestamp+sha)
 #   --out <file>        explicit output JSON path  (default: <repo>/.planning/reuse/<run-id>.json)
@@ -48,7 +51,7 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 LIB="$(cd "$(dirname "$SELF")/lib" && pwd)/reuse_analyzer.py"
 
-usage() { sed -n '2,44p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,47p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 REPO="$(pwd)"
 BASE="HEAD"
@@ -57,6 +60,7 @@ TASK=""
 RUN_ID=""
 OUT=""
 STAGED=0
+SNAPSHOT=0
 JSON_JOB=""
 PRINT=0
 QUIET=0
@@ -70,6 +74,7 @@ while [ $# -gt 0 ]; do
     --run-id)   RUN_ID="${2:?--run-id needs a value}"; shift 2 ;;
     --out)      OUT="${2:?--out needs a path}"; shift 2 ;;
     --staged)   STAGED=1; shift ;;
+    --snapshot) SNAPSHOT=1; shift ;;
     --range)    R="${2:?--range needs A..B}"; BASE="${R%%..*}"; AFTER="${R##*..}"; shift 2 ;;
     --engine)   ENGINE="${2:?--engine needs auto|treesitter|heuristic}"; shift 2 ;;
     --json-job) JSON_JOB="${2:?--json-job needs a file}"; shift 2 ;;
@@ -96,6 +101,36 @@ fi
 # mktemp template (six template chars). Built from a variable so the literal
 # run does not collide with content-scan tooling that flags repeated capitals.
 TMPL="reuse-job.$(printf 'X%.0s' 1 2 3 4 5 6)"
+
+# ── --snapshot: the BEFORE side of a run, as a git tree ───────────────────────
+# The index plus every uncommitted and untracked source file, assembled in a
+# private index so neither the real index nor the working tree is touched.
+if [ "$SNAPSHOT" -eq 1 ]; then
+  LIB="$LIB" REPO="$REPO" "$PY" -I - <<'PYEOF' 2>/dev/null || true
+import os, shutil, subprocess, sys, tempfile
+
+sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
+from reuse_analyzer import is_repo_source
+
+
+def git(cwd, *args, env=None, data=None):
+    return subprocess.run(["git", "-C", cwd, *args], input=data, env=env, capture_output=True, check=True).stdout
+
+
+top = os.fsdecode(git(os.environ["REPO"], "rev-parse", "--show-toplevel")).rstrip("\n")
+real_index = os.path.join(os.fsdecode(git(top, "rev-parse", "--absolute-git-dir")).rstrip("\n"), "index")
+with tempfile.TemporaryDirectory(prefix="reuse-snapshot.") as private:
+    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(private, "index"))
+    if os.path.exists(real_index):
+        shutil.copy2(real_index, env["GIT_INDEX_FILE"])  # keeps git's stat cache, so only what differs is read
+    listed = git(top, "ls-files", "-z", "--modified", "--others", "--exclude-standard").split(b"\0")
+    # only source is stored (a data dump is not copied into the object database); "dir/" is a nested repository
+    paths = sorted({p for p in listed if p and not p.endswith(b"/") and is_repo_source(os.fsdecode(p))})
+    git(top, "update-index", "--add", "--remove", "-z", "--stdin", env=env, data=b"".join(p + b"\0" for p in paths))
+    print(git(top, "write-tree", env=env).decode("ascii").strip())
+PYEOF
+  exit 0
+fi
 
 # ── degraded-record helper: emit an honest record and never abort the caller ──
 emit_degraded() {
@@ -149,6 +184,9 @@ else
   if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
     emit_degraded "not-a-git-repo"; exit 0
   fi
+  # Every path git reports is read from the repo root, wherever in it the run started.
+  TOP="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$TOP" ] || TOP="$REPO"
   if [ -z "$TASK" ]; then
     TASK="$(git -C "$REPO" log -1 --pretty=%s 2>/dev/null || echo "uncommitted-changes")"
   fi
@@ -173,7 +211,7 @@ else
   # not: nothing was examined. Report the git failure by name instead.
   DIFF_ERRF="$(mktemp -t "reuse-diff.$(printf 'X%.0s' 1 2 3 4 5 6)")"
   set +e
-  CHANGED="$(git -C "$REPO" diff --name-only --diff-filter=ACMR $DIFF_ARGS 2>"$DIFF_ERRF")"
+  CHANGED="$(git -C "$TOP" diff --name-only --diff-filter=ACMR $DIFF_ARGS 2>"$DIFF_ERRF")"
   DIFF_RC=$?
   set -e
   DIFF_ERR="$(tr '\n' ' ' < "$DIFF_ERRF" 2>/dev/null | cut -c1-300)"
@@ -183,7 +221,7 @@ else
     exit 0
   fi
   if [ -z "$AFTER" ] && [ "$STAGED" -eq 0 ]; then
-    UNTRACKED="$(git -C "$REPO" ls-files --others --exclude-standard 2>/dev/null || true)"
+    UNTRACKED="$(git -C "$TOP" ls-files --others --exclude-standard 2>/dev/null || true)"
     CHANGED="$(printf '%s\n%s\n' "$CHANGED" "$UNTRACKED" | grep -v '^$' | sort -u || true)"
   fi
 
@@ -210,9 +248,12 @@ PYEOF
 
   # Pass everything to python via env; python reads file bodies itself through
   # `git show` to avoid shell-quoting source contents.
-  REPO="$REPO" BASE="$BASE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" ENGINE="$ENGINE" \
-  "$PY" - <<'PYEOF' > "$JOB_FILE"
+  LIB="$LIB" REPO="$TOP" BASE="$BASE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" ENGINE="$ENGINE" \
+  "$PY" -I - <<'PYEOF' > "$JOB_FILE"
 import json, os, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
+from reuse_analyzer import is_repo_source
 
 repo = os.environ["REPO"]
 base = os.environ["BASE"]
@@ -221,10 +262,8 @@ staged = os.environ["STAGED"] == "1"
 task = os.environ["TASK"]
 engine = os.environ.get("ENGINE", "auto")
 
-SRC_EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", ".sh", ".bash"}
-
-def is_src(path):
-    return os.path.splitext(path)[1].lower() in SRC_EXT or "." not in os.path.basename(path)
+def unix(text):
+    return text.replace("\r\n", "\n")
 
 def git(*args):
     # Decode tolerantly: tracked trees can contain compiled binaries / non-UTF-8
@@ -242,22 +281,24 @@ class _R:
         self.stdout = stdout
         self.returncode = returncode
 
+def names(*args):
+    return [p for p in git(*args).stdout.split("\0") if p]
+
 # changed file names (added/modified/renamed)
 if after:
-    diff_args = ["diff", "--name-only", "--diff-filter=ACMR", base, after]
+    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", base, after]
 elif staged:
-    diff_args = ["diff", "--name-only", "--diff-filter=ACMR", "--cached", base]
+    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", "--cached", base]
 else:
-    diff_args = ["diff", "--name-only", "--diff-filter=ACMR", base]
-changed = [l for l in git(*diff_args).stdout.splitlines() if l.strip()]
+    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", base]
+changed = names(*diff_args)
 
 # Working-tree case: also include untracked-but-not-ignored files (new files a
 # real `hmd "task"` run writes that are not yet committed/staged).
 if not after and not staged:
-    untracked = git("ls-files", "--others", "--exclude-standard").stdout.splitlines()
     seen = set(changed)
-    for u in untracked:
-        if u.strip() and u not in seen:
+    for u in names("ls-files", "-z", "--others", "--exclude-standard"):
+        if u not in seen:
             changed.append(u)
             seen.add(u)
 
@@ -269,7 +310,7 @@ def read_after(path):
     fp = os.path.join(repo, path)
     if not after and not staged and os.path.exists(fp):
         try:
-            with open(fp, "r", errors="replace") as fh:
+            with open(fp, "r", encoding="utf-8", errors="replace") as fh:
                 return fh.read()
         except OSError:
             return None
@@ -284,25 +325,38 @@ def read_base(path):
 
 changed_files = {}
 for p in changed:
-    if not is_src(p):
+    if not is_repo_source(p) or (not after and not staged and os.path.islink(os.path.join(repo, p))):
         continue
     body = read_after(p)
-    if body is not None:
-        changed_files[p] = body
+    if body is None or "\0" in body:  # unreadable or binary
+        continue
+    before = read_base(p)
+    if before is not None and unix(before) == unix(body):
+        continue  # as it was before the run: already there, not the run's work
+    changed_files[p] = unix(body)
 
 # pre-change symbol table source: every tracked source file at BASE.
 pre_files = {}
-for p in git("ls-tree", "-r", "--name-only", base).stdout.splitlines():
-    p = p.strip()
-    if not p or not is_src(p):
+for p in names("ls-tree", "-r", "-z", "--name-only", base):
+    if not is_repo_source(p):
         continue
     # a file newly ADDED in this change won't exist at BASE -> read returns None.
     body = read_base(p)
-    if body is not None:
-        pre_files[p] = body
+    if body is not None and "\0" not in body:
+        pre_files[p] = unix(body)
+
+# what the change deleted: code moved out of a deleted file is not new code
+if after:
+    present = set(names("ls-tree", "-r", "-z", "--name-only", after))
+    deleted = [p for p in pre_files if p not in present]
+elif staged:
+    present = set(names("ls-files", "-z", "--cached"))
+    deleted = [p for p in pre_files if p not in present]
+else:
+    deleted = [p for p in pre_files if not os.path.lexists(os.path.join(repo, p))]
 
 json.dump({"task": task, "engine": engine, "pre_files": pre_files,
-           "changed_files": changed_files}, sys.stdout)
+           "changed_files": changed_files, "deleted_files": deleted}, sys.stdout)
 PYEOF
   JOB_SRC="$JOB_FILE"
 fi

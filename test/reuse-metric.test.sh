@@ -252,6 +252,88 @@ else
   jq '{units_total, reused_symbols}' "$REC_G"
 fi
 
+# ── (h)…(o) only the run's own NEW code can be a duplicate ────────────────────
+EDIT="$WORK/editrepo"
+mkdir -p "$EDIT/utils" "$EDIT/db" "$EDIT/pylib"
+git -C "$EDIT" init -q
+git -C "$EDIT" config user.email "test@runheimdall.dev"
+git -C "$EDIT" config user.name "reuse-edit"
+cp "$REPO/utils/format.js" "$EDIT/utils/format.js"
+cp "$REPO/db/client.js" "$EDIT/db/client.js"
+printf 'class Account:\n    def __init__(self, owner):\n        self.owner = owner\n\n\ndef main():\n    return Account("ada")\n' > "$EDIT/pylib/models.py"
+printf 'def greet(:\n    return 1\n' > "$EDIT/pylib/broken.py"
+git -C "$EDIT" add -A
+git -C "$EDIT" commit -qm "base" >/dev/null
+UBASE="$(git -C "$EDIT" rev-parse HEAD)"
+
+# measure <run-id> [base] [repo-dir] — echoes the record path.
+measure() {
+  local dir="${3:-$EDIT}"
+  "$METRIC" --repo "$dir" --base "${2:-$UBASE}" --task "$1" --run-id "$1" --quiet >/dev/null
+  echo "$dir/.planning/reuse/$1.json"
+}
+restore() { git -C "$EDIT" checkout -q -- .; git -C "$EDIT" clean -fdq -e .planning; }
+check() {   # <label> <record> <jq predicate>
+  if jq -e "$3" "$2" >/dev/null; then ok "$1"; else bad "$1"; jq -c '{units_total,units_reusing,units_reinventing,suspected_duplicates}' "$2"; fi
+}
+
+sed -i.bak 's/toLowerCase()/toLowerCase().trim()/' "$EDIT/utils/format.js"; rm -f "$EDIT/utils/format.js.bak"
+check "(h) editing one function measures that unit only, never as a copy of itself" \
+  "$(measure edit-h)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+restore
+
+# slugify cut into a new file, client.js renamed, formatUser renamed in place: nothing was duplicated
+sed -n '/function slugify/,/^}/p' "$EDIT/utils/format.js" > "$EDIT/utils/slug.js"
+sed -i.bak '/function slugify/,/^}/d;s/function formatUser(/function formatUsers(/' "$EDIT/utils/format.js"; rm -f "$EDIT/utils/format.js.bak"
+mv "$EDIT/db/client.js" "$EDIT/db/store.js"
+check "(i) moving a function, renaming a file and renaming a function duplicate nothing" \
+  "$(measure move-i)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+restore
+
+printf 'class Session:\n    def __init__(self, token):\n        self.token = token\n\n\ndef main():\n    return 0\n' > "$EDIT/pylib/session.py"
+check "(j) names the language dictates (__init__, main) are not duplicated capabilities" \
+  "$(measure names-j)" '.units_total == 3 and (.suspected_duplicates | length) == 0'
+restore
+
+mkdir -p "$EDIT/bin"
+printf 'MIT License\n' > "$EDIT/LICENSE"
+printf 'build:\n\tmake all\n' > "$EDIT/Makefile"
+printf '#!/usr/bin/env python3\ndef getUser(i):\n    return i\n' > "$EDIT/bin/tool"
+check "(k) extensionless files count only when they are code (a python shebang script is read as python)" \
+  "$(measure plain-k)" '.units_total == 1 and .suspected_duplicates[0].duplicates == "getUser"'
+restore
+
+printf 'export function formatUsers(users) { return users.length; }\n' >> "$EDIT/utils/format.js"
+check "(l) a second formatter added beside the original is still a suspected duplicate" \
+  "$(measure near-l)" '.units_total == 1 and .suspected_duplicates[0].duplicates == "formatUser"'
+restore
+
+printf 'def greet():\n    return 1\n\n\ndef getUser():\n    return 2\n' > "$EDIT/pylib/broken.py"
+check "(m) repairing a file that did not parse is an edit, not new code" \
+  "$(measure repair-m)" '(.suspected_duplicates | length) == 0'
+restore
+
+# --snapshot: what was already in the tree (never committed) is not the run's work, and the index is left alone
+mkdir -p "$EDIT/api"
+printf 'export function formatUser(u) { return u.first; }\n' > "$EDIT/api/copy.js"
+SNAP="$("$METRIC" --repo "$EDIT" --snapshot 2>/dev/null || true)"
+check "(n1) a file that was there before the run is not measured" \
+  "$(measure snap-n1 "${SNAP:-$UBASE}")" '.units_total == 0'
+printf 'export function formatUser(u) { return u.last; }\n' > "$EDIT/api/copy.js"
+check "(n2) editing that pre-existing file measures an edit, not a new copy" \
+  "$(measure snap-n2 "${SNAP:-$UBASE}")" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+if [ -n "$SNAP" ] && [ -z "$(git -C "$EDIT" diff --cached --name-only)" ] && [ "$(git -C "$EDIT" status --porcelain -- api)" = "?? api/" ]; then
+  ok "(n3) the snapshot names a tree and leaves the real index untouched"
+else
+  bad "(n3) snapshot='$SNAP' status=$(git -C "$EDIT" status --porcelain | tr '\n' ' ')"
+fi
+restore
+
+printf 'import { getUser } from "./client.js";\nexport function report(id) { return getUser(id); }\n' > "$EDIT/db/report.js"
+check "(o) measuring from a subdirectory still sees the repo's existing symbols" \
+  "$(measure sub-o "$UBASE" "$EDIT/db")" '.units_total == 1 and .units_reusing == 1'
+restore
+
 echo
 echo "  reuse-metric tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

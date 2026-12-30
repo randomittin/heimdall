@@ -33,6 +33,9 @@
 #   - the unit does NOT reuse, AND a pre-existing repo symbol has a name that is
 #     identical or near-identical (normalized, or an edit-distance match) to the
 #     new unit's name, AND the new unit never references that symbol.
+#   Only a unit the change INTRODUCED qualifies (not a rewritten or moved one),
+#   only against a definition the change left in place, and never for a name the
+#   language dictates (__init__, constructor, main).
 #
 # PRE-CHANGE SYMBOL TABLE:
 #   Built from the repo AS IT WAS before the change. The caller passes the set of
@@ -49,6 +52,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 
 # ── tree-sitter substrate (PRIMARY engine) ────────────────────────────────────
 #
@@ -164,7 +168,7 @@ def _ts_extract_units(src, lang, path):
         # 1-based inclusive line span → the unit's source slice.
         return "\n".join(src_lines[a - 1:b])
 
-    units = [Unit(name, lang, path, src) for (name, _a, _b) in spans]
+    units = [Unit(name, lang, path, _unit_body(a, b)) for (name, a, b) in spans]
     module_refs = set()       # names brought into module scope (imports)
     module_body_refs = set()  # call/extend refs at module level (top-level glue)
 
@@ -234,9 +238,36 @@ def _ts_extract_units(src, lang, path):
 JS_TS_EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
 PY_EXT = {".py"}
 SH_EXT = {".sh", ".bash"}
+SOURCE_EXT = JS_TS_EXT | PY_EXT | SH_EXT
+
+# hmd's own state directories: the measurement is of the repo's code, not of what hmd writes beside it.
+HMD_STATE_DIRS = frozenset({".heimdall", ".planning"})
 
 
-def detect_language(path):
+def is_repo_source(path):
+    """True for a repo-relative path worth reading: a source extension, or none at
+    all (a script, told by its content), and not inside hmd's own state."""
+    parts = path.split("/")
+    if HMD_STATE_DIRS.intersection(parts[:-1]):
+        return False
+    return os.path.splitext(parts[-1])[1].lower() in SOURCE_EXT or "." not in parts[-1]
+
+
+def _shebang_language(src):
+    words = src.split("\n", 1)[0][2:].split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    program = os.path.basename(words[0]) if words else ""
+    if program.startswith("python"):
+        return "py"
+    if program in ("node", "nodejs"):
+        return "js"
+    if program in ("sh", "bash", "zsh", "dash", "ksh"):
+        return "sh"
+    return None
+
+
+def detect_language(path, src=None):
     ext = os.path.splitext(path)[1].lower()
     if ext in JS_TS_EXT:
         return "js"
@@ -244,10 +275,12 @@ def detect_language(path):
         return "py"
     if ext in SH_EXT:
         return "sh"
-    # extensionless files: sniff a shebang
+    # extensionless files: the shebang says what they are
     base = os.path.basename(path)
     if "." not in base:
-        return "sh_maybe"
+        if src is not None and src.startswith("#!"):
+            return _shebang_language(src)
+        return "sh_maybe"  # no shebang: code only if it defines shell functions
     return None
 
 
@@ -296,14 +329,15 @@ def is_test_path(path):
 class Unit:
     """A named code unit introduced/modified by the diff."""
 
-    __slots__ = ("name", "lang", "file", "body", "refs")
+    __slots__ = ("name", "lang", "file", "body", "refs", "new")
 
     def __init__(self, name, lang, file, body):
         self.name = name
         self.lang = lang
         self.file = file
-        self.body = body
+        self.body = body  # the unit's own source: tells a rewrite from an untouched one
         self.refs = set()  # symbol names this unit references (calls/imports/extends)
+        self.new = True  # introduced by the change, not a rewrite of one already there
 
 
 # ── Python extraction (real AST) ──────────────────────────────────────────────
@@ -342,17 +376,22 @@ def extract_py_units(src, path):
     except SyntaxError:
         return None, None
     units = []
+    lines = src.split("\n")
+
+    def segment(node):
+        first = min([node.lineno] + [d.lineno for d in node.decorator_list])
+        return "\n".join(lines[first - 1:node.end_lineno])
 
     # base-class names for extends detection are captured into the unit refs.
     def visit(node):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                u = Unit(child.name, "py", path, src)
+                u = Unit(child.name, "py", path, segment(child))
                 u.refs |= _py_collect_refs(child)
                 units.append(u)
                 visit(child)  # nested defs are their own units too
             elif isinstance(child, ast.ClassDef):
-                u = Unit(child.name, "py", path, src)
+                u = Unit(child.name, "py", path, segment(child))
                 u.refs |= _py_collect_refs(child)
                 # base classes => extends
                 for b in child.bases:
@@ -624,12 +663,18 @@ def _near(a, b):
     return dist <= 2 and dist <= max(len(na), len(nb)) * 0.25
 
 
-def classify(units, pre_symbols, self_names):
+# Names the language or its tooling dictates: two of them are not one capability written twice.
+_DICTATED_NAME = re.compile(r"__\w+__|constructor|main")
+
+
+def classify(units, pre_symbols, self_names, targets=None):
     """units: changed/added Unit list. pre_symbols: set of symbol names that
     existed BEFORE the change. self_names: names defined in the changeset itself
-    (so a unit calling a sibling-new unit is not miscounted as reuse).
+    (so a unit calling a sibling-new unit is not miscounted as reuse). targets:
+    the pre-change names a new unit can duplicate (default: pre_symbols).
 
     Returns (units_reusing, units_reinventing, reused_symbols, suspected_dups)."""
+    targets = pre_symbols if targets is None else targets
     reused_symbols = {}
     suspected = []
     reusing = 0
@@ -650,16 +695,19 @@ def classify(units, pre_symbols, self_names):
                 reused_symbols.setdefault(s, 0)
                 reused_symbols[s] += 1
             continue
-        # no reuse: is this a reinvention of a pre-existing capability?
+        # no reuse: is this a reinvention of a pre-existing capability? Only a unit
+        # the change introduced can be one; a rewritten unit was already there.
+        if not u.new or _DICTATED_NAME.fullmatch(u.name):
+            continue
         dup = None
-        for pre in pre_symbols:
+        for pre in targets:
             if pre == u.name and pre not in self_names_minus(self_names, u.name):
                 # exact name match of a pre-existing symbol that this unit does
                 # NOT call => re-defining/duplicating it.
                 dup = pre
                 break
         if dup is None:
-            for pre in pre_symbols:
+            for pre in targets:
                 if _near(pre, u.name) and pre not in u.refs:
                     dup = pre
                     break
@@ -685,44 +733,115 @@ def self_names_minus(self_names, keep):
 # ── public entry: compute the record from changed files + a pre-symbol table ──
 
 
-def build_pre_symbols(pre_files, engine="auto"):
-    """pre_files: dict {path: source} of repo files BEFORE the change.
-    Returns the set of pre-existing symbol names (function/class/component +
-    module basenames, so an import of a pre-existing file resolves).
+def _module_names(path):
+    """The names a file is importable by."""
+    base = os.path.basename(path)
+    return {base, os.path.splitext(base)[0]}
 
-    The same `engine` (tree-sitter primary / heuristic fallback) extracts the
-    pre-existing symbol table so BOTH sides of the comparison are detected by the
-    same backend.
+
+def pre_definitions(pre_files, engine="auto"):
+    """{path: [Unit] or None if unparsable} for each pre-change PRODUCTION source
+    file. The same `engine` (tree-sitter primary / heuristic fallback) extracts
+    both sides of the comparison.
 
     Test / fixture files are EXCLUDED: their symbols (test classes, fixture
     helpers like `dataset` / `check_id`) are not pre-existing PRODUCTION repo
     code, so crediting a changed unit for "reusing" a fixture name it merely
-    collides with is a false signal (S-6 C3 Defect 3)."""
-    syms = set()
+    collides with is a false signal (S-6 C3 Defect 3). So is an extensionless
+    file that is not a script."""
+    defs = {}
     for path, src in pre_files.items():
         if is_test_path(path):
             continue
-        lang = detect_language(path)
+        lang = detect_language(path, src)
         if lang is None:
             continue
         units, _, _used = extract_units(src, lang, path, engine)
-        if units:
-            for u in units:
-                syms.add(u.name)
-        # the file itself is an importable module
-        base = os.path.basename(path)
-        syms.add(base)
-        syms.add(os.path.splitext(base)[0])
+        if lang == "sh_maybe" and not units:
+            continue
+        defs[path] = units
+    return defs
+
+
+def build_pre_symbols(pre_files, engine="auto", pre_defs=None):
+    """pre_files: dict {path: source} of repo files BEFORE the change.
+    Returns the set of pre-existing symbol names (function/class/component +
+    module basenames, so an import of a pre-existing file resolves).
+    `pre_defs` is pre_definitions(pre_files) when the caller already has it."""
+    syms = set()
+    for path, units in (pre_definitions(pre_files, engine) if pre_defs is None else pre_defs).items():
+        syms.update(u.name for u in units or [])
+        syms.update(_module_names(path))  # the file itself is an importable module
     return syms
 
 
-def analyze(task, changed_files, pre_symbols, engine="auto"):
+def split_changed_units(after, before):
+    """(changed, removed): which of a file's units the change introduced or
+    rewrote, and which it took out. An untouched unit is in neither. Each changed
+    unit's `new` says whether it is an introduction or a rewrite."""
+    old = {}
+    for u in before:
+        old.setdefault(u.name, []).append(u)
+    changed = []
+    for u in after:
+        same = next((o for o in old.get(u.name, []) if o.body.strip() == u.body.strip()), None)
+        if same is None:
+            changed.append(u)
+        else:
+            old[u.name].remove(same)
+    for u in changed:
+        u.new = not old.get(u.name)
+        if not u.new:
+            old[u.name].pop(0)
+    return changed, [o for rest in old.values() for o in rest]
+
+
+def drop_moved(changed, removed):
+    """A unit that left one place and appeared, with the same source, in another is
+    moved code, not new code. Returns (changed, removed) without those pairs."""
+    gone = {}
+    for o in removed:
+        gone.setdefault((o.name, o.body.strip()), []).append(o)
+    kept = []
+    for u in changed:
+        twins = gone.get((u.name, u.body.strip())) if u.new else None
+        if twins:
+            twins.pop()
+        else:
+            kept.append(u)
+    return kept, [o for rest in gone.values() for o in rest]
+
+
+def duplicate_targets(pre_symbols, pre_defs, removed, deleted):
+    """The pre-change names that still exist: a unit cannot duplicate code that the
+    same change took away (a renamed function, a renamed file)."""
+    if not removed and not deleted:
+        return pre_symbols
+    left = Counter(u.name for units in pre_defs.values() for u in units or [])
+    left.subtract(u.name for u in removed)
+    alive = {name for name, count in left.items() if count > 0}
+    for path in pre_defs:
+        if path not in deleted:
+            alive |= _module_names(path)
+    return pre_symbols & alive
+
+
+def analyze(task, changed_files, pre_symbols, engine="auto", pre_files=None,
+            pre_defs=None, deleted=()):
     """changed_files: dict {path: source} of the CHANGED/ADDED side of the diff.
     pre_symbols: set from build_pre_symbols. `engine` selects the symbol/reference
     detection backend ("auto" | "treesitter" | "heuristic"). Returns the record
-    dict, including an `"engine"` field naming the backend that produced it."""
+    dict, including an `"engine"` field naming the backend that produced it.
+
+    `pre_files` (the BEFORE side) makes the measurement diff-aware: only units the
+    change introduced or rewrote count, and only an introduced one can be a
+    reinvention. Without it every unit in changed_files counts as introduced.
+    `deleted` lists the paths the change removed."""
+    pre_files = pre_files or {}
+    if pre_defs is None:
+        pre_defs = pre_definitions(pre_files, engine)
     all_units = []
-    self_names = set()
+    removed = []
     langs_seen = set()
     unsupported = []
     engines_used = set()
@@ -735,7 +854,7 @@ def analyze(task, changed_files, pre_symbols, engine="auto"):
     # it). We decide that over the changed SOURCE files only (non-source files like
     # data/config never carry units and must not flip the all-tests verdict).
     src_changed = [
-        p for p in changed_files if detect_language(p) is not None
+        p for p in changed_files if detect_language(p, changed_files[p]) is not None
     ]
     task_is_all_tests = bool(src_changed) and all(
         is_test_path(p) for p in src_changed
@@ -746,7 +865,7 @@ def analyze(task, changed_files, pre_symbols, engine="auto"):
             # a test file changed alongside production code — not a production
             # unit to measure for reuse. Skip it (do not flag as unsupported).
             continue
-        lang = detect_language(path)
+        lang = detect_language(path, src)
         if lang is None:
             unsupported.append(path)
             continue
@@ -755,6 +874,8 @@ def analyze(task, changed_files, pre_symbols, engine="auto"):
             # could not parse a supported language (e.g. py syntax error) — honest
             unsupported.append(path)
             continue
+        if lang == "sh_maybe" and not units:
+            continue  # no extension, no shebang, no function: data, not code
         engines_used.add(used)
         langs_seen.add("py" if lang == "py" else "js" if lang == "js" else "sh")
         if not units and src.strip():
@@ -768,10 +889,21 @@ def analyze(task, changed_files, pre_symbols, engine="auto"):
                 for cm in _SH_CALL.finditer(src):
                     u.refs.add(cm.group(1))
             units = [u]
-        for u in units:
-            self_names.add(u.name)
+        before = pre_files.get(path)
+        if before is not None:
+            old = pre_defs[path] if path in pre_defs else extract_units(before, lang, path, engine)[0]
+            if old is None:  # the old side does not parse: nothing in it can be shown to be new
+                for u in units:
+                    u.new = False
+            else:
+                units, gone = split_changed_units(units, old)
+                removed.extend(gone)
         all_units.extend(units)
 
+    for path in deleted:
+        removed.extend(pre_defs.get(path) or [])
+    all_units, removed = drop_moved(all_units, removed)
+    self_names = {u.name for u in all_units}
     units_total = len(all_units)
 
     # The engine that produced the analyzed units. If any unit came from
@@ -810,7 +942,8 @@ def analyze(task, changed_files, pre_symbols, engine="auto"):
         return record
 
     reusing, reinventing, reused_list, suspected = classify(
-        all_units, pre_symbols, self_names
+        all_units, pre_symbols, self_names,
+        duplicate_targets(pre_symbols, pre_defs, removed, set(deleted)),
     )
     record = {
         "task": task,
@@ -873,8 +1006,10 @@ def main(argv):
     pre_files = job.get("pre_files", {})
     changed_files = job.get("changed_files", {})
     engine = resolve_engine(job.get("engine"))
-    pre_symbols = build_pre_symbols(pre_files, engine)
-    record = analyze(task, changed_files, pre_symbols, engine)
+    pre_defs = pre_definitions(pre_files, engine)
+    pre_symbols = build_pre_symbols(pre_files, engine, pre_defs)
+    record = analyze(task, changed_files, pre_symbols, engine, pre_files, pre_defs,
+                     job.get("deleted_files", []))
     sys.stdout.write(json.dumps(record, indent=2) + "\n")
     sys.stderr.write(human_summary(record) + "\n")
     return 0
