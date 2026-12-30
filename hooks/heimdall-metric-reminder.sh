@@ -146,6 +146,12 @@ fi
 # else: no ledger file at all -> zero records is a certain fact, not a
 # guess -> fall through to the reminder below.
 
+# NEVER IN A ONE-SHOT. `claude -p` (what `hmd "<task>"` runs) prints what every turn says, and additionalContext at Stop
+# takes one more, so the nudge would end up in the person's answer. Told from that claude's own arguments
+# (bin/lib/hmd_one_shot.py), never from an environment a child session inherits; asked only when a nudge is due. No marker,
+# so the same conversation resumed by a person is still nudged.
+python3 -I "$PLUGIN_DIR/bin/lib/hmd_one_shot.py" "$PPID" 2>/dev/null && exit 0
+
 mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
 
 jq -n '{

@@ -11,13 +11,18 @@
 #   * one UNSAFE case per reason token, each flipping exactly ONE input of the SAFE fixture, plus the boundaries of the clauses that carry a number
 #   * the order: the FIRST failing condition names the verdict, and an unreadable signal never hides an earlier failing one
 #   * fail closed: a missing sessions file, an unknown or absent status, a hung or crashing helper, garbage output, an unset or missing tty
+#   * what claude keeps running is not work: its git file watcher (the real `ps` line, test/fixtures/claude-children) and hmd's helpers under the macOS
+#     framework Python, while a command that only mentions them, or has another one appended, still is
+#   * only THIS session's subagents count, through the real bin/heimdall-agents: another running claude's in the same repository do not, the session's own
+#     do wherever the harness listed them (a resumed conversation's tasks dir has another id), and one whose owner cannot be told still does
 #   * --now skips G6 only; --json; the default request path; a bad option is exit 2 and never a verdict
 #   * the operator's switches in G6: a fresh $HEIMDALL_HOME/restart/now (`hmd restart now`) ends the wait for a typing user, a future defer-until (`hmd restart defer`) holds it
 #   * the three numbers with a seam (STOP_BEFORE_IDLE_S 30, SESSION_MIN_AGE_S 60, RESTART_GAP_S 600): the default, the seam moving it, a typo being the default and never 0
-#   * falsifiability: five one-line breaks of the gate (M1 skip G4, M2 skip G5, M3 ignore the keystroke window, M4 ignore a deferral, M5 ignore `now`) each flip a verdict pinned here
+#   * falsifiability: one-line breaks of the gate (M1 skip G4, M2 skip G5, M3 ignore the keystroke window, M4 ignore a deferral, M5 ignore `now`, M6 count
+#     every session's subagents) and of the watcher matcher (M7 accept anything before the daemon's name, M8 match a prefix only) each flip a verdict
 #   * the sessions-file canary: the schema check goes red on a record that lost a field; with HMD_RESTART_LIVE_CANARY=1 it also reads the LIVE files
-# Every input is a seam under a temp dir (a fixed clock HMD_RESTART_NOW, a fake tty file, fake `ps` / agents / pending commands): no real session, tty
-# or process is read or touched, and the gate is called directly, not through the bin/heimdall dispatcher. bash 3.2 compatible.
+# Every input is a seam under a temp dir (a fixed clock HMD_RESTART_NOW, a fake tty file, fake `ps` / agents / pending commands, a fake harness tree for
+# the agents counter): no real session, tty or process is read or touched, and the gate is called directly, not through the bin/heimdall dispatcher. bash 3.2 compatible.
 #
 # Usage:  bash test/restart-gate.test.sh
 set -u
@@ -33,7 +38,8 @@ bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf
 # nothing the operator exports changes a case
 unset HMD_AUTO_RESTART HMD_SUPERVISED HMD_RESTART_DIR HMD_RESTART_SESSIONS_DIR HMD_RESTART_TTY HMD_RESTART_AGENTS_CMD HMD_RESTART_PENDING_CMD \
       HMD_RESTART_PS_CMD HMD_RESTART_QUIET_S HMD_RESTART_SETTLE_S HMD_RESTART_NOW HMD_RESTART_CMD_TIMEOUT_S HEIMDALL_CC_VERSIONS HMD_AGENT_TASKDIR \
-      HMD_AGENT_CWD HEIMDALL_HOME HMD_RESTART_STOP_BEFORE_IDLE_S HMD_RESTART_SESSION_MIN_AGE_S HMD_RESTART_GAP_S
+      HMD_AGENT_CWD HEIMDALL_HOME HMD_RESTART_STOP_BEFORE_IDLE_S HMD_RESTART_SESSION_MIN_AGE_S HMD_RESTART_GAP_S \
+      HMD_AGENT_PROJECTS_DIR HMD_AGENT_SUBAGENTS_DIR HMD_AGENT_REAPED_FILE HMD_AGENT_LIVE_SLUGS HMD_NOW
 
 echo "restart-gate"
 command -v python3 >/dev/null 2>&1 || { bad "0. python3 is required"; exit 1; }
@@ -41,6 +47,8 @@ command -v python3 >/dev/null 2>&1 || { bad "0. python3 is required"; exit 1; }
 if bash -n "$GATE" 2>/dev/null; then ok "0. bin/heimdall-restart-gate parses"; else bad "0. bin/heimdall-restart-gate does not parse"; fi
 if python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$LIB" 2>/dev/null; then ok "0. bin/lib/hmd_restart_gate.py parses"; else bad "0. bin/lib/hmd_restart_gate.py does not parse"; fi
 if grep -nE 'kill|SIGTERM' "$LIB" >/dev/null; then bad "0. the gate never touches a process: its source must not name a signal or kill"; else ok "0. the gate source names no signal and no kill"; fi
+# the watcher matcher holds claude's own command line, whose words include `kill`: it cannot act on a process either, since it imports nothing but `re`
+if [ "$(grep -E '^[[:space:]]*(import|from)[[:space:]]' "$REPO/bin/lib/hmd_git_watcher.py" 2>/dev/null)" = "import re" ]; then ok "0. the watcher matcher imports only re: it can touch no process"; else bad "0. bin/lib/hmd_git_watcher.py must import nothing but re"; fi
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/restart-gate.XXXXXX")" || exit 1
 T="$(cd "$T" && pwd -P)"
@@ -64,6 +72,7 @@ EOF
 cat > "$T/fakes/agents.sh" <<EOF
 #!/bin/sh
 echo "\${HMD_AGENT_CWD:-unset}" > "$FXD/agents.cwd"
+echo "\$*" > "$FXD/agents.args"
 n="\$(cat "$FXD/agents.count")"
 [ "\$n" = hang ] && exec sleep 30
 echo "\$n"
@@ -80,6 +89,7 @@ chmod +x "$T/fakes/pending.sh" "$T/fakes/agents.sh" "$T/fakes/ps.sh"
 cat > "$T/fixture.py" <<'PY'
 import json
 import os
+import re
 import shutil
 
 E = os.environ
@@ -178,6 +188,70 @@ if marker == "MERGE_HEAD":
 elif marker:
     os.makedirs(os.path.join(gitdir, marker))
 
+# the harness tree the REAL heimdall-agents reads (FX_TREE): the subagents of this session, of another running claude in the same repository, or of nobody
+# running. A transcript lives under its conversation's id; the tasks dir that lists it is named after the id its claude STARTED with, which differs on a
+# resumed conversation; "newest" is by directory mtime
+SID, OTHER, GONE, RESUMED, OPID = session["sessionId"], "99999999-8888-7777-6666-555555555555", "77777777-0000-1111-2222-333333333333", "01010101-0000-0000-0000-000000000000", 525252
+slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+TOOL_USE = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "id": "tu_1"}]}}
+END_TURN = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}
+
+
+def agent(conv, name, listed_in=None, age=10, last=END_TURN, teammate=False, dir_age=10):
+    subdir = os.path.join(FX, "projects", slug, conv, "subagents")
+    transcript = os.path.join(subdir, "agent-%s.jsonl" % name)
+    os.makedirs(subdir, exist_ok=True)
+    with open(transcript, "w") as f:
+        f.write(json.dumps(last) + "\n")
+    meta = {"agentType": "hmd:coder"}
+    if teammate:
+        meta.update(taskKind="in_process_teammate", name=name)
+    with open(transcript[:-len(".jsonl")] + ".meta.json", "w") as f:
+        json.dump(meta, f)
+    os.utime(transcript, (NOW - age, NOW - age))
+    os.utime(subdir, (NOW - dir_age, NOW - dir_age))
+    if listed_in:
+        tasks = os.path.join(FX, "tmp", "claude-501", slug, listed_in, "tasks")
+        os.makedirs(tasks, exist_ok=True)
+        os.symlink(transcript, os.path.join(tasks, name + ".output"))
+        os.utime(tasks, (NOW - dir_age, NOW - dir_age))
+
+
+def other_claude(parent=100, running=True):
+    put("sessions/%d.json" % OPID, json.dumps(dict(session, pid=OPID, sessionId=OTHER, status="busy")))
+    if running:
+        extra_rows.append("%d %d claude --agent heimdall --plugin-dir /opt/heimdall" % (OPID, parent))
+
+
+extra_rows = []
+os.makedirs(os.path.join(FX, "tmp"))
+tree = knob("TREE", "none")
+if tree == "others":          # the other claude's live agent, in the newest tasks dir
+    other_claude()
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER)
+elif tree == "own-older":     # our resumed conversation's live agent, listed in an OLDER tasks dir than the other claude's, whose agent is long done
+    other_claude()
+    agent(SID, "aaaaaaaaaaaaaaaa2", RESUMED, dir_age=500)
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER, age=2000)
+elif tree == "own-and-others":
+    other_claude()
+    agent(SID, "aaaaaaaaaaaaaaaa2", RESUMED, dir_age=500)
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER)
+elif tree == "own-teammate":  # our teammate awaiting a tool result (only in the subagents dir), the other claude's dirs newer
+    other_claude()
+    agent(SID, "amate-aaaaaaaaaaaaaaa3", last=TOOL_USE, teammate=True, dir_age=500)
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER, age=2000)
+elif tree == "unowned":       # a conversation no running claude holds (the one before a /clear): it cannot be told apart, so it counts
+    agent(GONE, "aaaaaaaaaaaaaaaa4", RESUMED)
+elif tree == "dead-record":   # the other session's file names a process that is gone
+    other_claude(running=False)
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER)
+elif tree == "child-claude":  # a claude that OUR claude started: its subagents are this session's work
+    other_claude(parent=CPID)
+    agent(OTHER, "aaaaaaaaaaaaaaaa1", OTHER)
+elif tree == "before-start":  # last written before this claude was started (FX_STARTED_AGE=120): another claude's leftovers
+    agent(GONE, "aaaaaaaaaaaaaaaa4", RESUMED, age=300)
+
 # the process table: what a healthy idle claude has (MCP servers, the statusline, a hook wrapper, caffeinate, a zombie), then the one process to flip
 rows = ["1 0 /sbin/launchd",
         "100 1 bash /opt/heimdall/bin/heimdall",
@@ -191,10 +265,25 @@ rows = ["1 0 /sbin/launchd",
         "424305 424242 perl -e alarm 5; exec @ARGV bash /opt/heimdall/bin/heimdall-restart-request",
         "424306 424242 node /opt/x/node_modules/@modelcontextprotocol/server-foo/dist/index.js"]
 ps = knob("PS", "base")
+rows += extra_rows
+with open(os.path.join(E["FIXREPO"], "test", "fixtures", "claude-children", "git-watcher.cmdline")) as f:
+    watcher = f.read().rstrip("\n")   # claude's git file watcher, a direct child for the whole session (2.1.358, macOS)
+framework = "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python"
 rows += {"installer": ["555 1 bash /var/tmp/heimdall-apply.AbC123/install.sh"],
          "unknown": ["424398 424242 sleep 999"],
          "job": ["424399 424242 /bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && eval 'sleep 99' < /dev/null"],
-         "bashjob": ["424397 424242 /bin/bash -c source /h/.claude/shell-snapshots/snapshot-bash-1.sh && eval 'bash bin/heimdall-foo'"]}.get(ps, [])
+         "bashjob": ["424397 424242 /bin/bash -c source /h/.claude/shell-snapshots/snapshot-bash-1.sh && eval 'bash bin/heimdall-foo'"],
+         "watchers": ["424310 424242 " + watcher, "424311 424242 " + watcher, "424312 424310 /usr/bin/git -c gc.auto=0 fsmonitor--daemon run"],
+         "fsmonitor-run": ["424313 424242 /usr/bin/git -c core.fsmonitor= fsmonitor--daemon run"],
+         "fsmonitor-start": ["424313 424242 git fsmonitor--daemon start"],
+         "watcher-then": ["424314 424242 " + watcher + " && make build"],
+         "watcher-then-again": ["424314 424242 " + watcher + " && make build fsmonitor--daemon run"],
+         "watcher-script": ["424315 424242 " + watcher.replace("$stopper sh /usr", "$stopper; make build sh /usr")],
+         "watcher-commit": ["424316 424242 " + watcher.replace("fsmonitor--daemon run", "commit -m fsmonitor--daemon run")],
+         "watcher-mention": ["424317 424242 /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'git fsmonitor--daemon run' < /dev/null"],
+         "fsmonitor-stop": ["424318 424242 git fsmonitor--daemon stop"],
+         "framework-wake": ["424319 424242 " + framework + " /Users/dev/.heimdall/bin/heimdall-inbox-wake watch --repo /r --pid 424242"],
+         "framework-build": ["424320 424242 " + framework + " /Users/dev/shop/build.py"]}.get(ps, [])
 put("ps.table", "\n".join(rows) + "\n")
 put("ps.rc", knob("PS_RC", "0"))
 if ps == "self":
@@ -219,7 +308,7 @@ verdict() {
       *) if [ "$a" = NOREQ ]; then noreq=1; else gargs+=("$a"); fi ;;
     esac
   done
-  if ! env FIXDIR="$FXD" FIXNOW="$NOW" FIXLIVEPID="$$" ${knobs[@]+"${knobs[@]}"} python3 -I "$T/fixture.py"; then V="(fixture failed)"; RC=99; return; fi
+  if ! env FIXDIR="$FXD" FIXNOW="$NOW" FIXLIVEPID="$$" FIXREPO="$REPO" ${knobs[@]+"${knobs[@]}"} python3 -I "$T/fixture.py"; then V="(fixture failed)"; RC=99; return; fi
   [ "$noreq" = 1 ] || reqarg=(--req "$FXD/req.json")
   V="$(env "${BASE[@]}" ${genv[@]+"${genv[@]}"} "${GUT:-$GATE}" ${reqarg[@]+"${reqarg[@]}"} ${gargs[@]+"${gargs[@]}"} 2>/dev/null)"
   RC=$?
@@ -280,6 +369,45 @@ C "G5 task-live: an unknown child of claude" "UNSAFE task-live" FX_PS=unknown
 C "G5 task-live: a Bash-tool job (zsh -c source ...)" "UNSAFE task-live" FX_PS=job
 C "G5 task-live: a Bash-tool job under bash whose command mentions bin/heimdall-" "UNSAFE task-live" FX_PS=bashjob
 C "G5 the process that asks (the gate's own wrapper) is not a live task" SAFE FX_PS=self
+
+echo "-- G5 what claude keeps running is not work"
+C "G5 claude's git file watcher (the real command line, several of them) is not a task" SAFE FX_PS=watchers
+C "G5 ... nor a bare git fsmonitor--daemon run" SAFE FX_PS=fsmonitor-run
+C "G5 ... nor a bare git fsmonitor--daemon start" SAFE FX_PS=fsmonitor-start
+C "G5 task-live: the watcher's command line with another command after it" "UNSAFE task-live" FX_PS=watcher-then
+C "G5 task-live: ... and one that ends in the daemon's name again" "UNSAFE task-live" FX_PS=watcher-then-again
+C "G5 task-live: the wrapper with a command slipped into its script" "UNSAFE task-live" FX_PS=watcher-script
+C "G5 task-live: the wrapper around another git command that only mentions the daemon" "UNSAFE task-live" FX_PS=watcher-commit
+C "G5 task-live: a Bash-tool job that mentions the daemon" "UNSAFE task-live" FX_PS=watcher-mention
+C "G5 task-live: git fsmonitor--daemon stop" "UNSAFE task-live" FX_PS=fsmonitor-stop
+C "G5 hmd's inbox watcher under the macOS framework Python (ps names it Python) is a helper" SAFE FX_PS=framework-wake
+C "G5 task-live: another script under that Python is work" "UNSAFE task-live" FX_PS=framework-build
+
+echo "-- G5 only this session's subagents count (the real bin/heimdall-agents over a fake harness tree)"
+verdict
+if [ "$(cat "$FXD/agents.args" 2>/dev/null)" = "--session 11111111-2222-3333-4444-555555555555 --since $((NOW - 3605))" ]; then
+  ok "the count is asked for this session, from when its claude started"
+else bad "the count is asked for this session" "got '$(cat "$FXD/agents.args" 2>/dev/null)'"; fi
+REAL_COUNT=(HMD_RESTART_AGENTS_CMD="'$REPO/bin/heimdall-agents' count" HMD_AGENT_TASKDIR= HMD_AGENT_PROJECTS_DIR="$FXD/projects" HMD_AGENT_LIVE_SLUGS=
+            TMPDIR="$FXD/tmp" HMD_NOW="$NOW" HMD_RESTART_CMD_TIMEOUT_S=60)
+# T_ <name> <expected> [FX_KNOB=value ...] [-- GATE-ARG ...]: a case asked through the real counter
+T_() {
+  local name="$1" want="$2" knobs=()
+  shift 2
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do knobs+=("$1"); shift; done
+  [ $# -eq 0 ] || shift
+  C "$name" "$want" ${knobs[@]+"${knobs[@]}"} -- "${REAL_COUNT[@]}" -- "$@"
+}
+T_ "G5 another claude's live subagents in the same repository do not block" SAFE FX_TREE=others
+T_ "G5 agents-live: this session's own, listed in an older tasks dir than the other claude's (resumed conversation)" "UNSAFE agents-live" FX_TREE=own-older
+T_ "G5 agents-live: ... and while the other claude runs its own" "UNSAFE agents-live" FX_TREE=own-and-others
+T_ "G5 agents-live: this session's teammate mid tool call, the other claude's dirs newer" "UNSAFE agents-live" FX_TREE=own-teammate
+T_ "G5 agents-live: a subagent of a conversation no running claude holds cannot be told apart, so it counts" "UNSAFE agents-live" FX_TREE=unowned
+T_ "G5 agents-live: ... as does one whose session file names a process that is gone" "UNSAFE agents-live" FX_TREE=dead-record
+T_ "G5 agents-live: a claude that this claude started holds no other session: its subagents count" "UNSAFE agents-live" FX_TREE=child-claude
+T_ "G5 a subagent last written before this claude started is not its work" SAFE FX_TREE=before-start FX_STARTED_AGE=120
+T_ "switch: an idle session with claude's watchers and another claude's agents around is SAFE" SAFE FX_TREE=others FX_PS=watchers -- --for switch --pid 424242 NOREQ
+T_ "switch: this session's own live agent still holds it" "UNSAFE agents-live" FX_TREE=own-older -- --for switch --pid 424242 NOREQ
 
 echo "-- G6 user quiet"
 C "G6 user-active: the tty was read 10 s ago" "UNSAFE user-active" FX_TTY_AGE=10
@@ -356,22 +484,29 @@ echo "-- falsifiability: one-line breaks of the gate must flip a pinned verdict"
 MUT="$T/mut"
 mkdir -p "$MUT/bin/lib"
 cp "$GATE" "$MUT/bin/heimdall-restart-gate"
-for f in hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$MUT/bin/lib/$f"; done
-mutant() {  # mutant <name> <sed expression> <expected output of the intact gate> [verdict args]
-  local name="$1" expr="$2" want="$3"
+mutant() {  # mutant <name> <sed expression> <expected output of the intact gate> [verdict args]; MUT_OF picks the file under bin/lib that is broken
+  local name="$1" expr="$2" want="$3" of="${MUT_OF:-hmd_restart_gate.py}" f
   shift 3
-  sed "$expr" "$LIB" > "$MUT/bin/lib/hmd_restart_gate.py"
-  if cmp -s "$LIB" "$MUT/bin/lib/hmd_restart_gate.py"; then bad "$name: the one-line break did not apply to the gate"; return; fi
+  for f in hmd_restart_gate.py hmd_git_watcher.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$MUT/bin/lib/$f"; done
+  sed "$expr" "$REPO/bin/lib/$of" > "$MUT/bin/lib/$of"
+  if cmp -s "$REPO/bin/lib/$of" "$MUT/bin/lib/$of"; then bad "$name: the one-line break did not apply to $of"; return; fi
   GUT="$MUT/bin/heimdall-restart-gate"
   verdict "$@"
   GUT=""
-  if [ "$V" != "$want" ]; then ok "$name: the broken gate answers '$V', not '$want'"; else bad "$name: the broken gate still answers '$want'"; fi
+  if [ "$V" = "$want" ]; then bad "$name: the broken gate still answers '$want'"
+  elif [ "$V" = "UNSAFE signal-unreadable" ]; then bad "$name: the broken gate cannot run, which proves nothing"
+  else ok "$name: the broken gate answers '$V', not '$want'"; fi
 }
 mutant "M1 skip G4 (end a busy session)" 's/if session\["status"\] != "idle":/if False:/' "UNSAFE not-idle" FX_STATUS=busy
 mutant "M2 skip G5 (end a session with a live agent)" 's/if int(count) > 0:/if False:/' "UNSAFE agents-live" FX_AGENTS=2
 mutant "M3 ignore the keystroke window" 's/if ctx.now - atime < ctx.quiet:/if False:/' "UNSAFE user-active" FX_TTY_AGE=10
 mutant "M4 ignore a deferral" 's/if until is not None and ctx.now < until:/if False:/' "UNSAFE user-active" FX_DEFER=600
 mutant "M5 ignore \`hmd restart now\`" 's/if asked is not None and 0 <= ctx.now - asked <= NOW_VALID_S:/if False:/' SAFE FX_TTY_AGE=10 FX_NOWREQ=20
+mutant "M6 count every session's subagents (no scope)" 's/argv = argv + session_scope(ctx)/argv = argv/' SAFE FX_TREE=others -- "${REAL_COUNT[@]}"
+MUT_OF=hmd_git_watcher.py
+mutant "M7 take any words between git and the daemon's name (a commit message)" 's/^GIT_OPTION = .*/GIT_OPTION = r"\\S+"/' "UNSAFE task-live" FX_PS=watcher-commit
+mutant "M8 match only the start of the line (a command appended to it)" 's/FILE_WATCHER\.fullmatch(/FILE_WATCHER.match(/' "UNSAFE task-live" FX_PS=watcher-then
+MUT_OF=
 
 echo "-- the sessions-file canary (schema drift of ~/.claude/sessions/<pid>.json)"
 canary() {  # canary <file>: exit 0 when the record carries everything the gate reads

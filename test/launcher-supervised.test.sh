@@ -60,7 +60,7 @@ OUT="$T/out"
 mkdir -p "$FAKE/bin/lib" "$FAKE/.claude-plugin" "$STUBS" "$HOME_DIR/.heimdall" "$WORK"
 cp "$HEIMDALL" "$FAKE/bin/heimdall"
 cp "$HEIMDALL" "$FAKE/bin/heimdall-rw"      # the copy a stub rewrites in place
-for f in hmd_supervise.sh hmd_restart_gate.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
+for f in hmd_supervise.sh hmd_restart_gate.py hmd_git_watcher.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
 for f in heimdall-restart-gate heimdall-update-pending; do cp "$REPO/bin/$f" "$FAKE/bin/" 2>/dev/null; done
 chmod +x "$FAKE/bin/"* 2>/dev/null
 printf '{"name": "heimdall", "version": "2.4.2"}\n' > "$FAKE/.claude-plugin/plugin.json"
@@ -309,7 +309,9 @@ if [ -n "$typed" ] && [ -z "$(launch_line)" ] && ! restart_dir_exists && ! print
 else
   bad "team-pane-noop: the team path changed" "typed=[$typed] launch=[$(launch_line)] out=[$(snip "$OUT")]"
 fi
-users="$(cd "$REPO" && grep -rlE 'hmd_supervised_claude|hmd_supervise\.sh' bin hooks 2>/dev/null | sort | tr '\n' ' ')"
+# a name in a comment or a docstring calls nothing: bin/lib/hmd_supervise_switch.sh and hmd_session_switch.py only say who sources them
+users="$(cd "$REPO" && grep -rnE --exclude-dir=__pycache__ 'hmd_supervised_claude|hmd_supervise\.sh' bin hooks 2>/dev/null \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^bin/lib/hmd_session_switch\.py:[0-9]+:    preamble ' | cut -d: -f1 | sort -u | tr '\n' ' ')"
 if [ "$users" = "bin/heimdall bin/lib/hmd_supervise.sh " ] && grep -q 'exec "\$real"' "$REPO/bin/heimdall-wrap"; then
   ok "non-claude-noop: only bin/heimdall and the library know the supervisor; heimdall-wrap execs the other tools directly"
 else

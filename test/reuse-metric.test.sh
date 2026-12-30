@@ -252,6 +252,151 @@ else
   jq '{units_total, reused_symbols}' "$REC_G"
 fi
 
+# ── (h)…(o) only the run's own NEW code can be a duplicate ────────────────────
+EDIT="$WORK/editrepo"
+mkdir -p "$EDIT/utils" "$EDIT/db" "$EDIT/pylib"
+git -C "$EDIT" init -q
+git -C "$EDIT" config user.email "test@runheimdall.dev"
+git -C "$EDIT" config user.name "reuse-edit"
+cp "$REPO/utils/format.js" "$EDIT/utils/format.js"
+cp "$REPO/db/client.js" "$EDIT/db/client.js"
+printf 'class Account:\n    def __init__(self, owner):\n        self.owner = owner\n\n\ndef main():\n    return Account("ada")\n' > "$EDIT/pylib/models.py"
+printf 'def greet(:\n    return 1\n' > "$EDIT/pylib/broken.py"
+git -C "$EDIT" add -A
+git -C "$EDIT" commit -qm "base" >/dev/null
+UBASE="$(git -C "$EDIT" rev-parse HEAD)"
+
+# measure <run-id> [base] [repo-dir] — echoes the record path.
+measure() {
+  local dir="${3:-$EDIT}"
+  "$METRIC" --repo "$dir" --base "${2:-$UBASE}" --task "$1" --run-id "$1" --quiet >/dev/null
+  echo "$dir/.planning/reuse/$1.json"
+}
+restore() { git -C "$EDIT" checkout -q -- .; git -C "$EDIT" clean -fdq -e .planning; }
+check() {   # <label> <record> <jq predicate>
+  if jq -e "$3" "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; jq -c '{units_total,units_reusing,units_reinventing,suspected_duplicates,reason}' "$2" 2>/dev/null || true; fi
+}
+
+sed -i.bak 's/toLowerCase()/toLowerCase().trim()/' "$EDIT/utils/format.js"; rm -f "$EDIT/utils/format.js.bak"
+check "(h) editing one function measures that unit only, never as a copy of itself" \
+  "$(measure edit-h)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+restore
+
+# slugify cut into a new file, client.js renamed, formatUser renamed in place: nothing was duplicated
+sed -n '/function slugify/,/^}/p' "$EDIT/utils/format.js" > "$EDIT/utils/slug.js"
+sed -i.bak '/function slugify/,/^}/d;s/function formatUser(/function formatUsers(/' "$EDIT/utils/format.js"; rm -f "$EDIT/utils/format.js.bak"
+mv "$EDIT/db/client.js" "$EDIT/db/store.js"
+check "(i) moving a function, renaming a file and renaming a function duplicate nothing" \
+  "$(measure move-i)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+restore
+
+printf 'class Session:\n    def __init__(self, token):\n        self.token = token\n\n\ndef main():\n    return 0\n' > "$EDIT/pylib/session.py"
+check "(j) names the language dictates (__init__, main) are not duplicated capabilities" \
+  "$(measure names-j)" '.units_total == 3 and (.suspected_duplicates | length) == 0'
+restore
+
+mkdir -p "$EDIT/bin"
+printf 'MIT License\n' > "$EDIT/LICENSE"
+printf 'build:\n\tmake all\n' > "$EDIT/Makefile"
+printf '#!/usr/bin/env python3\ndef getUser(i):\n    return i\n' > "$EDIT/bin/tool"
+check "(k) extensionless files count only when they are code (a python shebang script is read as python)" \
+  "$(measure plain-k)" '.units_total == 1 and .suspected_duplicates[0].duplicates == "getUser"'
+restore
+
+printf 'export function formatUsers(users) { return users.length; }\n' >> "$EDIT/utils/format.js"
+check "(l) a second formatter added beside the original is still a suspected duplicate" \
+  "$(measure near-l)" '.units_total == 1 and .suspected_duplicates[0].duplicates == "formatUser"'
+restore
+
+printf 'def greet():\n    return 1\n\n\ndef getUser():\n    return 2\n' > "$EDIT/pylib/broken.py"
+check "(m) repairing a file that did not parse is an edit, not new code" \
+  "$(measure repair-m)" '(.suspected_duplicates | length) == 0'
+restore
+
+# --snapshot records what was in the tree before a run (never committed, or edited); --before measures only what the run then did
+BEFORE="$WORK/before.json"
+record_before() { "$METRIC" --repo "$EDIT" --snapshot "$BEFORE" >/dev/null 2>&1 || true; }
+since() {
+  "$METRIC" --repo "$EDIT" --before "$BEFORE" --task "$1" --run-id "$1" --quiet >/dev/null 2>&1 || true
+  echo "$EDIT/.planning/reuse/$1.json"
+}
+mkdir -p "$EDIT/api"
+printf 'export function formatUser(u) { return u.first; }\n' > "$EDIT/api/copy.js"
+printf 'export function slugify(s) { return s; }\n' >> "$EDIT/db/client.js"   # an uncommitted second slugify
+rm "$EDIT/pylib/models.py"                                                    # deleted, not committed
+record_before
+check "(n1) work that was uncommitted or untracked before the run is not the run's" "$(since n1)" '.units_total == 0'
+printf 'export function formatUser(u) { return u.last; }\n' > "$EDIT/api/copy.js"
+check "(n2) editing such a file measures an edit, not a new copy" \
+  "$(since n2)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+git -C "$EDIT" add -A; git -C "$EDIT" commit -qm "the run commits everything" >/dev/null
+check "(n3) committing during the run changes nothing" \
+  "$(since n3)" '.units_total == 1 and (.suspected_duplicates | length) == 0'
+git -C "$EDIT" reset -q --hard "$UBASE"; restore
+
+# recording writes nothing into the object database and keeps neither a key nor an oversized file
+printf 'not-a-real-secret-marker\n' > "$EDIT/id_rsa"
+printf 'def helper():\n    return "untracked-source-marker"\n' > "$EDIT/pylib/untracked.py"
+"$PY" -c 'print("x = 1\n" * 300000)' > "$EDIT/pylib/generated.py"
+OBJECTS="$(git -C "$EDIT" count-objects)"
+record_before
+MODE="$("$PY" -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$BEFORE" 2>/dev/null || true)"
+if [ "$(git -C "$EDIT" count-objects)" = "$OBJECTS" ] && [ "$MODE" = "0o600" ] && grep -q "untracked-source-marker" "$BEFORE" \
+   && ! grep -q "not-a-real-secret-marker" "$BEFORE" && [ "$(wc -c < "$BEFORE")" -lt 100000 ]; then
+  ok "(p1) the record is private, holds only source under the size cap, and no git object was written"
+else
+  bad "(p1) objects '$OBJECTS' -> '$(git -C "$EDIT" count-objects)' mode=$MODE size=$(wc -c < "$BEFORE" 2>/dev/null)"
+fi
+printf 'def formatUser():\n    return 1\n' >> "$EDIT/pylib/generated.py"
+check "(p2) a file too large to record is never measured" "$(since p2)" '.units_total == 0'
+restore
+
+# the before side is read by a fixed number of git processes, however many files the repo has
+MANY="$WORK/manyrepo"
+mkdir -p "$MANY" "$WORK/count-git" "$WORK/slow-git"
+git -C "$MANY" init -q
+git -C "$MANY" config user.email "test@runheimdall.dev"
+git -C "$MANY" config user.name "reuse-many"
+for i in $(seq 1 40); do printf 'def handler_%s():\n    return %s\n' "$i" "$i" > "$MANY/m$i.py"; done
+git -C "$MANY" add -A
+git -C "$MANY" commit -qm "forty files" >/dev/null
+printf 'def zebra_stripes():\n    return 1\n' > "$MANY/new.py"
+REALGIT="$(command -v git)"
+printf '#!/usr/bin/env bash\necho call >> "%s"\nexec "%s" "$@"\n' "$WORK/git-calls" "$REALGIT" > "$WORK/count-git/git"
+# a git still working when the limit runs out: it starts a process of its own and records it
+printf '#!/usr/bin/env bash\ncase " $* " in *" cat-file "*|*" show "*:*|*" --no-optional-locks "*" ls-files "*) sleep 30 & echo $! >> "%s"; wait $! ;; esac\nexec "%s" "$@"\n' "$WORK/slow-pids" "$REALGIT" > "$WORK/slow-git/git"
+chmod +x "$WORK/count-git/git" "$WORK/slow-git/git"
+PATH="$WORK/count-git:$PATH" "$METRIC" --repo "$MANY" --base HEAD --task r --run-id r --quiet >/dev/null 2>&1 || true
+CALLS="$(wc -l < "$WORK/git-calls" | tr -d ' ')"
+if [ "$CALLS" -lt 20 ] && jq -e '.units_total == 1' "$MANY/.planning/reuse/r.json" >/dev/null 2>&1; then
+  ok "(r) 40 source files are read with $CALLS git processes"
+else
+  bad "(r) $CALLS git processes for 40 source files"
+fi
+LIMIT_RC=0
+PATH="$WORK/slow-git:$PATH" "$METRIC" --repo "$MANY" --base HEAD --time-limit 4 --task s --run-id s --quiet >/dev/null 2>&1 || LIMIT_RC=$?
+if [ "$LIMIT_RC" -eq 0 ] && jq -e '.degraded == true and .reason == "time-limit" and .reuse_pct == null' "$MANY/.planning/reuse/s.json" >/dev/null 2>&1; then
+  ok "(s) --time-limit ends a slow measurement with an honest degraded record (exit 0)"
+else
+  bad "(s) time limit: rc=$LIMIT_RC"; jq -c . "$MANY/.planning/reuse/s.json" 2>/dev/null || true
+fi
+SNAP_RC=0
+PATH="$WORK/slow-git:$PATH" "$METRIC" --repo "$MANY" --snapshot "$WORK/slow.json" --time-limit 4 >/dev/null 2>&1 || SNAP_RC=$?
+running() { for p in $(cat "$WORK/slow-pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }
+for _ in $(seq 1 10); do running || break; sleep 0.2; done
+STARTED="$(cat "$WORK/slow-pids" 2>/dev/null | wc -l | tr -d ' ')"   # one for the measurement above, one for the record
+if [ "$SNAP_RC" -eq 0 ] && [ ! -e "$WORK/slow.json" ] && [ "$STARTED" -eq 2 ] && ! running; then
+  ok "(t) at the limit --snapshot leaves no file, and nothing git started stays running in either phase"
+else
+  bad "(t) snapshot rc=$SNAP_RC, processes started=$STARTED, still running or a record left"
+  for p in $(cat "$WORK/slow-pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+fi
+
+printf 'import { getUser } from "./client.js";\nexport function report(id) { return getUser(id); }\n' > "$EDIT/db/report.js"
+check "(o) measuring from a subdirectory still sees the repo's existing symbols" \
+  "$(measure sub-o "$UBASE" "$EDIT/db")" '.units_total == 1 and .units_reusing == 1'
+restore
+
 echo
 echo "  reuse-metric tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

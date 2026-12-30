@@ -536,6 +536,17 @@ chk "F: ...to the fetch, which the fake git fails offline (exit 1)" rc_is 1
 rm -f "$B_F2/claude"
 home_empty || rm -rf "${HOME_T:?}"/* "$HOME_T"/.[!.]* 2>/dev/null
 
+# G: a version probe leaves nothing behind. codex (0.180) creates $CODEX_HOME, ~/.codex by default, even for `--version`.
+G_DIR="$(mktemp -d "${TMPDIR:-/tmp}/prereq-codex.XXXXXX")"
+mkdir -p "$G_DIR/bin" "$G_DIR/home" "$G_DIR/tmp"
+printf '%s\n' '#!/bin/sh' 'd="${CODEX_HOME:-$HOME/.codex}"' 'mkdir -p "$d/tmp/arg0"' 'echo "codex-cli 0.180.0"' > "$G_DIR/bin/codex"
+chmod +x "$G_DIR/bin/codex"
+G_VER="$(env -u CODEX_HOME HOME="$G_DIR/home" TMPDIR="$G_DIR/tmp" PATH="$G_DIR/bin:$PATH" HEIMDALL_INSTALL_SOURCE_ONLY=1 bash -c '. "$1"; prereq_version codex' _ "$(cd "$(dirname "$0")/.." && pwd)/install.sh" 2>/dev/null)"
+chk "G: the codex version is still read" test "$G_VER" = 0.180.0
+chk "G: ...and asking for it creates no ~/.codex" test ! -e "$G_DIR/home/.codex"
+chk "G: ...and leaves no temporary folder" test -z "$(ls -A "$G_DIR/tmp")"
+rm -rf "${G_DIR:?}"
+
 echo
 echo "install-prereqs: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

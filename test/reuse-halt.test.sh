@@ -229,6 +229,20 @@ else
   bad "(4) halt fired on a degraded record (rc=$RC)"; cat "$LAST_ERR"
 fi
 
+# (4b) low reuse with NOTHING duplicated is not reinvention: new code that copies nothing does not halt.
+cat > "$REPO/api/novel.js" <<'EOF'
+export function zebraStripes(width) { return "|".repeat(width); }
+export function tideTable(hours) { return hours.map((h) => h % 12); }
+EOF
+REC_NOVEL="$(emit novel)"
+reset_tree
+RC="$(run_halt "$REC_NOVEL" 0 0)"
+if [ "$RC" -eq 0 ] && jq -e '.reuse_pct == 0 and (.suspected_duplicates | length) == 0' "$REC_NOVEL" >/dev/null; then
+  ok "(4b) halt does NOT fire at 0% reuse when no duplicate is named"
+else
+  bad "(4b) halt fired on novel code (rc=$RC)"; cat "$LAST_ERR"; jq -c . "$REC_NOVEL"
+fi
+
 # (5) --force / HEIMDALL_FORCE overrides a genuine low-reuse fire.
 RC="$(run_halt "$REC_REINV" 1 0)"
 if [ "$RC" -eq 0 ]; then

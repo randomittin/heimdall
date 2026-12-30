@@ -101,6 +101,15 @@
 #                    plus model (the .meta.json's) and started_at (epoch seconds
 #                    of the transcript's first record), null when unknown)
 #   count            print the number of LIVE subagents (statusline consumes this)
+#   count --session <id> [--since <epoch>] [--elsewhere <id>]...
+#                    ONE session's live subagents: what the restart/switch gate asks. The
+#                    plain count is unchanged. Looks at every tasks dir of the project, not
+#                    only the newest (a tasks dir is named after the id its claude STARTED
+#                    with, not a resumed conversation's), and tells a subagent's owner by
+#                    the conversation its transcript sits under. Left out: one under an
+#                    --elsewhere conversation (another running claude's) and one last
+#                    written before --since (this claude's start). Whatever cannot be told
+#                    apart stays counted; a value that is not an id or a number is ignored.
 #   orphans [--json] OPERATOR VIEW: only the agents that need attention —
 #                    parked mailbox teammates, provably-dead orphans, wedged and
 #                    stale agents. Excludes anything live, working or completed.
@@ -227,6 +236,10 @@ case "$NOW" in ''|*[!0-9]*) NOW="$(date +%s)" ;; esac
 HMD_HOME="${HEIMDALL_HOME:-${HOME:-}/.heimdall}"
 REAPED_FILE="${HMD_AGENT_REAPED_FILE:-$HMD_HOME/agents-reaped.json}"
 PROJECTS_DIR="${HMD_AGENT_PROJECTS_DIR:-${HOME:-}/.claude/projects}"
+# set by `count --session` alone, never from the environment: what every other caller counts does not move
+SCOPE_SESSION=""
+SCOPE_SINCE=""
+SCOPE_ELSEWHERE=" "
 
 # ── portable mtime (follow symlink → the transcript's real last-activity time) ─
 _mtime() { stat -L -f%m "$1" 2>/dev/null || stat -L -c%Y "$1" 2>/dev/null || echo 0; }
@@ -264,6 +277,54 @@ resolve_taskdir() {
     done
   done
   printf '%s' "$newest"
+}
+
+# Every tasks dir of the project, one per line, for `count --session`: the newest may be another claude's, and ours may carry an id the conversation
+# no longer has. HMD_AGENT_TASKDIR wins, as above.
+resolve_taskdirs() {
+  if [ -n "${HMD_AGENT_TASKDIR:-}" ]; then
+    printf '%s\n' "$HMD_AGENT_TASKDIR"
+    return 0
+  fi
+  local slug root d
+  slug="$(_slug_for_cwd "${HMD_AGENT_CWD:-$PWD}")"
+  for root in "${TMPDIR:-}" /private/tmp /tmp; do
+    [ -n "$root" ] || continue
+    for d in "${root%/}"/claude-*/"$slug"/*/tasks; do
+      [ -d "$d" ] && printf '%s\n' "$d"
+    done
+  done
+}
+
+# _first_in <dirs, one per line> <name>: the first <dir>/<name> that exists, in _FOUND; 1 when none does
+_FOUND=""
+_first_in() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -e "$d/$2" ] && { _FOUND="$d/$2"; return 0; }
+  done <<< "$1"
+  return 1
+}
+
+# The session's own subagents dirs: a teammate has no tasks dir entry, and another conversation's dir may be the newer one that is looked at.
+_own_subagentsdirs() {
+  [ -z "${HMD_AGENT_SUBAGENTS_DIR:-}" ] || return 0
+  local d
+  for d in "$PROJECTS_DIR"/*/"$1"/subagents; do
+    [ -d "$d" ] && printf '%s\n' "$d"
+  done
+}
+
+_is_session_id() { case "$1" in ''|-*|*[!A-Za-z0-9_-]*) return 1 ;; esac; }
+
+# _in_scope <transcript> <its conversation> <mtime>: false for a subagent that `count --session` leaves out. Only what is provably not the session's
+# goes: one last written before this claude started, or one under a conversation another running claude holds. Anything unattributable stays.
+_in_scope() {
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  [ -z "$SCOPE_SINCE" ] || [ "$3" -ge "$SCOPE_SINCE" ] || return 1
+  [ -n "$2" ] && [ "$2" != "$SCOPE_SESSION" ] || return 0
+  case "$SCOPE_ELSEWHERE" in *" $2 "*) return 1 ;; esac
+  return 0
 }
 
 # ── reaped-registry membership (loaded ONCE; no subprocess per file) ──────────
@@ -725,37 +786,39 @@ _terminal_state() {
 # misdetection, or a file removed mid-call) falls back to the original
 # per-candidate readlink + _transcript_fallback derivation; never seen in
 # testing, kept for the fail-closed posture this file promises throughout.
-_collect_candidates() {
-  local taskdir="$1" subdirs="$2" f d m id tr meta seen=" " i
-  local -a ids=() outs=() trs=()
-  if [ -n "$taskdir" ] && [ -d "$taskdir" ]; then
+_collect_candidates() {   # $1: the tasks dirs, one per line (a plain count has one)
+  local taskdirs="$1" subdirs="$2" taskdir f d m id tr meta seen=" " i
+  local -a ids=() trs=() outs=() dir_ids=() dir_trs=()
+  while IFS= read -r taskdir; do
+    [ -n "$taskdir" ] && [ -d "$taskdir" ] || continue
+    outs=(); dir_ids=(); dir_trs=()
     for f in "$taskdir"/*.output; do
       [ -e "$f" ] || continue
       id="${f##*/}"; id="${id%.output}"
-      ids+=("$id"); outs+=("$f")
+      dir_ids+=("$id"); outs+=("$f")
     done
-  fi
+    [ "${#outs[@]}" -gt 0 ] || continue
 
-  if [ "${#outs[@]}" -gt 0 ]; then
-    while IFS= read -r tr; do trs+=("$tr"); done < <(_batch_output_targets "${outs[@]}")
-    if [ "${#trs[@]}" -ne "${#outs[@]}" ]; then
-      trs=()
+    while IFS= read -r tr; do dir_trs+=("$tr"); done < <(_batch_output_targets "${outs[@]}")
+    if [ "${#dir_trs[@]}" -ne "${#outs[@]}" ]; then
+      dir_trs=()
       for f in "${outs[@]}"; do
         tr=""
         if [ -L "$f" ]; then
           tr="$(readlink "$f" 2>/dev/null)"
           case "$tr" in /*) ;; *) tr="" ;; esac
         fi
-        trs+=("$tr")
+        dir_trs+=("$tr")
       done
     fi
     for i in "${!outs[@]}"; do
-      case "${trs[$i]}" in
+      case "${dir_trs[$i]}" in
         /*) ;;
-        *) trs[i]="$(_transcript_fallback "$taskdir" "${ids[$i]}")" ;;
+        *) dir_trs[i]="$(_transcript_fallback "$taskdir" "${dir_ids[$i]}")" ;;
       esac
     done
-  fi
+    ids+=("${dir_ids[@]}"); trs+=("${dir_trs[@]}")
+  done <<< "$taskdirs"
 
   for i in "${!ids[@]}"; do
     id="${ids[$i]}"; tr="${trs[$i]}"
@@ -872,14 +935,19 @@ PY
 }
 
 enumerate() {
-  local taskdir subdirs reaped cands sessions tsess slug
+  local taskdir taskdirs subdirs reaped cands sessions tsess slug
   local id tr meta mt age term state name kind nstat sess
   local cand_rows joined j line agy_rows
   local -a c_id=() c_tr=() c_meta=() c_mtsrc=() c_mt=() mvals=() metapaths=() trpaths=()
   agy_rows="$(_enumerate_agy_subagents)"
   taskdir="$(resolve_taskdir)"
   subdirs="$(resolve_subagentsdirs current)"
-  cands="$(_collect_candidates "$taskdir" "$subdirs")"
+  taskdirs="$taskdir"
+  if [ -n "$SCOPE_SESSION" ]; then
+    taskdirs="$(resolve_taskdirs)"
+    subdirs="$subdirs $(_own_subagentsdirs "$SCOPE_SESSION")"
+  fi
+  cands="$(_collect_candidates "$taskdirs" "$subdirs")"
   if [ -z "$cands" ]; then
     [ -n "$agy_rows" ] && printf '%s\n' "$agy_rows"
     return 0
@@ -906,7 +974,7 @@ enumerate() {
     [ -n "$tr" ] && [ -f "${tr%.jsonl}.meta.json" ] && meta="${tr%.jsonl}.meta.json"
     c_meta+=("$meta")
     if [ -n "$tr" ] && [ -e "$tr" ]; then c_mtsrc+=("$tr")
-    elif [ -n "$taskdir" ] && [ -e "$taskdir/$id.output" ]; then c_mtsrc+=("$taskdir/$id.output")
+    elif _first_in "$taskdirs" "$id.output"; then c_mtsrc+=("$_FOUND")
     else c_mtsrc+=("$0")   # placeholder: always exists, its mtime discarded below
     fi
     [ -n "$tr" ] || continue
@@ -967,6 +1035,7 @@ enumerate() {
         [ "$age" -lt 0 ] && age=0
         [ -n "$name" ] || name="-"
         sess="$(_session_of_transcript "$tr")"
+        [ -z "$SCOPE_SESSION" ] || _in_scope "$tr" "$sess" "$mt" || continue
         [ -n "$sess" ] || sess="$tsess"
 
         state=""
@@ -996,7 +1065,7 @@ enumerate() {
 
         if [ -z "$state" ]; then
           term=""
-          [ -n "$taskdir" ] && term="$(_terminal_state "$taskdir/$id.status")"
+          _first_in "$taskdirs" "$id.status" && term="$(_terminal_state "$_FOUND")"
           if [ -n "$term" ]; then
             state="$term"
           elif [ "$age" -ge "$STALE_SECS" ] && ! session_is_alive "$slug" "$sess"; then
@@ -1141,6 +1210,15 @@ cmd_count() {
   # lookup that `kind` does, and `kind` IS load-bearing here (a fresh
   # in_process_teammate must classify `mailbox`, not `live`).
   local n
+  # --session narrows the count to one session (see the header). A value that is not an id or a number is ignored: the count only ever gets wider.
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --session)   if _is_session_id "${2:-}"; then SCOPE_SESSION="$2"; fi; shift ;;
+      --since)     case "${2:-}" in ''|*[!0-9]*) ;; *) SCOPE_SINCE="$2" ;; esac; shift ;;
+      --elsewhere) if _is_session_id "${2:-}"; then SCOPE_ELSEWHERE="$SCOPE_ELSEWHERE$2 "; fi; shift ;;
+    esac
+    shift
+  done
   n="$(enumerate | awk -F'\t' '$3=="live" || $3=="working"' | wc -l | tr -d ' ')"
   printf '%s\n' "${n:-0}"
 }

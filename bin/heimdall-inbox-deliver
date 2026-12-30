@@ -79,7 +79,15 @@
 #     action) and an hmd sub-session (HMD_JUDGMENT truthy, HMD_AGENT_TYPE set)
 #     never count as "companion connected": hmd's own automation spawns those
 #     in the same repo with the same plugin hooks, and each would otherwise
-#     stall 5 minutes at the end of its run. They keep the pre-A2 behaviour.
+#     stall 5 minutes at the end of its run. This rule reads the environment and
+#     decides only the HOLD, not who may take a message (next).
+#   A ONE-SHOT TAKES NOTHING. `claude -p` prints what every turn says, so a message
+#     popped into it changes the person's answer and is lost to the session it was
+#     meant for: stop, prompt and tool leave it queued. Told from that claude's own
+#     arguments and session record (bin/lib/hmd_one_shot.py), never from
+#     CLAUDE_CODE_ENTRYPOINT, which a session started inside a headless one
+#     inherits. Streaming input, --bg or a record saying bg, or anything that
+#     cannot be told: deliver.
 #   WHO IS LISTENING. While it waits, the long-poll rewrites
 #     <repo>/.heimdall/ui/inbox-waiting (0600; JSON pid/since/until/ts) every
 #     poll and removes it on exit. `hmd ui` turns a fresh one (mtime within 2x
@@ -227,20 +235,18 @@
 #     PreToolUse reads it with or without a permissionDecision (this hook sends none,
 #     so the permission flow is untouched), PostToolUse reads it, and one value over
 #     10000 characters is written to disk with only a head kept -- hence MAX_BODY_CHARS.
-#   WHO MAY CONSUME. Only the main conversation of an attended session, and only for an
-#     event whose name it can echo: not a headless/SDK session or an hmd sub-session
-#     (attended_session), not a subagent's own tool call (the payload carries agent_id:
-#     the operator wrote to the main conversation), not Stop or anything else. Every
+#   WHO MAY CONSUME. Never a one-shot (above). Mid-turn, only the main conversation,
+#     and only for an event whose name it can echo: not a subagent's own tool call
+#     (the payload carries agent_id: the operator wrote to the main conversation), and
+#     in a harness that is not claude not an unattended one (attended_session). Every
 #     refusal comes before the pop, so the message stays queued for the Stop hold or
 #     the next prompt.
 #   EXACTLY ONCE. pop_all is one atomic claim and stamps the receipt, so Stop, prompt,
 #     tmux and tool can race freely.
 #   COST. A tool hook fires twice per tool call in every session. hooks.json guards it
 #     with a file-size test on inbox.jsonl before anything else (an empty inbox spawns
-#     no python and no git), and this script refuses the cases bash can judge (headless,
-#     sub-session, subagent) before bash parses the python source: about 50ms a call
-#     instead of 200ms while a message waits. That bash filter is a strict subset of the
-#     python checks; whatever it lets through, python still judges.
+#     no python and no git), and bash refuses what it can before parsing the python
+#     source: a subagent's call outright, a one-shot through the small helper alone.
 #
 # EVENT-DRIVEN HOLD. The Stop long-poll slept 2s between looks (1s mean added). It now
 # blocks on the inbox changing: kqueue (EVFILT_VNODE) on inbox.jsonl, or on its directory
@@ -296,8 +302,10 @@ Delivers messages queued by the hmd companion app
 (<repo>/.heimdall/ui/inbox.jsonl) into a running Claude Code session.
 
 Modes:
-  stop     Claude Code Stop-hook contract (hook JSON on stdin). If a message
-           is queued, pops it and prints {"decision":"block","reason":"..."}
+  stop     Claude Code Stop-hook contract (hook JSON on stdin). A one-shot
+           (claude -p) gets no output and pops nothing: a delivery would be one
+           more turn, changing the answer it prints. Otherwise, if a message is
+           queued, pops it and prints {"decision":"block","reason":"..."}
            -- reason is always the fixed companion-inbox provenance marker
            followed by a fenced, capped block of the delivered text(s) --
            so Claude Code continues with it as the next instruction, clearly
@@ -327,7 +335,7 @@ Modes:
   prompt   UserPromptSubmit-hook fallback (hook JSON on stdin). Pops any
            pending messages and prints them (behind the same provenance
            marker as `stop`) as hookSpecificOutput.additionalContext. No
-           output if the queue is empty.
+           output if the queue is empty, and a one-shot pops nothing.
 
   tool     PreToolUse / PostToolUse hook, the MID-TURN path (hook JSON on
            stdin). Pops any pending messages and prints them, behind the same
@@ -336,7 +344,7 @@ Modes:
            adds that next to the tool result and reads it on its next request,
            so a message lands at the next tool boundary instead of when the
            turn ends. Pops nothing, prints nothing, for any other event, for
-           an unattended session (headless claude -p / SDK, hmd sub-session)
+           a one-shot (claude -p), for an unattended harness that is not claude,
            and for a subagent's own tool call (payload carries agent_id); no
            output on an empty queue. hooks/hooks.json guards it with a file-size
            test so an empty inbox costs no process.
@@ -436,18 +444,20 @@ esac
 
 # tool mode answers on EVERY tool call of every session that loads the plugin (twice a
 # call: Pre and Post), and a message can sit queued for hours with nobody at the terminal.
-# What the python below would refuse anyway is refused here, before bash parses the python
-# source and python starts: ~15ms a call instead of ~200ms, for headless and hmd
-# sub-sessions and for every tool call a subagent makes while the message waits for the
-# main thread. Strictly a SUBSET of attended_session() and cmd_tool() -- a value with
-# whitespace in it, or an agent_id that is not a plain non-empty string in compact JSON,
-# is left for python to judge -- so this can only ever be too permissive, never too strict.
+# What bash can tell cheaply is refused here, before it parses the python source and python
+# starts: a subagent's own tool call (payload, no process at all) and a one-shot (the small
+# helper). Only a subset of what cmd_tool() refuses -- an agent_id that is not a plain
+# non-empty string in compact JSON is left for python to judge.
 if [ "$MODE" = tool ]; then
-  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-cli|sdk-ts|sdk-py|mcp|claude-code-github-action) exit 0 ;; esac
-  case "${HMD_AGENT_TYPE:-}" in ""|*[[:space:]]*) ;; *) exit 0 ;; esac
-  case "${HMD_JUDGMENT:-}" in ""|*[[:space:]]*|0|[Ff][Aa][Ll][Ss][Ee]) ;; *) exit 0 ;; esac
   AGENT_KEY='"agent_id":"'
   case "$INPUT" in *"$AGENT_KEY"[!\"]*) exit 0 ;; esac
+  # A one-shot is told apart by its claude's own arguments, which bash cannot read exactly; the small helper can, for a
+  # fraction of the program below. Asked only where the environment hints at a headless session, so an attended one pays
+  # nothing extra.
+  case "${CLAUDE_CODE_ENTRYPOINT:-cli}|${HMD_AGENT_TYPE:-}|${HMD_JUDGMENT:-}" in
+    "cli||") ;;
+    *) python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/hmd_one_shot.py" "$PPID" 2>/dev/null && exit 0 ;;
+  esac
 fi
 
 PY_SRC=$(cat <<'PYEOF'
@@ -603,18 +613,32 @@ QUOTA_READ_CAP = 262144      # matches quota_stop.py cap so large swarms (>200 s
 STATE = None                # bin/lib/hmd_private_state.py beside this script, loaded by main(): the only way this tool touches a file under a repo or HEIMDALL_HOME
 
 
+def load_plugin_lib(filename):
+    # bin/lib/<filename> beside THIS script (the plugin's own copy, never a repo's), loaded by path.
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = os.path.join(os.path.dirname(os.path.realpath(SELF_PATH)), "lib", filename)
+    spec = spec_from_file_location(filename[:-3], path)
+    mod = module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def session_verdict():
+    # "one-shot", "turns" or "other" for whatever ran this hook (bin/lib/hmd_one_shot.py). A helper that cannot load says
+    # nothing certain: deliver.
+    try:
+        return load_plugin_lib("hmd_one_shot.py").verdict(HOOK_SHELL_PID)
+    except Exception:
+        return "turns"
+
+
 def load_private_state():
     # bin/lib/hmd_private_state.py beside THIS script (the plugin's own copy, never a repo's), loaded by path. N2: it also
     # carries the permission floor bin/lib/companion_ui_inbox.py has -- 0700 directories and 0600 files on every touch,
     # not just first creation, because phone messages are private to the repo owner. There is no fallback to plain
     # open()/chmod()/rename(): a helper that cannot be loaded is an exception, which the wrapper at the bottom turns into
     # exit 0 and nothing delivered.
-    from importlib.util import module_from_spec, spec_from_file_location
-    path = os.path.join(os.path.dirname(os.path.realpath(SELF_PATH)), "lib", "hmd_private_state.py")
-    spec = spec_from_file_location("hmd_private_state", path)
-    mod = module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_plugin_lib("hmd_private_state.py")
 
 
 def _parse_lines(raw):
@@ -793,7 +817,8 @@ def _pid_alive(pid, eperm_alive=False):
 def attended_session():
     # False for a session no human is typing into: headless claude -p / SDK
     # children and hmd's own judge or role-tagged sub-sessions share this repo
-    # and these hooks, and none may hold the phone line (or consume it).
+    # and these hooks, and none may hold the phone line. Read from the environment,
+    # so it does not decide who takes a message from a claude: session_verdict does.
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip() in PROGRAMMATIC_ENTRYPOINTS:
         return False
     if os.environ.get("HMD_AGENT_TYPE", "").strip():
@@ -1334,6 +1359,8 @@ class InboxWatch(object):
 def cmd_stop(hook, root):
     if hook.get("stop_hook_active") is True:
         return  # silent loop guard: no output, no queue mutation at all
+    if session_verdict() == "one-shot":
+        return  # decision:block is one more turn, whose text replaces the answer `claude -p` prints: the message stays queued
 
     _, _, pop_all_fn, _ = get_ops(root)
 
@@ -1522,6 +1549,8 @@ def consume_quota_auto_woken(root):
 
 
 def cmd_prompt(hook, root):
+    if session_verdict() == "one-shot":
+        return  # the phone's message is not a one-shot's to take, and would change its answer: it stays queued
     _, list_pending_fn, pop_all_fn, _ = get_ops(root)
     inbox_ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, prompt_via(root, hook, list_pending_fn)))
     quota_ctx = consume_quota_auto_woken(root)
@@ -1540,10 +1569,11 @@ def cmd_tool(hook, root):
     event = hook.get("hook_event_name")
     if not isinstance(event, str) or event not in TOOL_EVENTS:
         return
-    if not attended_session():
-        return  # a headless or sub-session of hmd's own: the operator's message is not for it
     if hook.get("agent_id"):
         return  # a subagent's own tool call: the message was written to the main conversation
+    verdict = session_verdict()
+    if verdict == "one-shot" or (verdict == "other" and not attended_session()):
+        return  # a one-shot never takes it; a harness that is not claude keeps the environment's rule
     _, _, pop_all_fn, _ = get_ops(root)
     ctx = render_delivery(root, hook, pop_with(pop_all_fn, root, "tool"))
     if not ctx:

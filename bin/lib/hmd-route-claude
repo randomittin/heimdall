@@ -63,7 +63,7 @@ _hrc_is_local() { [ -n "${HMD_LOCAL_SESSION_URL:-}" ] || [ "${HMD_BACKEND:-}" = 
 # hold, so judgment is refused there: it is neither run on local models nor sent out from a session that was promised to stay local.
 _hrc_refuse_local_judgment() {
   _hrc_is_local || return 0
-  echo "hmd-route-claude: refusing to run judgment inside a local session: judgment goes only to the Anthropic API, which a local session does not contact, and never to local models. Run it from a session that is not local." >&2
+  echo "hmd-route-claude: refusing to run judgment inside a local session: judgment goes only to the Anthropic API, which a local session does not contact, and never to local models. Do not start Claude another way: tell the user, who can run it from a session that is not local." >&2
   exit 3
 }
 

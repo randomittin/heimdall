@@ -29,10 +29,12 @@ this cannot read is UNSAFE, never SAFE. The gate runs no model, writes nothing a
                         background Bash job or subagent), and the idle began within -2..+30 s of the request's Stop (HMD_RESTART_STOP_BEFORE_IDLE_S), i.e.
                         no later turn is missing
      settling           ...and the status has been idle for HMD_RESTART_SETTLE_S (15) or more: idle flashes for 0.1 s between turns
-  G5 agents-live        heimdall-agents count (asked about the SESSION's cwd) is 0; parked mailbox teammates are not counted by it
+  G5 agents-live        heimdall-agents count, asked about the SESSION's cwd and THIS session alone (its --session): another running claude's subagents in
+                        the same repository do not count, one whose owner cannot be told does; parked mailbox teammates are not counted by it
      sweep-running      no live pid in receipts/sweep.lock of the session's repository or of $HEIMDALL_HOME (the reader of hmd_sweep_guard.py)
      task-live          no harness task .output written in the last 60 s, and no child of claude that is not infrastructure: caffeinate, a zombie, a
-                        hook runner or helper of hmd (a script under bin/heimdall-* or hooks/), an MCP server. A Bash-tool job is a shell -c child
+                        hook runner or helper of hmd (a script under bin/heimdall-* or hooks/), an MCP server, claude's git file watcher
+                        (hmd_git_watcher.py). A Bash-tool job is a shell -c child
   G6 user-active        the tty's atime (it moves on a keystroke, measured on macOS) is HMD_RESTART_QUIET_S (300, the prompt-cache lifetime) or more ago,
                         and no `hmd restart defer` runs: $HEIMDALL_HOME/restart/defer-until holds an epoch that has not come. `hmd restart now` writes
                         $HEIMDALL_HOME/restart/now, an epoch less than 120 s old, and ends this wait like --now does
@@ -43,7 +45,7 @@ this cannot read is UNSAFE, never SAFE. The gate runs no model, writes nothing a
   signal-unreadable     any input that is missing, malformed, of an unknown value, hung, or unavailable on this platform (a tty that cannot be stat'ed)
 
 Seams (env): HMD_RESTART_NOW (epoch, the clock), HMD_RESTART_SESSIONS_DIR (~/.claude/sessions), HMD_RESTART_TTY (no default: the supervisor sets it),
-HMD_RESTART_AGENTS_CMD (heimdall-agents count), HMD_RESTART_PENDING_CMD (no default: the supervisor sets it), HMD_RESTART_PS_CMD (ps -axww, rows of
+HMD_RESTART_AGENTS_CMD (heimdall-agents count; the session flags are appended), HMD_RESTART_PENDING_CMD (no default: the supervisor sets it), HMD_RESTART_PS_CMD (ps -axww, rows of
 `pid ppid command`), HMD_RESTART_QUIET_S, HMD_RESTART_SETTLE_S, HMD_RESTART_STOP_BEFORE_IDLE_S (30), HMD_RESTART_SESSION_MIN_AGE_S (60),
 HMD_RESTART_GAP_S (600), HMD_SWITCH_SETTLE_S, HMD_SWITCH_QUIET_S, HMD_RESTART_CMD_TIMEOUT_S (10, for each helper), HEIMDALL_CC_VERSIONS (cc-selfheal's own
 seam for the claude versions directory), HMD_AGENT_TASKDIR (heimdall-agents' own seam for the harness tasks directory), HEIMDALL_HOME. A number that is
@@ -62,6 +64,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.normpath(os.path.join(HERE, os.pardir))
+sys.path.insert(0, HERE)  # -I leaves the script's own directory off sys.path
+import hmd_git_watcher  # noqa: E402 -- is a child of claude its git file watcher?
 
 DEFAULT_QUIET_S = 300.0  # claude's prompt-cache lifetime: a restart after it re-reads the context at no extra price (plan Q2)
 DEFAULT_SETTLE_S = 15.0
@@ -74,6 +78,7 @@ BINARY_FRESH_S = 30
 TASK_FRESH_S = 60
 STOP_BEFORE_IDLE_S = 30  # the default of HMD_RESTART_STOP_BEFORE_IDLE_S: idle follows the Stop (which runs while status is still busy) by 0.1-1 s, and by 10.05 s after a 10 s busy window
 STOP_AFTER_IDLE_S = 2
+SINCE_MARGIN_S = 5  # startedAt is in ms and a transcript's mtime in whole seconds: a subagent this claude wrote is never older than its start by this
 NOW_VALID_S = 120  # how long an `hmd restart now` stays an ask: the launcher looks at a waiting request again every 5 s
 STOP_FUTURE_S = 5
 MAX_FILE = 1 << 20
@@ -102,12 +107,13 @@ PID_ARG = re.compile(r"[1-9][0-9]{0,9}\Z")
 PS_ROW = re.compile(r"^\s*([0-9]+)\s+([0-9]+)\s+(\S.*?)\s*$")
 GITDIR_FILE = re.compile(r"gitdir:[ \t]*(.+?)[ \t]*\r?\n?\Z")
 SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish"))
-# What claude and hmd keep as children of an idle session (measured on a live one): caffeinate, zombies, hook runners and helpers of hmd, MCP servers.
+# What claude and hmd keep as children of an idle session (measured on a live one): caffeinate, zombies, hook runners and helpers of hmd, MCP servers, and the
+# git file watcher (hmd_git_watcher.py). A framework Python on macOS is named `Python` in `ps`, so both cases are read.
 ALLOWED_CHILDREN = tuple(re.compile(p) for p in (
     r"^(?:\S*/)?caffeinate(?:\s|$)",
     r"^\(.*\)$|<defunct>",
     r"^(?:\S*/)?perl\s+-e\s+alarm\s",
-    r"^(?:\S*/)?(?:bash|sh|python[0-9.]*|perl|node)\s+(?:-\S+\s+)*\S*(?:bin/heimdall-|/hooks/)\S*",
+    r"^(?:\S*/)?(?:bash|sh|[Pp]ython[0-9.]*|perl|node)\s+(?:-\S+\s+)*\S*(?:bin/heimdall-|/hooks/)\S*",
 ))
 MCP_SERVER = re.compile(r"(?i)mcp|modelcontextprotocol")
 
@@ -288,8 +294,8 @@ def task_dirs(session_id):
 
 def is_infrastructure(command):
     """Is this child of claude something claude or hmd keeps around, as opposed to work in progress? Everything not listed counts as work: a Bash-tool job
-    is `/bin/zsh -c source <snapshot> ...`, and no allowlist entry matches a shell -c."""
-    if any(p.search(command) for p in ALLOWED_CHILDREN):
+    is `/bin/zsh -c source <snapshot> ...`, and no allowlist entry matches a shell -c; the one shell -c that does is claude's git file watcher, whole."""
+    if hmd_git_watcher.is_file_watcher(command) or any(p.search(command) for p in ALLOWED_CHILDREN):
         return True
     return os.path.basename(command.split(None, 1)[0]) not in SHELLS and MCP_SERVER.search(command) is not None
 
@@ -321,9 +327,35 @@ def sweep_is_running(ctx):
         dirs.append(os.path.join(os.environ["HEIMDALL_HOME"], "receipts"))
     if not dirs:
         return False
-    sys.path.insert(0, HERE)
     import hmd_sweep_guard  # the one reader of sweep.lock: a pid that names a live process, whoever owns it
     return any(hmd_sweep_guard.running(d) for d in dirs)
+
+
+def runs_apart(table, pid, mine):
+    """Is `pid` a running claude that `mine` neither is nor started?"""
+    command = table.get(pid, (0, ""))[1]
+    name = command.split(None, 1)[0] if command else ""
+    if os.path.basename(name) != "claude" and "/claude/versions/" not in name:
+        return False
+    seen = set()
+    while pid and pid not in seen:
+        if pid == mine:
+            return False
+        seen.add(pid)
+        pid = table.get(pid, (0, ""))[0]
+    return True
+
+
+def session_scope(ctx):
+    """The flags that make heimdall-agents count only THIS session's subagents: its conversation, when its claude started (nothing it runs was written before
+    that), and the conversations other running claudes hold. Whatever cannot be told apart stays counted."""
+    session = ctx.session()
+    flags = ["--session", session["session_id"]]
+    if session["started_at"] <= ctx.now:
+        flags += ["--since", "%d" % (session["started_at"] - SINCE_MARGIN_S)]
+    for held in ctx.elsewhere():
+        flags += ["--elsewhere", held]
+    return flags
 
 
 def task_is_live(ctx):
@@ -393,12 +425,29 @@ class Ctx(object):
             self._req = load_request(self.req_path, self.now)
         return self._req
 
+    def sessions_dir(self):
+        return os.environ.get("HMD_RESTART_SESSIONS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+
     def session(self):
         if self._session is None:
             pid = self.req()["pid"]
-            sdir = os.environ.get("HMD_RESTART_SESSIONS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sessions")
-            self._session = parse_session(read_json(os.path.join(sdir, "%d.json" % pid), "the session file of claude pid %d" % pid), pid)
+            self._session = parse_session(read_json(os.path.join(self.sessions_dir(), "%d.json" % pid), "the session file of claude pid %d" % pid), pid)
         return self._session
+
+    def elsewhere(self):
+        """The conversations that OTHER running claudes hold, sorted: a subagent whose transcript sits under one of them is theirs. A claude that this claude
+        started holds none (its work is this session's), and a file that cannot be read names none, which leaves its subagents counted."""
+        mine, found = self.req()["pid"], set()
+        for path in glob.glob(os.path.join(glob.escape(self.sessions_dir()), "*.json")):
+            try:
+                data = read_json(path, "a session file")
+            except Unreadable:
+                continue
+            pid, held = data.get("pid"), data.get("sessionId")
+            if is_pid(pid) and isinstance(held, str) and SAFE_ID.match(held) and runs_apart(self.table(), pid, mine):
+                found.add(held)
+        found.discard(self.session()["session_id"])
+        return sorted(found)
 
     def table(self):
         """pid -> (ppid, command line) of every process, from `ps` or HMD_RESTART_PS_CMD."""
@@ -493,7 +542,9 @@ def g4_turn_ended(ctx):
 def g5_background(ctx):
     env = dict(os.environ)
     env["HMD_AGENT_CWD"] = ctx.session()["cwd"]
-    rc, out = ctx.run(ctx.command("HMD_RESTART_AGENTS_CMD", [os.path.join(BIN, "heimdall-agents"), "count"], "the live subagent count"), env)
+    argv = ctx.command("HMD_RESTART_AGENTS_CMD", [os.path.join(BIN, "heimdall-agents"), "count"], "the live subagent count")
+    argv = argv + session_scope(ctx)
+    rc, out = ctx.run(argv, env)
     count = out.strip()
     if rc != 0 or not re.match(r"^[0-9]{1,6}$", count):
         raise Unreadable("the subagent count command printed %r (exit %d)" % (count[:40], rc))

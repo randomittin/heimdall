@@ -52,6 +52,9 @@
 #      the next Stop event, not locked in for the rest of the session).
 #   8. Fast: a representative invocation completes well inside a generous
 #      bound, measured here, not assumed.
+#   9. A one-shot (`claude -p`) gets no reminder and no marker, so it takes no
+#      extra turn. Told from the claude parent's own arguments and session
+#      record; an inherited CLAUDE_CODE_ENTRYPOINT does not decide it.
 #
 # Usage:  bash test/heimdall-metric-reminder.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
@@ -278,6 +281,42 @@ chmod 644 "$METRICS"
 [ ! -e "$PROJECT/.heimdall/stop-hook/reminded-session-unreadable" ] \
   && ok "no marker written when the ledger is unreadable (would wrongly lock in a guess)" \
   || bad "a marker was written despite the ledger being unreadable"
+
+# --- 7b. a one-shot takes no extra turn, told from the claude that runs the hook ---
+mkdir -p "$PLUGIN/bin/lib" "$SANDBOX/sessions"
+cp "$REPO/bin/lib/hmd_one_shot.py" "$PLUGIN/bin/lib/" 2>/dev/null
+under_claude() {   # under_claude SESSION_ID CLAUDE_ARG... -- the wired Stop command, run by a claude started with these arguments
+  local sid="$1"; shift
+  jq -cn --arg sid "$sid" '{session_id:$sid}' | (
+    cd "$SANDBOX" || exit 1
+    unset HEIMDALL_PLANNING_DIR HEIMDALL_HOME
+    export CLAUDE_PLUGIN_ROOT="$PLUGIN" CLAUDE_PROJECT_DIR="$PROJECT" HMD_CLAUDE_SESSIONS_DIR="$SANDBOX/sessions"
+    export FAKE_HOOK="$(cat "$HOOK_CMD_FILE")"
+    exec -a claude /bin/bash "$SELF_DIR/lib/fake_claude.sh" "$@"
+  ) 2>"$SANDBOX/stderr.log"
+}
+silent() {   # silent LABEL SESSION_ID CLAUDE_ARG...
+  local label="$1" sid="$2" out; shift 2
+  out="$(under_claude "$sid" "$@")"
+  [ -z "$out" ] && [ ! -e "$PROJECT/.heimdall/stop-hook/reminded-$sid" ] && ok "$label: no reminder, no marker" || bad "$label: reminded: $out"
+}
+reminded() {   # reminded LABEL SESSION_ID CLAUDE_ARG...
+  local label="$1" sid="$2" out; shift 2
+  out="$(under_claude "$sid" "$@")"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("heimdall-metric")' >/dev/null 2>&1 \
+    && ok "$label: reminded" || bad "$label: reminder lost: '$out'"
+}
+rm -f "$METRICS"
+silent "one-shot" os-1 -p "do the task"
+silent "one-shot whose task mentions -p" os-2 --print "explain what -p and --print do"
+CLAUDE_CODE_ENTRYPOINT=cli silent "one-shot with CLAUDE_CODE_ENTRYPOINT=cli" os-3 -p "do the task"
+reminded "interactive whose text mentions -p" in-1 "explain what -p and --print do"
+reminded "interactive, -p only after --" in-2 -- -p
+CLAUDE_CODE_ENTRYPOINT=sdk-cli reminded "interactive started inside a headless run (inherited sdk-cli)" in-3
+reminded "-p with streaming input can take more turns" in-4 -p --input-format stream-json
+FAKE_KIND=interactive silent "one-shot whose own session record says interactive, as a real -p run's does" os-4 -p "do the task"
+FAKE_KIND=bg reminded "a background session's record wins over -p" in-5 -p "do the task"
+reminded "the one-shot conversation resumed by a person" os-1 --resume os-1
 
 # --- 8. latency: a representative invocation is fast ------------------------
 rm -f "$METRICS"

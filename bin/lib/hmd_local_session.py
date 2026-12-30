@@ -22,6 +22,9 @@ REMOVED = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE
            "CLAUDE_CODE_USE_ANTHROPIC_AWS": "0", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "0", "CLAUDE_CODE_USE_MANTLE": "0",
            "CLAUDE_CODE_USE_GATEWAY": "0", "CLAUDE_CODE_USE_GATEWAY_AUTH": "0"}
 LOOPBACK = "127.0.0.1,localhost,::1"
+# The plugin copy this session runs. Claude Code gives hooks CLAUDE_PLUGIN_ROOT but not tool shells, so "${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}"
+# typed there loaded the installed hmd, which can be older and know nothing of a local session: its gate helper sends the session to Anthropic.
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 # Claude Code takes a claude-* model's own window (up to 1M) for granted and would compact long after a local model is full. It compacts
 # at CLAUDE_CODE_AUTO_COMPACT_WINDOW instead, which it raises to 100000 when lower. The reserve is room for the answer.
 MIN_COMPACT_WINDOW = 100000
@@ -55,6 +58,7 @@ def routing(url, token, base, context=None):
 def child_env(url, token, base, context=None):
     env = {name: value for name, value in base.items() if name not in REMOVED}
     env.update(routing(url, token, base, context))
+    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
     env.setdefault("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     env.setdefault("API_TIMEOUT_MS", "1800000")
     return env

@@ -566,6 +566,59 @@ T1="$(now_s)"
 if f_ge "$(secs "$T0" "$T1")" 1.8; then ok "HMD_JUDGMENT=0 is not a judge: the attended wait still applies ($(secs "$T0" "$T1")s)"; else bad "HMD_JUDGMENT=0 skipped the wait ($(secs "$T0" "$T1")s)"; fi
 rm -rf "$D"
 
+echo "25b. a one-shot (claude -p) takes no phone message -- told from its claude's own arguments and record, never an inherited variable:"
+SESSIONS="$(mktemp -d)"
+as_claude() {   # as_claude MODE DIR CLAUDE_ARG... -- `$BIN MODE` run as a hook command by a claude started with these arguments
+  local mode="$1" d="$2" payload; shift 2
+  case "$mode" in
+    stop)   payload="$(stop_payload "$d" false "${LASTMSG:-mango}")" ;;
+    prompt) payload="$(printf '{"session_id":"s1","cwd":"%s","prompt":"task"}' "$d")" ;;
+    tool)   payload="$(printf '{"session_id":"s1","cwd":"%s","hook_event_name":"PostToolUse","tool_name":"Bash"}' "$d")" ;;
+  esac
+  # `; exit 0` is hooks.json's shape: the shell stays between claude and the script, so it has to be walked past.
+  printf '%s' "$payload" | ( export FAKE_HOOK="'$BIN' $mode --repo '$d'; exit 0" HMD_CLAUDE_SESSIONS_DIR="$SESSIONS"
+    exec -a claude /bin/bash "$REPO/test/lib/fake_claude.sh" "$@" ) 2>/dev/null
+}
+left() {   # left LABEL MODE CLAUDE_ARG... -- nothing printed, the message stays queued, nothing archived
+  local label="$1" mode="$2" d out; shift 2
+  d="$(make_project)"; seed_inbox "$d" "for the operator only"
+  out="$(as_claude "$mode" "$d" "$@")"
+  if [ -z "$out" ] && grep -q "for the operator only" "$(inbox_of "$d")" 2>/dev/null && [ ! -e "$(delivered_of "$d")" ]; then ok "$label ($mode): left queued"; else bad "$label ($mode): out='$out'"; fi
+  rm -rf "$d"
+}
+gets() {   # gets LABEL MODE CLAUDE_ARG... -- the message is delivered and popped
+  local label="$1" mode="$2" d out; shift 2
+  d="$(make_project)"; seed_inbox "$d" "for this session"
+  out="$(as_claude "$mode" "$d" "$@")"
+  if printf '%s' "$out" | grep -q "for this session" && [ ! -s "$(inbox_of "$d")" ]; then ok "$label ($mode): delivered"; else bad "$label ($mode): out='$out'"; fi
+  rm -rf "$d"
+}
+for MODE in stop prompt tool; do
+  left "one-shot" "$MODE" -p "do the task"
+  left "one-shot whose task mentions -p" "$MODE" --print "explain what -p does"
+  gets "interactive whose text mentions -p" "$MODE" "explain what -p does"
+  CLAUDE_CODE_ENTRYPOINT=sdk-cli HMD_JUDGMENT=1 gets "interactive started inside a headless run (inherited variables)" "$MODE"
+done
+mkdir -p "$SESSIONS/no-ps" && printf '#!/bin/sh\nexit 126\n' > "$SESSIONS/no-ps/ps" && chmod +x "$SESSIONS/no-ps/ps"
+PATH="$SESSIONS/no-ps:$PATH" left "one-shot where ps may not run (a sandbox refuses a setuid binary)" stop -p "do the task"
+gets "interactive, -p only after --" stop -- -p
+gets "-p with streaming input can take more turns" stop -p --input-format=stream-json
+FAKE_KIND=interactive left "one-shot whose own session record says interactive, as a real -p run's does" stop -p "do the task"
+FAKE_KIND=bg gets "a background session's record wins over -p" stop -p "do the task"
+V="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import hmd_one_shot as o; print(o.verdict(999999999))' "$REPO/bin/lib" 2>&1)"
+[ "$V" = turns ] && ok "a parent whose arguments cannot be read is not a one-shot: deliver" || bad "unreadable parent: $V"
+D="$(make_project)"; seed_inbox "$D" "kept for the real session"
+as_claude prompt "$D" -p "do the task" >/dev/null; as_claude stop "$D" -p "do the task" >/dev/null
+OUT="$(as_claude prompt "$D")"
+printf '%s' "$OUT" | grep -q "kept for the real session" && ok "left queued by a one-shot, delivered to the next real session" || bad "lost: '$OUT'"
+rm -rf "$D"
+D="$(make_project)"; : > "$(inbox_of "$D")"
+T0="$(now_s)"
+OUT="$(HMD_INBOX_WAIT_S=4 LASTMSG="Should I proceed?" as_claude stop "$D" -p "do the task")"
+T1="$(now_s)"
+if [ -z "$OUT" ] && f_lt "$(secs "$T0" "$T1")" 3; then ok "one-shot answer ending in '?' is not held for a reply ($(secs "$T0" "$T1")s)"; else bad "one-shot question was held $(secs "$T0" "$T1")s: '$OUT'"; fi
+rm -rf "$D" "$SESSIONS"
+
 echo "26. A2: every dequeue stamps delivered_at into the archive (the receipt), inline fallback AND shared library:"
 # The checker lives in a temp file written by a plain heredoc -- a heredoc nested
 # in $(...) is the construct bash 3.2's paren-matching scan chokes on (same
@@ -1136,12 +1189,12 @@ if [ ! -s "$OUTF" ] && queued "$D" "meant for the main thread"; then ok "a subag
 tool_run "$D" PostToolUse "$OUTF" ',"agent_type":"hmd:heimdall"'
 V="$(python3 "$TOOLCHK" "$OUTF" PostToolUse "$MARKER" "meant for the main thread")"
 if [ "$V" = "OK" ]; then ok "the main thread of a --agent session (agent_type, no agent_id) still receives it"; else bad "$V"; fi
-# Test 47 shows bash refusing the plain cases before python starts. These are the forms bash
-# leaves alone (padded values, JSON with a space after the colon): python is still the judge.
+# A harness that is not claude keeps the environment's rule, stray spaces and all; agent_id in JSON
+# with a space after the colon is left to python by the bash check (test 47).
 for CASE in "CLAUDE_CODE_ENTRYPOINT= sdk-cli" "HMD_AGENT_TYPE= hmd:coder " "HMD_JUDGMENT= yes"; do
   seed_inbox "$D" "left to python"
   tool_run "$D" PostToolUse "$OUTF" "" "$CASE"
-  if [ ! -s "$OUTF" ] && queued "$D" "left to python"; then ok "$CASE (padded, so bash defers): python still refuses"; else bad "$CASE: out='$(cat "$OUTF")'"; fi
+  if [ ! -s "$OUTF" ] && queued "$D" "left to python"; then ok "$CASE (padded value): still refused"; else bad "$CASE: out='$(cat "$OUTF")'"; fi
 done
 seed_inbox "$D" "left to python"
 tool_run "$D" PreToolUse "$OUTF" ',"agent_id": "agent-7"'
@@ -1329,11 +1382,11 @@ for CASE in "inline quiet 6" "module quiet 6" "inline churn 4" "module churn 4";
   rm -rf "$D" "$PL"
 done
 
-echo "47. TOOL mode: what bash can refuse never starts python (a stale message must not tax every tool call of every headless session and subagent, ~0.2s each):"
+echo "47. TOOL mode: a refusal stays cheap: no python for a subagent, only the small check for a one-shot (a stale message must not tax every tool call of every headless session and subagent, ~0.2s each):"
 REALPY="$(command -v python3)"
 SHIM="$(mktemp -d)"
 SPAWNED="$SHIM/spawned"
-printf '#!/bin/sh\necho spawned >> "%s"\nexec "%s" "$@"\n' "$SPAWNED" "$REALPY" > "$SHIM/python3"
+printf '#!/bin/sh\necho "spawned $1" >> "%s"\nexec "%s" "$@"\n' "$SPAWNED" "$REALPY" > "$SHIM/python3"
 chmod +x "$SHIM/python3"
 D="$(make_project)"
 OUTF="$(mktemp)"
@@ -1354,8 +1407,14 @@ delivered() {   # delivered LABEL EXTRA_JSON [VAR=VALUE...] -- python IS the jud
   v="$(python3 "$TOOLCHK" "$OUTF" PostToolUse "$MARKER" "stale message")"
   if [ "$v" = "OK" ] && [ -e "$SPAWNED" ]; then ok "$label: left to python, which delivered it"; else bad "$label: $v python-started=$([ -e "$SPAWNED" ] && echo yes || echo no)"; fi
 }
-for CASE in "CLAUDE_CODE_ENTRYPOINT=sdk-cli" "CLAUDE_CODE_ENTRYPOINT=sdk-ts" "CLAUDE_CODE_ENTRYPOINT=sdk-py" "CLAUDE_CODE_ENTRYPOINT=mcp" "CLAUDE_CODE_ENTRYPOINT=claude-code-github-action" "HMD_AGENT_TYPE=hmd:coder" "HMD_JUDGMENT=1" "HMD_JUDGMENT=true"; do
-  refused "$CASE" "" "$CASE"
+for CASE in "CLAUDE_CODE_ENTRYPOINT=sdk-cli" "HMD_AGENT_TYPE=hmd:coder" "HMD_JUDGMENT=1"; do
+  seed_inbox "$D" "stale message"
+  rm -f "$SPAWNED"
+  OUT="$(export "$CASE"; SESSIONS="$SHIM"; PATH="$SHIM:$PATH" as_claude tool "$D" -p "do the task")"
+  if [ -z "$OUT" ] && queued "$D" "stale message" && ! grep -q '^spawned -c' "$SPAWNED"; then ok "one-shot, $CASE: refused by the small check, the delivery program never starts"; else bad "one-shot, $CASE: out='$OUT' spawned=$(cat "$SPAWNED" 2>/dev/null)"; fi
+  seed_inbox "$D" "stale message"
+  tool_run "$D" PostToolUse "$OUTF" "" "$CASE"
+  if [ ! -s "$OUTF" ] && queued "$D" "stale message"; then ok "$CASE, not run by claude: still refused"; else bad "$CASE: out='$(cat "$OUTF")'"; fi
 done
 refused "a subagent's own tool call (agent_id)" ',"agent_id":"agent-7","agent_type":"Explore"'
 delivered "attended main thread (control: the shim does see python start)" ""
