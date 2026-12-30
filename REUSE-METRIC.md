@@ -164,7 +164,7 @@ required field, `reuse_pct: null`, and a `reason`:
 | `no-changed-files` | the run produced no added/modified source files to measure |
 | `no-code-units-in-diff` | files changed but none parsed to a code unit |
 | `unsupported-language` | only unsupported-language files changed (lists `unsupported_files`) |
-| `analyzer-error-rc-<n>` / `not-a-git-repo` / `json-job-not-found` | a `degraded: true` record emitted so the calling task is never aborted |
+| `analyzer-error-rc-<n>` / `not-a-git-repo` / `json-job-not-found` / `job-build-failed …` / `no-before-state` / `time-limit` | a `degraded: true` record emitted so the calling task is never aborted |
 
 ---
 
@@ -181,10 +181,18 @@ required field, `reuse_pct: null`, and a `reason`:
 - **Commits made during the run** — the per-run base is taken *before* the task
   launched, so commits the task makes during the run are diffed against the pre-run
   state, not against themselves.
-- **Files already in the tree** — that base is `heimdall-reuse-metric --snapshot`:
-  a git tree of the working tree (uncommitted and untracked source included, built
-  in a private index; the real index is not touched). Only what differs from it is
-  measured. If no snapshot can be taken, the base is the pre-run HEAD.
+- **Files already in the tree** — `heimdall-reuse-metric --snapshot <file>` records
+  them before the launch, and `--before <file>` measures against HEAD overlaid with
+  that record. The record lives in a private temporary directory that the launcher
+  removes when it exits. It writes no git object and does not touch the index; it
+  keeps content only for real source (a source extension or a `#!` line) under
+  1 MiB. Anything else that was there is never measured.
+- **No trustworthy before-state, no verdict** — if the record cannot be made, the
+  check is skipped (there is no fallback to HEAD, which would blame the run for
+  files that were already there) and the launcher says so.
+- **Time limit** — the record and the measurement each get 10 s
+  (`HEIMDALL_REUSE_TIME_LIMIT`). When it runs out, the record is not written, or
+  the measurement becomes a degraded `time-limit` record; neither halts.
 - **Renaming an existing symbol** — if the renamed unit still calls into
   pre-existing code it counts as reuse; if it re-implements and drops the call it
   surfaces as a suspected duplicate.
@@ -199,8 +207,8 @@ required field, `reuse_pct: null`, and a `reason`:
 - **Standalone**: `bin/heimdall-reuse-metric --repo <dir> --base <ref>
   [--task <s>] [--print]`. Engine: `bin/lib/reuse_analyzer.py` (a pure function of
   `{changed_files, pre_symbols}` — it never shells out to git itself).
-- **Per-run emission**: `bin/heimdall`'s `hmd "task"` path snapshots the working
-  tree before the run and calls the metric after the run returns. This is
+- **Per-run emission**: `bin/heimdall`'s `hmd "task"` path records the pre-run
+  state before the launch and calls the metric after the run returns. This is
   **fail-open**: emission never aborts or changes the task's exit status, and it
   can be disabled with `HEIMDALL_NO_REUSE_METRIC=1`. There is no SI-2 attestation
   record in the codebase yet (grepped for SI-2/attestation — none present), so the

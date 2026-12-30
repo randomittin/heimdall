@@ -21,10 +21,13 @@
 #   heimdall-reuse-metric [options]
 #
 #   --repo <dir>        repo to analyze            (default: cwd)
-#   --base <ref>        the BEFORE commit/tree/ref (default: HEAD)
-#   --snapshot          print a git tree of the working tree as it is now, for a
-#                       later --base (uncommitted + untracked source included, the
-#                       index untouched); prints nothing when it cannot
+#   --base <ref>        the BEFORE commit/ref      (default: HEAD)
+#   --snapshot <file>   record what is uncommitted or untracked right now, for a
+#                       later --before. Writes no git object; content is kept only
+#                       for real source under 1 MiB. No file is left if it cannot.
+#   --before <file>     the BEFORE side is that record (instead of --base)
+#   --time-limit <sec>  give up after this long: --snapshot writes nothing, a
+#                       measurement emits a degraded "time-limit" record
 #   --task <str>        task label for the record  (default: derived)
 #   --run-id <id>       output file stem           (default: timestamp+sha)
 #   --out <file>        explicit output JSON path  (default: <repo>/.planning/reuse/<run-id>.json)
@@ -51,7 +54,7 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 LIB="$(cd "$(dirname "$SELF")/lib" && pwd)/reuse_analyzer.py"
 
-usage() { sed -n '2,47p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,50p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 REPO="$(pwd)"
 BASE="HEAD"
@@ -60,7 +63,9 @@ TASK=""
 RUN_ID=""
 OUT=""
 STAGED=0
-SNAPSHOT=0
+SNAPSHOT=""
+BEFORE=""
+LIMIT=""
 JSON_JOB=""
 PRINT=0
 QUIET=0
@@ -74,7 +79,9 @@ while [ $# -gt 0 ]; do
     --run-id)   RUN_ID="${2:?--run-id needs a value}"; shift 2 ;;
     --out)      OUT="${2:?--out needs a path}"; shift 2 ;;
     --staged)   STAGED=1; shift ;;
-    --snapshot) SNAPSHOT=1; shift ;;
+    --snapshot) SNAPSHOT="${2:?--snapshot needs a file}"; shift 2 ;;
+    --before)   BEFORE="${2:?--before needs a file}"; shift 2 ;;
+    --time-limit) LIMIT="${2:?--time-limit needs seconds}"; shift 2 ;;
     --range)    R="${2:?--range needs A..B}"; BASE="${R%%..*}"; AFTER="${R##*..}"; shift 2 ;;
     --engine)   ENGINE="${2:?--engine needs auto|treesitter|heuristic}"; shift 2 ;;
     --json-job) JSON_JOB="${2:?--json-job needs a file}"; shift 2 ;;
@@ -89,6 +96,12 @@ case "$ENGINE" in
   auto|treesitter|heuristic) ;;
   *) echo "error: --engine must be auto|treesitter|heuristic (got: $ENGINE)" >&2; exit 2 ;;
 esac
+case "$LIMIT" in
+  *[!0-9]*) echo "error: --time-limit must be whole seconds (got: $LIMIT)" >&2; exit 2 ;;
+esac
+# One deadline for the whole invocation, shared by every step below.
+DEADLINE=""
+[ -z "$LIMIT" ] || DEADLINE=$(( $(date +%s) + LIMIT ))
 # Export so both the analyzer (job field) and any nested resolve honor it.
 export HEIMDALL_REUSE_ENGINE="$ENGINE"
 
@@ -102,32 +115,52 @@ fi
 # run does not collide with content-scan tooling that flags repeated capitals.
 TMPL="reuse-job.$(printf 'X%.0s' 1 2 3 4 5 6)"
 
-# ── --snapshot: the BEFORE side of a run, as a git tree ───────────────────────
-# The index plus every uncommitted and untracked source file, assembled in a
-# private index so neither the real index nor the working tree is touched.
-if [ "$SNAPSHOT" -eq 1 ]; then
-  LIB="$LIB" REPO="$REPO" "$PY" -I - <<'PYEOF' 2>/dev/null || true
-import os, shutil, subprocess, sys, tempfile
+# ── --snapshot: record the BEFORE side of a run ───────────────────────────────
+# What differs from HEAD or is untracked right now, as a private JSON file. git is
+# only asked to read: no object is written and no index refreshed. A kill at the
+# deadline, an unresolvable tree or any other failure leaves no file.
+if [ -n "$SNAPSHOT" ]; then
+  { LIB="$LIB" REPO="$REPO" OUT_FILE="$SNAPSHOT" DEADLINE="$DEADLINE" "$PY" -I - <<'PYEOF' || true; } >/dev/null 2>&1
+import json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
-from reuse_analyzer import is_repo_source
+from reuse_analyzer import exit_by, is_repo_source, read_source, run_group
+
+exit_by(os.environ["DEADLINE"])
 
 
-def git(cwd, *args, env=None, data=None):
-    return subprocess.run(["git", "-C", cwd, *args], input=data, env=env, capture_output=True, check=True).stdout
+def git(*args):
+    done = run_group(["git", "--no-optional-locks", "-C", top, *args])
+    done.check_returncode()
+    return done.stdout
 
 
-top = os.fsdecode(git(os.environ["REPO"], "rev-parse", "--show-toplevel")).rstrip("\n")
-real_index = os.path.join(os.fsdecode(git(top, "rev-parse", "--absolute-git-dir")).rstrip("\n"), "index")
-with tempfile.TemporaryDirectory(prefix="reuse-snapshot.") as private:
-    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(private, "index"))
-    if os.path.exists(real_index):
-        shutil.copy2(real_index, env["GIT_INDEX_FILE"])  # keeps git's stat cache, so only what differs is read
-    listed = git(top, "ls-files", "-z", "--modified", "--others", "--exclude-standard").split(b"\0")
-    # only source is stored (a data dump is not copied into the object database); "dir/" is a nested repository
-    paths = sorted({p for p in listed if p and not p.endswith(b"/") and is_repo_source(os.fsdecode(p))})
-    git(top, "update-index", "--add", "--remove", "-z", "--stdin", env=env, data=b"".join(p + b"\0" for p in paths))
-    print(git(top, "write-tree", env=env).decode("ascii").strip())
+top = os.environ["REPO"]
+top = os.fsdecode(git("rev-parse", "--show-toplevel")).rstrip("\n")
+found = run_group(["git", "-C", top, "rev-parse", "--verify", "-q", "HEAD^{commit}"])
+head = found.stdout.decode("ascii").strip() if found.returncode == 0 else ""  # "" in a repo with no commit yet
+listed = git("diff", "--name-only", "--no-renames", "-z", head, "--") if head else git("ls-files", "-z")
+listed += git("ls-files", "-z", "--others", "--exclude-standard")
+
+kept, opaque, absent = {}, [], []
+for raw in dict.fromkeys(listed.split(b"\0")):
+    name = os.fsdecode(raw)
+    if not name or name.endswith("/") or not is_repo_source(name):  # "dir/" is a nested repository
+        continue
+    path = os.path.join(top, name)
+    if not os.path.lexists(path):
+        absent.append(name)
+        continue
+    text = read_source(path, typed=True)
+    if text is None:
+        opaque.append(name)  # was there, content not kept: never measured
+    else:
+        kept[name] = text
+
+out = os.environ["OUT_FILE"]
+with open(os.open(out + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+    json.dump({"head": head, "kept": kept, "opaque": opaque, "absent": absent}, fh)
+os.replace(out + ".part", out)
 PYEOF
   exit 0
 fi
@@ -191,166 +224,185 @@ else
     TASK="$(git -C "$REPO" log -1 --pretty=%s 2>/dev/null || echo "uncommitted-changes")"
   fi
 
-  # Determine changed file list.
-  if [ -n "$AFTER" ]; then
-    DIFF_ARGS="$BASE $AFTER"
-  elif [ "$STAGED" -eq 1 ]; then
-    DIFF_ARGS="--cached $BASE"
-  else
-    DIFF_ARGS="$BASE"
-  fi
+  # With --before the job builder below does all of this from the record.
+  if [ -z "$BEFORE" ]; then
+    # Determine changed file list.
+    if [ -n "$AFTER" ]; then
+      DIFF_ARGS="$BASE $AFTER"
+    elif [ "$STAGED" -eq 1 ]; then
+      DIFF_ARGS="--cached $BASE"
+    else
+      DIFF_ARGS="$BASE"
+    fi
 
-  # Names of added/modified files (exclude deletions — nothing to analyze).
-  # In the working-tree case ALSO include untracked-but-not-ignored files: a real
-  # `hmd "task"` run writes NEW files that are not yet committed/staged, and those
-  # are exactly the units we must measure.
-  # ANTI-VACUOUS: capture git's exit status instead of swallowing it. A failing
-  # `git diff` (unresolvable ref, corrupt index) returns an EMPTY file list, which
-  # is byte-indistinguishable from "nothing changed" — so a broken invocation would
-  # emit reason:"no-changed-files" and read as an honest empty measurement. It is
-  # not: nothing was examined. Report the git failure by name instead.
-  DIFF_ERRF="$(mktemp -t "reuse-diff.$(printf 'X%.0s' 1 2 3 4 5 6)")"
-  set +e
-  CHANGED="$(git -C "$TOP" diff --name-only --diff-filter=ACMR $DIFF_ARGS 2>"$DIFF_ERRF")"
-  DIFF_RC=$?
-  set -e
-  DIFF_ERR="$(tr '\n' ' ' < "$DIFF_ERRF" 2>/dev/null | cut -c1-300)"
-  rm -f "$DIFF_ERRF"
-  if [ "$DIFF_RC" -ne 0 ]; then
-    emit_degraded "git-diff-failed rc=${DIFF_RC} for '${DIFF_ARGS}': ${DIFF_ERR:-no stderr}"
-    exit 0
-  fi
-  if [ -z "$AFTER" ] && [ "$STAGED" -eq 0 ]; then
-    UNTRACKED="$(git -C "$TOP" ls-files --others --exclude-standard 2>/dev/null || true)"
-    CHANGED="$(printf '%s\n%s\n' "$CHANGED" "$UNTRACKED" | grep -v '^$' | sort -u || true)"
-  fi
+    # Names of added/modified files (exclude deletions — nothing to analyze).
+    # In the working-tree case ALSO include untracked-but-not-ignored files: a real
+    # `hmd "task"` run writes NEW files that are not yet committed/staged, and those
+    # are exactly the units we must measure.
+    # ANTI-VACUOUS: capture git's exit status instead of swallowing it. A failing
+    # `git diff` (unresolvable ref, corrupt index) returns an EMPTY file list, which
+    # is byte-indistinguishable from "nothing changed" — so a broken invocation would
+    # emit reason:"no-changed-files" and read as an honest empty measurement. It is
+    # not: nothing was examined. Report the git failure by name instead.
+    DIFF_ERRF="$(mktemp -t "reuse-diff.$(printf 'X%.0s' 1 2 3 4 5 6)")"
+    set +e
+    CHANGED="$(git -C "$TOP" diff --name-only --diff-filter=ACMR $DIFF_ARGS 2>"$DIFF_ERRF")"
+    DIFF_RC=$?
+    set -e
+    DIFF_ERR="$(tr '\n' ' ' < "$DIFF_ERRF" 2>/dev/null | cut -c1-300)"
+    rm -f "$DIFF_ERRF"
+    if [ "$DIFF_RC" -ne 0 ]; then
+      emit_degraded "git-diff-failed rc=${DIFF_RC} for '${DIFF_ARGS}': ${DIFF_ERR:-no stderr}"
+      exit 0
+    fi
+    if [ -z "$AFTER" ] && [ "$STAGED" -eq 0 ]; then
+      UNTRACKED="$(git -C "$TOP" ls-files --others --exclude-standard 2>/dev/null || true)"
+      CHANGED="$(printf '%s\n%s\n' "$CHANGED" "$UNTRACKED" | grep -v '^$' | sort -u || true)"
+    fi
 
-  if [ -z "$CHANGED" ]; then
-    # No diff. Honest empty record (not a failure).
-    REC="$("$PY" - "$TASK" <<'PYEOF'
+    if [ -z "$CHANGED" ]; then
+      # No diff. Honest empty record (not a failure).
+      REC="$("$PY" - "$TASK" <<'PYEOF'
 import json, sys
 print(json.dumps({
   "task": sys.argv[1], "units_total": 0, "units_reusing": 0,
   "units_reinventing": 0, "reuse_pct": None, "reused_symbols": [],
   "suspected_duplicates": [], "reason": "no-changed-files"}, indent=2))
 PYEOF
-)"
-    printf '%s\n' "$REC" > "$OUT_RESOLVED"
-    [ "$PRINT" -eq 1 ] && printf '%s\n' "$REC"
-    [ "$QUIET" -eq 1 ] || echo "reuse: n/a (no-changed-files) — wrote $OUT_RESOLVED" >&2
-    exit 0
+  )"
+      printf '%s\n' "$REC" > "$OUT_RESOLVED"
+      [ "$PRINT" -eq 1 ] && printf '%s\n' "$REC"
+      [ "$QUIET" -eq 1 ] || echo "reuse: n/a (no-changed-files) — wrote $OUT_RESOLVED" >&2
+      exit 0
+    fi
+  elif [ ! -f "$BEFORE" ]; then
+    emit_degraded "no-before-state"; exit 0
   fi
 
   # Build the job JSON via python, reading file contents through git so we get
   # the AFTER side (working tree / after-commit) for changed_files and the BEFORE
-  # side (base commit) for pre_files (every tracked source file at BASE).
+  # side (base commit, overlaid with --before's record) for pre_files.
   JOB_FILE="$(mktemp -t "$TMPL")"
+  JOB_ERRF="$(mktemp -t "reuse-job-err.$(printf 'X%.0s' 1 2 3 4 5 6)")"
 
   # Pass everything to python via env; python reads file bodies itself through
-  # `git show` to avoid shell-quoting source contents.
-  LIB="$LIB" REPO="$TOP" BASE="$BASE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" ENGINE="$ENGINE" \
-  "$PY" -I - <<'PYEOF' > "$JOB_FILE"
+  # git to avoid shell-quoting source contents.
+  set +e
+  { LIB="$LIB" REPO="$TOP" BASE="$BASE" BEFORE="$BEFORE" AFTER="$AFTER" STAGED="$STAGED" TASK="$TASK" ENGINE="$ENGINE" DEADLINE="$DEADLINE" \
+    "$PY" -I - <<'PYEOF' > "$JOB_FILE" 2>"$JOB_ERRF"; } 2>/dev/null
 import json, os, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
-from reuse_analyzer import is_repo_source
+from reuse_analyzer import MAX_SOURCE_BYTES, exit_by, is_repo_source, read_source, run_group, source_text
 
+exit_by(os.environ["DEADLINE"])
 repo = os.environ["REPO"]
 base = os.environ["BASE"]
 after = os.environ["AFTER"]
 staged = os.environ["STAGED"] == "1"
 task = os.environ["TASK"]
 engine = os.environ.get("ENGINE", "auto")
-
-def unix(text):
-    return text.replace("\r\n", "\n")
-
-def git(*args):
-    # Decode tolerantly: tracked trees can contain compiled binaries / non-UTF-8
-    # blobs (e.g. an extensionless compiled tool). A strict decode would crash the
-    # whole job build; we read bytes and replace undecodable sequences so a binary
-    # simply parses to no code units instead of aborting analysis.
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True)
-    return _R(p.stdout.decode("utf-8", "replace"), p.returncode)
+state = None
+if os.environ["BEFORE"]:
+    with open(os.environ["BEFORE"], encoding="utf-8") as fh:
+        state = json.load(fh)
+    base = state["head"]  # "" in a repo that had no commit
 
 
-class _R:
-    __slots__ = ("stdout", "returncode")
+def git(*args, data=None):
+    # a failing git call fails the job: an empty answer would read as "nothing changed"
+    done = run_group(["git", "-C", repo, *args], data)
+    done.check_returncode()
+    return done.stdout
 
-    def __init__(self, stdout, returncode):
-        self.stdout = stdout
-        self.returncode = returncode
 
 def names(*args):
-    return [p for p in git(*args).stdout.split("\0") if p]
+    return [os.fsdecode(p) for p in git(*args).split(b"\0") if p]
+
+
+def tree_sources(rev):
+    """{path: text, or None if not read} for the source files of `rev`, by one listing and one cat-file."""
+    entries = []
+    for record in git("ls-tree", "-r", "-l", "-z", rev).split(b"\0"):
+        if not record:
+            continue
+        meta, raw = record.split(b"\t", 1)
+        mode, kind, oid, size = meta.split()
+        name = os.fsdecode(raw)
+        if kind == b"blob" and mode != b"120000" and is_repo_source(name):  # not a submodule or a symlink
+            entries.append((name, oid, int(size)))
+    wanted = b"".join(oid + b"\n" for _name, oid, size in entries if size <= MAX_SOURCE_BYTES)
+    blobs = git("cat-file", "--batch", data=wanted)
+    found, at = {}, 0
+    for name, _oid, size in entries:
+        if size > MAX_SOURCE_BYTES:
+            found[name] = None
+            continue
+        end = blobs.index(b"\n", at)
+        length = int(blobs[at:end].split()[2])  # "<oid> blob <size>"; a missing object has none, which raises
+        found[name] = source_text(blobs[end + 1:end + 1 + length])
+        at = end + length + 2
+    return found
+
+
+# the BEFORE side. `unknown` paths were there with content nobody can vouch for: never measured.
+pre_files, unknown = {}, set()
+if base:
+    for name, text in tree_sources(base).items():
+        if text is None:
+            unknown.add(name)
+        else:
+            pre_files[name] = text
+if state:
+    for name in state["absent"]:
+        pre_files.pop(name, None)
+    pre_files.update(state["kept"])
+    unknown.difference_update(state["kept"])
+    for name in state["opaque"]:
+        pre_files.pop(name, None)
+        unknown.add(name)
+
+
+def diff_names(*ends):
+    return names("diff", "--name-only", "-z", "--diff-filter=ACMR", *ends)
+
 
 # changed file names (added/modified/renamed)
 if after:
-    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", base, after]
+    changed = diff_names(base, after)
 elif staged:
-    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", "--cached", base]
+    changed = diff_names("--cached", base)
 else:
-    diff_args = ["diff", "--name-only", "-z", "--diff-filter=ACMR", base]
-changed = names(*diff_args)
+    # plus untracked-but-not-ignored files (new files a real `hmd "task"` run writes
+    # that are not yet committed/staged), and whatever was already edited before it
+    changed = diff_names(base) if base else names("ls-files", "-z")
+    changed += names("ls-files", "-z", "--others", "--exclude-standard")
+    changed += list(state["kept"]) if state else []
 
-# Working-tree case: also include untracked-but-not-ignored files (new files a
-# real `hmd "task"` run writes that are not yet committed/staged).
-if not after and not staged:
-    seen = set(changed)
-    for u in names("ls-files", "-z", "--others", "--exclude-standard"):
-        if u not in seen:
-            changed.append(u)
-            seen.add(u)
 
 def read_after(path):
     # AFTER side: working tree file on disk, the after-commit blob, or the index.
-    if after:
-        r = git("show", "%s:%s" % (after, path))
-        return r.stdout if r.returncode == 0 else None
-    fp = os.path.join(repo, path)
-    if not after and not staged and os.path.exists(fp):
-        try:
-            with open(fp, "r", encoding="utf-8", errors="replace") as fh:
-                return fh.read()
-        except OSError:
-            return None
-    if staged:
-        r = git("show", ":%s" % path)
-        return r.stdout if r.returncode == 0 else None
-    return None
+    if not after and not staged:
+        return read_source(os.path.join(repo, path))
+    try:
+        data = git("show", "%s:%s" % (after, path))
+    except subprocess.CalledProcessError:
+        return None
+    return source_text(data) if len(data) <= MAX_SOURCE_BYTES else None
 
-def read_base(path):
-    r = git("show", "%s:%s" % (base, path))
-    return r.stdout if r.returncode == 0 else None
 
 changed_files = {}
-for p in changed:
-    if not is_repo_source(p) or (not after and not staged and os.path.islink(os.path.join(repo, p))):
+for p in dict.fromkeys(changed):
+    if not is_repo_source(p) or p in unknown:
         continue
-    body = read_after(p)
-    if body is None or "\0" in body:  # unreadable or binary
-        continue
-    before = read_base(p)
-    if before is not None and unix(before) == unix(body):
-        continue  # as it was before the run: already there, not the run's work
-    changed_files[p] = unix(body)
-
-# pre-change symbol table source: every tracked source file at BASE.
-pre_files = {}
-for p in names("ls-tree", "-r", "-z", "--name-only", base):
-    if not is_repo_source(p):
-        continue
-    # a file newly ADDED in this change won't exist at BASE -> read returns None.
-    body = read_base(p)
-    if body is not None and "\0" not in body:
-        pre_files[p] = unix(body)
+    text = read_after(p)
+    if text is not None and text != pre_files.get(p):  # as before the run: not the run's work
+        changed_files[p] = text
 
 # what the change deleted: code moved out of a deleted file is not new code
-if after:
-    present = set(names("ls-tree", "-r", "-z", "--name-only", after))
-    deleted = [p for p in pre_files if p not in present]
-elif staged:
-    present = set(names("ls-files", "-z", "--cached"))
+if after or staged:
+    listing = ("ls-tree", "-r", "-z", "--name-only", after) if after else ("ls-files", "-z", "--cached")
+    present = set(names(*listing))
     deleted = [p for p in pre_files if p not in present]
 else:
     deleted = [p for p in pre_files if not os.path.lexists(os.path.join(repo, p))]
@@ -358,6 +410,13 @@ else:
 json.dump({"task": task, "engine": engine, "pre_files": pre_files,
            "changed_files": changed_files, "deleted_files": deleted}, sys.stdout)
 PYEOF
+  JOB_RC=$?
+  set -e
+  JOB_ERR="$(tail -n 1 "$JOB_ERRF" 2>/dev/null | cut -c1-300)"
+  rm -f "$JOB_ERRF"
+  # 142: the --time-limit ran out while reading (exit_by; git's process group is gone with it).
+  if [ "$JOB_RC" -eq 142 ]; then emit_degraded "time-limit"; exit 0; fi
+  if [ "$JOB_RC" -ne 0 ]; then emit_degraded "job-build-failed rc=$JOB_RC: ${JOB_ERR:-no stderr}"; exit 0; fi
   JOB_SRC="$JOB_FILE"
 fi
 
@@ -365,12 +424,16 @@ fi
 # Never let an analyzer crash abort a calling task: on any failure emit degraded.
 SUMTMP="$(mktemp -t "reuse-sum.$(printf 'X%.0s' 1 2 3 4 5 6)")"
 set +e
-REC="$("$PY" "$LIB" < "$JOB_SRC" 2>"$SUMTMP")"
+{ REC="$(HEIMDALL_REUSE_DEADLINE="$DEADLINE" "$PY" "$LIB" < "$JOB_SRC" 2>"$SUMTMP")"; } 2>/dev/null
 RC=$?
 SUMMARY="$(cat "$SUMTMP" 2>/dev/null)"
 rm -f "$SUMTMP"
 set -e
 
+if [ $RC -eq 142 ]; then
+  emit_degraded "time-limit"
+  exit 0
+fi
 if [ $RC -ne 0 ] || [ -z "$REC" ]; then
   emit_degraded "analyzer-error-rc-$RC"
   exit 0
