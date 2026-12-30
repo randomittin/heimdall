@@ -419,6 +419,39 @@ else
   if [ "$rc" -eq 0 ]; then ok "without python3 an ordinary command is still allowed"; else bad "without python3 cat ordinary.ts got rc=$rc"; fi
 fi
 
+echo "-- 4m. thousands of files behind a glob: judged in one pass, in time --"
+for d in 1 2 3 4 5 6 7 8; do
+  mkdir -p "$TMP/many/$d"
+  n=0; while [ "$n" -lt 250 ]; do n=$((n+1)); : > "$TMP/many/$d/f$n.txt"; done
+done
+now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+t0="$(now_ms)"
+alw '2,000 plain files through one glob'   'cat many/*/*.txt'
+alw 'a loop over eight directories'        'for d in many/1 many/2 many/3 many/4 many/5 many/6 many/7 many/8; do cat $d/*; done'
+took=$(( $(now_ms) - t0 ))
+# Generous on purpose (a loaded runner): one process per file took 12,000 ms here.
+if [ "$took" -lt 5000 ]; then ok "4,000 glob matches judged in ${took} ms (bound 5000)"; else bad "4,000 glob matches took ${took} ms (bound 5000)"; fi
+mk "many/8/zz.pem" "nothing secret, the name is enough"
+blk 'a credential name past match 2,000'   'cat many/*/*'
+rm -f "$TMP/many/8/zz.pem"
+mk "many/8/zz-notes" "$NOTES_KEY_BODY"
+blk 'a private key past match 2,000'       'cat many/*/*'
+rm -f "$TMP/many/8/zz-notes"
+blk 'a name far down a loop list'          "for f in $(seq -s ' ' 1 70) .env; do cat \"\$f\"; done"
+# Past the cap no file is opened, but every name is still judged.
+cap_rows() {
+  printf '%s' 'cat many/*/*' | python3 -B -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import hmd_secret_read as reader
+reader.MAX_MATCHES = 3
+sys.argv = ["reader", sys.argv[2], "", "*.pem", "", "", "PRIVATE KEY"]
+reader.main()' "$REPO/bin/lib" "$TMP"
+}
+mk "many/8/zz.pem" "nothing secret, the name is enough"
+if cap_rows | grep -q 'zz\.pem'; then ok 'past the cap a credential name is still reported'; else bad 'past the cap a credential name was dropped'; fi
+rm -f "$TMP/many/8/zz.pem"
+if [ -z "$(cap_rows)" ]; then ok 'past the cap plain files are not reported'; else bad "past the cap plain files were reported: $(cap_rows | head -3)"; fi
+
 echo "-- 5. escape hatch: allows AND always announces on stderr ------------"
 if run_guard "$GUARD" "$(read_payload .env)" "$TMP" "HMD_ALLOW_SECRET_READ=1"; then
   if printf '%s' "$GUARD_ERR" | grep -q "HMD_ALLOW_SECRET_READ"; then

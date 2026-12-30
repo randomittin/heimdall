@@ -7,21 +7,25 @@ quotes and escapes come off ($'..' too), substitutions, heredocs, wrappers and s
 literal value in the same command is filled in. Only what a command READS OUT counts: naming a file (ls, test -f, stat, chmod,
 git check-ignore), a grep pattern, a commit message and a heredoc that mentions a file are not reads.
 
-THIS FILE SAYS WHAT IS READ, NEVER WHAT IS SECRET: every path goes back to the guard, which holds the one deny list.
+THIS FILE SAYS WHAT IS READ, NEVER WHAT IS SECRET: the one deny list is the guard's. The guard hands it over, so the thousands
+of files a glob can name are matched here in one pass, and only those it would refuse go back for it to decide.
 
 A GUARD AGAINST ACCIDENTS, NOT A SANDBOX. A shell can build a name at run time and a program can open any file; this catches the
 ways an agent really reaches for one.
 
-Protocol: the command on stdin, the session's cwd as argv[1]. stdout is one `kind<TAB>who<TAB>path` line each, exit 0:
+Protocol: the command on stdin; argv: the session's cwd, then the guard's safe names, secret names, secret paths, safe ~/.ssh
+names (each space-separated globs) and private-key pattern. stdout is one `kind<TAB>who<TAB>path` line each, exit 0:
   read   check the file by name and by content (a path still holding a $ or a backtick: the guard's hint rule applies)
   name   check this word by name only
   under  a literal file name under an unknown directory: check the name, and apply the hint rule to the directory
   deny   refuse outright (files of a credential directory fed to a reader)
 Any other exit status means this file failed, and the guard then checks every word of the command by name.
 """
+import fnmatch
 import glob
 import os
 import re
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +34,7 @@ from hmd_kill_guard import (ASSIGN, LOOKUP, RESERVED, SHELLS, U_SYNTAX, WRAPPERS
 
 MAX_DEPTH = 8
 MAX_VALUES = 64    # what one word can expand to (loop items, braces)
-MAX_MATCHES = 200  # files one glob can name
+MAX_MATCHES = 20000  # files the globs of one command may have opened; past it only their names are judged
 TIMEOUT_S = 5.0
 
 ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
@@ -586,17 +590,64 @@ def loop_shows(cmds, k):
     return False
 
 
+def any_of(globs):
+    """One pattern for a space-separated list of shell `case` globs, in any letter case."""
+    return re.compile("|".join(fnmatch.translate(g) for g in globs.split()) or r"(?!)", re.I)
+
+
+class Rules(object):
+    """The guard's deny list and private-key pattern, applied the way the guard applies them."""
+
+    def __init__(self, safe, names, paths, ssh_safe, key):
+        self.safe, self.names, self.paths, self.ssh_safe = [any_of(globs) for globs in (safe, names, paths, ssh_safe)]
+        self.key = re.compile(key.encode())
+        self.real = {}  # directory -> its real path
+
+    def listed(self, path):
+        base = path.rsplit("/", 1)[-1]
+        if self.safe.match(base):
+            return False
+        if self.names.match(base) or self.paths.match(path):
+            return True
+        return "/.ssh/" in path.lower() and not self.ssh_safe.match(base)
+
+    def refuses(self, path, cwd):
+        """Would the guard refuse this file, by the name it resolves to or by a private key in its first 4 KB?"""
+        full = os.path.join(cwd, os.path.expanduser(path))
+        try:
+            info = os.lstat(full)
+            if stat.S_ISLNK(info.st_mode):
+                full = os.path.realpath(full)
+                info = os.stat(full)
+            else:
+                head, base = os.path.split(full)
+                if head not in self.real:
+                    self.real[head] = os.path.realpath(head)
+                full = os.path.join(self.real[head], base)
+            if self.listed(full):
+                return True
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            with open(full, "rb") as handle:
+                return bool(self.key.search(handle.read(4096)))
+        except (OSError, ValueError):
+            return self.listed(os.path.realpath(full))
+
+
 class Scan(object):
-    def __init__(self, cwd):
-        self.cwd = cwd
+    def __init__(self, cwd, rules=None):
+        self.cwd, self.rules = cwd, rules
+        self.budget = MAX_MATCHES
         self.found = []  # (kind, who, path), in order, each path once per kind
         self.seen = set()
 
     def emit(self, kind, who, path):
-        path = re.sub(r"[\t\r\n]+", " ", path)
-        if path and (kind, path) not in self.seen:
-            self.seen.add((kind, path))
-            self.found.append((kind, who, path))
+        if not path or (kind, path) in self.seen:
+            return
+        self.seen.add((kind, path))
+        if kind == "read" and self.rules and "$" not in path and "`" not in path and not self.rules.refuses(path, self.cwd):
+            return  # the guard would let it through: nothing to send back
+        self.found.append((kind, who, re.sub(r"[\t\r\n]+", " ", path)))
 
     def words_named(self, text, who):
         """A command that cannot be read: hand over every word that might name a credential file, by name only."""
@@ -646,7 +697,13 @@ class Scan(object):
         pattern = os.path.expanduser(value)
         if not os.path.isabs(pattern):
             pattern = os.path.join(glob.escape(self.cwd), pattern)
-        return [value] + sorted(glob.glob(pattern))[:MAX_MATCHES]
+        matches = sorted(glob.glob(pattern))
+        opened, rest = matches[:self.budget], matches[self.budget:]
+        self.budget -= len(opened)
+        for path in rest:  # past the cap nothing is opened, and a credential name among the rest is still refused
+            if self.rules is None or self.rules.listed(path):
+                self.emit("name", "a glob", path)
+        return [value] + opened
 
     def listed(self, cmd, state):
         """The names a command prints for another to use: echo's words, ls operands, find's start points and patterns,
@@ -812,6 +869,7 @@ class Scan(object):
                 named = self.substituted(word.text, subs, state)
                 items += [v for found in (named or [word]) for v in self.values(found, state)]
             state.vars[words[1].text] = items[:MAX_VALUES]
+            self.words_named(" ".join(items[MAX_VALUES:]), "a loop list")  # not followed, so judged by name
             return
         peeled = peel(words)
         if peeled is None:
@@ -1067,7 +1125,7 @@ class Scan(object):
 def main():
     arm(TIMEOUT_S)
     command = sys.stdin.buffer.read().decode("utf-8", "replace")
-    scan = Scan(sys.argv[1] if len(sys.argv) > 1 else os.getcwd())
+    scan = Scan(sys.argv[1] if len(sys.argv) > 1 else os.getcwd(), Rules(*sys.argv[2:7]) if len(sys.argv) > 6 else None)
     try:
         scan.script(command, State(), None, 0, "command")
     except Exception as exc:  # what could not be read is judged by the names in it
