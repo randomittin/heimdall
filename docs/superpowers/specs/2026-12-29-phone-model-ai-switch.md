@@ -123,7 +123,7 @@ ack ok  {"ok":true,"of_seq":N,"id":"w-<8 hex>","result":{"choice":"local:auto","
         detail: unchanged | cancelled
 ```
 
-Choice ids (closed table, at most 8): `claude:default`, `claude:opus`, `claude:sonnet`, `claude:haiku`, `claude:fable` (listed only when `heimdall-model-resolve fable` exits 0), `local:auto`, `local:fast`, `local:strong`. `local:auto` = the configured strategy when it is `ensemble`/`route`, else `ensemble`.
+Choice ids (closed table, at most 8): `claude:default`, `claude:opus`, `claude:sonnet`, `claude:haiku`, `claude:fable` (listed only when `heimdall-model-resolve fable` exits 0), `local:auto`, `local:fast`, `local:strong`. `local:auto` = the configured strategy when it is `ensemble`/`route`/`waterfall`, else `ensemble`.
 
 Refusals, in this order: `controls-off`, `bad-params`, `unsupervised` | `multiple-sessions` | `backend-unsupported`, `unknown-id`, `choice-unavailable`, `not-allowed` (cloud from a local-origin session without laptop consent), `confirm-required` (every `claude:*` that changes something), `switch-in-progress`, `rate-limited` (+`retry_after_s`), `unavailable`, `write-failed`, `timeout`.
 

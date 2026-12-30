@@ -12,10 +12,21 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "ensemble"}
+   "threshold": 0.5, "strategy": "ensemble", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false}
   base_url must be an http URL on this machine. strategy: ensemble (judge; hard requests to fast AND strong, the strong one settles a
-  disagreement) | route (judge picks one) | fast | strong. Requests with tools always go to one model, the same one for a conversation.
+  disagreement) | route (judge picks one) | fast | strong | waterfall (the fast model answers at low effort and the answer stands
+  unless it is empty, cut off, looping, a refusal, its own arithmetic is wrong, or the judge finds it inconsistent; then the strong
+  model answers at high effort). Requests with tools always go to one model, the same one for a conversation (waterfall: the fast one).
   A request too long for the strong model goes to the fast one.
+
+FAILOVER  In every strategy, a model that errors, hangs, gives no first token within first_token_seconds, is unloaded or crashes,
+  answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it; the
+  takeover is noted on stderr (in a session: after claude exits). Nothing is replaced once text has reached the client (a tool
+  session's first 240 characters are held back so that a bad tool call after a short preamble can still be replaced; later, a broken
+  stream is reported as an error), and a pinned conversation returns to its model at the next request. A server that is down is not
+  failed over: both models are on it, and nothing goes to the cloud. The judge being down or slower than judge_seconds is carried on
+  without. consult_on_repeat (default false): when a tool result fails for the third time (same call or same error), the strong model
+  is asked once, briefly, and its advice goes with the request.
 
 STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
   e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it

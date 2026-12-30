@@ -14,14 +14,15 @@ from urllib.parse import urlsplit
 
 # The default strategy when local.json names none. Change this one line to change it.
 DEFAULT_STRATEGY = "ensemble"
-STRATEGIES = ("ensemble", "route", "fast", "strong")
+STRATEGIES = ("ensemble", "route", "fast", "strong", "waterfall")
 ROLE_NAMES = ("fast", "strong", "judge")
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 DEFAULT_ROLES = {"fast": "qwen", "strong": "muse", "judge": "decide"}
 DEFAULT_THRESHOLD = 0.5
+DEFAULT_FIRST_TOKEN_SECONDS = 300  # a model with no first token by then has failed: the other one takes over
+DEFAULT_JUDGE_SECONDS = 30  # a judge slower than this is carried on without
 
 GENERATE_TIMEOUT = 1800
-JUDGE_TIMEOUT = 300
 LIST_TIMEOUT = 10
 
 Target = collections.namedtuple("Target", "addresses port netloc prefix")
@@ -63,7 +64,8 @@ def load_config(path=None):
     """local.json merged over the documented defaults. A file that cannot be understood is an error, never silently ignored."""
     path = path or config_path()
     config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY,
-              "serve": None}
+              "serve": None, "first_token_seconds": DEFAULT_FIRST_TOKEN_SECONDS, "judge_seconds": DEFAULT_JUDGE_SECONDS,
+              "consult_on_repeat": False}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -97,6 +99,12 @@ def _config_problem(data, config):
         return "threshold must be a number from 0 to 1"
     if data.get("strategy", DEFAULT_STRATEGY) not in STRATEGIES:
         return "strategy must be one of %s" % ", ".join(STRATEGIES)
+    for name in ("first_token_seconds", "judge_seconds"):
+        seconds = data.get(name, 1)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not seconds > 0:
+            return "%s must be a number of seconds above 0" % name
+    if not isinstance(data.get("consult_on_repeat", False), bool):
+        return "consult_on_repeat must be true or false"
     serve = data.get("serve")
     if "serve" in data and not (isinstance(serve, list) and serve and all(isinstance(item, str) for item in serve) and serve[0]):
         return "serve must be a non-empty list of strings: a command and its arguments, run without a shell"
@@ -178,6 +186,7 @@ class Llama(object):
         self.base_url = base_url
         self.target = loopback_target(base_url)
         self.broken = set()  # models that failed to load: models() leaves them out
+        self.judge_timeout = DEFAULT_JUDGE_SECONDS
 
     def _open(self, method, path, payload, timeout):
         body = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -187,6 +196,7 @@ class Llama(object):
             connection = http.client.HTTPConnection(address, self.target.port, timeout=timeout)
             try:
                 connection.connect()
+                connection.hmd_sock = connection.sock  # http.client drops its own reference, the stream reader still needs the timeout
             except OSError as exc:
                 failure = exc
                 refused = refused and isinstance(exc, ConnectionRefusedError)
@@ -200,6 +210,9 @@ class Llama(object):
                     connection.close()
                     raise error
                 return response, connection
+            except socket.timeout:
+                connection.close()
+                raise LocalError("no answer from local server %s within %gs" % (self.base_url, timeout))
             except (OSError, http.client.HTTPException) as exc:
                 connection.close()
                 raise LocalError("local server %s stopped answering: %s" % (self.base_url, exc))
@@ -238,14 +251,14 @@ class Llama(object):
     def message(self, payload, path="/v1/messages"):
         return self._json("POST", path, payload, GENERATE_TIMEOUT)
 
-    def stream(self, payload):
+    def stream(self, payload, timeout=GENERATE_TIMEOUT):
         """(response, connection) of a server-sent-event answer; the caller reads it and closes both."""
-        return self._open("POST", "/v1/messages", payload, GENERATE_TIMEOUT)
+        return self._open("POST", "/v1/messages", payload, timeout)
 
     def noul(self, model, key, question, state):
         """The decision model's probability that the answer to `question` about `state` is yes."""
         payload = {"model": model, "state": state, "questions": {key: {"type": "noul", "instructions": question}}}
-        answer = self._json("POST", "/v1/systemone", payload, JUDGE_TIMEOUT)
+        answer = self._json("POST", "/v1/systemone", payload, self.judge_timeout)
         try:
             value = answer["answers"][key]["noul"]
         except (KeyError, TypeError):

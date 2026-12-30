@@ -423,6 +423,7 @@ bin/lib/hmd_git_watcher.py
 bin/lib/hmd_guardrail_enabled.sh
 bin/lib/hmd_kill_guard.py
 bin/lib/hmd_local.py
+bin/lib/hmd_local_checks.py
 bin/lib/hmd_local_cloud_guard.py
 bin/lib/hmd_local_context.py
 bin/lib/hmd_local_gateway.py
@@ -430,6 +431,7 @@ bin/lib/hmd_local_llama.py
 bin/lib/hmd_local_server.py
 bin/lib/hmd_local_session.py
 bin/lib/hmd_local_strategy.py
+bin/lib/hmd_local_stream.py
 bin/lib/hmd_model_prices.py
 bin/lib/hmd_nofollow_write.py
 bin/lib/hmd_one_shot.py

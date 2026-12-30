@@ -4,7 +4,12 @@
 A request with tools goes to ONE model (tool calls are never merged), and the choice sticks to the conversation: switching models
 makes the new one read the whole prompt again. A request without tools is judged easy or hard: easy goes to the fast model, hard to
 both, and when the judge says they disagree the strong model, at high effort, reads both and writes the answer. A request too long for
-the strong model stays on the fast one.
+the strong model stays on the fast one. waterfall instead lets the fast model answer first and asks the strong one, at high effort,
+only when that answer is doubtful: see hmd_local_checks, then the judge.
+
+In every strategy a model that fails (error, hang, no first token in time, crash, empty answer, bad tool call) is replaced by the
+other one, once per request, while nothing of its answer has reached the client; a pinned conversation returns to its model at the next
+request. Nothing is ever sent anywhere but base_url.
 
 The strategy is local.json's, or the one a phone chose for this session: the file HMD_LOCAL_STRATEGY_FILE names (one word, written by the
 launcher) is read for every request, and a change also forgets which model each conversation sticks to.
@@ -15,13 +20,21 @@ import json
 import os
 import re
 import threading
+import time
 
-from hmd_local_llama import STRATEGIES, ContextOverflow, LocalError
+from hmd_local_checks import answer_text, doubt
+from hmd_local_llama import STRATEGIES, ContextOverflow, LocalError, ServerDown
+from hmd_local_stream import HOLD_TOOL_CHARS, Guard
 
 HARD_QUESTION = ("Does answering this request correctly need careful multi-step reasoning or calculation, "
                  "rather than simple recall or a one-step answer?")
 AGREE_QUESTION = "Do answer A and answer B reach the same conclusion?"
 AGREE_CUT = 0.5
+CONSISTENT_QUESTION = "Is the answer consistent with the question and with its own working: every condition met, nothing contradicted?"
+CONSISTENT_CUT = 0.5
+REPEATS = 3  # the same failing command, or the same error, before the strong model is consulted
+ADVICE_PROMPT = ("A coding agent is stuck: this has now failed %d times. In at most 120 words, say what is most likely wrong and what to "
+                 "try next. Reply with the advice only.\n\nCall:\n%s\n\nError:\n%s")
 # What a failed judge call counts as. A judge that cannot answer never fails the request: the prompt is treated as hard, and two
 # drafts (being below AGREE_CUT) as disagreeing.
 JUDGE_FAILED = -1.0
@@ -107,10 +120,38 @@ def prepared(body, model, stream):
     return sent
 
 
-def answer_text(message):
-    content = message.get("content") if isinstance(message, dict) else None
-    blocks = content if isinstance(content, list) else []
-    return "".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict) and block.get("type") == "text").strip()
+def at_effort(body, model, stream, effort):
+    """The request as sent to `model` with the reasoning effort set, whatever the client asked for."""
+    sent = prepared(body, model, stream)
+    sent.pop("thinking", None)
+    sent.pop("output_config", None)
+    sent["extra_params"] = {"chat_template_kwargs": {"reasoning_effort": effort}}
+    return sent
+
+
+def failing_again(body):
+    """(times, call, error) when the last tool result is a failure whose call or error has now come REPEATS times, else None."""
+    calls, seen, latest = {}, collections.Counter(), []
+    messages = body.get("messages") or []
+    for position, message in enumerate(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                calls[block.get("id")] = "%s %s" % (block.get("name"), json.dumps(block.get("input"), sort_keys=True))
+            elif block.get("type") == "tool_result" and block.get("is_error"):
+                call = calls.get(block.get("tool_use_id"), "")
+                error = message_text(block) or str(block.get("content") or "")
+                keys = ("call " + call, "error " + re.sub(r"\d+", "N", error[:400]))
+                seen.update(keys)
+                if position == len(messages) - 1:
+                    latest.append((keys, call, error))
+    for keys, call, error in latest:
+        times = max(seen[key] for key in keys)
+        if times >= REPEATS:
+            return times, keys, call, error
+    return None
 
 
 def arbitration(body, drafts, stream, model):
@@ -124,11 +165,7 @@ def arbitration(body, drafts, stream, model):
             content = message.get("content")
             message["content"] = content + note if isinstance(content, str) else list(content or []) + [{"type": "text", "text": note}]
             break
-    sent = prepared(dict(body, messages=messages), model, stream)
-    sent.pop("thinking", None)
-    sent.pop("output_config", None)
-    sent["extra_params"] = {"chat_template_kwargs": {"reasoning_effort": "high"}}
-    return sent
+    return at_effort(dict(body, messages=messages), model, stream, "high")
 
 
 class Engine(object):
@@ -141,7 +178,9 @@ class Engine(object):
         self._pins = collections.OrderedDict()
         self._chosen = None
         self._learned_ctx = {}
-        self.hints = {}  # setup problems met on the way, once each, in order
+        self._consulted = collections.OrderedDict()
+        self.hints = {}  # setup problems and takeovers met on the way, once each, in order
+        client.judge_timeout = config["judge_seconds"]
 
     # -- models ---------------------------------------------------------------
 
@@ -159,8 +198,16 @@ class Engine(object):
         raise LocalError("neither %r nor %r is served by %s" % (wanted, other, self.client.base_url))
 
     def _fits(self, model, served, body):
-        ctx = self._learned_ctx.get(model) or served.get(model)
+        ctx = self._ctx(model, served)
         return not ctx or estimate_tokens(body) + OUTPUT_RESERVE <= ctx
+
+    def _ctx(self, model, served):
+        return self._learned_ctx.get(model) or served.get(model)
+
+    def _say(self, notes, text):
+        """A note that is also said after a session, where notes go nowhere."""
+        notes.append(text)
+        self.hints[text] = True
 
     def _fit(self, model, served, body, notes):
         """A request too long for `model` goes to the fast model, which holds more."""
@@ -221,38 +268,94 @@ class Engine(object):
     # -- answering ------------------------------------------------------------
 
     def _send(self, model, body, stream, served, notes, pins=None):
-        """One model answers. A context overflow moves the request to the fast model. With `pins` the conversation sticks to the one that answered."""
+        """One model answers; one that fails is replaced by the other. A context overflow moves the request to the fast model. With
+        `pins` the conversation belongs to the model it was given: a takeover does not move it, an overflow does."""
+        home = model
         try:
-            reply = self._call(model, body, stream)
-        except ContextOverflow as exc:
-            if exc.ctx:
-                self._learned_ctx[model] = exc.ctx
-            fast = self.name("fast")
-            if model == fast or fast not in served:
-                raise
-            notes.append("too long for %r; using %r" % (model, fast))
-            model = fast
-            reply = self._call(model, body, stream)
+            try:
+                reply = self._call(model, body, stream)
+            except ContextOverflow as exc:
+                if exc.ctx:
+                    self._learned_ctx[model] = exc.ctx
+                fast = self.name("fast")
+                if model == fast or fast not in served:
+                    raise
+                notes.append("too long for %r; using %r" % (model, fast))
+                model = home = fast
+                reply = self._call(model, body, stream)
+        except (ContextOverflow, ServerDown):
+            raise  # claude compacts, or there is no server for either model
+        except LocalError as exc:
+            model, reply = self._take_over(model, exc, body, stream, served, notes)
         if pins is not None:
-            self._pin(pins, conversation_key(body), model)
+            self._pin(pins, conversation_key(body), home)
         notes.append("answered by %s" % model)
         return reply
 
-    def _call(self, model, body, stream):
+    def _other(self, model, served):
+        """The other of the fast and strong models, or None when there is none."""
+        other = self.name("strong" if model == self.name("fast") else "fast")
+        return other if other != model and other in served else None
+
+    def _take_over(self, model, failure, body, stream, served, notes, effort=None):
+        """(model, reply) of the other model for the request `model` could not answer. Once: its failure is final."""
+        other = self._other(model, served)
+        if other is None:
+            raise failure
+        if not self._fits(other, served, body):
+            raise LocalError("%s failed (%s) and the request does not fit %s (about %d tokens, it holds %d)"
+                             % (model, failure.message, other, estimate_tokens(body), self._ctx(other, served)), failure.status, failure.kind)
+        self._say(notes, "%s failed: %s; %s takes over" % (model, failure.message, other))
+        try:
+            return other, self._call(other, body, stream, effort)
+        except ServerDown:
+            raise
+        except LocalError as exc:
+            raise LocalError("%s failed (%s) and so did %s (%s)" % (model, failure.message, other, exc.message), failure.status, failure.kind)
+
+    def _guard(self, model, body, payload, hold):
+        """The model's stream, its start read: Failed while nothing of it has been shown."""
+        limit = self.config["first_token_seconds"]
+        deadline = time.monotonic() + limit
+        response, connection = self.client.stream(payload, limit)
+        guard = Guard(response, connection, body, limit, deadline)
+        try:
+            return guard.open(hold), connection
+        except LocalError:
+            guard.close()
+            connection.close()
+            raise
+
+    def _complete(self, model, body, payload=None):
+        """The model's whole answer, read as a stream so that a hang or a crash is seen while it can still be replaced."""
+        guard, connection = self._guard(model, body, payload or prepared(body, model, True), None)
+        guard.close()
+        connection.close()
+        return guard.answer.message
+
+    def _call(self, model, body, stream, effort=None):
+        payload = at_effort(body, model, True, effort) if effort else prepared(body, model, True)
         if stream:
-            return "stream", self.client.stream(prepared(body, model, True))
-        return "message", self.client.message(prepared(body, model, False))
+            return "stream", self._guard(model, body, payload, HOLD_TOOL_CHARS if is_tool_request(body) else 1)
+        return "message", self._complete(model, body, payload)
 
     def handle(self, body, stream, notes):
         """("message", dict) or ("stream", (response, connection)). `notes` collects what happened, for the person at a terminal."""
         served = self.client.models()
         strategy, pins, pin = self._current(conversation_key(body))
         tools = is_tool_request(body)
+        if tools and self.config["consult_on_repeat"]:
+            body = self._consult(body, served, pin, notes)
         if pin in served and (tools or has_history(body)):
             return self._send(self._fit(pin, served, body, notes), body, stream, served, notes, pins)
         if strategy in ("fast", "strong"):
             model = self._fit(self._model_for(strategy, served, notes), served, body, notes)
             return self._send(model, body, stream, served, notes, pins if tools else None)
+        if strategy == "waterfall":
+            if not tools:
+                return self._waterfall(body, stream, served, notes)
+            model = self._fit(self._model_for("fast", served, notes), served, body, notes)
+            return self._send(model, body, stream, served, notes, pins)
         if tools:
             users = _user_messages(body)
             role = self._hard_role(served, request_text(users[0]) if users else "", notes)
@@ -270,13 +373,16 @@ class Engine(object):
         if fast == strong or not self._fits(strong, served, body):
             model = self._fit(strong, served, body, notes)
             return self._send(model, body, stream, served, notes)
-        drafts, failures = self._candidates(body, (fast, strong), notes)
+        drafts, failures = self._candidates(body, (fast, strong))
         if failures:
-            survivors = [model for model in (strong, fast) if model in drafts]
-            if not survivors:
-                raise failures[0]
-            notes.append("answered by %s" % survivors[0])
-            return "message", drafts[survivors[0]]
+            if not drafts:
+                first = failures[fast]
+                raise LocalError("%s failed (%s) and so did %s (%s)" % (fast, first.message, strong, failures[strong].message),
+                                 first.status, first.kind)
+            lost, kept = next(iter(failures)), next(iter(drafts))
+            self._say(notes, "%s failed: %s; %s takes over" % (lost, failures[lost].message, kept))
+            notes.append("answered by %s" % kept)
+            return "message", drafts[kept]
         users = _user_messages(body)
         state = "User request: %s\n\nAnswer A: %s\n\nAnswer B: %s" % (
             clip(request_text(users[-1]) if users else "", 2000),
@@ -285,28 +391,27 @@ class Engine(object):
         if same is not None and same >= AGREE_CUT:
             notes.append("%s and %s agree (%.2f); answered by %s" % (fast, strong, same, strong))
             return "message", drafts[strong]
-        sent = arbitration(body, (answer_text(drafts[fast]), answer_text(drafts[strong])), stream, strong)
+        sent = arbitration(body, (answer_text(drafts[fast]), answer_text(drafts[strong])), True, strong)
         try:
-            reply = ("stream", self.client.stream(sent)) if stream else ("message", self.client.message(sent))
+            reply = ("stream", self._guard(strong, body, sent, 1)) if stream else ("message", self._complete(strong, body, sent))
         except LocalError as exc:
             notes.append("arbitration on %r failed (%s); answered by its first draft" % (strong, exc.message))
             return "message", drafts[strong]
         notes.append("%s and %s disagree; arbitrated by %s" % (fast, strong, strong))
         return reply
 
-    def _candidates(self, body, models, notes):
-        """Each model's complete answer, asked in parallel: ({model: message}, [errors])."""
-        drafts, failures = {}, []
+    def _candidates(self, body, models):
+        """Each model's complete answer, asked in parallel: ({model: message}, {model: error})."""
+        drafts, failures = {}, {}
 
         def ask(model):
             try:
-                message = self.client.message(prepared(body, model, False))
+                message = self._complete(model, body)
                 if not answer_text(message):
                     raise LocalError("%r gave no answer text (stop reason %r)" % (model, message.get("stop_reason")))
                 drafts[model] = message
             except LocalError as exc:
-                notes.append("%s failed: %s" % (model, exc.message))
-                failures.append(exc)
+                failures[model] = exc
 
         workers = [threading.Thread(target=ask, args=(model,), daemon=True) for model in models]
         for worker in workers:
@@ -315,8 +420,92 @@ class Engine(object):
             worker.join()
         return drafts, failures
 
+    def _inconsistent(self, served, body, draft, notes):
+        """Why the judge doubts `draft`, or None. A judge that is missing, down or slow is carried on without."""
+        users = _user_messages(body)
+        state = "User request: %s\n\nAnswer: %s" % (clip(request_text(users[-1]) if users else "", 3000),
+                                                    clip(answer_text(draft), 4800, 0.3))
+        probability = self._judge(served, "consistent", CONSISTENT_QUESTION, state, notes)
+        if probability is None or probability == JUDGE_FAILED or probability >= CONSISTENT_CUT:
+            return None
+        return "the judge finds it inconsistent (%.2f)" % probability
+
+    def _waterfall(self, body, stream, served, notes):
+        """The fast model answers; only a doubtful answer goes to the strong one, at high effort."""
+        fast, strong = self._model_for("fast", served, notes), self._model_for("strong", served, notes)
+        if fast == strong:
+            return self._send(fast, body, stream, served, notes)
+        asked = isinstance(body.get("output_config"), dict) and body["output_config"].get("effort") in EFFORTS
+        try:
+            draft = self._complete(fast, body, prepared(body, fast, True) if asked else at_effort(body, fast, True, "low"))
+        except (ContextOverflow, ServerDown):
+            raise
+        except LocalError as exc:
+            model, reply = self._take_over(fast, exc, body, stream, served, notes, "high")
+            notes.append("answered by %s" % model)
+            return reply
+        cheap = doubt(draft)
+        reason = cheap or self._inconsistent(served, body, draft, notes)
+        if reason and not self._fits(strong, served, body):
+            self._say(notes, "%s's answer is doubtful (%s) but the request does not fit %s; it stands" % (fast, reason, strong))
+            reason = None
+        if reason:
+            notes.append("%s's answer is doubtful (%s); asking %s at high effort" % (fast, reason, strong))
+            try:
+                reply = self._call(strong, body, stream, "high")
+            except ServerDown:
+                raise
+            except LocalError as exc:
+                self._say(notes, "%s failed: %s; keeping %s's answer" % (strong, exc.message, fast))
+            else:
+                if stream or cheap or not doubt(reply[1]):
+                    notes.append("answered by %s" % strong)
+                    return reply
+                notes.append("%s's answer is worse (%s)" % (strong, doubt(reply[1])))
+        notes.append("answered by %s" % fast)
+        return "message", draft
+
+    def _consult(self, body, served, pin, notes):
+        """`body`, with the strong model's advice added when a tool result shows the same failure for the third time. Once per
+        conversation and failure; a consult that cannot be made changes nothing."""
+        found = failing_again(body)
+        fast, strong = self.name("fast"), self.name("strong")
+        if not found or strong not in served or strong == fast or pin == strong:
+            return body
+        times, keys, call, error = found
+        conversation = conversation_key(body)
+        with self._lock:
+            if any((conversation, key) in self._consulted for key in keys):
+                return body
+            for key in keys:
+                self._consulted[(conversation, key)] = True
+            while len(self._consulted) > PIN_LIMIT:
+                self._consulted.popitem(last=False)
+        asked = {"max_tokens": 1024, "messages": [{"role": "user", "content": ADVICE_PROMPT % (times, clip(call, 800), clip(error, 2500))}]}
+        try:
+            advice = answer_text(self._complete(strong, asked, at_effort(asked, strong, True, "low")))
+        except LocalError as exc:
+            self._say(notes, "%s could not be consulted: %s" % (strong, exc.message))
+            return body
+        if not advice:
+            return body
+        self._say(notes, "consulted %s after %d failures of one call" % (strong, times))
+        note = {"type": "text", "text": "Advice from a second model, after this failed %d times. Weigh it before following it:\n%s"
+                % (times, clip(advice, 2000))}
+        messages = list(body["messages"])
+        messages[-1] = dict(messages[-1], content=list(messages[-1]["content"]) + [note])
+        return dict(body, messages=messages)
+
     def count_tokens(self, body, notes):
         served = self.client.models()
         pin = self._current(conversation_key(body))[2]
         model = pin if pin in served else self._model_for("fast", served, notes)
-        return self.client.message(dict(prepared(body, model, False)), "/v1/messages/count_tokens")
+        try:
+            return self.client.message(dict(prepared(body, model, False)), "/v1/messages/count_tokens")
+        except ServerDown:
+            raise
+        except LocalError:
+            other = self._other(model, served)
+            if other is None:
+                raise
+            return self.client.message(dict(prepared(body, other, False)), "/v1/messages/count_tokens")
