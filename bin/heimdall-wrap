@@ -57,6 +57,12 @@ HEIMDALL_HOME_DIR="${HEIMDALL_HOME:-$HOME/.heimdall}"
 # shellcheck disable=SC1091  # sourced lib is not a shellcheck input without -x
 [ -r "$BIN_DIR/lib/hmd-headroom-chain.sh" ] && . "$BIN_DIR/lib/hmd-headroom-chain.sh"
 
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_holds() { [ ! -L "$2" ]; }
+fi
+
 C='\033[38;2;0;212;255m'; G='\033[38;2;78;204;163m'; W='\033[38;2;255;200;80m'
 D='\033[2m'; B='\033[1m'; R='\033[0m'
 
@@ -166,6 +172,7 @@ snapshot() {
   : > "$sd/absent"
   local rel
   for rel in AGENTS.md .gitignore; do
+    hmd_repo_holds "$REPO" "$REPO/$rel" || continue   # a link that leads out: init leaves it alone, so there is nothing to put back
     if [ -f "$REPO/$rel" ]; then
       mkdir -p "$sd/files/$(dirname "$rel")" 2>/dev/null || true
       cp "$REPO/$rel" "$sd/files/$rel" || return 1
@@ -225,7 +232,11 @@ do_wrap() {
   if [ -x "$init_bin" ]; then
     if ( cd "$REPO" && "$init_bin" >/dev/null 2>&1 ); then
       say "  ${G}✓${R} git hooks ${D}%s (pre-commit · pre-push · post-commit)${R}\n" "$(git -C "$REPO" config --get core.hooksPath 2>/dev/null || true)"
-      say "  ${G}✓${R} AGENTS.md ${D}fenced block — every coding agent reads that this repo is gated${R}\n"
+      if hmd_repo_holds "$REPO" "$REPO/AGENTS.md" && grep -qsF 'HEIMDALL:AGENTS:END' "$REPO/AGENTS.md"; then
+        say "  ${G}✓${R} AGENTS.md ${D}fenced block — every coding agent reads that this repo is gated${R}\n"
+      else
+        say "  ${W}·${R} AGENTS.md ${D}not written — to see why: hmd init --agents-only${R}\n"
+      fi
     else
       die "hmd init failed inside $REPO — nothing was wrapped"
     fi
@@ -638,6 +649,7 @@ do_unwrap() {
     while IFS= read -r rel || [ -n "$rel" ]; do
       [ -n "$rel" ] || continue
       rel="${rel#./}"
+      hmd_repo_holds "$REPO" "$REPO/$rel" || continue   # it has become a link that leads out since
       mkdir -p "$REPO/$(dirname "$rel")" 2>/dev/null || true
       cat "$sd/files/$rel" > "$REPO/$rel" 2>/dev/null || true
     done < <( cd "$sd/files" && find . -type f 2>/dev/null | sed 's|^\./||' )

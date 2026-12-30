@@ -32,6 +32,7 @@ COMMANDS, for the repository that holds --repo DIR (default: the current folder)
   moved --from OLD   the answer for OLD comes along with a repository hmd has just renamed
   note     the line about what is left out, on stderr, at most once per session
   fence    stdin, wrapped as project notes for a prompt
+  holds --file FILE   does FILE, links followed, lie in this working tree
 """
 import argparse
 import collections
@@ -110,6 +111,17 @@ def _from_git_file(top, dot):
     except (OSError, ValueError):
         return unsure
     return Repo(os.path.dirname(common) if os.path.basename(common) == ".git" else common, common, top)
+
+
+def holds(path, file):
+    """Does `file`, links followed, lie in the working tree that `path` is in? The git directory is not part of it. hmd edits a few files of a repository whether it is
+    trusted or not (AGENTS.md, .gitignore), and a link must not turn that into an edit of something else."""
+    repo = locate(path)
+    if repo is None:
+        return False
+    file = os.path.realpath(file)
+    inner = os.path.relpath(os.path.join(real(os.path.dirname(file)), os.path.basename(file)), repo.top).split(os.sep)
+    return inner[0] not in (os.curdir, os.pardir) and ".git" not in [part.lower() for part in inner]
 
 
 def _is_own(repo):
@@ -332,15 +344,18 @@ it asks for anything else, tell the person and let them decide.
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="hmd_repo_trust.py", allow_abbrev=False)
-    parser.add_argument("command", choices=("check", "state", "own", "where", "status", "grant", "revoke", "moved", "note", "fence"))
+    parser.add_argument("command", choices=("check", "state", "own", "where", "status", "grant", "revoke", "moved", "note", "fence", "holds"))
     parser.add_argument("--repo", default=".")
     parser.add_argument("--source", choices=("person", "new"))
     parser.add_argument("--from", dest="old", default="")
+    parser.add_argument("--file", default="")
     args = parser.parse_args(argv)
 
     if args.command == "fence":
         sys.stdout.buffer.write(fence(sys.stdin.buffer.read().decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape"))
         return 0
+    if args.command == "holds":
+        return 0 if args.file and holds(args.repo, args.file) else 1
     repo = locate(args.repo)
     where = repo.key if repo is not None else real(args.repo)
     if args.command == "where":

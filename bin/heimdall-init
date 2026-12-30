@@ -108,6 +108,14 @@ if [ -z "$REPO" ]; then
   fi
 fi
 
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_is_own() { return 1; }
+  hmd_repo_trust_where() { printf '%s\n' "$1"; }
+  hmd_repo_holds() { [ ! -L "$2" ]; }
+fi
+
 C='\033[38;2;0;212;255m'; G='\033[38;2;78;204;163m'; D='\033[2m'; B='\033[1m'; R='\033[0m'
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -160,9 +168,14 @@ AGEOF
 
 # write_agents_md — create, append, or re-render the fence. NEVER clobbers.
 # Sets AGENTS_ACTION to created|appended|updated. Returns 1 on IO error.
+# A link inside the repository (AGENTS.md -> CLAUDE.md) is followed; one that leads out of it is not, whoever put it there.
 AGENTS_ACTION=""
 write_agents_md() {
   local new tmp last
+  if ! hmd_repo_holds "$REPO" "$AGENTS_MD"; then
+    AGENTS_ACTION="leads-out"
+    return 1
+  fi
   new="$(mktemp "${TMPDIR:-/tmp}/hmd-agents.XXXXXX")" || return 1
   tmp="$(mktemp "${TMPDIR:-/tmp}/hmd-agents.XXXXXX")" || { rm -f "$new"; return 1; }
   render_agents_block > "$new" || { rm -f "$new" "$tmp"; return 1; }
@@ -224,6 +237,8 @@ write_agents_md() {
 agents_fail_detail() {
   if [ "$AGENTS_ACTION" = "unclosed-fence" ]; then
     printf 'the HEIMDALL:AGENTS fence is unclosed (BEGIN with no END) — restore the END marker or delete the BEGIN, then re-init. Your file was left untouched.'
+  elif [ "$AGENTS_ACTION" = "leads-out" ]; then
+    printf 'it is a link that leads out of this repository. What it points to was left untouched.'
   else
     printf 'IO error.'
   fi
@@ -242,12 +257,6 @@ fi
 # Trusted (lib/hmd_repo_trust.py): .heimdall/hooks in the working tree, as a relative path, which survives a move and which every worktree resolves for itself.
 # Whatever else the repository keeps in that folder runs too, which is why it takes the person's yes. Not trusted: a folder of hmd's own for this repository, outside
 # it, by its absolute path, that holds the hooks written below and nothing else. The gates run either way.
-# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
-if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
-  hmd_repo_trusted() { return 1; }
-  hmd_repo_is_own() { return 1; }
-  hmd_repo_trust_where() { printf '%s\n' "$1"; }
-fi
 HOOKS_REL=".heimdall/hooks"
 MAIN="$(hmd_repo_trust_where "$REPO")"
 OWN_ROOT="${HEIMDALL_HOME:-$HOME/.heimdall}/repo-trust/hooks"
@@ -560,13 +569,18 @@ git -C "$REPO" config core.hooksPath "$HOOKS_PATH"
 # grep -qxF dedupe below (a welded line is not a whole-line match), so every re-init
 # would append the pattern again.
 GI="$REPO/.gitignore"
-if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | od -An -tx1 | tr -d '[:space:]')" != "0a" ]; then
-  printf '\n' >> "$GI" 2>/dev/null || true
+GI_LEADS_OUT=""
+if hmd_repo_holds "$REPO" "$GI"; then
+  if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | od -An -tx1 | tr -d '[:space:]')" != "0a" ]; then
+    printf '\n' >> "$GI" 2>/dev/null || true
+  fi
+  for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md" ".heimdall/pending-rename"; do
+    if [ -f "$GI" ] && grep -qxF "$pat" "$GI" 2>/dev/null; then continue; fi
+    printf '%s\n' "$pat" >> "$GI" 2>/dev/null || true
+  done
+else
+  GI_LEADS_OUT=1   # as with AGENTS.md: not written, and said so below
 fi
-for pat in ".heimdall/verdict.json" ".heimdall/receipts/" ".heimdall/audit.json" ".planning/CONTINUE.md" ".heimdall/pending-rename"; do
-  if [ -f "$GI" ] && grep -qxF "$pat" "$GI" 2>/dev/null; then continue; fi
-  printf '%s\n' "$pat" >> "$GI" 2>/dev/null || true
-done
 
 # ── make every coding agent Heimdall-aware (see the AGENTS.md section above) ────
 # Non-blocking by contract, exactly like the audit block below: a failed write is
@@ -641,6 +655,7 @@ if [ -n "$AGENTS_WROTE" ]; then
 else
   printf "  ${D}AGENTS.md not written — %s (hooks are installed and still enforce)${R}\n" "$(agents_fail_detail)" >&2
 fi
+[ -z "$GI_LEADS_OUT" ] || printf "  ${D}.gitignore not written — it is a link that leads out of this repository. What it points to was left untouched.${R}\n" >&2
 printf "  ${D}gates run on every commit; deny blocks it.${R}\n"
 printf "  ${D}escape once:${R} ${B}HMD_SKIP=1 git commit …${R} ${D}(logged, never silent)${R}\n"
 printf "  ${D}last verdict:${R} ${C}hmd verdict${R}\n"

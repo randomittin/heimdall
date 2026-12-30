@@ -27,6 +27,7 @@ real history is in git:
   - **Without a yes, or without a terminal, hmd works**, leaves those files out and says so in one line, at most once per session. Its stub, secret and push guards run either way, from hooks in a folder of its own, and hooks you had before stay in the chain.
   - **What changes for you:** a machine where nobody has said yes (CI, runs without a terminal) no longer runs a project's own oracles, linters or extra hooks: say `hmd trust` there once. `hmd fallback set`, `arm` and `coop add|remove` refuse in a repository that is not trusted. A repository's own `bin/heimdall-gate-run` is used only in hmd's checkout.
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you.
+  - `hmd init` and `hmd wrap` write `AGENTS.md` and `.gitignore` inside the repository only: a link that leads out of it is left alone, and they say so.
   - `hmd route` asks only the `heimdall-fallback` installed with it, never another one on `PATH`.
   - The end-of-turn checks start hmd's own `heimdall-agents` and `heimdall-deadcode`, never files of those names in the open repository.
 
