@@ -18,8 +18,9 @@ the same records always give the same bytes, so a committed lock diffs and merge
 APPEND-ONLY, WITH STATE TRANSITIONS. A row is never removed. `record` for an id that has a row is a
 transition: the fields given replace the row's, the ones omitted stay (so `--state installed` alone keeps
 the rule and evidence that triggered the suggestion). suggested, declined and failed move freely among
-themselves and into installed or adopted; installed never goes back (a failed retry or a late suggestion
-cannot un-install it), and adopted can only become installed. A refused transition exits 3 and changes
+themselves and into installed or adopted; installed never goes back (a failed retry or a late
+suggestion cannot un-install it) except when hmd removes the plugin itself (record --uninstalled), and adopted
+can only become installed. A refused transition exits 3 and changes
 nothing. A record that would change nothing writes nothing, so a committed lock does not churn on `at` or
 `run` every session: they say when, and in which run, the row LAST changed.
 
@@ -77,7 +78,7 @@ DEFAULT_MANIFEST = os.path.normpath(
 STATES = ("installed", "suggested", "declined", "failed", "adopted")
 PRESENT = ("installed", "adopted")  # on the machine; the other three states are not
 KINDS = ("plugin", "github-skill", "marketplace", "bundled")
-CONSENTS = ("auto-legacy", "prompt", "allowlist", "yes-flag", "explicit", "n/a")
+CONSENTS = ("auto-legacy", "prompt", "allowlist", "yes-flag", "explicit", "unblock", "n/a")
 
 TOP_FIELDS = ("schema", "manifest_sha256", "entries")
 ROW_FIELDS = ("id", "kind", "ref", "state", "version", "source", "pin", "content_hash", "consent", "at", "why")
@@ -373,9 +374,12 @@ def manifest_hash(path):
 
 # ---- the transition ----------------------------------------------------------------------------------------------
 
-def transition_ok(old, new):
-    """installed never goes back to suggested, declined or failed; adopted can only become installed."""
+def transition_ok(old, new, uninstalled=False):
+    """installed never goes back to suggested, declined or failed; adopted can only become installed. `uninstalled` is the one way
+    back: hmd removed the plugin itself (`hmd plugins remove`), so its row may say declined."""
     if old == new or old not in PRESENT:
+        return True
+    if uninstalled and new == "declined":
         return True
     return old == "adopted" and new == "installed"
 
@@ -399,7 +403,7 @@ def apply(doc, change, run, now):
             "why": {"entry": change.get("entry", change["id"]), "rule": change.get("rule", "unspecified"),
                     "evidence": change.get("evidence"), "via": change.get("via", "unspecified"), "run": run}})
         return True
-    if not transition_ok(current["state"], change["state"]):
+    if not transition_ok(current["state"], change["state"], change.get("uninstalled", False)):
         raise Refused("%s is %s: it cannot go back to %s" % (change["id"], current["state"], change["state"]))
     before = stable(current)
     for key in PATCH_ROW:
@@ -475,6 +479,7 @@ def build_parser():
                           "stripped. Never prompt text." % EVIDENCE_MAX)
     rec.add_argument("--via", help="why.via: the install path, e.g. prompt-preinstall, hmd-skills-install")
     rec.add_argument("--run", help="why.run: the run id (default $HMD_RUN_ID, else manual)")
+    rec.add_argument("--uninstalled", action="store_true", help="hmd removed the plugin itself: an installed row may become declined")
     rec.add_argument("--manifest", metavar="PATH",
                      help="the skills.manifest.json whose sha256 is recorded (default <lib>/../../skills.manifest.json)")
     rec.add_argument("--at", type=_at_arg, metavar="TIME", help="when, as YYYY-MM-DDTHH:MM:SSZ (default now, UTC)")
@@ -495,6 +500,8 @@ def change_from(args):
         change["content_hash"] = args.content_hash or None
     if args.evidence is not None:
         change["evidence"] = clean_evidence(args.evidence) or None
+    if args.uninstalled:
+        change["uninstalled"] = True  # not a row field: it only opens the one way back from installed
     return change
 
 

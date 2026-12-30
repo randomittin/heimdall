@@ -68,6 +68,7 @@ sys.dont_write_bytecode = True  # importing the sibling modules must not leave a
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
 import hmd_profile  # noqa: E402
+import plugin_segment  # noqa: E402
 import plugin_suggest  # noqa: E402
 import skills_config  # noqa: E402
 import skills_lock  # noqa: E402
@@ -328,6 +329,8 @@ def install_one(doc, entry, yes, present):
     if outcome == "error":
         warn("the consent gate (%s) gave no answer: nothing was installed" % CONSENT_SH)
         return "failed"
+    if outcome == "declined":
+        plugin_segment.clear(ident)
     if outcome != "proceed":
         return outcome
     status, receipt = run_install(entry, dict(os.environ))
@@ -336,6 +339,7 @@ def install_one(doc, entry, yes, present):
         warn("install failed for %s (%s)" % (ident, "the lines above say why" if sparse_paths(entry) else "the line above says why; the receipt has it too"))
         return "failed"
     write_row(doc, entry, "installed", basis, receipt)
+    plugin_segment.clear(ident)
     present.add(ident)
     print("installed %s (%s, consent %s)" % (ident, ref_of(entry), basis))
     if sparse_paths(entry):
@@ -349,6 +353,12 @@ def known(doc):
 
 
 def cmd_install(args):
+    if args.unblock is not None:
+        if args.recommended or not args.id or args.yes:
+            warn('--unblock installs one plugin and takes no --yes: install ID --unblock "why"')
+            return EXIT["refused"]
+        import skills_cli_unblock  # imported late: it imports this module
+        return skills_cli_unblock.unblock(args.id, args.unblock)
     doc = known(skills_resolver.load_manifest(MANIFEST))
     if args.recommended:
         wanted = [entry for entry in doc["entries"] if entry["tier"] == "recommended" and installable(entry)]
@@ -518,8 +528,14 @@ def cmd_no(args):
     if record(row_args, MACHINE) != 0:  # the machine lock: it holds in every project, and the consent gate reads it
         warn("the no could not be recorded: hmd may suggest %s again" % entry["id"])
         return 1
+    plugin_segment.clear(entry["id"])
     print("hmd will not suggest %s again (hmd skills suggest --reset brings it back)" % args.id)
     return 0
+
+
+def cmd_remove(args):
+    import skills_cli_unblock  # imported late: it imports this module
+    return skills_cli_unblock.remove(args.id)
 
 
 def cmd_switch(args):
@@ -527,6 +543,7 @@ def cmd_switch(args):
     if not plugin_suggest.update_state(off=True if off else None):
         warn("could not write %s" % plugin_suggest.state_path())
         return 1
+    plugin_segment.clear()  # off: nothing to show; on: looked up again at the next prompt
     print("in-session plugin suggestions: %s" % ("off (hmd plugins on brings them back)" if off else "on"))
     return 0
 
@@ -543,6 +560,7 @@ def cmd_consent(args):
     status = skills_config.cmd_set("consent", args.mode) or skills_config.cmd_set("grandfathered", "false")  # chosen by a person now
     if status != 0:
         return status
+    plugin_suggest.update_state(consent_ask=True if args.mode == "ask" else None)  # a chosen ask also holds for --unblock
     override = os.environ.get("HMD_SKILLS_CONSENT", "").strip().lower()
     if override and override != args.mode:
         warn("HMD_SKILLS_CONSENT=%s in the environment still decides; the file now says %s" % (plain(override), args.mode))
@@ -582,6 +600,9 @@ def build_parser():
     install.add_argument("id", nargs="?", metavar="ID")
     install.add_argument("--recommended", action="store_true", help="every recommended entry that is not installed")
     install.add_argument("--yes", action="store_true", help="the person already said yes")
+    install.add_argument("--unblock", metavar="WHY", help="a task is blocked without it: install now, say what and why first")
+    remove = commands.add_parser("remove", allow_abbrev=False, help="uninstall a plugin hmd installed")
+    remove.add_argument("id", metavar="ID")
     consent = commands.add_parser("consent", allow_abbrev=False, help="show or set the consent mode")
     consent.add_argument("mode", nargs="?", choices=MODES)
     allow = commands.add_parser("allow", allow_abbrev=False, help="add a skill id to the allowlist")
@@ -594,7 +615,7 @@ def build_parser():
 
 
 HANDLERS = {"suggest": cmd_suggest, "install": cmd_install, "consent": cmd_consent, "allow": cmd_allow,
-            "no": cmd_no, "on": cmd_switch, "off": cmd_switch}
+            "no": cmd_no, "remove": cmd_remove, "on": cmd_switch, "off": cmd_switch}
 
 
 def main(argv):

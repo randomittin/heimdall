@@ -128,7 +128,7 @@ _hmd_ir_lock() {
   if [ -n "${HMD_INSTALL_WHY_RULE:-}" ]; then args+=("--rule=$HMD_INSTALL_WHY_RULE"); fi
   if [ -n "${HMD_INSTALL_WHY_EVIDENCE:-}" ]; then args+=("--evidence=$HMD_INSTALL_WHY_EVIDENCE"); fi
   case "${HMD_SKILLS_CONSENT_BASIS:-}" in
-    auto-legacy|prompt|allowlist|yes-flag|explicit) args+=("--consent=$HMD_SKILLS_CONSENT_BASIS") ;;
+    auto-legacy|prompt|allowlist|yes-flag|explicit|unblock) args+=("--consent=$HMD_SKILLS_CONSENT_BASIS") ;;
   esac
   out="$(python3 -I "$tool" "${args[@]}" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
