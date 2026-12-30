@@ -8,9 +8,10 @@
 # mechanism available is refusal — so the guarantees worth pinning are:
 #   1. every credential shape we claim to detect IS detected,
 #   2. ordinary code and prose do NOT trip it,
-#   3. the vault is 0600 and gitignored,
-#   4. no secret value ever reaches stdout, stderr, or any file but the vault,
-#   5. the cheap pre-filter is a strict SUPERSET of the classifier.
+#   3. nothing is stored; a vault written by an earlier version keeps working,
+#   4. no secret value ever reaches stdout, stderr, or any file,
+#   5. the cheap pre-filter hides nothing from the classifier,
+#   6. the refusal says how to use .env instead, under a fitting name.
 #
 # (2) matters more than (1). A detector that fires on ordinary code gets switched
 # off by its user, and then it protects nothing at all. The false-positive suite

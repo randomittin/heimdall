@@ -119,14 +119,30 @@ the filter is not leaked on the blocking turn *or* on any later turn of that ses
 
 Because (b) is impossible, seamless substitution cannot be built. The honest design is:
 
-1. Detect credential shapes in the submitted prompt.
-2. Store each value locally, `0600`, gitignored, and mint a reference
-   `{{HMD_SECRET_N}}`.
-3. **Refuse the prompt** (exit 2) and tell the user which references were minted.
-4. The user re-sends using the reference instead of the value.
+1. Detect keys and passwords in the submitted prompt (`bin/lib/secret_shapes.py`).
+2. **Refuse the whole prompt** (exit 2). Nothing is sent, and nothing is stored.
+3. Say what to do instead: save the value in `.env` (`hmd secret set NAME`, or by hand) and send again with `$NAME`.
 
 Less seamless than substitution, but it genuinely prevents transmission — which
 substitution-by-hook cannot do at all, because it does not exist.
+
+Earlier versions also kept the value in `.heimdall/secret-vault.ndjson` and handed out `{{HMD_SECRET_N}}` references. Nothing adds to that
+file any more. `heimdall-secret-filter list`, `get` and `exec` still serve one that exists; delete it once its values are in `.env`.
+
+## What is refused
+
+- Known key shapes (Anthropic, OpenAI, OpenRouter, Stripe, Razorpay, Hugging Face, npm, GitLab, SendGrid, Twilio, Slack, Discord, Telegram,
+  DigitalOcean, Vercel, GitHub, AWS, Google, JWT and more), also glued to other words, written over several lines or with spaces, as joined
+  strings, with invisible characters inside, or base64-encoded.
+- Passwords inside connection URLs (`scheme://user:password@host`), private-key blocks (also cut off), Bearer and Basic headers,
+  `curl -u`, `mysql -p`, `sshpass -p`.
+- A value given to a password, token, secret or key name, in code or in prose ("the password is ...", "use token ..."), short human
+  passwords included.
+- A long random value near a cue word.
+
+In doubt next to a cue, it refuses. Ordinary text passes: env lookups, `$NAME`, placeholders, hashes, UUIDs, paths, code, and prose such as
+"the password field is required". The same detector checks phone messages, quick-ask and dashboard questions, `hmd "task"`, `hmd --team`,
+`hmd local` and `hmd send`.
 
 ## Keeping a key out of the chat: `hmd secret`
 
@@ -156,36 +172,28 @@ not a terminal, for its output.
 ## Limitations — read this before trusting the filter
 
 - **Nothing client-side can un-send a value already transmitted.** If a secret was
-  pasted before this filter existed, or while it was disabled, or in a shape the
+  pasted before this filter existed, or while it was disabled, or in a form the
   detector does not know, it is on the wire and must be **rotated**. Treat rotation,
   not this filter, as the remedy for an exposed key.
-- **A detector never catches every secret shape.** This one is tuned for *precision*
-  over recall on purpose (see below). Unknown-shaped credentials — an internal token
-  format, a bare password, a connection string with an unusual key name — pass through.
-- **Precision/recall trade, chosen deliberately.** False positives are the failure
-  mode that kills the feature: a filter that fires on ordinary code gets switched off,
-  and then it protects nothing. Known misses, accepted knowingly:
-  - values under 16 characters (`password=hunter2`),
-  - all-lowercase-alphabetic values (`password=correcthorsebatterystaple`),
-  - pure-hex values, excluded so git SHAs and hashes never trip it,
-  - UUIDs, excluded for the same reason.
-- **The vault is plaintext-equivalent.** It is protected by `0600` file permissions
-  and nothing more — the same threat model as `~/.aws/credentials` or `~/.ssh/id_rsa`.
-  Anyone who can read your user account can read it. It is not encrypted, because a
-  key to decrypt it would itself have to be stored somewhere on the same disk.
-- **Retrieval can leak if you use the wrong verb.** `get` prints the value to stdout.
-  If an agent runs that inside a Bash tool call, the value lands in the tool output —
-  which *is* transmitted. Use `exec` (env-injection into a child process, value never
-  printed) for anything an agent might run. This is the sharpest edge in the design.
-- **It only covers the prompt-submit path.** A secret read off disk by a tool, echoed
-  by a command, or included in a file the model reads is out of scope entirely.
+- **A detector never catches every secret.** Known misses:
+  - a password with no cue word near it, or with a cue in another language,
+  - a PIN (the word is not a cue), and digit-only values under six digits,
+  - a password that is one ordinary English word ending like "-ing" or "-ed",
+  - a 40 or 64 character hex value with no "is", ":" or "=" tying it to a name (it reads as a commit or a hash),
+  - a few in a hundred random values that stand near a cue word with no name and no known shape,
+  - a key broken up by punctuation or across two messages, or written in another encoding.
+- **Only typed text is checked.** Images, attached or `@`-mentioned files, files a tool reads, and what commands print reach the model
+  without passing this filter.
+- **False positives** happen, mostly right next to a cue word. The refusal holds no part of the value; reword it, or use `$NAME`.
+- **An old vault is plaintext-equivalent** (`0600` and base64, not encryption). `get` prints a value: run by an agent, that output is sent to
+  the model, so use `exec`.
 - **`HMD_SECRET_FILTER=off` disables it,** and the block message says so. That is
   deliberate: a security control users cannot turn off gets worked around in worse
   ways. Turning it off transmits the secret.
 
 ## What it can guarantee
 
-Exactly one thing, and it holds firmly: **for a credential shape the detector
-recognizes, in a prompt you submit while the filter is enabled, the value is not
-transmitted** — proven by `input_tokens: 0` on the blocked turn, and by
-`NOTHING_BEFORE` on the following one.
+Exactly one thing, and it holds firmly: **for what the detector recognizes, in a
+prompt you submit while the filter is enabled, the value is not transmitted** —
+proven by `input_tokens: 0` on the blocked turn, and by `NOTHING_BEFORE` on the
+following one.
