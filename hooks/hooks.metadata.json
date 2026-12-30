@@ -87,7 +87,7 @@
       "id": "switch-notice-prompt",
       "description": "switch-notice-start at the next prompt, for a session that did not restart (a switch between local models, a switch that failed); it also gives the model the line the person already saw at a Stop.",
       "matcher": "",
-      "fingerprint": "1599a66b73865ab74c32465ef05b4bc1e5199ac9dc503bc0c7c01fb8146089cf",
+      "fingerprint": "9fd860aeb12d17a6e419641068a49e224b7d204303b8d207b19c3518b3e55bb7",
       "locked": true,
       "remote_toggle": false
     },
@@ -307,7 +307,7 @@
       "id": "session-bootstrap",
       "description": "Autoupdate check, statusline register, selfheal, tracker builds, state init, stack detect, team/presence beat, reap/cleanup advice, checkpoint notice.",
       "matcher": "",
-      "fingerprint": "f37a091f5dba51bb727d94f1b103a813f401b6f2ff6f65a7d7016f423536649a",
+      "fingerprint": "fb2e9582bc89bea25136c3b8436e3163afdaf817f3557d6df5d53b57cee369a9",
       "locked": false,
       "remote_toggle": false
     },
@@ -497,7 +497,7 @@
       "id": "switch-notice-start",
       "description": "Tells the session, once, that its model or AI was switched from the phone or that a switch failed: a systemMessage for the person and additionalContext for the model (heimdall-switch-notice; the launcher leaves the notice in $HEIMDALL_HOME/restart/<launcher pid>/). A file test runs first, so nothing waiting costs no process. Only the launcher's own claude is told, never a nested or headless one. Fail-open. Locked: a session must not change its model or AI without saying so.",
       "matcher": "",
-      "fingerprint": "42061edc97e13f68e6133e0e38137ff1b8aa17dfa6e8a8f63d0a164e16ef1643",
+      "fingerprint": "a648b4020d5d8d599fa3482a376a5e905bb2e2f2345814700f797b9f2f678284",
       "locked": true,
       "remote_toggle": false
     },
@@ -627,7 +627,7 @@
       "id": "switch-notice-stop",
       "description": "switch-notice-start at the end of a turn, for the person only (systemMessage): context returned at Stop would start another turn, so the model is told by switch-notice-prompt.",
       "matcher": "",
-      "fingerprint": "cff9e6c1f3efeea08299bbdba5523fa98e042a0eb587a9709fc5684ef0439729",
+      "fingerprint": "05aca03c51109d3469b9e5f15f0743b2d437f645fd21d8b8deeda1c7997d6d28",
       "locked": true,
       "remote_toggle": false
     },
