@@ -26,11 +26,13 @@ import sys
 sys.dont_write_bytecode = True  # importing the sibling modules must not leave a .pyc in the plugin directory
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB_DIR)  # python3 -I keeps the script's directory off sys.path
+import plugin_suggest  # noqa: E402
 import skills_cli_install as install  # noqa: E402
 import skills_resolver  # noqa: E402
 
 TRIES = 3
 HEADING = "Add skills to hmd? Nothing is installed until you pick."
+PROJECT = "For this project"
 LEFT_OUT = "Left out of this lean install (put back from this copy, nothing is downloaded)"
 QUESTION = "  Pick numbers (e.g. 1 3), a = all, Enter = none for now, n = never ask: "
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@/+:-]{0,127}")  # the lock's id rule: nothing else reaches the shell
@@ -42,6 +44,14 @@ def offered(doc):
     recommended = [entry for entry in doc["entries"]
                    if entry["tier"] == "recommended" and install.installable(entry) and entry["id"] not in present | declined]
     return recommended, [entry for entry in install.left_out(doc, present) if entry["id"] not in declined]
+
+
+def for_project(doc, listed):
+    """What this project or hmd itself calls for beyond the recommended set, so first setup asks about it in the same question."""
+    if plugin_suggest.switched_off():
+        return []
+    found = plugin_suggest.important(doc, os.getcwd(), bool(os.environ.get("HMD_LOCAL_SESSION_URL")))
+    return [entry for entry, _why in found if entry["tier"] != "recommended" and entry["id"] not in listed]
 
 
 def show(groups):
@@ -89,11 +99,14 @@ def main(argv):
         sys.stderr.write("usage: skills_checklist.py ask\n")
         return 2
     try:
-        recommended, left_out = offered(skills_resolver.load_manifest(install.MANIFEST))
+        doc = skills_resolver.load_manifest(install.MANIFEST)
+        recommended, left_out = offered(doc)
+        here = for_project(doc, {entry["id"] for entry in recommended + left_out})
     except Exception as exc:  # reported with a non-zero status, never a traceback: the launcher falls back to its one question
         sys.stderr.write("skills checklist: %s: %s\n" % (type(exc).__name__, exc))
         return 1
-    groups = [(title, entries) for title, entries in (("Recommended", recommended), (LEFT_OUT, left_out)) if entries]
+    # "For this project" comes last, so the numbers of the two lists before it do not move with the project's files.
+    groups = [(title, entries) for title, entries in (("Recommended", recommended), (LEFT_OUT, left_out), (PROJECT, here)) if entries]
     if not groups:
         return 0
     entries = [entry for _, group in groups for entry in group]

@@ -580,6 +580,32 @@ def instrument_line(emotion, wave, gate_cluster, burn_pct, exceeds, agents, pal)
     return sep.join(parts)
 
 
+def plugin_note(project):
+    """`plugin: ID -> hmd plugins install ID` when hmd's suggester noted a missing plugin for this project (bin/lib/plugin_segment.py);
+    nothing is worked out here. '' with the off switch, and on any trouble: a status line never errors."""
+    if os.environ.get("HMD_PLUGIN_SUGGEST", "").strip().lower() in ("off", "0", "false", "no"):
+        return ""
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+        import plugin_segment
+        ident = plugin_segment.read(project)
+    except Exception:
+        return ""
+    return "plugin: %s -> hmd plugins install %s" % (ident, ident) if ident else ""
+
+
+def with_plugin_note(line, project, pal):
+    """`line` plus the plugin segment, when both still fit the terminal (COLUMNS, resolved by bin/heimdall-statusline)."""
+    note = plugin_note(project)
+    if not note:
+        return line
+    columns = os.environ.get("COLUMNS", "")
+    wider = "%s %s·%s %s%s%s" % (line, pal["dim"], pal["reset"], pal["dim"], note, pal["reset"])
+    fits = display_width(re.sub("\x1b\\[[0-9;]*m", "", wider)) <= (int(columns) if columns.isdigit() else 120)
+    return wider if fits else line
+
+
 def render_statusline(project, pal, burn_pct=None, exceeds=False):
     """The full instrument resolved from project state + caller-supplied token burn.
 
@@ -590,7 +616,7 @@ def render_statusline(project, pal, burn_pct=None, exceeds=False):
     emotion, wave = detect_emotion(project)
     gate_cluster = build_gate_cluster(project, pal)
     agents = agent_count_from_state(project)
-    return instrument_line(emotion, wave, gate_cluster, burn_pct, exceeds, agents, pal)
+    return with_plugin_note(instrument_line(emotion, wave, gate_cluster, burn_pct, exceeds, agents, pal), project, pal)
 
 
 # ── Renderers ────────────────────────────────────────────────────────────────
