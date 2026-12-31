@@ -40,7 +40,7 @@ HMD_TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
 
 SELF="$0"
 [ ! -L "$SELF" ] || SELF="$(readlink -f "$SELF" 2>/dev/null || readlink "$SELF")"
-NOFOLLOW="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib/hmd_nofollow_write.py"
+LIB_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib"
 
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -107,7 +107,7 @@ _read_count() { # <file>
 
 # git's own folder comes with a repository that was unpacked from an archive, links included: hmd_nofollow_write.py refuses one.
 _put_count() { # <count> <file>
-  printf '%s' "$1" | python3 -I "$NOFOLLOW" write --root "${2%/*}" --name "${2##*/}" --mode 666 2>/dev/null
+  printf '%s' "$1" | python3 -I "$LIB_DIR/hmd_nofollow_write.py" write --root "${2%/*}" --name "${2##*/}" --mode 666 2>/dev/null
 }
 
 _dirty_count() { git status --porcelain 2>/dev/null | wc -l | tr -d ' '; }

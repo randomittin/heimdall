@@ -6164,7 +6164,7 @@ capture_and_emit_usage() {
   # preserves the cost null/number distinction. Uncapturable => usage_available
   # false + zeros + a reason. NEVER fabricates.
   if command -v python3 >/dev/null 2>&1; then
-    CAP="${cap:-}" python3 -I - "$out" "$model" "$in_repo" "$PLUGIN_DIR/bin/lib" <<'PYEOF'
+    CAP="${cap:-}" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$out" "$model" "$in_repo" "$PLUGIN_DIR/bin/lib" <<'PYEOF'
 import json, os, sys
 out, model, in_repo, lib = sys.argv[1:5]
 cap = os.environ.get("CAP", "")
