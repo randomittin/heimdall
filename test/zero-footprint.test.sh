@@ -79,7 +79,8 @@ PY3_REAL="$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null)"
 [ -x "$PY3_REAL" ] || { echo "FATAL: cannot resolve the python3 interpreter" >&2; exit 2; }
 ln -s "$PY3_REAL" "$BIN/python3"
 ln -s "$REPO/bin/heimdall" "$BIN/hmd"          # the real dispatcher, under its everyday name
-REAL_PATH="$BIN:$(dirname "$NODE_BIN"):$(dirname "$(command -v git)"):$(dirname "$(command -v jq)"):/usr/bin:/bin:/usr/sbin:/sbin"
+NPX_BIN="$(command -v npx || true)"      # not always beside node
+REAL_PATH="$BIN:$(dirname "$NODE_BIN"):${NPX_BIN:+$(dirname "$NPX_BIN"):}$(dirname "$(command -v git)"):$(dirname "$(command -v jq)"):/usr/bin:/bin:/usr/sbin:/sbin"
 # Stand-in cases must not be able to find the real hmd: that PATH is node and the system only.
 STUB_PATH="$(dirname "$NODE_BIN"):/usr/bin:/bin"
 if [ -n "$(env -i PATH="$STUB_PATH" /usr/bin/which hmd 2>/dev/null)" ]; then
