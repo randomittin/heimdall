@@ -39,6 +39,10 @@ real history is in git:
   - **A repository that switches its own hooks back on** (its git settings can have the last word, so that hmd cannot switch them off) is held back in a session: `git commit`, `push`, `merge`, `checkout`, `switch`,
     `rebase`, `am`, `pull`, `worktree add` and every other git command that would run those hooks is refused, and the refusal says how to trust the repository. What counts is the repository the command is about, so
     `git -C` and a `cd` into another clone are covered. Commands that only read still run. A trusted repository, a hooks folder of your own choice and a plain clone are not affected.
+  - **The git commands hmd runs by itself start nothing such a repository names in its settings**: no file system monitor, filter, signature check, patch viewer, transport program or hook, whether at the start of
+    a session, for a checkpoint, at a gate or for the phone. None of them fetches a missing object along the way, in a trusted repository too. `hmd land`, `hmd debloat`, a team and the pull request of a fix keep
+    to the same while the repository is not trusted. The look for an update no longer goes by the settings of the repository a session is in.
+  - **Session notes** (`hmd context on`) are pushed by themselves only from a trusted repository, and `hmd context on` says so in any other.
   - **What changes for you:** a machine where nobody has said yes (CI, runs without a terminal) no longer runs a project's own oracles, linters or extra hooks: say `hmd trust` there once. `hmd fallback set`, `arm` and `coop add|remove` refuse in a repository that is not trusted. A repository's own `bin/heimdall-gate-run` is used only in hmd's checkout.
   - **Which AI starts** in a repository that is not trusted is your choice for this computer, also for the maintainer loop's fixes and the phone's model calls. `local` needs no yes: it keeps every model call on your computer.
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you. The same holds in Antigravity, where the notes,
