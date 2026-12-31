@@ -388,6 +388,8 @@ dispatch_words() {
 # for a word that IS dispatched is itself reported, so the list cannot quietly outlive its reason.
 PLANNED=""
 
+# The lists are read with a here-string, not `printf | grep -q`: grep leaves at the first match, and on a busy machine printf is
+# then still writing, fails, and pipefail turns the match into a miss (5 in 100 with every processor busy).
 DISPATCHED="$(dispatch_words)"
 LISTED="$(grep -v '^[[:space:]]*#' "$HMD_PKG/subcommands.txt" | grep -v '^[[:space:]]*$' | sed 's/[[:space:]]*$//' | sort)"
 N_DISPATCHED="$(printf '%s\n' "$DISPATCHED" | grep -c . || true)"
@@ -404,7 +406,7 @@ if [ -z "$DUPES" ]; then ok "subcommands.txt has no duplicate entries"; else bad
 BADSHAPE="$(printf '%s\n' "$LISTED" | grep -vE '^[a-z0-9][a-z0-9-]*$' || true)"
 if [ -z "$BADSHAPE" ]; then ok "every entry is a bare lowercase word"; else bad "SUBCOMMAND DRIFT: malformed entries in subcommands.txt: $(printf '%s' "$BADSHAPE" | tr '\n' ' ')"; fi
 
-if printf '%s\n' "$LISTED" | grep -qx 'attack'; then
+if grep -qx 'attack' <<<"$LISTED"; then
   ok "the default command (attack) is a known subcommand"
 else
   bad "SUBCOMMAND DRIFT: 'attack' is not in subcommands.txt — 'runhmd attack .' would be routed to 'hmd attack attack .'"
@@ -412,7 +414,7 @@ fi
 
 MISSING=""
 for w in $DISPATCHED; do
-  printf '%s\n' "$LISTED" | grep -qx "$w" || MISSING="$MISSING $w"
+  grep -qx "$w" <<<"$LISTED" || MISSING="$MISSING $w"
 done
 if [ -z "$MISSING" ]; then
   ok "every subcommand bin/heimdall dispatches is listed"
@@ -422,7 +424,7 @@ fi
 
 PHANTOM=""
 for w in $LISTED; do
-  printf '%s\n' "$DISPATCHED" | grep -qx "$w" && continue
+  grep -qx "$w" <<<"$DISPATCHED" && continue
   case " $PLANNED " in *" $w "*) continue ;; esac
   PHANTOM="$PHANTOM $w"
 done
@@ -434,7 +436,7 @@ fi
 
 STALE_PLAN=""
 for w in $PLANNED; do
-  printf '%s\n' "$DISPATCHED" | grep -qx "$w" && STALE_PLAN="$STALE_PLAN $w"
+  grep -qx "$w" <<<"$DISPATCHED" && STALE_PLAN="$STALE_PLAN $w"
 done
 if [ -z "$STALE_PLAN" ]; then
   ok "no planned subcommand is already dispatched (the PLANNED allowance is still earning its keep)"
