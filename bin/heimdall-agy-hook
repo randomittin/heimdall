@@ -257,6 +257,21 @@ def _write_repo_file(repo_dir, rel, name, text):
     return True
 
 
+def _settle_repo_hooks(repo_dir, env):
+    """At the start of a session: in a repository the person has not trusted, git takes its hooks from hmd and not from the repository (hmd_repo_trust_settle).
+    Returns what the session has to know: one line when that failed, else nothing."""
+    lib = os.path.join(PLUGIN_ROOT, "bin", "lib", "hmd_repo_trust.sh")
+    if not os.path.isfile(lib):
+        return ""
+    try:
+        settled = subprocess.run(["bash", "-c", '. "$1" && hmd_repo_trust_settle "$2"', "_", lib, repo_dir],
+                                 cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode != 2
+    except (OSError, subprocess.SubprocessError):
+        settled = False
+    return "" if settled else ("[heimdall] This repository is not trusted, and its own git hooks could not be switched off. "
+                               "Do not commit here before running: hmd init")
+
+
 def heimdall_home(env=None):
     src = env if env is not None else os.environ
     override = src.get("HEIMDALL_HOME") or ""
@@ -626,7 +641,7 @@ def handle_session_start(payload, repo_dir, env):
     except Exception:
         _ = None
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
-    messages = []
+    messages = [line for line in (_settle_repo_hooks(repo_dir, env),) if line]
 
     # Register agy statusline cleanly (idempotent, never clobbers custom).
     if hook_enabled("session-bootstrap"):
@@ -932,6 +947,9 @@ def handle_pre_invocation(payload, repo_dir, env):
     if new_turn and user_input:
         # 1. Fallback preamble injection when SessionStart did not run for this conversation.
         if sid and not _has_context_injected(env, sid):
+            unsettled = _settle_repo_hooks(repo_dir, env)
+            if unsettled:
+                steps.append(system_step(unsettled))
             preamble = build_agy_preamble(repo_dir, env, sid=sid)
             if preamble:
                 steps.append(system_step(preamble))

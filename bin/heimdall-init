@@ -269,23 +269,41 @@ else
   HOOKS_PATH="$OWN_HOOKS"; HOOKS_DIR="$OWN_HOOKS"
 fi
 
-# One of the folders hmd's own hooks live in, however it is written (a repository that was moved still names the one for its old place): never the "prior" one,
-# so never chained.
+# One of the folders hmd's own hooks live in, however it is written (dots, doubled slashes, a link to it; a repository that was moved still names the one for its
+# old place): never the "prior" one, so never chained.
 is_own_hooks() {
-  case "$1" in "$HOOKS_REL"|"$REPO/$HOOKS_REL"|"$MAIN/$HOOKS_REL"|"$OWN_ROOT"/*) return 0 ;; esac
+  case "$1" in '') return 1 ;; "$HOOKS_REL"|"$REPO/$HOOKS_REL"|"$MAIN/$HOOKS_REL"|"$OWN_ROOT"/*) return 0 ;; esac
+  python3 -I -c 'import os, sys
+value, repo, main, rel, own = sys.argv[1:]
+at = os.path.join(repo, value)
+for spelled in (os.path.normpath, os.path.realpath):
+    if spelled(at) in (spelled(os.path.join(repo, rel)), spelled(os.path.join(main, rel))) or spelled(at).startswith(spelled(own) + os.sep):
+        sys.exit(0)
+known = [os.path.join(top, rel) for top in (repo, main)]
+sys.exit(0 if os.path.isdir(at) and any(os.path.isdir(k) and os.path.samefile(at, k) for k in known) else 1)' "$1" "$REPO" "$MAIN" "$HOOKS_REL" "$OWN_ROOT"
+}
+
+# set_config KEY VALUE: git uses VALUE from here on, or this fails with the reason on stderr. A key can be there more than once, and a worktree's own configuration
+# comes before the repository's.
+set_config() {
+  git -C "$REPO" config --replace-all "$1" "$2" || return 1
+  [ "$(git -C "$REPO" config --get "$1")" = "$2" ] || git -C "$REPO" config --worktree --replace-all "$1" "$2" || return 1
+  [ "$(git -C "$REPO" config --get "$1")" = "$2" ] && return 0
+  echo "  hmd init: something sets $1 after the repository's own configuration: git config --show-origin --get-all $1" >&2
   return 1
 }
 
 # ── CHAINING: capture the prior hooksPath BEFORE we take it over ───────────────
 # git resolves core.hooksPath relative to the repo root; the default is .git/hooks.
-PRIOR="$(git -C "$REPO" config --get core.hooksPath 2>/dev/null || true)"
+PRIOR="$(git -C "$REPO" config --type=path --get core.hooksPath 2>/dev/null || true)"
 # A refresh is for a repository that has hmd's hooks. Anybody else's setting, or none, stays as it is.
 if [ -n "$REFRESH_ONLY" ] && ! is_own_hooks "$PRIOR"; then exit 0; fi
 # On re-init our own dir is already the hooksPath — do NOT record ourselves as the
 # chain target (that would drop the real prior hooks and never self-chain). Keep the
-# chain we saved the first time.
+# chain we saved the first time: always an absolute path, so anything else was not saved here.
 if is_own_hooks "$PRIOR"; then
   PRIOR="$(git -C "$REPO" config --get heimdall.prevHooksPath 2>/dev/null || true)"
+  case "$PRIOR" in /*) ;; *) PRIOR="" ;; esac
   if is_own_hooks "$PRIOR"; then PRIOR=""; fi
 fi
 case "$PRIOR" in
@@ -293,7 +311,10 @@ case "$PRIOR" in
   /*) PRIOR_ABS="$PRIOR" ;;
   *)  PRIOR_ABS="$REPO/$PRIOR" ;;
 esac
-git -C "$REPO" config heimdall.prevHooksPath "$PRIOR_ABS"
+if ! set_config heimdall.prevHooksPath "$PRIOR_ABS"; then
+  echo "  hmd init: the git configuration could not be written; the hooks are not installed" >&2
+  exit 1
+fi
 
 # The absolute plugin bin dir embedded into the generated hooks so they run
 # STANDALONE from a git-hook process with no reliance on PATH or a plugin runtime.
@@ -568,7 +589,10 @@ if ! install_hooks "$HOOKS_DIR" || { [ -n "$TRUSTED" ] && [ -d "$MAIN/.git" ] &&
 fi
 
 # ── take over the hooksPath ───────────────────────────────────────────────────
-git -C "$REPO" config core.hooksPath "$HOOKS_PATH"
+if ! set_config core.hooksPath "$HOOKS_PATH"; then
+  echo "  hmd init: core.hooksPath could not be set; hmd's hooks are not active" >&2
+  exit 1
+fi
 [ -z "$REFRESH_ONLY" ] || exit 0
 
 # ── keep the transient local state out of the repo's own git noise ─────────────

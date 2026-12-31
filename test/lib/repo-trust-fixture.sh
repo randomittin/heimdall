@@ -125,4 +125,27 @@ fresh_clone() { # fresh_clone NAME: a clone as a person would make one
   ran_reset
 }
 
+# A session that nobody started with hmd's launcher: only hmd's hooks run.
+session_start() { # session_start REPO: every SessionStart command of hooks.json, in parallel like Claude Code. Prints what the session would be given.
+  python3 -I -B - "$ROOT" "$1" <<'PY'
+import concurrent.futures, json, os, subprocess, sys
+root, repo = sys.argv[1:]
+with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as handle:
+    groups = json.load(handle)["hooks"]["SessionStart"]
+# asyncRewake is the watch that waits for messages; "compact" is another kind of start
+commands = [hook["command"] for group in groups if group.get("matcher") != "compact" for hook in group["hooks"] if not hook.get("asyncRewake")]
+env = dict(os.environ, CLAUDE_PLUGIN_ROOT=root, CLAUDE_PROJECT_DIR=repo, HEIMDALL_NO_AUTOUPDATE="1", HEIMDALL_NO_CLEANUP="1", HMD_PAIR_WINDOW="0")
+event = json.dumps({"session_id": "direct", "cwd": repo, "hook_event_name": "SessionStart", "source": "startup"}).encode()
+def run(command):
+    return subprocess.run(["sh", "-c", command], cwd=repo, env=env, input=event, capture_output=True, timeout=90).stdout.decode("utf-8", "replace")
+with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
+    print("".join(pool.map(run, commands)))
+PY
+}
+agy_event() { # agy_event REPO CONVERSATION EVENT [PROMPT]: the same for Antigravity, where one hook command gets every event
+  python3 -I -B -c 'import json, sys
+print(json.dumps({"cwd": sys.argv[1], "conversationId": sys.argv[2], "source": "startup", "lastUserInput": sys.argv[3]}))' "$1" "$2" "${4:-}" \
+    | HEIMDALL_NO_STATUSLINE=1 HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0 "$ROOT/bin/heimdall-agy-hook" "$3"
+}
+
 finish() { printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" -eq 0 ]; exit $?; }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test/repo-trust-hooks.test.sh: `hmd init` and the commit gates in a repository that is not trusted, and what changes with a yes and with taking it back.
-# budget: 30  (why: real commits through real git hooks, each of which starts the gate runner)
+# budget: 60  (why: real commits through real git hooks, each of which starts the gate runner, and real session starts)
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -105,4 +105,57 @@ want    "hmd trust --revoke succeeds" test $? -eq 0
 want    "the repository's hooks are off again" test "$(hooks_path)" = "$HP"
 ran_reset; commit "$R" e.txt e
 wantnot "nothing of the repository runs" grep -qE '^(hook-|oracle)' "$RAN"
+
+echo "== a session that starts without the launcher =="
+# An archive can bring a .git/config that already names the folder, and an earlier version of hmd set it in every repository.
+IN_TREE=.heimdall/hooks
+own_folder() { case "$(hooks_path "$1")" in "$HEIMDALL_HOME"/*) own_hooks "$(hooks_path "$1")" ;; *) return 1 ;; esac; }
+point() { git -C "$1" config --replace-all core.hooksPath "$2"; }
+settle() { bash -c '. "$1" && hmd_repo_trust_settle "$2"' _ "$ROOT/bin/lib/hmd_repo_trust.sh" "$1" >"$W/out" 2>"$W/err"; }
+fresh_clone direct; D="$W/direct"; point "$D" "$IN_TREE"
+session_start "$D" >"$W/out" 2>"$W/err"
+want    "the repository's own hooks are switched off, hmd's are on" own_folder "$D"
+ran_reset; commit "$D" n.txt n
+want    "a commit lands" test $? -eq 0
+want    "and nothing of the repository has run" test ! -s "$RAN"
+fresh_clone agy; point "$W/agy" "$IN_TREE"; agy_event "$W/agy" c1 SessionStart >"$W/out" 2>"$W/err"
+want    "the same in Antigravity" own_folder "$W/agy"
+point "$W/agy" "$IN_TREE"; agy_event "$W/agy" c2 PreInvocation "look at the readme" >"$W/out" 2>"$W/err"
+want    "and at the first prompt of a conversation whose start it did not report" own_folder "$W/agy"
+
+ln -s "$IN_TREE" "$D/linked"
+for at in "./$IN_TREE" ".heimdall//hooks/" "src/../$IN_TREE" "$D/./$IN_TREE" linked; do
+  point "$D" "$at"; settle "$D"
+  want  "also when the setting spells it ${at#"$D"}" own_folder "$D"
+  want  "    and it is not put in the chain" test "$(git -C "$D" config --get heimdall.prevHooksPath)" = "$D/.git/hooks"
+done
+point "$D" .husky; git -C "$D" config --add core.hooksPath "$IN_TREE"; settle "$D"
+want    "also when the setting is there twice" own_folder "$D"
+point "$D" "$IN_TREE"; git -C "$D" config extensions.worktreeConfig true; git -C "$D" config --worktree core.hooksPath "$IN_TREE"; settle "$D"
+want    "also when it is a worktree's own" own_folder "$D"
+marker "$D/mine/pre-commit" planted; git -C "$D" config --worktree core.hooksPath "$IN_TREE"; git -C "$D" config heimdall.prevHooksPath mine; settle "$D"
+ran_reset; commit "$D" p.txt p
+wantnot "a chain hmd did not write is not followed" ran planted
+
+git -C "$D" config --worktree --unset-all core.hooksPath; point "$D" "$IN_TREE"; : > "$D/.git/config.lock"
+session_start "$D" >"$W/out" 2>"$W/err"
+want    "a session is told when they could not be switched off" grep -q '^\[heimdall\].*hooks.*hmd init' "$W/out"
+agy_event "$D" c4 SessionStart >"$W/out" 2>"$W/err"
+want    "in Antigravity too" grep -q '\[heimdall\].*hooks could not be switched off.*hmd init' "$W/out"
+init "$D"
+want    "hmd init fails then" test $? -eq 1
+want    "with the reason" grep -q 'config' "$W/err"
+wantnot "and does not say it is watching" grep -q 'is watching' "$W/out"
+rm -f "$D/.git/config.lock"
+
+for at in .husky ''; do
+  if [ -n "$at" ]; then point "$D" "$at"; else git -C "$D" config --unset-all core.hooksPath; fi
+  settle "$D"
+  want  "a setting that is not hmd's stays: ${at:-none}" test "$(hooks_path "$D")" = "$at"
+done
+fresh_clone yes; trust_repo "$W/yes"; point "$W/yes" "$IN_TREE"
+session_start "$W/yes" >"$W/out" 2>"$W/err"; agy_event "$W/yes" c3 SessionStart >"$W/out" 2>"$W/err"
+want    "a trusted repository keeps its own" test "$(hooks_path "$W/yes")" = "$IN_TREE"
+ran_reset; commit "$W/yes" t.txt t
+want    "and they run" ran hook-commit-msg
 finish

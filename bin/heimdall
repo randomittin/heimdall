@@ -278,6 +278,7 @@ if ! { [ -r "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" ] && . "$PLUGIN_DIR/bin/lib/
   hmd_repo_trust_fence() { return 0; }
   hmd_repo_trust_ask() { return 0; }
   hmd_repo_trust_hooks() { return 0; }
+  hmd_repo_trust_settle() { return 1; }
   hmd_repo_trust_cmd() { echo "  Error: hmd trust: bin/lib/hmd_repo_trust.sh is missing from $PLUGIN_DIR" >&2; return 1; }
 fi
 
@@ -4899,14 +4900,14 @@ case "$HMD_BACKEND" in
 esac
 
 # _hmd_repo_trust_settle: the person's answer for this repository, asked for while there is none, as REPO_TRUSTED=1 or 0 for this launch. Not trusted: git takes its
-# hooks from hmd and not from the repository (an earlier version may have switched those on), and one line says what is left out (not on a restart's relaunch).
+# hooks from hmd and not from the repository (hmd_repo_trust_settle, which a session start without this launcher runs too), and one line says what is left out (not on
+# a restart's relaunch).
 REPO_TRUSTED=0
 _hmd_repo_trust_settle() {
   hmd_repo_trust_ask "$WORK_DIR"
   unset HMD_TRUST_ASKED
   REPO_TRUSTED=0
-  if hmd_repo_trusted "$WORK_DIR"; then REPO_TRUSTED=1; return 0; fi
-  hmd_repo_trust_hooks "$WORK_DIR"
+  if hmd_repo_trust_settle "$WORK_DIR"; then REPO_TRUSTED=1; return 0; fi
   [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || hmd_repo_trust_note "$WORK_DIR"
 }
 

@@ -8,6 +8,8 @@
 #   hmd_repo_trust_ask DIR       the launcher's question, at a terminal, while there is no answer. Never fails; ask hmd_repo_trusted for the outcome.
 #                                HMD_REPO_TRUST_SHOWN=1 once the question has been on the screen.
 #   hmd_repo_trust_hooks DIR     hooks hmd installed in that repository move to where the answer puts them. Nothing else is touched. Never fails.
+#   hmd_repo_trust_settle DIR    the start of a session, with the launcher or without it. 0: trusted, nothing is touched. Not trusted: git no longer takes its hooks from
+#                                the folder hmd uses in a trusted repository, which this one's configuration or an earlier version may have switched on: 1, or 2 when that failed.
 #   hmd_repo_trust_new DIR       a yes for a repository hmd has just made, while it is still empty. Never fails.
 #   hmd_repo_trust_moved DIR OLD the answer for OLD (as hmd_repo_trust_where gave it) follows a repository hmd has just renamed to DIR. Never fails.
 #   hmd_repo_trust_cmd [ARG]     `hmd trust`
@@ -32,11 +34,20 @@ hmd_repo_trust_new() { _hmd_repo_trust grant --repo "$1" --source new 2>/dev/nul
 
 hmd_repo_trust_moved() { _hmd_repo_trust moved --repo "$1" --from "$2" 2>/dev/null || return 0; }
 
-hmd_repo_trust_hooks() {   # heimdall-init knows where that is
+_hmd_repo_trust_refresh() {   # heimdall-init knows where the hooks go
   local init="$_HMD_REPO_TRUST_LIB/../heimdall-init"
   [ -x "$init" ] || return 0
-  ( cd "$1" && "$init" --refresh-hooks >/dev/null ) || printf '  hmd: the git hooks could not be refreshed; run: hmd init\n' >&2
-  return 0
+  ( cd "$1" && "$init" --refresh-hooks >/dev/null ) && return 0
+  printf '  hmd: the git hooks could not be refreshed; run: hmd init\n' >&2
+  return 1
+}
+
+hmd_repo_trust_hooks() { _hmd_repo_trust_refresh "$1" || return 0; }
+
+hmd_repo_trust_settle() {
+  if hmd_repo_trusted "$1"; then return 0; fi
+  _hmd_repo_trust_refresh "$1" || return 2
+  return 1
 }
 
 hmd_repo_trust_ask() {
