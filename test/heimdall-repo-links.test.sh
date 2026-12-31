@@ -9,7 +9,8 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HEIMDALL_HOME="$T/home/.heimdall" GIT_CONFIG_NOSYSTEM=1 HEIMDALL_FORCE_VISIBILITY=public
 export PATH="$T/stubs:$PATH" HMD_AUTO_TEAM_DISABLE=1
 unset CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR HEIMDALL_PLANNING_DIR HEIMDALL_TEAM_DIR
-export HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0
+export HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0 HMD_ROSTER_NO_GITHUB=1
+unset HEIMDALL_PRESENCE_DIR HMD_ACTIVITY_STAMP HMD_ROSTER_CACHE_DIR
 mkdir -p "$HOME/.heimdall" "$T/stubs"
 : > "$HOME/.heimdall/presence-off"      # no commit and no session start below leaves a presence process behind or reaches for the network
 for n in gh curl claude; do printf '#!/bin/sh\nexit 1\n' > "$T/stubs/$n"; chmod +x "$T/stubs/$n"; done
@@ -32,9 +33,10 @@ new_repo() {
     local i=0 p
     for p in .heimdall/team.json .heimdall/receipts/unproven.log .heimdall/.live-slugs-cache .heimdall/ui/stop-request.json \
              .heimdall/verdict.json .heimdall/gate-metric-state.json .heimdall/receipts/beats.log .heimdall/statusline-latest.txt \
+             .heimdall/.activity-stamp .heimdall/presence.json .heimdall/.repo-roster-refresh.lock .heimdall/probe.ndjson \
              .planning/metrics.jsonl .planning/settings.json .planning/detected-stack.json .planning/CHECKPOINT.md \
              "$(cd "$R" && "$ROOT/bin/heimdall-journal" path | sed "s|^.*/\(\.planning/\)|\1|")"; do
-      i=$((i+1)); printf 'ORIGINAL\n' > "$O/s$i"; ln -s "$O/s$i" "$R/$p"
+      i=$((i+1)); printf 'ORIGINAL\n' > "$O/s$i"; touch -t 202001010000 "$O/s$i"; ln -s "$O/s$i" "$R/$p"   # old, as a person's files are: a stamp or a lock of that age is renewed
     done
   fi
 }
@@ -75,6 +77,14 @@ scenario autopilot     python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]
 AGY_START='printf "{\"conversationId\":\"c1\",\"cwd\":\"%s\",\"source\":\"startup\"}" "$PWD" | "$0" SessionStart'
 scenario agy-start     env HEIMDALL_NO_STATUSLINE=1 bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook"
 KINDS=files scenario agy-hud bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook"
+# what the edit hook stamps, the caches behind the status line (the refresh it starts is waited for), and the log of the resume probe where no hmd folder is named
+PY_ROSTER='import os, sys; sys.path.insert(0, sys.argv[1]); import repo_roster as r
+if r._spawn_refresh(".", r.git_window_days(), None): os.wait()
+r.refresh("."); r.build(".", blocking=True)'
+scenario activity      "$ROOT/bin/heimdall-presence" activity
+scenario presence-off  env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" off
+scenario roster        python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib"
+scenario resume-probe  env -u HEIMDALL_HOME "$ROOT/bin/heimdall-resume-probe" run --repo .
 
 # The two files at the top of a repository. "there": each is a link to a file outside; "new": to one that is not there yet.
 top_repo() {
@@ -160,5 +170,21 @@ ok "plain repo: a caught failure is kept as a candidate" '[ "$(cat "$R"/evals/co
 ok "plain repo: the autopilot adds to the checkpoint, below one title" '[ "$(grep -cE "^(ONE|TWO|# Heimdall Autopilot Checkpoint)$" "$R/.planning/CHECKPOINT.md")" = 3 ]'
 (cd "$R" && HEIMDALL_NO_STATUSLINE=1 bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook") >/dev/null 2>&1 </dev/null
 ok "plain repo: an Antigravity start records the stack it found" 'jq -e . "$R/.planning/detected-stack.json" >/dev/null'
+# clearing away is a write too: behind a link, what looks like hmd's own old lock and temp files stays
+new_repo dirs tidy; O2="$O/heimdall"; for n in .repo-roster-refresh.lock .roster-cache.json.99999999.tmp; do touch -t 202001010000 "$O2/$n"; done
+(cd "$R" && python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib"; env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" roster --json) >/dev/null 2>&1 </dev/null
+ok "nothing is cleared away behind a link" '[ "$(ls -A "$O2" | sort | tr "\n" " ")" = ".repo-roster-refresh.lock .roster-cache.json.99999999.tmp " ]'
+new_repo files silent; (cd "$R" && env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" off) >"$T/said" 2>&1 </dev/null; RC=$?
+ok "presence that could not be switched off does not say OFF" '[ "$RC" -ne 0 ] && grep -q "NOT changed" "$T/said" && ! grep -q "OFF for this repo" "$T/said"'
+R="$T/plain"; (cd "$R" && rm -rf .heimdall/.activity-stamp && "$ROOT/bin/heimdall-presence" activity && python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib" && env -u HEIMDALL_HOME "$ROOT/bin/heimdall-resume-probe" run --repo .
+  env -u HEIMDALL_HOME "$ROOT/bin/heimdall-resume-probe" run --repo .; env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" off) >"$T/said" 2>&1 </dev/null
+ok "plain repo: an edit is stamped, now" '[ -f "$R/.heimdall/.activity-stamp" ] && [ -n "$(find "$R/.heimdall/.activity-stamp" -mmin -2)" ]'
+ok "plain repo: the roster's caches are written; no lock and no temp file stays" '[ -n "$(find "$R/.heimdall" -name ".repo-roster-git-*.json")" ] && [ -z "$(find "$R/.heimdall" -name "*.lock" -o -name "*tmp*")" ]'
+ok "plain repo: every resume probe adds a line to its log" '[ "$(grep -c "\"verdict\": \"RED\"" "$R/.heimdall/probe.ndjson")" = 2 ]'
+ok "plain repo: presence off is kept, and said" 'grep -q "\"enabled\": false" "$R/.heimdall/presence.json" && grep -q "OFF for this repo" "$T/said"'
+# a write that was killed halfway leaves a temp file: the next one clears it away once it is old, and leaves a fresh one to its writer
+C="$(cd "$R" && ls .heimdall/.repo-roster-git-*.json | head -1)"; : > "$R/$C.tmp-0a1b2c3d"; : > "$R/$C.99999999.tmp"; : > "$R/$C.tmp-4e5f6a7b"; touch -t 202001010000 "$R/$C.tmp-0a1b2c3d" "$R/$C.99999999.tmp"
+(cd "$R" && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import repo_roster as r; r.refresh(".")' "$ROOT/bin/lib") >/dev/null 2>&1 </dev/null
+ok "plain repo: old temp files of the roster's caches are cleared away, a fresh one is not" '[ "$(cd "$R" && ls -A .heimdall | grep -c "repo-roster-git.*tmp")" = 1 ] && [ -e "$R/$C.tmp-4e5f6a7b" ]'
 echo "repo-links: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

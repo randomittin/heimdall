@@ -38,7 +38,8 @@ real history is in git:
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you. The same holds in Antigravity, where the notes,
     settings, `CLAUDE.md` and rules of a repository that is not trusted are now left out (your own memory and `~/.claude/CLAUDE.md` stay).
   - hmd's own lines about a quota stop or a settings override show what a repository's file says only in the form it should have, or quoted on one line.
-  - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so.
+  - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so. What hmd leaves in a
+    repository by itself (receipts, verdicts, notes, stamps, caches, logs) keeps to the same rule.
   - `hmd route` asks only the `heimdall-fallback` installed with it, never another one on `PATH`.
   - The end-of-turn checks start hmd's own `heimdall-agents` and `heimdall-deadcode`, never files of those names in the open repository.
 

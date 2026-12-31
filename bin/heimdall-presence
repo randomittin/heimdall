@@ -244,10 +244,17 @@ _repo_nofiles() {   # the --no-files sub-toggle: present, but file detail withhe
   local c; c="$(<"$PRES_STATE_FILE")" 2>/dev/null || return 1
   [[ "$c" =~ \"files\"[[:space:]]*:[[:space:]]*false ]]
 }
-_write_pres_state() {   # atomic write of presence.json (gitignored; non-secret).
-  mkdir -p "$PRES_STATE_DIR" 2>/dev/null || true
-  local tmp="$PRES_STATE_FILE.tmp.$$"
-  printf '%s\n' "$1" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PRES_STATE_FILE" 2>/dev/null
+# _put_state NAME: stdin becomes that file of the state folder, in one step. A repository can bring .heimdall, or a file in it, as a link: then nothing is written
+# (bin/lib/hmd_nofollow_write.py). A HEIMDALL_PRESENCE_DIR is the person's own word, so only the file in it is looked at.
+_put_state() {
+  local root="${PRES_STATE_DIR%/.heimdall}" rel=.heimdall
+  if [ -n "${HEIMDALL_PRESENCE_DIR:-}" ]; then root="$PRES_STATE_DIR"; rel=""; mkdir -p "$root" 2>/dev/null || return 1; fi
+  "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$LIB/hmd_nofollow_write.py" write --root "$root" --rel "$rel" --name "$1" --mode 666 2>/dev/null
+}
+_write_pres_state() {   # presence.json (gitignored; non-secret), for the verbs `on` and `off`: who is told OFF has to be off
+  printf '%s\n' "$1" | _put_state presence.json && return 0
+  printf 'presence: NOT changed — %s could not be written (is it, or its folder, a link?)\n' "$PRES_STATE_FILE" >&2
+  exit 1
 }
 
 # The one-time opt-in HINT throttle. When the dev is UNDECIDED and we cannot prompt (a
@@ -279,9 +286,9 @@ _cp_hint_throttled() {
 # beats stop. HMD_ACTIVITY_STAMP overrides the path (tests); HMD_ACTIVITY_TS overrides the value.
 _activity_stamp_path() { printf '%s' "${HMD_ACTIVITY_STAMP:-$PRES_STATE_DIR/.activity-stamp}"; }
 _bump_activity_stamp() {
-  local st; st="$(_activity_stamp_path)"
-  mkdir -p "$(dirname "$st")" 2>/dev/null || true
-  : > "$st" 2>/dev/null || true
+  if [ -z "${HMD_ACTIVITY_STAMP:-}" ]; then _put_state .activity-stamp </dev/null || true; return 0; fi
+  mkdir -p "$(dirname "$HMD_ACTIVITY_STAMP")" 2>/dev/null || true
+  : > "$HMD_ACTIVITY_STAMP" 2>/dev/null || true
 }
 # epoch-seconds mtime of $1 (macOS `stat -f %m` / GNU `stat -c %Y`); empty if absent.
 _stamp_mtime() { [ -f "$1" ] || return 0; stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || true; }
@@ -307,7 +314,7 @@ _stamp_mtime() { [ -f "$1" ] || return 0; stat -f %m "$1" 2>/dev/null || stat -c
 _ROSTER_TMP_ORPHAN_AGE_S=120   # matches repo_roster.py's _TMP_ORPHAN_AGE_S
 _reap_roster_cache_tmps() {
   local dir="${1:-$PRES_STATE_DIR}"
-  [ -n "${dir:-}" ] && [ -d "$dir" ] || return 0
+  [ -n "${dir:-}" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
   (
     shopt -s nullglob
     local base="$dir/.roster-cache.json" f name middle mtime age pid now

@@ -73,6 +73,16 @@ for room in range(400, 9000, 50):
 assert cut
 PY
 
+echo "== the resume probe =="
+{ printf '{\n  "checkpoint_ts": "x",\n  "head": "0",\n  "answers": [\n'
+  for id in in_progress gated_decisions held_branches unpushed open_warnings refuted_claims words_of_the_repository; do
+    printf '    {"id": "%s", "label": "l", "layer": "checkpoint", "digest": "00", "answer_len": 1},\n' "$id"
+  done; printf '  ]\n}\n'; } > "$R/.planning/RESUME-KEY.json"
+"$ROOT/bin/heimdall-resume-probe" run --repo "$R" >"$W/out" 2>&1 </dev/null
+want    "it names what was lost" has "- in_progress"
+wantnot "a category the repository made up is not named" has words_of_the_repository
+rm -f "$R/.planning/RESUME-KEY.json"
+
 echo "== files hmd quotes from =="
 # Whoever wrote the repository wrote these too. What hmd says about them is one line of its own words.
 cat > "$R/.planning/QUOTA-STOP.json" <<'JSON'

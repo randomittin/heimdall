@@ -85,9 +85,10 @@ _key_str() { # <keyfile> <name> -> first matching string value
   sed -n "s/^[[:space:]]*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -1
 }
 
-_key_answers() { # <keyfile> -> id|layer|digest|len per line
+_key_answers() { # <keyfile> -> id|layer|digest|len per line, for the categories there are: the file comes with the repository, and its ids are printed
+  local known; known="$(printf '%s|' $RC_IDS)"; known="${known%|}"
   sed -n 's/^[[:space:]]*{"id": "\([a-z_]*\)", "label": "[^"]*", "layer": "\([a-z-]*\)", "digest": "\([0-9a-f]*\)", "answer_len": \([0-9]*\)}.*/\1|\2|\3|\4/p' \
-    "$1" 2>/dev/null
+    "$1" 2>/dev/null | grep -E "^($known)\|"
 }
 
 _key_index() { # <keyfile> -> present|entries
@@ -251,12 +252,12 @@ ANSWERS
 # ── the log: the streak IS the receipt ──────────────────────────────────────────
 
 _log_append() { # <repo> <verdict>
-  local repo="$1" verdict="$2" home log
+  local repo="$1" verdict="$2" root="$1" rel=".heimdall" log
   # A repo that does not exist gets no log directory conjured for it.
   [ -d "$repo" ] || return 0
-  home="$(rc_home "$repo")"
-  mkdir -p "$home" 2>/dev/null || return 0
+  if [ -n "${HEIMDALL_HOME:-}" ]; then root="$HEIMDALL_HOME"; rel=""; mkdir -p "$root" 2>/dev/null || return 0; fi
   log="$(rc_log_path "$repo")"
+  # Never through a link: without a HEIMDALL_HOME the log lies in the repository, like the store rc_notes_read reads.
   # Ids and layers only — never answer text. The log is a receipt, not a second
   # copy of the knowledge, and it must stay safe to read anywhere.
   printf '{"ts": %s, "utc": "%s", "verdict": "%s", "graded": %s, "recovered": %s, "misses": "%s", "head": "%s"}\n' \
@@ -265,7 +266,7 @@ _log_append() { # <repo> <verdict>
     "$verdict" "$GRADED" "$RECOVERED" \
     "$(rc_json_esc "$(printf '%s' "$MISS_IDS" | sed -e 's/ $//')")" \
     "$(rc_json_esc "$CUR_HEAD")" \
-    >> "$log" 2>/dev/null || return 0
+    | python3 -I "$_RC_LIB_DIR/hmd_nofollow_write.py" append --root "$root" --rel "$rel" --name "${log##*/}" --mode 666 2>/dev/null || return 0
 }
 
 _green_streak() { # <repo> -> consecutive GREENs counting back from the latest run
