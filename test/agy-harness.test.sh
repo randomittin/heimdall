@@ -784,6 +784,10 @@ HEX_B_OUT="$(PATH="$ISO_PATH" HMD_AGY_BIN="$STUBBIN/agy" STUB_AGY_ARGV="$EXEC_AR
   "$BIN/hmd-exec" -b agy run -p "short b" 2>/dev/null)"
 mkdir -p "$SS_HUD_REPO/.planning"
 printf '{"parallelism":{"max_agents":8},"governance":"hierarchical"}\n' > "$SS_HUD_REPO/.planning/settings.json"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+git -C "$SS_HUD_REPO" init -q   # a repository's settings reach a session once it is trusted (before that: test/repo-trust-session.test.sh)
+HOME="$WORK/fakehome" HEIMDALL_HOME="$SS_HUD_HOME" trust_repo "$SS_HUD_REPO" || bad "the scenario's repository could not be trusted"
 STANDALONE_SS="$(printf '{"hookEventName":"SessionStart","conversationId":"conv-standalone-1","source":"startup","cwd":"%s"}\n' "$SS_HUD_REPO" \
   | HEIMDALL_HOME="$SS_HUD_HOME" HOME="$WORK/fakehome" HEIMDALL_AGY_CLI_CONFIG="$WORK/ss-agy-cfg.json" \
     python3 "$BIN/heimdall-agy-hook" SessionStart)"
@@ -964,8 +968,6 @@ CB_ALOG="$CB_ROOT/agy.log"
 mkdir -p "$CB_HOME" "$CB_HH" "$CB_WS/.planning" "$CB_STUB"
 touch "$CB_HH/setup-done"
 git -C "$CB_WS" init -q
-# shellcheck source=test/lib/trust-repo.sh
-. "$REPO/test/lib/trust-repo.sh"
 HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" trust_repo "$CB_WS"
 git -C "$CB_WS" config user.email "cb@test.local"
 git -C "$CB_WS" config user.name "CB Test"
