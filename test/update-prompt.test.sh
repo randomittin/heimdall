@@ -350,7 +350,7 @@ ONBOARD_DRIVER='cd "'"$REPO"'"; HEIMDALL_LIB_ONLY=1 bash -c "source ./bin/heimda
 OUT7_PIPE="$(eval "$ONBOARD_DRIVER" 2>&1)"
 # TTY (pty via `script`): orientation prose MUST appear and name the demo.
 if command -v script >/dev/null 2>&1; then
-  OUT7_TTY="$(script -q /dev/null bash -c "$ONBOARD_DRIVER" 2>&1)"
+  OUT7_TTY="$(script -q /dev/null bash -c "$ONBOARD_DRIVER" </dev/null 2>&1)"   # a stdin of its own: macOS script refuses a socket
 else
   OUT7_TTY=""   # no pty tool → skip the TTY half gracefully
 fi

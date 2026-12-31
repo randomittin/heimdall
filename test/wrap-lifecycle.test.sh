@@ -566,7 +566,8 @@ fi
 
 # THE TTY HALF OF THE SAME PAIR. Under a real pty, a bare invocation wraps and a
 # `-p` invocation still passes through. Without both halves 4g/4h could pass for
-# the wrong reason (a shim that never wraps anything).
+# the wrong reason (a shim that never wraps anything). script(1) gets a stdin of its own:
+# on macOS it refuses a socket, which is what a suite inherits from a run an agent's shell started.
 if command -v script >/dev/null 2>&1; then
   R4c="$(new_repo shimtty)"
   git -C "$R4c" commit -qm init --allow-empty >/dev/null 2>&1
@@ -575,7 +576,7 @@ if command -v script >/dev/null 2>&1; then
     HOME="$WORK/fakehome" HEIMDALL_HOME="$WORK/fakehome/.heimdall" \
     PATH="$SHIMDIR:$TOOLBIN:$PATH" HMD_TOOL_OUT="$TOOL_OUT" HMD_STUB_OUT="$STUB_OUT" \
     HEIMDALL_NO_INTRO=1 \
-    perl -e 'alarm 60; exec @ARGV or exit 127' -- script -q /dev/null "$SHIM" ) >/dev/null 2>&1
+    perl -e 'alarm 60; exec @ARGV or exit 127' -- script -q /dev/null "$SHIM" </dev/null ) >/dev/null 2>&1
   if has_hooks "$R4c"; then
     ok "4i under a real TTY a bare invocation DOES wrap (the shim's whole point)"
   else
@@ -588,7 +589,7 @@ if command -v script >/dev/null 2>&1; then
     HOME="$WORK/fakehome" HEIMDALL_HOME="$WORK/fakehome/.heimdall" \
     PATH="$SHIMDIR:$TOOLBIN:$PATH" HMD_TOOL_OUT="$TOOL_OUT" HMD_STUB_OUT="$STUB_OUT" \
     HEIMDALL_NO_INTRO=1 \
-    perl -e 'alarm 60; exec @ARGV or exit 127' -- script -q /dev/null "$SHIM" -p hello ) >/dev/null 2>&1
+    perl -e 'alarm 60; exec @ARGV or exit 127' -- script -q /dev/null "$SHIM" -p hello </dev/null ) >/dev/null 2>&1
   if [ ! -e "$R4d/.heimdall/hooks" ]; then
     ok "4j even ON a TTY, -p passes through unwrapped (a pipe is automation)"
   else
