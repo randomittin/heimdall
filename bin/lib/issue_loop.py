@@ -52,6 +52,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_repo_git
 import issue_queue  # piece (b); sibling on sys.path
 
 # ── evidence discovery seam (soft-import, like telemetry below) ───────────────
@@ -461,7 +462,7 @@ def _changed_file_count(repo):
     `git status --porcelain`. Returns None on a git failure (unknown — never a fake 0)."""
     try:
         proc = subprocess.run(
-            ["git", "-C", repo, "status", "--porcelain"],
+            ["git", "-C", repo, "status", "--porcelain"], env=hmd_repo_git.environment(repo),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
     except OSError:

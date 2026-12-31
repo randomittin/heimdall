@@ -220,7 +220,9 @@ def settings_path():
 
 def git_env():
     """The environment of every git this tool asks: no GIT_* variable (a session's environment is the repository's to set, and GIT_DIR or GIT_INDEX_FILE would make git answer about another repository) and English messages (an answer is read from one)."""
-    env = dict((key, value) for key, value in os.environ.items() if not key.startswith("GIT_"))
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import hmd_repo_git
+    env = hmd_repo_git.reading(dict((key, value) for key, value in os.environ.items() if not key.startswith("GIT_")))
     env["LC_ALL"] = "C"
     return env
 

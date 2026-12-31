@@ -19,6 +19,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hmd_repo_git  # noqa: E402
 
 CONTEXT_BRANCH = "hmd/context"
 WORKLOG_PATH = "worklog.json"
@@ -37,7 +41,7 @@ def read_worklog(repo=None, *, branch=CONTEXT_BRANCH, path=WORKLOG_PATH, timeout
         return {"available": False, "reason": "not_a_repo"}
     try:
         proc = subprocess.run(
-            ["git", "-C", repo, "show", "%s:%s" % (branch, path)],
+            ["git", "-C", repo, "show", "%s:%s" % (branch, path)], env=hmd_repo_git.reading(),
             capture_output=True, text=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:

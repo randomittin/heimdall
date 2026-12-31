@@ -2287,26 +2287,28 @@ def _scan_git_quick(repo_dir):
     if not repo_dir or not os.path.isdir(os.path.join(repo_dir, ".git")) and not os.path.isfile(os.path.join(repo_dir, ".git")):
         return out
     try:
-        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
+        import hmd_repo_git
+        env = hmd_repo_git.environment(repo_dir)        # git starts nothing for this that a repository nobody trusts names in its settings
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if r.returncode == 0 and r.stdout.strip():
             out["branch"] = r.stdout.strip()
-        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if r.returncode == 0 and r.stdout.strip():
             out["head_sha"] = r.stdout.strip()
         for cand in ("main", "master"):
-            rv = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{cand}"], capture_output=True, timeout=3)
+            rv = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{cand}"], env=env, capture_output=True, timeout=3)
             if rv.returncode == 0:
                 out["base_branch"] = cand
                 break
         else:
             out["base_branch"] = out["branch"]
-        mb = subprocess.run(["git", "-C", repo_dir, "merge-base", out["base_branch"], "HEAD"], capture_output=True, text=True, timeout=3)
+        mb = subprocess.run(["git", "-C", repo_dir, "merge-base", out["base_branch"], "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if mb.returncode == 0:
             out["merge_base"] = mb.stdout.strip()
-        ah = subprocess.run(["git", "-C", repo_dir, "rev-list", "--count", f"{out['base_branch']}..HEAD"], capture_output=True, text=True, timeout=3)
+        ah = subprocess.run(["git", "-C", repo_dir, "rev-list", "--count", f"{out['base_branch']}..HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if ah.returncode == 0 and ah.stdout.strip().isdigit():
             out["commits_ahead_of_main"] = int(ah.stdout.strip())
-        st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=3)
+        st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], env=env, capture_output=True, text=True, timeout=3)
         if st.returncode == 0 and st.stdout:
             files = [ln[3:] if len(ln) > 3 else ln for ln in st.stdout.splitlines() if ln.strip()]
             out["uncommitted_count"] = len(files)

@@ -243,7 +243,7 @@ cmd_add() {
     printf '%s\n' "$file"
     return 0
   fi
-  if ! { . "$BIN_DIR/lib/hmd_repo_trust.sh" && hmd_repo_trusted "$top"; } 2>/dev/null; then
+  if ! { . "$BIN_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$top" && [ "$HMD_REPO_GIT" = trusted ]; } 2>/dev/null; then
     echo "heimdall-journal: add: entry written, not committed: this repository is not trusted, so hmd commits nothing here by itself. To allow it: hmd trust" >&2
     printf '%s\n' "$file"
     return 0

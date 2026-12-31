@@ -9,7 +9,8 @@ settings. Whoever types a git command there has decided to run it; a command hmd
                          and nothing is asked first, so a status line can afford it. Nothing is written and nothing is fetched.
   environment(DIR, ENV)  for every other command, in the repository that holds DIR. Trusted (hmd_repo_trust.py): as the person set it up; only a missing object is
                          not fetched along the way. Not trusted: what that repository's own settings name is off, or the person's own setting is back in its place.
-  hmd_repo_trust.sh, hmd_repo_git DIR   the same for a shell script and all it starts
+                         ASKED is for a command the person has asked for (`hmd land`): the same, but a missing object may be fetched.
+  hmd_repo_trust.sh, hmd_repo_git DIR [asked]   the same for a shell script and all it starts
 
 Both return a whole environment (ENV, this process's by default, with the changes made). Being the environment and not options, it reaches every git command further
 down, those of other programs (gitleaks) and those git itself starts in a submodule included. GIT_CONFIG_PARAMETERS is where git keeps its own -c options; a -c of the
@@ -17,10 +18,10 @@ command itself is added behind it and still counts. A command that prints a patc
 
 WHAT IS SWITCHED OFF. Some settings have one name and are always overridden (ALWAYS). The others are called whatever the repository likes, so git is asked what is set,
 and by whom: system, global and command line are the person's, all the rest is the repository's, files it includes too (NAMED says what takes the place of each). A
-submodule has settings of its own, which nobody has looked at, so git does not look into submodules here. When git cannot say what is set, or a name cannot be written
+submodule has settings of its own, which nobody has looked at, so git does not look into its files here, only at the commit it is on. When git cannot say what is set, or a name cannot be written
 as an override, there is no safe way to run git in that repository, and with the environment returned then every git command fails (REFUSE).
 
-Command line: hmd_repo_git.py DIR prints that environment's difference to its own as lines for a shell to evaluate; the last one sets HMD_REPO_GIT to trusted or held.
+Command line: hmd_repo_git.py DIR [asked] prints that environment's difference to its own as lines for a shell to evaluate; the last one sets HMD_REPO_GIT to trusted or held.
 Python 3.7+, standard library only.
 """
 import glob
@@ -39,7 +40,7 @@ OURS = "hmd.repository"          # in front of the overrides: the repository the
 REFUSE = "'"                     # not a list of options, so git stops with an error, whatever the command
 GIT_WAIT_S = 5
 ALWAYS = (("core.fsmonitor", ""), ("log.showSignature", "false"), ("gc.auto", "0"), ("maintenance.auto", "false"), ("protocol.ext.allow", "never"),
-          ("diff.ignoreSubmodules", "all"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false"))
+          ("diff.ignoreSubmodules", "dirty"), ("diff.submodule", "short"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false"))
 NO_HOOKS = ("core.hooksPath", "/dev/null")
 THE_PERSON = ("system", "global", "command")
 # What a repository's settings may name, and what git gets instead when the person has set nothing there. Section and variable are in lower case, as git lists them.
@@ -69,14 +70,15 @@ def reading(env=None):
     return env
 
 
-def environment(path, env=None):
+def environment(path, env=None, asked=False):
     env = dict(os.environ if env is None else env)
     given = _theirs_alone(env)          # without what was made for another repository, or for this one before it was trusted
     if env.pop("GIT_CONFIG_PARAMETERS", "") != given and not env.get("GIT_ALLOW_PROTOCOL"):
         env.pop("GIT_ALLOW_PROTOCOL", None)
     if given:
         env["GIT_CONFIG_PARAMETERS"] = given
-    env["GIT_NO_LAZY_FETCH"] = "1"
+    if not asked:
+        env["GIT_NO_LAZY_FETCH"] = "1"
     repo = trust.locate(path)
     if repo is None or trust.answer(path)[0]:
         return env
@@ -87,7 +89,7 @@ def environment(path, env=None):
     except (OSError, ValueError, subprocess.SubprocessError, Unsure):
         env["GIT_CONFIG_PARAMETERS"] = REFUSE
         return env
-    if partial and not gate.git_stops_lazy_fetch():
+    if partial and not asked and not gate.git_stops_lazy_fetch():
         env.setdefault("GIT_ALLOW_PROTOCOL", "")      # an older git fetches a missing object whatever it is told, unless there is no way to
     return env
 
@@ -179,12 +181,12 @@ def _overrides(repo, cwd, env):
     if any(HELPER.match(key) for key, _ in theirs):     # a list: an empty entry clears it, then come the person's again
         out += [(key, "") for key in dict.fromkeys(key for key, _ in theirs if HELPER.match(key))] + [entry for entry in mine if HELPER.match(entry[0])]
     names = [SUBMODULE.match(key).group(1) for key, _ in theirs + _submodules(repo, cwd, env) if SUBMODULE.match(key)]
-    out += [(name + "ignore", "all") for name in dict.fromkeys(names)]
+    out += [(name + "ignore", "dirty") for name in dict.fromkeys(names)]
     return list(dict.fromkeys(out)), any(gate.PROMISOR_KEY.match(key) for key, _ in theirs)
 
 
 def main(argv):
-    now = environment(argv[0] if argv else ".")
+    now = environment(argv[0] if argv else ".", asked=argv[1:] == ["asked"])
     for name in VARIABLES:
         if now.get(name) != os.environ.get(name):
             print("export %s=%s" % (name, shlex.quote(now[name])) if name in now else "unset %s" % name)

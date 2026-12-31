@@ -371,12 +371,7 @@ def run_session_end_sweep(repo_dir, session_id=""):
         and not os.path.exists(os.path.join(repo_dir, ".superx-no-autocommit"))
         and os.path.exists(os.path.join(repo_dir, ".git"))
     ):
-        try:
-            st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
-            if st.stdout.strip():
-                _run_best_effort("bin/heimdall-autocommit", ["session-end checkpoint"], repo_dir, timeout_s=12)
-        except Exception:
-            _ = None
+        _run_best_effort("bin/heimdall-autocommit", ["session-end checkpoint"], repo_dir, timeout_s=12)
 
     _run_best_effort("bin/parallelism-tracker", ["grade"], repo_dir, timeout_s=5)
     _run_best_effort("bin/verify-edits", ["--quick"], repo_dir, timeout_s=10)

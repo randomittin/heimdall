@@ -114,6 +114,7 @@ _qs_scan_git() { # <repo>
   QS_BRANCH="unknown"; QS_HEAD="none"; QS_BASE="main"; QS_MERGE_BASE=""
   QS_AHEAD=0; QS_UNCOMMITTED_COUNT=0; QS_UNCOMMITTED_FILES=""; QS_EPHEMERAL="false"
 
+  . "$QS_LIB_DIR/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 0
 
   QS_BRANCH="$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"

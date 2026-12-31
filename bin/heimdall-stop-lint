@@ -266,6 +266,7 @@ STATE_TOOL="$HERE/heimdall-state"
 if ! . "$HERE/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
   hmd_repo_trusted() { return 1; }
   hmd_repo_trust_note() { return 0; }
+  hmd_repo_git() { export GIT_CONFIG_PARAMETERS="'"; }   # nor can git be kept from starting what the repository names: it does not run
 fi
 
 # repo_relpath <abs-file> → prints the path relative to $REPO and returns 0 when
@@ -316,6 +317,7 @@ else
   # Everything a push would ship (see SINCE THE LAST PUSH in the header): the diff against what the remote already has, plus the
   # uncommitted work. The base is the first of @{u}, origin/<branch>, the last full green sweep's HEAD that resolves.
   MODE="since-push"
+  hmd_repo_git "$REPO"
   TOP="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" \
     || { say "--since-push needs a git work tree and $REPO is not one - nothing linted"; exit 0; }
   TOP="$(cd "$TOP" && pwd -P)"

@@ -466,8 +466,12 @@ def state_file_tracked_reason(repo_dir, timeout_s=5):
     Read-only: the index is never touched, so a tracked record stays tracked and is simply never woken from.
     """
     import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import hmd_repo_git
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = hmd_repo_git.reading({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
     env["LC_ALL"] = "C"
     argv = ["git", "-c", "core.fsmonitor=false", "-C", repo_dir, "ls-files", "--error-unmatch", "--", ":(icase).planning/QUOTA-STOP.json"]
     try:

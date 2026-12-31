@@ -188,7 +188,8 @@ rc_ctx_branch() { # <repo>
   sha="$(git -C "$repo" rev-parse --verify --quiet refs/heads/hmd/context 2>/dev/null)"
   [ -n "$sha" ] || return 0
   RC_CB_PRESENT=yes; RC_CB_HEAD="$sha"
-  wl="$(git -C "$repo" show refs/heads/hmd/context:worklog.json 2>/dev/null)"
+  # what is missing is missing: git fetches nothing for this, and so starts nothing the repository names (git before 2.44 knows only the second)
+  wl="$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL="" git -C "$repo" show refs/heads/hmd/context:worklog.json 2>/dev/null)"
   RC_CB_TS="$(printf '%s' "$wl" | sed -n 's/.*"generated_ts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
   [ -n "$RC_CB_TS" ] || RC_CB_TS=0
 }

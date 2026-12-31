@@ -95,7 +95,7 @@ def _changed_line_ranges(repo, base, tip, path):
     if base is None:
         return []
     rng = "%s..%s" % (base, tip)
-    out, rc = B._git(repo, "diff", "-U0", rng, "--", path)
+    out, rc = B._git(repo, "diff", "--no-ext-diff", "--no-textconv", "-U0", rng, "--", path)
     if rc != 0:
         return []
     ranges = []

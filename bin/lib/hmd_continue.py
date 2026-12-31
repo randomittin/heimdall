@@ -86,6 +86,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import hmd_repo_git  # noqa: E402
 import hmd_nofollow_write as nf  # noqa: E402  (the no-follow walk every read and write below the repository goes through)
 import hmd_relay_approval as approval  # noqa: E402  (where HEIMDALL_HOME is, what is inside a git work tree, and the vetted reader of a record in the operator's home: one definition, shared with the relay-approval and pair-optin stores)
 
@@ -405,7 +406,7 @@ def look_up(root):
 
 def git_env():
     """The environment of the git that is asked about the handoff: no GIT_* variable, and English messages (the answer is read from one)."""
-    env = dict((key, value) for key, value in os.environ.items() if not key.startswith("GIT_"))
+    env = hmd_repo_git.reading(dict((key, value) for key, value in os.environ.items() if not key.startswith("GIT_")))
     env["LC_ALL"] = "C"
     return env
 

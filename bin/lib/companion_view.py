@@ -95,6 +95,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import hmd_repo_git  # noqa: E402
 import companion_ui_panels as P  # noqa: E402 -- secret_shaped(): the one scrub every companion slice shares
 import hmd_session_resolve as SESSION  # noqa: E402 -- the repo's own session: the one rule every hmd-ui collector shares
 
@@ -850,7 +851,7 @@ class ViewManager:
         if remaining <= 0:
             raise ViewError("timeout")
         argv = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"] + args
-        out, capped, code = _capture(argv, _git_env(), self._root, remaining, GIT_OUTPUT_CAP)
+        out, capped, code = _capture(argv, hmd_repo_git.environment(self._root, _git_env()), self._root, remaining, GIT_OUTPUT_CAP)
         if not capped and code in (128, 129):  # fatal (not a repository, no HEAD) and usage (git diff outside a repository)
             raise ViewError("not-found")
         if not capped and code != 0:

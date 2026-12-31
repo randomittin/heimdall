@@ -189,6 +189,7 @@ done
 # all commits reachable from HEAD (capped display).
 # Match both the new 'heimdall:' prefix and the legacy 'superx:' one (back-compat).
 COMMITS="$DASH"
+. "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$PROJECT" || export GIT_CONFIG_PARAMETERS="'"
 if [ -d "$PROJECT/.git" ] || git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1; then
   boundary=$(git -C "$PROJECT" log --grep='\(heimdall\|superx\): session-end checkpoint' \
               --format='%H' -n1 2>/dev/null || true)

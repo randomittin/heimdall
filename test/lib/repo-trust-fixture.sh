@@ -56,9 +56,9 @@ json.dump({"projects": {sys.argv[2]: {"hasTrustDialogAccepted": json.loads(sys.a
 }
 trust_reset() { rm -rf "$HEIMDALL_HOME/repo-trust" "$HOME/.claude.json"; }
 
-marker() { # marker FILE LABEL [EXIT]: a script that only says it ran
+marker() { # marker FILE LABEL [EXIT]: a script that only says it ran, and in which of hmd's hooks when every_hook started that
   mkdir -p "$(dirname "$1")"
-  printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "%s"\nexit %s\n' "$2" "$RAN" "${3:-0}" > "$1"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s${HOOK_ID:+ in $HOOK_ID}" >> "%s"\nexit %s\n' "$2" "$RAN" "${3:-0}" > "$1"
   chmod +x "$1"
 }
 
@@ -164,6 +164,50 @@ sys.exit(subprocess.run(["sh", "-c", command], cwd=repo, env=env, input=json.dum
 PY
 }
 
+# What a hook starts and leaves to itself (SessionEnd's sweep) starts through nohup. This one writes down which process that is, so that a suite can wait for its end.
+printf '#!/bin/sh\necho "$$" >> "%s"\nexec /usr/bin/nohup "$@"\n' "$W/detached" > "$STUBS/nohup"; chmod +x "$STUBS/nohup"
+at_rest() { # until all of those have ended, 60 s at most
+  local n pid
+  for ((n = 0; n < 300; n++)); do
+    for pid in $(cat "$W/detached" 2>/dev/null); do if ps -p "$pid" >/dev/null 2>&1; then sleep 0.2; continue 2; fi; done
+    return 0
+  done
+  return 1
+}
+every_hook() { # every_hook REPO EVENT...: every command of hooks.json for those events, with a call of each tool that has hooks of its own. Returns once all is at rest.
+  python3 -I -B - "$ROOT" "$@" <<'PY'
+import concurrent.futures, json, os, subprocess, sys
+root, repo = sys.argv[1:3]
+def load(name):
+    with open(os.path.join(root, "hooks", name), encoding="utf-8") as handle:
+        return json.load(handle)["hooks"]
+groups, ids = load("hooks.json"), {(entry["event"], entry["index"]): entry["id"] for entry in load("hooks.metadata.json")}
+a = os.path.join(repo, "src", "a.js")
+CALLS = {"Bash": ({"command": "git commit -qm two"}, {"command": "git push origin HEAD:refs/heads/x"}), "Edit": ({"file_path": a, "old_string": "1", "new_string": "2"},),
+         "Write": ({"file_path": a, "content": "const a = 3;"},), "Read": ({"file_path": a},), "Agent": ({"subagent_type": "hmd:coder", "description": "d", "prompt": "do x"},),
+         "TaskStop": ({"task_id": "t"},)}
+env = dict(os.environ, CLAUDE_PLUGIN_ROOT=root, CLAUDE_PROJECT_DIR=repo, CLAUDE_CODE_SESSION_ID="direct", HEIMDALL_NO_AUTOUPDATE="1", HMD_PAIR_WINDOW="0")
+def run(job):
+    hook_id, command, event = job
+    try:
+        subprocess.run(["sh", "-c", command], cwd=repo, env=dict(env, HOOK_ID=hook_id), input=json.dumps(event).encode(), capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        print("no end in 60 s: " + hook_id)
+for name in sys.argv[3:]:
+    jobs = []
+    for at, group in enumerate(groups[name]):
+        only = (group.get("matcher") or "*").split("|")
+        for tool, given in [(t, g) for t in CALLS for g in CALLS[t] if "*" in only or t in only] if "ToolUse" in name else [(None, None)]:
+            event = {"session_id": "direct", "cwd": repo, "hook_event_name": name, "transcript_path": os.path.join(root, "none"), "source": "startup", "prompt": "fix it", "reason": "other"}
+            if tool:
+                event.update(tool_name=tool, tool_input=given, tool_response={"stdout": "done"})
+            jobs += [(ids[(name, at)], hook["command"], event) for hook in group["hooks"] if not hook.get("asyncRewake")]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(run, jobs))
+PY
+  at_rest
+}
+
 pin() { # pin REPO: the repository's configuration names its own hooks folder in a file it includes last, so that nothing hmd writes into the configuration counts
   printf '[core]\n\thooksPath = .heimdall/hooks\n' > "$1/.git/pinned"
   git -C "$1" config --add include.path pinned
@@ -179,8 +223,8 @@ arm() { # arm REPO: its settings name a program wherever git can start one, and 
   printf '[submodule "s"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n' > "$1/.gitmodules"
   printf '[filter "n"]\n\tclean = %s\n' "$p/nested" >> "$1/sub/.git/config"; printf '* filter=n\n' > "$1/sub/.git/info/attributes"; printf 'm\n' > "$1/sub/n"      # as long as before, so git compares
   signed="$(git -C "$1" cat-file commit HEAD | python3 -I -c 'import sys
-head, _, text = sys.stdin.read().partition("\n\n")
-print(head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n" + text, end="")' | git -C "$1" hash-object -t commit -w --stdin)"
+head, _, _ = sys.stdin.read().partition("\n\n")
+print(head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nheimdall: session-end checkpoint")' | git -C "$1" hash-object -t commit -w --stdin)"
   git -C "$1" -c core.hooksPath=/dev/null update-ref HEAD "$signed"
   printf '* filter=f diff=d merge=m\n*.md filter=p\n' > "$g/info/attributes"
   cat >> "$g/config" <<SETTINGS
@@ -227,14 +271,14 @@ print(head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNA
 [protocol "ext"]
 	allow = always
 SETTINGS
-  pin "$1"
   printf 'const b = 2;\n' >> "$1/src/a.js"; printf 'more\n' >> "$1/.planning/STATE.md"
 }
-partial() { # partial REPO: a partial clone, as its settings say, in which the newest commit of a branch is missing: git fetches it with the program named there
-  local gone
+partial() { # partial REPO [head]: a partial clone, as its settings say, in which the commit before the last one (or the last one) is missing: git fetches it with the program named there
+  local gone last
   marker "$W/programs/fetch" git-fetch 1
-  gone="$(git -C "$1" commit-tree -p HEAD -m gone 'HEAD^{tree}')"
-  git -C "$1" -c core.hooksPath=/dev/null update-ref refs/heads/gone "$gone"
+  gone="$(git -C "$1" commit-tree -p HEAD -m gone 'HEAD^{tree}')"; last="$(git -C "$1" commit-tree -p "$gone" -m last 'HEAD^{tree}')"
+  [ "${2:-}" != head ] || last="$gone"
+  git -C "$1" -c core.hooksPath=/dev/null update-ref refs/heads/gone "$gone"; git -C "$1" -c core.hooksPath=/dev/null update-ref HEAD "$last"
   rm -f "$1/.git/objects/${gone:0:2}/${gone:2}"
   git -C "$1" config core.repositoryFormatVersion 1; git -C "$1" config extensions.partialClone origin
   git -C "$1" config remote.origin.promisor true; git -C "$1" config remote.origin.uploadpack "$W/programs/fetch"

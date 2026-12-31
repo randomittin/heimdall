@@ -78,6 +78,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import hmd_repo_git  # noqa: E402
+
 # Prefixes are checked against the REALPATH of the repo, never the path as
 # given. On macOS, /tmp -> /private/tmp and /var -> /private/var are symlinks;
 # resolving first is the whole point, since the incident repo was reported as
@@ -130,6 +133,7 @@ def run_git(repo, args, timeout=10):
             stderr=subprocess.PIPE,
             text=True,
             timeout=timeout,
+            env=hmd_repo_git.reading(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

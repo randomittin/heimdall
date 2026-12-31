@@ -449,6 +449,7 @@ _boundary_decision() {
     BOUND_REASON="boundary unresolvable (no repo) — deferring, never refusing on an unverifiable fact"
     return 0
   fi
+  . "$(dirname "$_CTXM_SELF")/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
   if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
     BOUND_DECISION="defer"
     BOUND_REASON="boundary unresolvable (not a git repo) — deferring, never refusing on an unverifiable fact"

@@ -37,6 +37,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_repo_git  # noqa: E402
 import hmd_nofollow_write  # noqa: E402 — a repository's own .heimdall may be a link, or hold one
 import pmr_corpus as pmr  # noqa: E402 — reuse repo_class_hash / repo_identity / time
 
@@ -59,7 +60,7 @@ _WALK_CAP = 20000
 def _git(repo, args):
     try:
         proc = subprocess.run(
-            ["git", "-C", repo] + args,
+            ["git", "-C", repo] + args, env=hmd_repo_git.reading(),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):

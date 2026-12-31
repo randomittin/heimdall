@@ -58,6 +58,7 @@ if [ ! -x "$TRACKER" ] || [ "$PLUGIN_DIR/bin/edit-tracker.c" -nt "$TRACKER" ]; t
 fi
 
 MODE="${1:---full}"
+. "$(cd "$(dirname "$0")" && pwd)/lib/hmd_repo_trust.sh" && hmd_repo_git . || export GIT_CONFIG_PARAMETERS="'"     # git starts nothing that a repository nobody trusts names in its settings
 PASS=0
 FAIL=0
 WARN=0

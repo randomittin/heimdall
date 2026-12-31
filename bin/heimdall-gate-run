@@ -41,6 +41,7 @@ PLUGIN_DIR="$(cd "$BIN_DIR/.." && pwd)"
 if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
   hmd_repo_trusted() { return 1; }
   hmd_repo_trust_note() { return 0; }
+  hmd_repo_git() { export GIT_CONFIG_PARAMETERS="'"; }   # nor can git be kept from starting what the repository names: it does not run
 fi
 
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -57,6 +58,7 @@ done
 case "$PHASE" in pre-commit|pre-push) ;; *) echo "heimdall-gate-run: --phase must be pre-commit|pre-push" >&2; exit 2 ;; esac
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+hmd_repo_git "$REPO"
 FALSIFY="$PLUGIN_DIR/bin/falsify"
 CORPUS="$PLUGIN_DIR/bin/corpus"
 METRIC="$PLUGIN_DIR/bin/heimdall-metric"
@@ -112,7 +114,7 @@ if [ "$PHASE" = "pre-commit" ] && [ "$DENY" = 0 ]; then
       while IFS= read -r F; do
         [ -n "$F" ] || continue
         heimdall_stub_exempt_path "$F" && continue
-        ADDED="$(git diff --cached -- "$F" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | cut -c2-)"
+        ADDED="$(git diff --no-ext-diff --no-textconv --cached -- "$F" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | cut -c2-)"
         [ -n "$ADDED" ] || continue
         STUB_SCANNED=$((STUB_SCANNED+1))
         SHAPE="$(printf '%s\n' "$ADDED" | heimdall_stub_match)"

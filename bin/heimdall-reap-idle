@@ -134,6 +134,7 @@ if [ "$AGENTS_ONLY" = 0 ] && [ "$AGENTS_JSON" = 0 ]; then
   fi
   [ -n "$REPO" ] || { echo "heimdall-reap-idle: not inside a git repo (pass --repo)" >&2; exit 2; }
   REPO="$(cd "$REPO" 2>/dev/null && pwd -P)" || { echo "heimdall-reap-idle: bad --repo path" >&2; exit 2; }
+  . "$(cd "$(dirname "$0")" && pwd)/lib/hmd_repo_trust.sh" && hmd_repo_git "$REPO" || export GIT_CONFIG_PARAMETERS="'"
   git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "heimdall-reap-idle: $REPO is not a git repo" >&2; exit 2; }
 
   # The reaper must never reap the worktree it is itself running from.
@@ -357,6 +358,16 @@ wt_protect_reason() {
     case "$memn" in ''|*[!0-9]*) memn=1 ;; esac   # unparseable count => assume occupied
     if [ "$memn" -gt 0 ]; then
       printf 'PROTECTED: agent memory home holds %s file(s) under .claude/agent-memory/ (gitignored — git status cannot see them)' "$memn"
+      return 0
+    fi
+  fi
+
+  # Where nobody trusts the repository, git runs without what its settings name, the worktree's own included (this function runs in a subshell), and does not look at
+  # the files in a submodule: a worktree with one stays.
+  if [ "${HMD_REPO_GIT:-held}" != trusted ]; then
+    hmd_repo_git "$wt"
+    if git -C "$wt" ls-files --stage 2>/dev/null | grep -q '^160000 '; then
+      printf 'PROTECTED: it has a submodule, and git does not look for changes in one while the repository is not trusted (hmd trust)'
       return 0
     fi
   fi

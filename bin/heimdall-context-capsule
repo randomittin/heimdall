@@ -113,7 +113,7 @@ assemble_capsule() {
   local goal gitlog comprehend tmp
   goal="$(HEIMDALL_STATE_FILE="${HEIMDALL_STATE_FILE:-$repo_dir/heimdall-state.json}" \
           "$STATE_BIN" goal-get 2>/dev/null || echo "none")"
-  gitlog="$(git -C "$repo_dir" log --oneline -30 2>/dev/null || echo "(no git history)")"
+  gitlog="$(. "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo_dir" || export GIT_CONFIG_PARAMETERS="'"; git -C "$repo_dir" log --oneline -30 2>/dev/null || echo "(no git history)")"
   comprehend="$("$COMPREHEND_BIN" show "$repo_dir" 2>/dev/null \
                 || "$COMPREHEND_BIN" comprehend "$repo_dir" --print 2>/dev/null \
                 || echo "(no comprehension capsule)")"

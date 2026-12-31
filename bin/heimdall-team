@@ -320,10 +320,19 @@ detect_visibility() {
   printf '%s' "$verdict"
 }
 
+# Before a git command that looks at files or commits: it starts nothing that a repository nobody trusts names in its settings, its hooks included. Asked once.
+QUIET_GIT=""
+quiet_git() { # <root>
+  [ -z "$QUIET_GIT" ] || return 0
+  QUIET_GIT=1
+  . "$LIB_DIR/hmd_repo_trust.sh" && hmd_repo_git "$1" || export GIT_CONFIG_PARAMETERS="'"
+}
+
 # team.json is git-TRACKED in this repo? (== the committed private-repo team).
 team_is_tracked() {
   local root; root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$root" ] || return 1
+  quiet_git "$root"
   [ -n "$(git -C "$root" ls-files -- "$TEAM_FILE" 2>/dev/null)" ]
 }
 
@@ -354,6 +363,7 @@ team_no_commit() {
 ensure_team_excluded() {
   local root rel ex own=""
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"; [ -n "$root" ] || return 0
+  quiet_git "$root"
   rel="$(git -C "$root" ls-files --others --exclude-standard --full-name -- "$TEAM_FILE" 2>/dev/null | head -n 1)"
   [ -n "$rel" ] || return 0
   ex="$(git -C "$root" rev-parse --git-path info/exclude 2>/dev/null || true)"; [ -n "$ex" ] || return 0
@@ -375,6 +385,7 @@ commit_team() { # $1 = commit message
   if team_no_commit; then ensure_team_excluded; return 3; fi
   local root; root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$root" ] || return 2
+  quiet_git "$root"
   git -C "$root" add -f "$TEAM_FILE" 2>/dev/null || return 2
   git -C "$root" commit --no-verify -m "$1" -- "$TEAM_FILE" >/dev/null 2>&1 || return 2
   return 0
@@ -386,6 +397,7 @@ commit_team() { # $1 = commit message
 # `rotate`, not by silently un-committing an exposed secret.
 ensure_team_gitignored() {
   local root; root="$(git rev-parse --show-toplevel 2>/dev/null || true)"; [ -n "$root" ] || return 0
+  quiet_git "$root"
   # An ACTIVE ignore rule already covers the (untracked) secret -> nothing to do.
   git -C "$root" check-ignore -q "$TEAM_FILE" 2>/dev/null && return 0
   # IDEMPOTENCY GUARD: `git check-ignore` reports a TRACKED file as NOT ignored

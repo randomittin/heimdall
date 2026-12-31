@@ -54,9 +54,14 @@ _no_autocommit() { # <toplevel>
   [ -f "$1/.heimdall-no-autocommit" ] || [ -f "$1/.superx-no-autocommit" ]
 }
 
-# What a commit runs is for the repository's own git settings to say, so without the person's yes hmd makes none by itself. No answer is a no.
+# What a commit runs is for the repository's own git settings to say, so without the person's yes hmd makes none by itself, and a git command that was asked for
+# (status, squash) starts nothing those settings name. No answer is a no.
+_quiet_git() { # <toplevel> [asked]
+  . "$LIB_DIR/hmd_repo_trust.sh" 2>/dev/null && hmd_repo_git "$@" || export GIT_CONFIG_PARAMETERS="'"
+}
 _trusted() { # <toplevel>
-  . "$LIB_DIR/hmd_repo_trust.sh" 2>/dev/null && hmd_repo_trusted "$1"
+  _quiet_git "$1"
+  [ "${HMD_REPO_GIT:-held}" = trusted ]
 }
 
 # _gate_in_flight <toplevel> — is a full gate sweep grading THIS tree RIGHT NOW?
@@ -194,6 +199,7 @@ cmd_status() {
   cf="$(_count_file)" || cf=""
   count=0
   [ -n "$cf" ] && count="$(_read_count "$cf")"
+  _quiet_git .
   dirty="$(_dirty_count)"
   if [ "$json" -eq 1 ]; then
     printf '{"count":%s,"threshold":%s,"dirty":%s}\n' "$count" "$THRESHOLD" "$dirty"
@@ -212,6 +218,7 @@ cmd_squash() {
     esac
   done
   git rev-parse --verify --quiet HEAD >/dev/null 2>&1 || { echo "squash: no HEAD, nothing to do"; return 0; }
+  _quiet_git . asked
   local mb n=0 shas="" subjects="" sha subj line
   mb="$(git merge-base "$base" HEAD 2>/dev/null || true)"
   while IFS= read -r line; do

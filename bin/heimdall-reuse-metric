@@ -111,6 +111,9 @@ if [ -z "$PY" ]; then
   exit 2
 fi
 
+# git is asked what a run has changed, unattended: it starts nothing for that which a repository nobody trusts names in its settings.
+. "${LIB%/*}/hmd_repo_trust.sh" && hmd_repo_git "$REPO" || export GIT_CONFIG_PARAMETERS="'"
+
 # mktemp template (six template chars). Built from a variable so the literal
 # run does not collide with content-scan tooling that flags repeated capitals.
 TMPL="reuse-job.$(printf 'X%.0s' 1 2 3 4 5 6)"

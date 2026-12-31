@@ -285,6 +285,7 @@ _probe_agents() { # <project_dir>: `heimdall-agents open --brief` on stdout, its
 _wt_probe() { # <worktree dir>; WT_BASE is the base branch
   local wt="$1" n merged=yes wtbranch="-" ahead="-"
   if [ ! -d "$wt" ]; then echo MISSING; return 0; fi
+  [ "${HMD_REPO_GIT:-held}" = trusted ] || hmd_repo_git "$wt"      # what a repository lists as its worktree may be another one, with settings of its own
   n=$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain 2>/dev/null | grep -c .)
   [ -n "$n" ] || n=0
   git -C "$wt" merge-base --is-ancestor HEAD "$WT_BASE" 2>/dev/null || merged=no
@@ -1154,6 +1155,9 @@ cmd_write() {
   fi
 
   mkdir -p "$planning" 2>/dev/null || return 0
+
+  # The probes below ask git a lot, unattended: git starts nothing that the settings of a repository nobody trusts name (bin/lib/hmd_repo_git.py).
+  . "$_CKPT_BIN/lib/hmd_repo_trust.sh" && hmd_repo_git "$project_dir" || export GIT_CONFIG_PARAMETERS="'"
 
   local ts block probe wrc
   ts=$(_timestamp)

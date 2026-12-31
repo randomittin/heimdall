@@ -50,6 +50,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import hmd_repo_git  # noqa: E402
 import hmd_kill_guard as kg  # noqa: E402  (the shell reader: lex, unwrap, opaque, the run-time budget)
 
 SCRIPT = "run-all.sh"
@@ -236,7 +237,7 @@ def git(repo, *args):
     """(exit status, stdout) of a read-only git command in `repo`."""
     try:
         p = subprocess.run(["git", "-C", repo, "-c", "core.fsmonitor=false"] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, env=clean_env())
+                           stderr=subprocess.DEVNULL, env=hmd_repo_git.environment(repo, clean_env()))
     except OSError as exc:
         raise Unread("git cannot be run (%s)" % exc.strerror)
     return p.returncode, p.stdout.decode("utf-8", "replace")
