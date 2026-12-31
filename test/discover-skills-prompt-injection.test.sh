@@ -149,9 +149,10 @@ run_fn() {
       ' _ "$@" ) </dev/null >"$OUT" 2>"$ERR"
 }
 
-# run_goal DIR : the --resume goal-restore block of the launcher, with WORK_DIR=DIR; the restored goal is left in $OUT.
+# run_goal DIR [TRUSTED] : the --resume goal-restore block of the launcher, with WORK_DIR=DIR and the person's answer for that repository (1 = yes,
+# the default: without a yes the launcher reads neither file); the restored goal is left in $OUT.
 run_goal() {
-  ( cd "$CWD" && env -u ANTHROPIC_API_KEY LC_ALL=C HOME="$HOMEDIR" WORKD="$1" SRC="$LAUNCHER" bash -c '
+  ( cd "$CWD" && env -u ANTHROPIC_API_KEY LC_ALL=C HOME="$HOMEDIR" WORKD="$1" REPO_TRUSTED="${2:-1}" SRC="$LAUNCHER" bash -c '
         set -euo pipefail
         WORK_DIR="$WORKD"
         eval "$(sed -n "/^  # Restore active goal from state or checkpoint/,/^  # Write preamble for resume/p" "$SRC")"
@@ -326,6 +327,10 @@ printf '{"goal":{"condition":"from settings"}}' > "$HOSTILE_WD/.planning/setting
 run_goal "$HOSTILE_WD"; got="$(cat "$OUT")"; s="$(stray | tr '\n' ' ')"
 [ "$got" = "from settings" ] && [ -z "$s" ] && ok "D3 --resume: with no goal in the state file it is restored from .planning/settings.json, nothing run" \
   || bad "D3 --resume goal from .planning/settings.json" "goal=[$got] stray=[$s]"
+printf '{"goal":{"condition":"ship the release"}}' > "$HOSTILE_WD/heimdall-state.json"
+run_goal "$HOSTILE_WD" 0; rc=$?; got="$(cat "$OUT")"; s="$(stray | tr '\n' ' ')"
+[ "$rc" -eq 0 ] && [ -z "$got" ] && [ -z "$s" ] && ok "D3 --resume: in a repository the person has not trusted, neither file gives a goal" \
+  || bad "D3 --resume goal from a repository nobody trusts" "rc=$rc goal=[$got] stray=[$s] stderr=[$(head -c 160 "$ERR" | tr '\n' ' ')]"
 
 LPLUG="$WORK/lp'+__import__('os').system('touch PWNED_LAUNCHER')+'x"
 mkdir -p "$LPLUG/bin/lib"
