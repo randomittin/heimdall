@@ -245,6 +245,23 @@ ok "plain repo: the file is still recognisable in both" 'grep -q "b\.txt$" "$L/b
 for f in beats unproven; do
   (cd "$R" && sh "$L/$f.log") >/dev/null 2>&1 </dev/null; ok "plain repo: nothing in $f.log runs in a shell" '[ ! -e "$R/RAN" ]'; rm -f "$R/RAN"
 done
+# A number in a file of the repository is digits before a shell calculates with it: in arithmetic, bash runs what other text says.
+R="$T/numbers"; mkdir -p "$R/.planning/ledger/claims" "$R/.planning/ledger/activity" "$R/.planning/ledger/verdicts"; git -C "$R" init -q
+number() { printf 'BASH_VERSINFO[$(touch %s/RAN-%s)]' "$R" "$1"; }
+for k in claims activity verdicts; do
+  jq -n --arg h "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$(number $k)" '{haid:"other", human:"o", claimed_surfaces:["a.txt"], files:["a.txt"], heartbeat:$h, ttl_minutes:$t}' > "$R/.planning/ledger/$k/other.json"
+done
+(cd "$R" && export HEIMDALL_PLANNING_DIR="$R/.planning" && "$ROOT/bin/heimdall-claim" check a.txt; "$ROOT/bin/heimdall-activity" list --json; "$ROOT/bin/heimdall-gate-surface" list --json) >"$T/said" 2>&1 </dev/null
+ok "a claim, an activity record and a verdict: nothing in them runs" '[ -z "$(ls "$R" | grep RAN)" ]'
+ok "they count for the usual time all the same" 'grep -q "overlaps .a.txt. held by other" "$T/said" && [ "$(grep -c "\"haid\": \"other\"" "$T/said")" = 2 ]'
+for f in total_tokens token_limit warn_at_percent; do
+  jq -n --arg f $f --arg t "$(number $f)" '{budget: ({total_tokens: 1, token_limit: 100, warn_at_percent: 80, total_agents_spawned: 0} + {($f): $t}), quality_gates: {}, conflict_log: []}' > "$R/heimdall-state.json"
+  (cd "$R" && "$ROOT/bin/heimdall-state" budget; "$ROOT/bin/heimdall-state" add-tokens 1) >"$T/said" 2>&1 </dev/null
+  ok "heimdall-state.json, $f: nothing in it runs" '[ ! -e "$R/RAN-$f" ]'
+done
+echo '{"budget":{"total_tokens":84,"token_limit":100,"warn_at_percent":80,"total_agents_spawned":0},"quality_gates":{},"conflict_log":[]}' > "$R/heimdall-state.json"
+(cd "$R" && "$ROOT/bin/heimdall-state" add-tokens 1; "$ROOT/bin/heimdall-state" budget) >"$T/said" 2>&1 </dev/null
+ok "a budget is still counted" 'grep -q "BUDGET WARNING: 85/100" "$T/said" && grep -q "85%" "$T/said"'
 for kind in files dirs; do
   new_repo $kind loop
   (cd "$R" && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import maintain_loop as m; print(m.run(".", explicit=True)["note"])' "$ROOT/bin/lib") >"$T/said" 2>&1 </dev/null

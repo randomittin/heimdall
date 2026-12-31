@@ -187,6 +187,7 @@ record_active() {
   [ -f "$f" ] || return 1
   hb="$(jq -r '.heartbeat // empty' "$f" 2>/dev/null || true)"
   ttl="$(jq -r '.ttl_minutes // 30' "$f" 2>/dev/null || echo 30)"
+  case "$ttl" in ''|*[!0-9]*) ttl=30 ;; esac     # the file came with the repository, and shell arithmetic runs what is in other text
   [ -n "$hb" ] || return 1
   hb_e="$(iso_to_epoch "$hb")"
   [ -n "$hb_e" ] || return 1

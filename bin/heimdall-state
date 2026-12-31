@@ -675,6 +675,10 @@ cmd_status() {
   fi
 }
 
+# whole VALUE OTHERWISE -- VALUE when it is digits, else OTHERWISE. The state file came with the repository, and shell arithmetic
+# runs what is in any other text.
+whole() { case "$1" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac; }
+
 cmd_add_tokens() {
   ensure_state
   acquire_lock
@@ -686,11 +690,11 @@ cmd_add_tokens() {
 
   # Check budget warning
   local limit warn_pct
-  limit=$(jq -r '.budget.token_limit // "null"' "$STATE_FILE")
-  if [ "$limit" != "null" ] && [ "$limit" != "0" ]; then
-    warn_pct=$(jq -r '.budget.warn_at_percent // 80' "$STATE_FILE")
+  limit=$(whole "$(jq -r '.budget.token_limit // 0' "$STATE_FILE")" 0)
+  if [ "$limit" -gt 0 ]; then
+    warn_pct=$(whole "$(jq -r '.budget.warn_at_percent // 80' "$STATE_FILE")" 80)
     local total
-    total=$(jq -r '.budget.total_tokens' "$STATE_FILE")
+    total=$(whole "$(jq -r '.budget.total_tokens' "$STATE_FILE")" 0)
     local threshold=$(( limit * warn_pct / 100 ))
     if [ "$total" -ge "$limit" ]; then
       echo "BUDGET EXCEEDED: ${total} tokens used (limit: ${limit})" >&2
@@ -720,7 +724,8 @@ cmd_budget_status() {
   echo "Token usage:    ${total} tokens"
   echo "Budget limit:   ${limit}"
   echo "Agents spawned: ${agents}"
-  if [ "$limit" != "unlimited" ] && [ "$limit" != "null" ] && [ "$limit" != "0" ]; then
+  total=$(whole "$total" 0); limit=$(whole "$limit" 0)
+  if [ "$limit" -gt 0 ]; then
     local pct=$(( total * 100 / limit ))
     echo "Usage:          ${pct}%"
   fi

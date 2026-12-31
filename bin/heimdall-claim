@@ -193,6 +193,7 @@ claim_active() {
   [ -f "$f" ] || return 1
   hb="$(jq -r '.heartbeat // .claimed_at // empty' "$f" 2>/dev/null || true)"
   ttl="$(jq -r '.ttl_minutes // 90' "$f" 2>/dev/null || echo 90)"
+  case "$ttl" in ''|*[!0-9]*) ttl=90 ;; esac     # the file came with the repository, and shell arithmetic runs what is in other text
   [ -n "$hb" ] || return 1
   hb_e="$(iso_to_epoch "$hb")"
   [ -n "$hb_e" ] || return 1

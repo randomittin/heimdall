@@ -75,6 +75,7 @@ real history is in git:
   - It holds for every file hmd writes without being asked: at a launch (the map of the project, the usage record), from a hook (stamps, counters, the status
     line's roster and verdicts, the probe's log, hmd's lines in `.git/info/exclude`), and from what runs unattended (the Control UI's stores, the morning report,
     the maintainer loop's queue, briefs and proofs).
+  - Numbers hmd reads from a repository's own files (a token budget, the time a claim lasts, a retry count) count only when they are digits.
   - `HMD_SKIP=1` and autocommit say so when their receipt could not be written, instead of naming a file that is not there.
   - **What changes for you:** if you keep `.heimdall`, `.planning` or one of these files as a link, hmd no longer writes there, even when the link stays inside the
     repository: put a real folder or file in its place. The team secret stays out of git either way.
