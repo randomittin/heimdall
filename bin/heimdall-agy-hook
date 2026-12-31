@@ -89,6 +89,11 @@ try:
 except Exception:
     _wt_trust = None
 
+try:
+    import hmd_nofollow_write as _nofollow  # noqa: E402
+except Exception:
+    _nofollow = None
+
 
 _secret_detect = None
 try:
@@ -239,6 +244,17 @@ def _open_lockfile_safe(lock_path, create_dir=False):
         except OSError:
             _ = None
         return None
+
+
+def _write_repo_file(repo_dir, rel, name, text):
+    """<repo_dir>/<rel>/<name> := text. The repository controls those names, so a link there is refused, never followed."""
+    if _nofollow is None:
+        return False
+    try:
+        _nofollow.write(repo_dir, rel, name, text.encode("utf-8", "replace"), 0o666)
+    except OSError:
+        return False
+    return True
 
 
 def heimdall_home(env=None):
@@ -626,14 +642,9 @@ def handle_session_start(payload, repo_dir, env):
         if os.path.isdir(os.path.join(repo_dir, ".planning")) or os.path.isfile(
             os.path.join(repo_dir, "heimdall-state.json")
         ):
-            os.makedirs(os.path.join(repo_dir, ".planning"), exist_ok=True)
             rc, stack_out, _, _ = run_bin("bin/stack-pack", ["detect"], cwd=repo_dir, env=env, timeout_s=5)
             if rc == 0 and stack_out.strip():
-                try:
-                    with open(os.path.join(repo_dir, ".planning", "detected-stack.json"), "w", encoding="utf-8") as fh:
-                        fh.write(stack_out)
-                except OSError:
-                    _ = None
+                _write_repo_file(repo_dir, ".planning", "detected-stack.json", stack_out)
         if os.path.isdir(os.path.join(repo_dir, ".git")):
             rc_r, reap_out, _, _ = run_bin("bin/heimdall-reap-idle", [], cwd=repo_dir, env=env, timeout_s=5)
             if rc_r == 0 and reap_out:
@@ -787,13 +798,7 @@ def handle_session_start(payload, repo_dir, env):
             timeout_s=4,
         )
         if rc == 0 and full_hud and full_hud.strip():
-            try:
-                hdir = os.path.join(repo_dir, ".heimdall")
-                os.makedirs(hdir, exist_ok=True)
-                with open(os.path.join(hdir, "statusline-latest.txt"), "w", encoding="utf-8") as fh:
-                    fh.write(full_hud.rstrip("\n") + "\n")
-            except OSError:
-                _ = None
+            _write_repo_file(repo_dir, ".heimdall", "statusline-latest.txt", full_hud.rstrip("\n") + "\n")
         rc_w, widget, _, _ = run_bin(
             "bin/heimdall-statusline-register-agy",
             ["render", "--cwd", repo_dir, "--widget", "--no-color"],

@@ -306,6 +306,17 @@ RUNNERS='"$HMD_BIN/heimdall-gate-run"'
 # shellcheck disable=SC2016
 if hmd_repo_is_own "$REPO"; then RUNNERS="$RUNNERS"' "$REPO/bin/heimdall-gate-run"'; fi
 
+# What the commit hooks leave in .heimdall/receipts. The repository controls that path and the names of the files it commits, so the line is appended by
+# hmd_nofollow_write.py, which refuses a link, and every field is reduced to characters that mean nothing to a shell.
+# shellcheck disable=SC2016  # the hook expands these, not this script
+RECEIPT='receipt() { # receipt FILE FIELD...: one tab-separated line; fails when nothing was written
+  local file="$1" line="" field; shift
+  for field in "$@"; do
+    line="$line${line:+$(printf "\t")}$(printf "%s" "$field" | LC_ALL=C tr -c "A-Za-z0-9._/@+=,:-" "_")"
+  done
+  printf "%s\n" "$line" | python3 -I "$HMD_BIN/lib/hmd_nofollow_write.py" append --root "$REPO" --rel .heimdall/receipts --name "$file" --mode 666 2>/dev/null
+}'
+
 # hook_ready NAME FILE: FILE becomes the hook in one step. A commit in another worktree may be running the previous one.
 hook_ready() { chmod +x "$2" && mv -f "$2" "$HOOKS_DIR/$1"; }
 
@@ -321,6 +332,7 @@ set -u
 HMD_BIN="$PLUGIN_BIN"
 REPO="\$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 HOOK="$name"
+$RECEIPT
 
 # 1. CHAIN any pre-existing hook — a repo that had its own $name STILL runs it,
 #    first, and its failure still blocks (we never clobber a user's gate).
@@ -331,13 +343,14 @@ fi
 
 # 2. Escape hatch — HMD_SKIP=1 proceeds BUT logs a VISIBLE unproven-merge receipt.
 if [ "\${HMD_SKIP:-0}" = "1" ]; then
-  mkdir -p "\$REPO/.heimdall/receipts" 2>/dev/null || true
-  printf '%s\tHMD_SKIP\t%s\tstaged=%s\n' \\
-    "\$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "\$HOOK" \\
-    "\$(git diff --cached --name-only 2>/dev/null | sed '/^\$/d' | head -1)" \\
-    >> "\$REPO/.heimdall/receipts/unproven.log" 2>/dev/null || true
-  printf '\033[33m⚠ HMD_SKIP=1 — Heimdall gates BYPASSED; unproven-merge receipt logged → %s\033[0m\n' \\
-    "\$REPO/.heimdall/receipts/unproven.log" >&2
+  if receipt unproven.log "\$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" HMD_SKIP "\$HOOK" \\
+    "staged=\$(git diff --cached --name-only 2>/dev/null | sed '/^\$/d' | head -1)"; then
+    printf '\033[33m⚠ HMD_SKIP=1 — Heimdall gates BYPASSED; unproven-merge receipt logged → %s\033[0m\n' \\
+      "\$REPO/.heimdall/receipts/unproven.log" >&2
+  else
+    printf '\033[33m⚠ HMD_SKIP=1 — Heimdall gates BYPASSED; NO receipt: %s could not be written\033[0m\n' \\
+      "\$REPO/.heimdall/receipts/unproven.log" >&2
+  fi
   exit 0
 fi
 
@@ -375,6 +388,7 @@ write_post_commit() {
 set -u
 HMD_BIN="$PLUGIN_BIN"
 REPO="\$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+$RECEIPT
 
 # Chain any pre-existing post-commit (best-effort, never blocks a commit).
 PREV="\$(git config --get heimdall.prevHooksPath 2>/dev/null || true)"
@@ -387,10 +401,7 @@ TOPFILE="\$(git show --name-only --pretty=format: HEAD 2>/dev/null | sed '/^\$/d
 
 # Local beat spool — an offline audit trail proving the beat fired even when the
 # control plane is unreachable (the beat itself is a silent no-op offline).
-mkdir -p "\$REPO/.heimdall/receipts" 2>/dev/null || true
-printf '%s\t%s\t%s\n' \\
-  "\$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "\$VERDICT" "\$TOPFILE" \\
-  >> "\$REPO/.heimdall/receipts/beats.log" 2>/dev/null || true
+receipt beats.log "\$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "\$VERDICT" "\$TOPFILE" || true
 
 # Fire-and-forget presence beat (reuses heimdall-presence; silent no-op offline).
 PRES="\$HMD_BIN/heimdall-presence"

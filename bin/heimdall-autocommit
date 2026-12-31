@@ -142,11 +142,17 @@ main() {
   git commit -m "$subj" -m "Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>" --no-verify >/dev/null 2>&1 || rc=$?
 
   if [ "$rc" -eq 0 ]; then
-    printf '%s\tAUTOCOMMIT\t%s\tstaged=%s\n' \
+    # File names are the repository's: reduced to characters that mean nothing to a shell, like the other lines of this log (bin/heimdall-init, RECEIPT).
+    staged_csv="$(printf '%s' "$staged_csv" | LC_ALL=C tr -c 'A-Za-z0-9._/@+=,:-' '_')"
+    if printf '%s\tAUTOCOMMIT\t%s\tstaged=%s\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$PHASE" "$staged_csv" \
-      | python3 -I "$SELF_DIR/lib/hmd_nofollow_write.py" append --root "$top" --rel .heimdall/receipts --name unproven.log --mode 644 2>/dev/null || true
-    printf '\033[33mheimdall auto-commit: gate bypassed (--no-verify); unproven-merge receipt logged -> %s\033[0m\n' \
-      "$top/.heimdall/receipts/unproven.log" >&2 2>/dev/null || true
+      | python3 -I "$SELF_DIR/lib/hmd_nofollow_write.py" append --root "$top" --rel .heimdall/receipts --name unproven.log --mode 644 2>/dev/null; then
+      printf '\033[33mheimdall auto-commit: gate bypassed (--no-verify); unproven-merge receipt logged -> %s\033[0m\n' \
+        "$top/.heimdall/receipts/unproven.log" >&2 2>/dev/null || true
+    else
+      printf '\033[33mheimdall auto-commit: gate bypassed (--no-verify); NO receipt: %s could not be written\033[0m\n' \
+        "$top/.heimdall/receipts/unproven.log" >&2 2>/dev/null || true
+    fi
   fi
   exit 0
 }

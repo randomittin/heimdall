@@ -194,9 +194,8 @@ fi
 VERDICT="pass"; [ "$DENY" = 1 ] && VERDICT="deny"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
 TOP_FILE="$(git diff --cached --name-only 2>/dev/null | sed '/^$/d' | head -1)"
-VDIR="$REPO/.heimdall"
-VFILE="$VDIR/verdict.json"
-mkdir -p "$VDIR" 2>/dev/null || true
+# Both files live under .heimdall, a name the repository controls, so they are written and read by hmd_nofollow_write.py: a link there is refused, never followed.
+state_file() { python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" "$1" --root "$REPO" --rel .heimdall --name "$2" "${@:3}" 2>/dev/null; }
 VERDICT_JSON=""
 if [ "$HAVE_JQ" = 1 ]; then
   # `gates` is the ADDITIVE per-gate array the statusline reads (bin/heimdall-status-json);
@@ -215,14 +214,15 @@ if [ -z "$VERDICT_JSON" ]; then
   VERDICT_JSON="$(printf '{"verdict":"%s","phase":"%s","ts":"%s","gate":"%s","file":"%s","gates":[]%s}' \
     "$VERDICT" "$PHASE" "$TS" "$FAIL_GATE" "$TOP_FILE" "${SKIPPED:+,\"skipped\":[$SKIPPED]}")"
 fi
-printf '%s\n' "$VERDICT_JSON" > "$VFILE" 2>/dev/null || true
+printf '%s\n' "$VERDICT_JSON" | state_file write verdict.json --mode 666
+[ $? -ne 4 ] || echo "heimdall-gate-run: the verdict was not recorded: .heimdall or .heimdall/verdict.json is a link, or no plain file" >&2
 
 # ── --json: EMIT the verdict we just assembled (the flag's whole contract) ─────
 # This is the headless entrypoint a plain git hook or a CI job runs, and --json is
 # the first thing anyone wiring it up reaches for. It emits the SAME object persisted
 # to verdict.json — one source of truth, no second serializer to drift. Printed on
 # BOTH pass and deny (a deny is exactly the payload a CI job needs), and printed even
-# when $VFILE could not be written, so the caller is never handed silence. Without the
+# when verdict.json could not be written, so the caller is never handed silence. Without the
 # flag stdout stays empty: the documented "PASS = exit 0, quiet" contract is unchanged.
 [ -n "$JSON" ] && printf '%s\n' "$VERDICT_JSON"
 
@@ -262,17 +262,16 @@ if [ -x "$METRIC" ]; then
     pre-push)   GATE_UNIT_KEY="$(git rev-parse HEAD 2>/dev/null || true)" ;;
   esac
   if [ -n "$GATE_UNIT_KEY" ] && [ "$HAVE_JQ" = 1 ]; then
-    GATE_STATE="$VDIR/gate-metric-state.json"
-    GATE_PREV_KEY="$(jq -r --arg ph "$PHASE" '.[$ph] // empty' "$GATE_STATE" 2>/dev/null || true)"
+    GATE_STATE_EXISTING="$(state_file read gate-metric-state.json || true)"
+    GATE_PREV_KEY="$(printf '%s' "$GATE_STATE_EXISTING" | jq -r --arg ph "$PHASE" '.[$ph] // empty' 2>/dev/null || true)"
     if [ "$GATE_UNIT_KEY" != "$GATE_PREV_KEY" ]; then
       GATE_METRIC_OUTCOME="pass"; [ "$DENY" = 1 ] && GATE_METRIC_OUTCOME="fail"
       "$METRIC" --repo "$REPO" task --model unknown --outcome "$GATE_METRIC_OUTCOME" \
         --source "gate-$PHASE" >/dev/null 2>&1 || true
-      GATE_STATE_EXISTING="$(cat "$GATE_STATE" 2>/dev/null || true)"
       printf '%s' "$GATE_STATE_EXISTING" | jq -e . >/dev/null 2>&1 || GATE_STATE_EXISTING='{}'
       GATE_STATE_NEW="$(jq -cn --argjson prev "$GATE_STATE_EXISTING" \
         --arg ph "$PHASE" --arg k "$GATE_UNIT_KEY" '$prev + {($ph): $k}' 2>/dev/null || true)"
-      [ -n "$GATE_STATE_NEW" ] && printf '%s\n' "$GATE_STATE_NEW" > "$GATE_STATE" 2>/dev/null || true
+      [ -n "$GATE_STATE_NEW" ] && printf '%s\n' "$GATE_STATE_NEW" | state_file write gate-metric-state.json --mode 666 || true
     fi
   fi
 fi

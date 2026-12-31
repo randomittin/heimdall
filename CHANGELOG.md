@@ -66,7 +66,9 @@ real history is in git:
 ### Changed
 - **What hmd writes by itself in a repository never goes through a link.** Its files below `.heimdall` and `.planning`, `.gitignore` and `heimdall-state.json`
   are written only when the name and every folder on the way to it are plain ones of that repository. A linked `heimdall-state.json` is not read either, and the
-  push gate says no there.
+  push gate says no there. The same holds for what a commit records (the verdict, `beats.log`, `unproven.log`), the audit of `hmd init`, a captured gate failure
+  below `evals/corpus`, the autopilot's checkpoint and what an Antigravity session start leaves. Fields of the two logs keep only letters, digits and `._/@+=,:-`.
+  - `HMD_SKIP=1` and autocommit say so when their receipt could not be written, instead of naming a file that is not there.
   - **What changes for you:** if you keep `.heimdall`, `.planning` or one of these files as a link, hmd no longer writes there, even when the link stays inside the
     repository: put a real folder or file in its place. The team secret stays out of git either way.
 

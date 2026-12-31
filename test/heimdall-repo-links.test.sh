@@ -9,23 +9,30 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HEIMDALL_HOME="$T/home/.heimdall" GIT_CONFIG_NOSYSTEM=1 HEIMDALL_FORCE_VISIBILITY=public
 export PATH="$T/stubs:$PATH" HMD_AUTO_TEAM_DISABLE=1
 unset CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR HEIMDALL_PLANNING_DIR HEIMDALL_TEAM_DIR
-mkdir -p "$HOME" "$T/stubs"
+export HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0
+mkdir -p "$HOME/.heimdall" "$T/stubs"
+: > "$HOME/.heimdall/presence-off"      # no commit and no session start below leaves a presence process behind or reaches for the network
 for n in gh curl claude; do printf '#!/bin/sh\nexit 1\n' > "$T/stubs/$n"; chmod +x "$T/stubs/$n"; done
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n' > "$HOME/.gitconfig"
 FAIL=0 PASS=0
 ok() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $1"; fi; }
 
-# a fresh hostile repository: $1 = "files" (every name hmd writes is a link to a file outside) or "dirs"
+# a fresh hostile repository: $1 = "files" (every name hmd writes is a link to a file outside), "dirs" (.heimdall, .planning and evals are links to folders
+# outside) or "below" (they are real folders, and folders inside them are links)
 new_repo() {
   R="$T/repo-$1-$2" O="$T/out-$1-$2"; mkdir -p "$R" "$O"; git -C "$R" init -q; echo x > "$R/a.txt"
   git -C "$R" add -A; git -C "$R" commit -qm init
   if [ "$1" = dirs ]; then
-    mkdir -p "$O/heimdall" "$O/planning"; ln -s "$O/heimdall" "$R/.heimdall"; ln -s "$O/planning" "$R/.planning"
+    mkdir -p "$O/heimdall" "$O/planning" "$O/evals"; ln -s "$O/heimdall" "$R/.heimdall"; ln -s "$O/planning" "$R/.planning"; ln -s "$O/evals" "$R/evals"
+  elif [ "$1" = below ]; then
+    mkdir -p "$O/receipts" "$O/journal" "$O/corpus" "$R/.heimdall" "$R/.planning" "$R/evals"
+    ln -s "$O/receipts" "$R/.heimdall/receipts"; ln -s "$O/journal" "$R/.planning/journal"; ln -s "$O/corpus" "$R/evals/corpus"
   else
     mkdir -p "$R/.heimdall/receipts" "$R/.heimdall/ui" "$R/.planning/journal"
     local i=0 p
     for p in .heimdall/team.json .heimdall/receipts/unproven.log .heimdall/.live-slugs-cache .heimdall/ui/stop-request.json \
-             .planning/metrics.jsonl .planning/settings.json .planning/detected-stack.json \
+             .heimdall/verdict.json .heimdall/gate-metric-state.json .heimdall/receipts/beats.log .heimdall/statusline-latest.txt \
+             .planning/metrics.jsonl .planning/settings.json .planning/detected-stack.json .planning/CHECKPOINT.md \
              "$(cd "$R" && "$ROOT/bin/heimdall-journal" path | sed "s|^.*/\(\.planning/\)|\1|")"; do
       i=$((i+1)); printf 'ORIGINAL\n' > "$O/s$i"; ln -s "$O/s$i" "$R/$p"
     done
@@ -42,7 +49,7 @@ for f in (lambda: c.set_enabled(sys.argv[2], False), lambda: c._write_stop(sys.a
     except OSError: pass'
 scenario() {  # $1 = writer name, rest = the command, run inside the repository
   local name="$1"; shift
-  for kind in files dirs; do
+  for kind in ${KINDS:-files dirs below}; do
     new_repo "$kind" "$name"
     (cd "$R" && "$@") >/dev/null 2>&1 </dev/null
     ok "$name ($kind are links)" 'untouched'
@@ -60,6 +67,14 @@ scenario reel          "$ROOT/bin/heimdall-reel" record . --name fixed
 scenario reminder      bash -c 'echo "{\"session_id\":\"s1\",\"stop_hook_active\":false}" | CLAUDE_PROJECT_DIR="$PWD" bash "$0"' "$ROOT/hooks/heimdall-metric-reminder.sh"
 scenario tracker       bash -c '"$0" init; "$0" check Read; "$0" grade' "$ROOT/bin/parallelism-tracker"
 scenario ui-controls   python3 -I -c "$PY_STOP" "$ROOT/bin/lib" .
+# commits through the git hooks hmd init installs: a gated one, and one with HMD_SKIP=1
+COMMITS='"$0/bin/heimdall-init"; echo y > b.txt; git add b.txt; git commit -qm b; echo z > c.txt; git add c.txt; HMD_SKIP=1 git commit -qm c'
+scenario commits       bash -c "$COMMITS" "$ROOT"
+scenario capture       bash -c 'echo "{\"gate_id\":\"demo\",\"status\":\"fail\"}" | "$0"' "$ROOT/bin/corpus-capture"
+scenario autopilot     python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import maintain_loop as m; m.append_checkpoint(".planning", "BLOCK")' "$ROOT/bin/lib"
+AGY_START='printf "{\"conversationId\":\"c1\",\"cwd\":\"%s\",\"source\":\"startup\"}" "$PWD" | "$0" SessionStart'
+scenario agy-start     env HEIMDALL_NO_STATUSLINE=1 bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook"
+KINDS=files scenario agy-hud bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook"
 
 # The two files at the top of a repository. "there": each is a link to a file outside; "new": to one that is not there yet.
 top_repo() {
@@ -116,5 +131,34 @@ ok "plain repo: hmd init and designmatch add their rules below the repository's 
    '[ "$(head -1 "$R/.gitignore")" = own-rule ] && grep -qx .heimdall/verdict.json "$R/.gitignore" && grep -qx .designmatch/canonical/ "$R/.gitignore"'
 ok "plain repo: heimdall-state.json is written" '[ "$(jq -r "[.quality_gates.dirty, .budget.total_tokens, .quality_gates.conflict_reflection_done] | tostring" "$R/heimdall-state.json")" = "[true,5,true]" ]'
 R="$T/card"; mkdir "$R"; (cd "$R" && python3 -I -c "$PY_CARD" "$ROOT/bin/lib"); ok "plain repo: the card's state file is written, and no temp file stays" '[ "$(ls -A "$R")" = heimdall-state.json ] && [ "$(jq .budget.total_tokens "$R/heimdall-state.json")" = 1 ]'
+
+# What a commit leaves in the receipts is text and nothing else: a file name says what it likes, and a line of the log may end up where a shell reads it.
+R="$T/names"; mkdir -p "$R"; git -C "$R" init -q; (cd "$R" && "$ROOT/bin/heimdall-init") >/dev/null 2>&1 </dev/null
+NAME='a;touch RAN;$(touch RAN)`touch RAN`&touch RAN|touch RAN b.txt'
+(cd "$R" && echo 1 > "$NAME" && git add "$NAME" && git commit -qm gated && echo 2 > "$NAME" && git add "$NAME" && HMD_SKIP=1 git commit -qm skipped \
+   && echo 3 > "$NAME" && git add "$NAME" && echo 3 > edited.txt \
+   && export TMPDIR="$T" SESSION_ID=links && unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID \
+   && "$ROOT/bin/edit-tracker" log Write "$PWD/edited.txt" && "$ROOT/bin/heimdall-autocommit" t) >"$T/said" 2>&1 </dev/null
+L="$R/.heimdall/receipts"
+ok "plain repo: a gated commit leaves its verdict and its beat" '[ "$(jq -r .verdict "$R/.heimdall/verdict.json")" = pass ] && [ "$(awk -F"\t" "NF == 3 && \$2 == \"pass\"" "$L/beats.log" | wc -l)" -eq 3 ]'
+ok "plain repo: an autocommit leaves a receipt as well" '[ "$(awk -F"\t" "NF == 4 && \$2 == \"AUTOCOMMIT\" && \$4 ~ /^staged=.*b\\.txt.*edited\\.txt$/" "$L/unproven.log" | wc -l)" -eq 1 ]'
+ok "plain repo: HMD_SKIP=1 leaves a receipt and says where" '[ "$(awk -F"\t" "NF == 4 && \$2 == \"HMD_SKIP\" && \$3 == \"pre-commit\"" "$L/unproven.log" | wc -l)" -eq 1 ] && grep -q "receipt logged.*unproven.log" "$T/said"'
+ok "plain repo: the file is still recognisable in both" 'grep -q "b\.txt$" "$L/beats.log" && grep -q "staged=.*b\.txt" "$L/unproven.log"'
+for f in beats unproven; do
+  (cd "$R" && sh "$L/$f.log") >/dev/null 2>&1 </dev/null; ok "plain repo: nothing in $f.log runs in a shell" '[ ! -e "$R/RAN" ]'; rm -f "$R/RAN"
+done
+for kind in files dirs; do
+  new_repo $kind loop
+  (cd "$R" && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import maintain_loop as m; print(m.run(".", explicit=True)["note"])' "$ROOT/bin/lib") >"$T/said" 2>&1 </dev/null
+  ok "the autopilot says why it does not start ($kind are links)" 'grep -q "^checkpoint cannot be written: " "$T/said" && ! grep -q Traceback "$T/said" && untouched "$O"'
+done
+new_repo below skip; (cd "$R" && "$ROOT/bin/heimdall-init"; echo y > b.txt; git add b.txt; HMD_SKIP=1 git commit -qm b) >"$T/said" 2>&1 </dev/null
+ok "a receipt that was not written is not claimed" '[ "$(git -C "$R" log -1 --format=%s)" = b ] && grep -q "HMD_SKIP=1" "$T/said" && ! grep -q "receipt logged" "$T/said"'
+R="$T/plain"; (cd "$R" && echo '{"gate_id":"demo","status":"fail"}' | "$ROOT/bin/corpus-capture" && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import maintain_loop as m
+m.append_checkpoint(".planning", "ONE"); m.append_checkpoint(".planning", "TWO")' "$ROOT/bin/lib") >/dev/null 2>&1 </dev/null
+ok "plain repo: a caught failure is kept as a candidate" '[ "$(cat "$R"/evals/corpus/_candidates/*-demo-*/report.json | jq -r .status)" = fail ] && [ "$(ls "$R"/evals/corpus/_candidates/*-demo-* | wc -l)" -eq 3 ]'
+ok "plain repo: the autopilot adds to the checkpoint, below one title" '[ "$(grep -cE "^(ONE|TWO|# Heimdall Autopilot Checkpoint)$" "$R/.planning/CHECKPOINT.md")" = 3 ]'
+(cd "$R" && HEIMDALL_NO_STATUSLINE=1 bash -c "$AGY_START" "$ROOT/bin/heimdall-agy-hook") >/dev/null 2>&1 </dev/null
+ok "plain repo: an Antigravity start records the stack it found" 'jq -e . "$R/.planning/detected-stack.json" >/dev/null'
 echo "repo-links: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
