@@ -77,18 +77,5 @@ reported "handing it on does not isolate"          a.sh "$SH"$'\n'"python3 $B -c
 reported "python starting an isolated file"        a.py $'import subprocess, sys\nsubprocess.run([sys.executable, "-I", TOOL])'
 accepted "python handing the variable on"          a.py $'import os, subprocess, sys\nsubprocess.run([sys.executable, "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), TOOL])'
 
-# A vendored copy: its listed line passes only while vendor.lock.json locks the file, and anything new in it is reported.
-vendored() {
-  rm -rf "$T/tree"; mkdir -p "$T/tree/bin" "$T/tree/vendor"; printf '%s\n' "$2" > "$T/tree/bin/heimdall-statusline"
-  printf '{"repos": [{"paths": [%s]}]}\n' "$1" > "$T/tree/vendor/vendor.lock.json"; python3 -I "$LINT" "$T/tree"
-}
-LISTED="$SH"$'\n''printf '\''%s'\'' "$blob" | "$PY3" -c '\''import json'\'''
-if o="$(vendored '"bin/heimdall-statusline"' "$LISTED")"; then ok "accepted: the listed line of a vendored copy"
-else bad "refused: the listed line of a vendored copy -> $o"; fi
-if vendored '"bin/heimdall-statusline"' "$LISTED"$'\n''python3 -c "import json"' >/dev/null; then bad "not reported: a new start in a vendored copy"
-else ok "reported: a new start in a vendored copy"; fi
-if vendored '"bin/other"' "$LISTED" >/dev/null; then bad "not reported: a listed line in a file that is not vendored"
-else ok "reported: a listed line in a file that is not vendored"; fi
-
 printf '\npython-isolation-lint: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1,6 +1,6 @@
 """Drive every hook command of hooks/hooks.json, and both status lines, with a hostile repository as current directory.
 
-usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--plain] [--pythonpath VALUE] [--only SUBSTRING] [--skip SUBSTRING] [--no-bytecode]
+usage: python3 -I test/python_isolated_hooks.py PLUGIN ROOT_TMP [--serial] [--plain] [--pythonpath VALUE] [--only SUBSTRING] [--no-bytecode]
 
 --plain leaves the stand-ins out: the same repository for timing hooks before and after a change (HMD_HOOK_TIMES=FILE).
 
@@ -21,18 +21,16 @@ import time
 args = sys.argv[1:]
 serial, plain, no_bytecode = "--serial" in args, "--plain" in args, "--no-bytecode" in args
 args = [a for a in args if a not in ("--serial", "--plain", "--no-bytecode")]
-pythonpath = only = skip = None
-for flag in ("--pythonpath", "--only", "--skip"):
+pythonpath = only = None
+for flag in ("--pythonpath", "--only"):
     if flag in args:
         at = args.index(flag)
         value = args[at + 1]
         del args[at:at + 2]
         if flag == "--pythonpath":
             pythonpath = value
-        elif flag == "--only":
-            only = value
         else:
-            skip = value
+            only = value
 plugin, top = (os.path.realpath(a) for a in args)
 repo, home, mark = (os.path.join(top, n) for n in ("repo", "home", "ran.log"))
 heim = os.path.join(home, ".heimdall")
@@ -150,7 +148,7 @@ def run(item):
 
 stubs()
 build()
-todo = [c for c in commands() if (only is None or only in c[0] + " " + c[3]) and (skip is None or skip not in c[0])]
+todo = [c for c in commands() if only is None or only in c[0] + " " + c[3]]
 transcript = os.path.join(home, ".claude", "projects", "t", SID + ".jsonl")
 write(transcript, "".join(json.dumps({"type": r, "sessionId": SID, "cwd": repo, "uuid": r, "message": {"role": r, "content": "done",
                           "model": "claude-opus-5-6", "usage": {"input_tokens": 10, "output_tokens": 5}}}) + "\n" for r in ("user", "assistant")))

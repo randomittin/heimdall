@@ -7,8 +7,8 @@
 # hooks/hooks.json and both status lines inside it.
 #
 # PROOFS: nothing is imported from the repository, with a clean environment and with a PYTHONPATH holding an empty entry.
-# MUTANTS: an unisolated status line, the old PYTHONPATH construction, a missing entry guard and a vendored script started
-#          inside the repository each let an import through.
+# MUTANTS: an unisolated status line, the old PYTHONPATH construction, a missing entry guard and an unisolated register
+#          script started inside the repository each let an import through.
 #
 # HOME, HEIMDALL_HOME and the repo live under one temp dir; claude, curl, gh and friends are stubs; the proxies point at a
 # closed port, and where sandbox-exec can start (macOS, not already sandboxed) the network is denied too.
@@ -65,9 +65,7 @@ cached() { find "$1" -name '*.pyc' | head -3 | tr '\n' ' '; }
 left="$(cached "$T/plugin")"
 if [ -z "$left" ]; then ok "with PYTHONDONTWRITEBYTECODE set, no hook or status line writes a cache into hmd's tree"
 else bad "caches written into hmd's own tree: $left"; fi
-# hooks/subagent-statusline.sh is vendored from another repository (vendor/vendor.lock.json) and starts its renderer with the
-# caller's PYTHONPATH as it is: it needs the entry guard upstream, so this environment leaves it out.
-out="$(drive entry "$T/plugin" --pythonpath :/nonexistent --skip statusline:subagent)"; rc=$?
+out="$(drive entry "$T/plugin" --pythonpath :/nonexistent)"; rc=$?
 if [ "$rc" = 0 ]; then ok "the same under a PYTHONPATH with an empty entry ($(printf '%s' "$out" | tail -1))"
 else bad "empty PYTHONPATH entry:"; printf '%s\n' "$out"; fi
 
@@ -87,7 +85,8 @@ caught "hooks without the entry guard, empty PYTHONPATH entry" m3run "$T/m3" --o
 
 plugin "$T/m4"
 sed 's|(cd / && \\"\$SLREG\\" register >/dev/null)|\\"$SLREG\\" register >/dev/null|' "$REPO/hooks/hooks.json" > "$T/m4/hooks/hooks.json"
-caught "the session bootstrap starting the vendored register script inside the repository" m4run "$T/m4" --only session-bootstrap
+sed 's/"\$PY3" -I -;/"$PY3" -;/' "$REPO/bin/heimdall-statusline-register" > "$T/m4/bin/heimdall-statusline-register"
+caught "the status line's register script without -I, started by the session bootstrap inside the repository" m4run "$T/m4" --only session-bootstrap
 
 plugin "$T/m5"
 grep -rlF '${PYTHONDONTWRITEBYTECODE:+-B}' "$T/m5/bin" "$T/m5/hooks" "$T/m5/sentinels" | tr '\n' '\0' |

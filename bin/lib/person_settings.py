@@ -97,7 +97,7 @@ def save(path, data):
 
 
 def run_registrar(registrar, args, config):
-    # The registrar is vendored and starts python from its current directory, so it runs from /, which is never an opened repository.
+    # It runs from /, which is never an opened repository, whatever the registrar starts there.
     return subprocess.run([os.path.abspath(registrar)] + args, cwd="/", env=dict(os.environ, HEIMDALL_CURSOR_CLI_CONFIG=config), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True)
 
