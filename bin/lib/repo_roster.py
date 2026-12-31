@@ -1256,7 +1256,15 @@ def _run(argv, timeout, env=None):
 
     The child gets its OWN session and is killed BY PROCESS GROUP on timeout, so a `gh` that
     shells out and hangs cannot leave an orphan holding the pipe — which is exactly how a
-    statusline wedges. Never raises: every failure is a return code."""
+    statusline wedges. Never raises: every failure is a return code.
+
+    A `git` command here only reads, in whatever repository a status line is drawn for, so it
+    fetches nothing and starts nothing that repository names (hmd_repo_git.py); without that
+    helper it does not run."""
+    if env is None and argv[0] == "git":
+        env = _git_env()
+        if env is None:
+            return 126, "", "bin/lib/hmd_repo_git.py could not be loaded"
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, env=env, start_new_session=True,
@@ -1274,6 +1282,19 @@ def _run(argv, timeout, env=None):
     except OSError as exc:
         _kill_group(proc)
         return 126, "", str(exc)
+
+
+def _git_env():
+    """hmd_repo_git.py's environment for reading, or None. Imported here because most callers of
+    this module load it by its path, not from this folder."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import hmd_repo_git
+    except ImportError:
+        return None
+    return hmd_repo_git.reading()
 
 
 def _kill_group(proc):

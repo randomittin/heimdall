@@ -14,6 +14,8 @@
 #   hmd_repo_trust_moved DIR OLD the answer for OLD (as hmd_repo_trust_where gave it) follows a repository hmd has just renamed to DIR. Never fails.
 #   hmd_repo_trust_cmd [ARG]     `hmd trust`
 #   hmd_repo_hmd_hooks DIR PATH  0 when PATH, as core.hooksPath has it, is a folder hmd keeps its git hooks in, in that repository or outside it
+#   hmd_repo_git DIR             from here on the git commands of this script, and of everything it starts, take no program from the settings of the repository that holds
+#                                DIR, unless it is trusted (hmd_repo_git.py). HMD_REPO_GIT says which: trusted, or held. Never fails: without an answer git does not run.
 #   hmd_repo_holds DIR FILE      0 when FILE, at the top of that repository, is no link that leads out of it or into its git directory
 _HMD_REPO_TRUST_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -26,6 +28,16 @@ hmd_repo_is_own() { _hmd_repo_trust own --repo "${1:-.}" >/dev/null 2>&1 || retu
 hmd_repo_holds() { [ ! -L "$2" ] || _hmd_repo_trust holds --repo "$1" --file "$2" >/dev/null 2>&1 || return 1; }
 
 hmd_repo_hmd_hooks() { _hmd_repo_trust hooks --repo "$1" --value "$2" >/dev/null 2>&1 || return 1; }
+
+hmd_repo_git() {
+  local lines
+  export GIT_NO_LAZY_FETCH=1
+  if lines="$(python3 -I -B -S "$_HMD_REPO_TRUST_LIB/hmd_repo_git.py" "${1:-.}" 2>/dev/null)"; then
+    eval "$lines"
+  else
+    HMD_REPO_GIT=held; export GIT_CONFIG_PARAMETERS="'"
+  fi
+}
 
 hmd_repo_trust_where() { _hmd_repo_trust where --repo "${1:-.}" 2>/dev/null || printf '%s\n' "${1:-.}"; }
 

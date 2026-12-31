@@ -169,4 +169,79 @@ pin() { # pin REPO: the repository's configuration names its own hooks folder in
   git -C "$1" config --add include.path pinned
 }
 
+arm() { # arm REPO: its settings name a program wherever git can start one, and so do those of a submodule of it. Each program says which it is when it runs
+  local g="$1/.git" n p="$W/programs" signed
+  for n in fsmonitor hook clean smudge process textconv diff external merge ssh askpass credential uploadpack receivepack proxy gpg pager editor alternate gc nested; do marker "$p/$n" "git-$n"; done
+  for n in clean smudge nested textconv; do sed -i.old 's/^exit 0$/exec cat "$@"/' "$p/$n"; done                  # contents pass through as they are
+  sed -i.old 's/^exit 0$/printf "0016git-filter-server\\n000eversion=2\\n00000000"; exec cat >\/dev\/null/' "$p/process"      # answers git, and says that it can do nothing
+  git init -q "$1/sub"; printf 'n\n' > "$1/sub/n"; git -C "$1/sub" add n; git -C "$1/sub" commit -q -m n
+  git -C "$1" -c core.hooksPath=/dev/null -c advice.addEmbeddedRepo=false add sub 2>/dev/null
+  printf '[submodule "s"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n' > "$1/.gitmodules"
+  printf '[filter "n"]\n\tclean = %s\n' "$p/nested" >> "$1/sub/.git/config"; printf '* filter=n\n' > "$1/sub/.git/info/attributes"; printf 'm\n' > "$1/sub/n"      # as long as before, so git compares
+  signed="$(git -C "$1" cat-file commit HEAD | python3 -I -c 'import sys
+head, _, text = sys.stdin.read().partition("\n\n")
+print(head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n" + text, end="")' | git -C "$1" hash-object -t commit -w --stdin)"
+  git -C "$1" -c core.hooksPath=/dev/null update-ref HEAD "$signed"
+  printf '* filter=f diff=d merge=m\n*.md filter=p\n' > "$g/info/attributes"
+  cat >> "$g/config" <<SETTINGS
+[core]
+	fsmonitor = $p/fsmonitor
+	sshCommand = $p/ssh
+	askPass = $p/askpass
+	gitProxy = $p/proxy
+	pager = $p/pager
+	editor = $p/editor
+	alternateRefsCommand = $p/alternate
+[hook "h"]
+	command = $p/hook
+	event = post-index-change
+	event = reference-transaction
+	event = post-commit
+	event = pre-push
+[filter "f"]
+	clean = $p/clean
+	smudge = $p/smudge
+	required = true
+[filter "p"]
+	process = $p/process
+[diff]
+	external = $p/external
+[diff "d"]
+	textconv = $p/textconv
+[diff "e"]
+	command = $p/diff
+[merge "m"]
+	driver = $p/merge
+[credential]
+	helper = $p/credential
+[remote "origin"]
+	uploadpack = $p/uploadpack
+	receivepack = $p/receivepack
+[gpg]
+	program = $p/gpg
+[log]
+	showSignature = true
+[gc]
+	auto = 1
+	recentObjectsHook = $p/gc
+[protocol "ext"]
+	allow = always
+SETTINGS
+  pin "$1"
+  printf 'const b = 2;\n' >> "$1/src/a.js"; printf 'more\n' >> "$1/.planning/STATE.md"
+}
+partial() { # partial REPO: a partial clone, as its settings say, in which the newest commit of a branch is missing: git fetches it with the program named there
+  local gone
+  marker "$W/programs/fetch" git-fetch 1
+  gone="$(git -C "$1" commit-tree -p HEAD -m gone 'HEAD^{tree}')"
+  git -C "$1" -c core.hooksPath=/dev/null update-ref refs/heads/gone "$gone"
+  rm -f "$1/.git/objects/${gone:0:2}/${gone:2}"
+  git -C "$1" config core.repositoryFormatVersion 1; git -C "$1" config extensions.partialClone origin
+  git -C "$1" config remote.origin.promisor true; git -C "$1" config remote.origin.uploadpack "$W/programs/fetch"
+}
+older_git() { # older_git DIR: puts a git into DIR that says it is 2.40 and, like that one, does not know GIT_NO_LAZY_FETCH
+  mkdir -p "$1"
+  printf '#!/bin/sh\ncase "$1" in --version) echo "git version 2.40.1"; exit 0 ;; esac\nunset GIT_NO_LAZY_FETCH\nexec "%s" "$@"\n' "$(command -v git)" > "$1/git"; chmod +x "$1/git"
+}
+
 finish() { printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" -eq 0 ]; exit $?; }
