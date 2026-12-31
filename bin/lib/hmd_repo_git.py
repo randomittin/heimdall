@@ -150,11 +150,12 @@ def _of_other_worktrees(repo, cwd, env):
 
 
 def _submodules(repo, cwd, env):
-    """The submodules' names in .gitmodules, which git reads from the working tree, else from the index, else from the last commit."""
+    """The submodules' names in .gitmodules, which git reads from the working tree, else from the index, else from the last commit. Reading the index starts a
+    file monitor, so this is asked with the monitor off."""
     for source in ("--file=" + os.path.join(repo.top, ".gitmodules"), "--blob=:.gitmodules", "--blob=HEAD:.gitmodules"):
         if source.startswith("--file=") and not os.path.lexists(source[len("--file="):]):
             continue
-        status, text = _git(["config", source, "--list", "-z"], cwd, env)
+        status, text = _git(["config", source, "--list", "-z"], cwd, reading(env))
         if status == 0 or source.startswith("--file="):
             return _entries(text)
     return []

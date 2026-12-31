@@ -7,6 +7,7 @@ CMD's. The 60 seconds only end a command that waits for keys nobody types.
 import os
 import pty
 import select
+import signal
 import sys
 import time
 
@@ -14,6 +15,7 @@ split = sys.argv.index("--")
 steps = [arg.partition("=")[::2] for arg in sys.argv[1:split]]
 pid, fd = pty.fork()
 if pid == 0:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)      # python ignores it and CMD would inherit that: `tr ... </dev/urandom | head -c 40` then never ends
     os.execvp(sys.argv[split + 1], sys.argv[split + 1:])
 seen, done = b"", 0
 end = time.monotonic() + 60

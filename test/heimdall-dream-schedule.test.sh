@@ -22,6 +22,8 @@
 #   (6) EPHEMERAL-CHECKOUT REFUSAL — install from a LINKED git worktree refuses (exit 5)
 #       WITHOUT calling launchctl and WITHOUT writing a plist, while the byte-identical
 #       tree checked out as the MAIN worktree installs normally. See §6 for the incident.
+#   (8) FOREIGN-HOME REFUSAL — install under a $HOME that is not the user's passwd home
+#       refuses (exit 4) WITHOUT calling launchctl and WITHOUT writing a plist.
 #
 # WHY §1–§4 RUN FROM A FIXTURE, NOT FROM $ROOT
 #   The command path the plist pins is derived from where the helper itself lives, and
@@ -82,6 +84,11 @@ export LAUNCHCTL="$SHIM"
 # ~/.heimdall on every run. $HOME does not isolate that, and a test writing into real
 # user state is exactly the class of accident this file's guards exist to prevent.
 export HEIMDALL_HOME="$WORK/heimdall-home"
+# Register refuses a $HOME that is not the user's passwd home, because launchctl would then
+# reach the real launchd domain. Here launchctl is the shim above, so whether the suite is
+# started in the person's own home or in a scratch one must not decide §1–§7. This is the
+# seam bin/lib/real-home.sh documents for suites; §8 points it elsewhere and proves the refusal.
+export HEIMDALL_REAL_HOME="$HOME"
 
 # ── the CANONICAL vs EPHEMERAL fixture pair ──────────────────────────────────────
 # Two checkouts of the SAME commit, holding BYTE-IDENTICAL copies of the helper under
@@ -338,6 +345,19 @@ fi
   && ok "(7) re-running install from the canonical tree heals the stale plist" \
   || bad "(7) install did not heal the stale plist"
 "$CLI_CANON" uninstall --repo "$REPO" >/dev/null 2>&1 || true
+
+# ── (8) FOREIGN HOME — a $HOME that is not the passwd home never reaches launchd ──
+# launchctl does not resolve through $HOME, so an install under a throwaway $HOME would
+# repoint the person's own nightly job. Same bytes, same shim and same repo as §1; only the
+# passwd home differs from $HOME.
+: > "$CALLS"; rm -f "$PLIST"
+FOREIGN_RC=0
+HEIMDALL_REAL_HOME="$WORK/passwd-home" "$CLI_CANON" install --repo "$REPO" >/dev/null 2>&1 || FOREIGN_RC=$?
+if [ "$FOREIGN_RC" = "4" ] && [ ! -f "$PLIST" ] && [ ! -s "$CALLS" ]; then
+  ok "(8) install under a HOME that is not the passwd home is refused (exit 4, no plist, no launchctl)"
+else
+  bad "(8) foreign HOME not refused (rc=$FOREIGN_RC, plist=$([ -f "$PLIST" ] && echo yes || echo no), launchctl=$(tr '\n' ' ' < "$CALLS"))"
+fi
 
 echo
 echo "-------------------------"

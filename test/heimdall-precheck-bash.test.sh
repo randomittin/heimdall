@@ -230,9 +230,11 @@ equiv() {
   # GIT_DIR=... GIT_WORK_TREE=... ;; esac; "$HSTATE" check-quality-gates 2>&1)`, so the call itself is still compared verbatim and only the `case` and the
   # `export` of that pair (two lines inside the substitution) are dropped
   # ...and (2026-12-31) the `[ -r helper ]` in front of the check for hooks of a repository that is not trusted, dropped like the sweep advice's; test/repo-hooks-guard.test.sh pins it
+  # ...and (ab42cc9, 2026-12-30) the entry guard on PYTHONPATH: `unset PYTHONPATH` when an entry of it is empty or relative, which is also what no PYTHONPATH at
+  # all looks like, so nearly every run has the line. Only that exact statement is dropped; test/python-isolated-hostile-repo.test.sh pins the guard
   # (bash traces the export's arguments as assignments of their own, `++ GIT_DIR=...` and `++ GIT_WORK_TREE=...`; and the fallback test's operand is `-` for a row
   # that is not the fallback, where it used to be empty)
-  local mtr='^(\+ (SQ=|GP_|SLINT=|PG_|IFS=|read -r PG_|cd |case |grep -qE .*push|.\[. .* = fallback .\].|.\[. -r [^ ]*hmd_(sweep_advice|repo_hooks_guard)\.py .\].)|\+\+ (tr -d|jq -r .\.cwd|python3 -I -S .*hmd_push_target\.py|printf .sweep|case |(export )?GIT_(DIR|WORK_TREE)=))'
+  local mtr='^(\+ (SQ=|GP_|SLINT=|PG_|IFS=|unset PYTHONPATH$|read -r PG_|cd |case |grep -qE .*push|.\[. .* = fallback .\].|.\[. -r [^ ]*hmd_(sweep_advice|repo_hooks_guard)\.py .\].)|\+\+ (tr -d|jq -r .\.cwd|python3 -I -S .*hmd_push_target\.py|printf .sweep|case |(export )?GIT_(DIR|WORK_TREE)=))'
   grep -v '^+ case "${1:-}" in$' "$TMPROOT/$tag.trace-script.err" | grep -vE "$mtr" | awk '/^\+ .\[. [0-9]+ = 2 .\].$/ && !guard_test++ { next } { print }' | LC_ALL=C sort > "$TMPROOT/$tag.trace-script.filtered"
   LC_ALL=C sort "$TMPROOT/$tag.trace-inline.err" | grep -vE "$mtr" > "$TMPROOT/$tag.trace-inline.sorted"
   # denies are exempt from the trace comparison: the stderr mirror is a statement the string never had

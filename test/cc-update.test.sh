@@ -165,6 +165,16 @@ echo "$@" >> "$CLAUDE_CALLS"
 exit 0
 EOF
 chmod +x "$WORK/stub/claude"
+# The health check also asks npm for a global claude-code beside the native install. Cases 9 and 10 are about a machine
+# without one (NPM_GLOBAL_CLAUDE=1: with one), whatever the machine running this suite has: the real npm, asked here,
+# answered "npm-conflict" for every fixture on a Mac whose own Claude Code came from npm.
+cat > "$WORK/stub/npm" <<'EOF'
+#!/bin/sh
+echo "$@" >> "$NPM_CALLS"
+[ "${1:-}" = ls ] && [ "${NPM_GLOBAL_CLAUDE:-0}" = 1 ]
+EOF
+chmod +x "$WORK/stub/npm"
+export NPM_CALLS="$WORK/npm-calls"; : > "$NPM_CALLS"
 printf '{"installMethod":"native","autoUpdates":true}\n' > "$WORK/claude.json"
 printf '{"outcome":"success","status":"success","version_from":"2.1.209","version_to":"2.1.211","error_code":null}\n' \
   > "$WORK/update-ok.json"
@@ -194,6 +204,14 @@ out="$(PATH="$WORK/stub:$PATH" HEIMDALL_HOME="$WORK/h10c" HEIMDALL_CLAUDE_CONFIG
        bash "$HEAL" status 2>&1)"
 if grep -q "healthy" <<<"$out"; then ok "an absent update-result is not invented into a fault"
 else bad "absent result misreported as unhealthy: $out"; fi
+# an npm-global claude-code beside the native install IS a fault, even after a good update; `status` names it and changes nothing
+: > "$NPM_CALLS"
+out="$(NPM_GLOBAL_CLAUDE=1 PATH="$WORK/stub:$PATH" HEIMDALL_HOME="$WORK/h10d" HEIMDALL_CLAUDE_CONFIG="$WORK/claude.json" \
+       HEIMDALL_CC_UPDATE_RESULT="$WORK/update-ok.json" HEIMDALL_CC_VERSIONS="$WORK/none" \
+       bash "$HEAL" status 2>&1)"
+if grep -q 'npm-conflict(@anthropic-ai/claude-code)' <<<"$out" && [ -s "$NPM_CALLS" ] && ! grep -qv '^ls ' "$NPM_CALLS"; then
+  ok "an npm-global claude-code beside the native install is reported, and npm is only asked"
+else bad "npm conflict not reported, or npm was told to change something: $out (npm: $(tr '\n' ';' < "$NPM_CALLS"))"; fi
 
 # ── 11. the pin notice: a session on an older binary is told, once, to restart ──
 mk_install "$WORK/i11"
