@@ -1,21 +1,21 @@
 {
-  "digest": "fe56bc57f4384bb720666322f925077b21c6f9793bd0bd70a6dcec8868307fa0",
+  "digest": "711f1574e3e5f83a7e44bab26804846b902d300e0c61afded572387b47048b77",
   "info": {
     "git_trees": {
-      "agents": "c38b8a6e3cb3c115de2a1688ffd5b41dc7d74e2a",
-      "commands": "2b3f0daa61a17f63be2800e69b29d2367dbbcaf9",
-      "hooks": "b7d08046c6e73064f50c923fbcc2dead1f0627c0",
-      "settings.json": "a801e6987fbbc30fb191d45da20e52b211cf767f",
-      "skills": "e06615533003478c37312b58efdf8362682a31f9"
+      "agents": "208389247686a4d920823659d2a7d296e6ccc5ad",
+      "commands": "39550e1b555fcfb623acc994b092da23b4961796",
+      "hooks": "92868361c513803d66c0ed1877a3cc76970381ee",
+      "settings.json": "b76997db3f99ec8968625c4f899ac23d7dba72e2",
+      "skills": "1b6cff408090f893aac27fd500831bb91e5b0411"
     },
-    "recorded_utc": "2026-12-25T14:27:14Z",
+    "recorded_utc": "2026-12-31T16:03:44Z",
     "summary": {
       "agents": 17,
-      "bytes": 668646,
+      "bytes": 692860,
       "commands": 20,
       "hooks_run": 17,
-      "hooks_skipped": 10,
-      "skill_files": 38
+      "hooks_skipped": 14,
+      "skill_files": 39
     },
     "tool": "bin/lib/lean_context_parity.py"
   },
@@ -84,20 +84,20 @@
         "sha256": "9a687a9b60fd390eefd9c532ad487c1978c56612ad7bd8cb1689a69a2e49ab03"
       },
       "agents/heimdall-lean.md": {
-        "bytes": 29336,
+        "bytes": 29671,
         "frontmatter": {
           "bytes": 849,
           "sha256": "c74165338b6d0b3a28e4731ea58de1584b2f33a02b23a2562cddc41354926078"
         },
-        "sha256": "e507f04ee73590c476396d8a24973750a89f6c5ac4c0b78f6290e1345071411a"
+        "sha256": "bfd235c192917826445acf5022b44499902a925085e694c01a3ece4785335152"
       },
       "agents/heimdall.md": {
-        "bytes": 68211,
+        "bytes": 68518,
         "frontmatter": {
           "bytes": 844,
           "sha256": "f9a99e9021b557f8d615fcd9ae12fab3d3192d9a4caaecb0114675e751667cf6"
         },
-        "sha256": "b83f9067f206445379a66d33a143be5dd802f477de5610971e498deaf583efb5"
+        "sha256": "3d440d23d762aa192b3f676c34f853577f57ad00dc3625b57e069688aee00a0a"
       },
       "agents/incident-responder.md": {
         "bytes": 2963,
@@ -148,12 +148,12 @@
         "sha256": "346d69dcf361f216135e093ee649f6bbe8abc4841910605a62f3d7518224f1be"
       },
       "agents/test-runner.md": {
-        "bytes": 5851,
+        "bytes": 6644,
         "frontmatter": {
           "bytes": 298,
           "sha256": "e7ebcfe298a2b57259926c7c8bf15e876176f858f6a9407a38d50465e1e03819"
         },
-        "sha256": "af97718691fb61198f53e83d0d835ab70525c0ef6d694a8dee8c4401209b12df"
+        "sha256": "3b2c850d2c9517f6656b7618ad3b330ac2aa5bd05f656e66a71a4dfb7d5c9bb7"
       },
       "agents/verifier.md": {
         "bytes": 5439,
@@ -220,12 +220,12 @@
         "sha256": "a17663ee4567c11f33ca414a46ae7f71ca78c58f5783cbfa12517104613cadda"
       },
       "commands/designmatch.md": {
-        "bytes": 4947,
+        "bytes": 5544,
         "frontmatter": {
           "bytes": 394,
           "sha256": "fb6c3c549f902e0f395678722b68b52847a59b5ea92ac1d6cf4b5b79859e34f3"
         },
-        "sha256": "2cd365d957e0ab9785cce9dfeb05f1a9bb51fab153616fef250d5692a7df521d"
+        "sha256": "dfa824e411264f26cd996a59bf3f9f4fe9203b5e6fa9da48531283d9255ef0ed"
       },
       "commands/dream.md": {
         "bytes": 7685,
@@ -316,12 +316,12 @@
         "sha256": "c557bd030932619d8170a2fcae278e9f391fb9b20057011c52b95b57932f9a32"
       },
       "commands/switch-ai.md": {
-        "bytes": 2741,
+        "bytes": 3169,
         "frontmatter": {
           "bytes": 294,
           "sha256": "6b46fa9409fd244df97a6285f8cd63a4a4e8de670c70415e71457f2bf3984bae"
         },
-        "sha256": "bbe6d136d924d88fe65ab614b73f9773d03b24ba87025e82d1e41a2e56802f5e"
+        "sha256": "b63041d8d46eb43ba0fd83950eb1a917db9b247ed79d645667e3dc4e7edc61f2"
       },
       "commands/team.md": {
         "bytes": 4641,
@@ -332,12 +332,12 @@
         "sha256": "73877026590612fff31c84c601b3d9a1f3c29de3b39055b1d00cb0b6c443af9f"
       },
       "skills/designmatch/SKILL.md": {
-        "bytes": 11633,
+        "bytes": 12775,
         "frontmatter": {
           "bytes": 333,
           "sha256": "4cf05eee74a96896fca2c1e939c469ca025e8ec7ca8b63d4929b01c2adb2e85c"
         },
-        "sha256": "90a1152f4733ffd5f0e65958b66c2e708018d4043a11fe636265efdfc7d7ee57"
+        "sha256": "f5a6731df2e2c1f2f7c60aa3e28d9ba63b03ac388974b6634a5db0262dea2364"
       },
       "skills/designmatch/assets/visual-qa.ts": {
         "bytes": 8812,
@@ -359,25 +359,29 @@
         "bytes": 3083,
         "sha256": "6b3732cc6f8261437f275a6fc1a43584fc8e3062d85770d6348db392c9931191"
       },
+      "skills/designmatch/scripts/browser.js": {
+        "bytes": 19249,
+        "sha256": "a462c79cf404d41bcb7ef4b28b0fbd32b558eec9205aa651aa671f9d0c28ed6b"
+      },
       "skills/designmatch/scripts/emit-parity.js": {
         "bytes": 6442,
         "sha256": "84cddeb9e9f62196cc8eeb75edbb434a90106dcbbc38cd522f8f99173e61594d"
       },
       "skills/designmatch/scripts/fetch-canonical.js": {
-        "bytes": 5235,
-        "sha256": "dc5dd700eec8253e54e44ba396f03006971fc5b8bf5a962f0741cd2aa2b9e1ce"
+        "bytes": 5481,
+        "sha256": "5a770f05af0236e7dcd6972fdd8f5cfb1bc691444ac16a12aee1089377bd1e2c"
       },
       "skills/designmatch/scripts/iterate-screen.sh": {
         "bytes": 6525,
         "sha256": "54c4eb75418ffadd2781e428e8fdca186beaa706dad20ef8658370ea2fa3d53f"
       },
       "skills/designmatch/scripts/render-canonical.js": {
-        "bytes": 8342,
-        "sha256": "58c1d600b786895e6b141bb1954e07e6ec98f9f0b3e4a73e052f61a7fc439612"
+        "bytes": 8426,
+        "sha256": "e81f766381fefbcc7dafed30ea1e046458bfab88c09e189a226eb757dbd5075a"
       },
       "skills/designmatch/scripts/render-web-candidate.js": {
-        "bytes": 9465,
-        "sha256": "10ef2923d67bbad509c2a51ce51bd248acc8681bc47d1076c199895efec20881"
+        "bytes": 9549,
+        "sha256": "0746fecd0e925b20a09fb5b75a0a074bb15c4798ea8eef44a90e0ba2859547a9"
       },
       "skills/designmatch/scripts/visual-diff.js": {
         "bytes": 8851,
@@ -420,8 +424,8 @@
         "sha256": "e8b075627463e4d059311b34cde6f839caa0c53dcc9e9e08dd17921b8017e48c"
       },
       "skills/heimdall/references/lean-procedures.md": {
-        "bytes": 41136,
-        "sha256": "ed686868be7cd8122bb14c373caeac341512a528e1b7877330135a2722122bf4"
+        "bytes": 41108,
+        "sha256": "325f9d0c8de30bc82b82a883f3e6182711d052d92fe3030543b897d79eabe981"
       },
       "skills/heimdall/references/maintainer-guide.md": {
         "bytes": 10713,
@@ -432,8 +436,8 @@
         "sha256": "d4c22f6a9b00df2b3a7b0fcea349517f51c562c05ce266b2b69e6957f2adf35b"
       },
       "skills/heimdall/references/plugin-autoinstall.md": {
-        "bytes": 6282,
-        "sha256": "41f1fc6fc2be65270e1994ec6133bda00bcd5fd1b7418c3d057add37fb1de3ab"
+        "bytes": 6505,
+        "sha256": "d441bac75409324bcc2b75e48de86098616029ef013daee4dc3ea0b61e4e0479"
       },
       "skills/heimdall/references/quality-gates.md": {
         "bytes": 9295,
@@ -492,8 +496,8 @@
         "sha256": "f524ba92ef16ef470da47489303a8d9d891d89550f747a950c0b8cd46c68e520"
       },
       "skills/stacks/nextjs/PACK.md": {
-        "bytes": 15243,
-        "sha256": "7c2622674a339d2a6064cffbad668bd211a7a897e2e01a6b5a71e6c7ec8a329e"
+        "bytes": 15997,
+        "sha256": "48dbfd034a6ae64b0f8b4d19fc89b5da073c54d2bb2e471f15e8aa70f24a662e"
       },
       "skills/stacks/react-native/PACK.md": {
         "bytes": 14701,
@@ -514,7 +518,7 @@
     },
     "hook_stdout": {
       "SessionStart/00-session-bootstrap": {
-        "command_sha256": "b5bbb47d3b2fd87136cd7e04bd731ffdaf103e8917648e4b952dc7409f0dc1df",
+        "command_sha256": "d963e389691d61b54d5651ed51a85c3c82bdd030c6c83a5ba9a524502eacb503",
         "id": "session-bootstrap",
         "matcher": null,
         "run": false,
@@ -686,6 +690,20 @@
         "run": false,
         "skipped": "not vetted for sandbox execution"
       },
+      "SessionStart/19-bin:heimdall-switch-notice": {
+        "command_sha256": "df1e74d3d331b646622be4d884764d97b6e13a0b6bbf18d0cf0ff49d34fa1155",
+        "id": "bin:heimdall-switch-notice",
+        "matcher": null,
+        "run": false,
+        "skipped": "not vetted for sandbox execution"
+      },
+      "SessionStart/20-bin:lib": {
+        "command_sha256": "4b88f03dd9d5364f222ee9d17350e515dd62ac18cea54d29501b00f717f0d169",
+        "id": "bin:lib",
+        "matcher": null,
+        "run": false,
+        "skipped": "not vetted for sandbox execution"
+      },
       "UserPromptSubmit/00-parallel-gate": {
         "command_sha256": "c871d149072927f291c1913d2f3eb87f079d0f7bd6665fa30fc2a61e1eb43388",
         "exit": 0,
@@ -709,7 +727,7 @@
         }
       },
       "UserPromptSubmit/02-bin:heimdall-secret-filter": {
-        "command_sha256": "a4d5817dd56dac8cb4f687011e1974b6678720a46bfb71df1abf75fe9ed568a7",
+        "command_sha256": "28cfc1dac9556cdc0a99645947a79a8d292ca2acdac11e59f3c980930887ac2f",
         "exit": 0,
         "id": "bin:heimdall-secret-filter",
         "matcher": null,
@@ -769,30 +787,44 @@
         "matcher": null,
         "run": false,
         "skipped": "not vetted for sandbox execution"
+      },
+      "UserPromptSubmit/08-bin:heimdall-switch-notice": {
+        "command_sha256": "5a9076fc85a444568364e7143599d468be9e5c0621ee5d456da126afa437e2e0",
+        "id": "bin:heimdall-switch-notice",
+        "matcher": null,
+        "run": false,
+        "skipped": "not vetted for sandbox execution"
+      },
+      "UserPromptSubmit/09-plugin-suggest": {
+        "command_sha256": "8e7cfb8893f0031d2c8f9166b3332e530b6f5d1661369cdf1c58e3ca4d925b84",
+        "id": "plugin-suggest",
+        "matcher": null,
+        "run": false,
+        "skipped": "not vetted for sandbox execution"
       }
     },
     "hooks_json": {
       "hooks/hooks.json": {
-        "bytes": 43648,
+        "bytes": 46269,
         "events": {
           "PostToolUse": 8,
           "PostToolUseFailure": 1,
           "PreCompact": 2,
           "PreToolUse": 11,
           "SessionEnd": 3,
-          "SessionStart": 19,
-          "Stop": 8,
+          "SessionStart": 21,
+          "Stop": 9,
           "SubagentStop": 4,
-          "UserPromptSubmit": 8
+          "UserPromptSubmit": 10
         },
-        "sha256": "690ca6985f49e9aac3b504fb7c6a2711e3f24f9582f3a26e7241d62061c11df8"
+        "sha256": "29f4da35a90ab4f31178ac36a194d31793354d8f006f4d536424b181b689d8f5"
       }
     },
     "settings": {
       "settings.json": {
         "agent": "heimdall",
-        "bytes": 560,
-        "sha256": "7ace14433b79a707aeaed25daa0261750da6cc6574d557f2154c972b78d092c2"
+        "bytes": 568,
+        "sha256": "fd0539a35fd76367ce5532b3ecdf22c41c770fe1950fdd480e36b59e3cb9339e"
       }
     }
   }
