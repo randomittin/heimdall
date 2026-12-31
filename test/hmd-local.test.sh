@@ -487,7 +487,7 @@ has "via local: goal mode is off and says why" "$LOUT" "Goal mode is off"
 lacks "via local: no /goal prompt" "$LOG" "/goal"
 launch -b local
 has "interactive: claude behind the gateway" "$LOG" "base=http://127.0.0.1:"
-has "interactive: heimdall agent, no print flag" "$LOG" "--agent heimdall"
+has "interactive: hmd's agent for local sessions, no print flag" "$LOG" "--agent hmd-local"
 lacks "interactive: not a one-shot" "$LOG" " -p "
 launch local status; has "hmd local status goes through the launcher" "$LOUT" "strategy  ensemble"
 launch local "what is it"; has "hmd local answers through the launcher" "$LOUT" "qwen answer=7"

@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 DEFAULT_STRATEGY = "waterfall"
 STRATEGIES = ("ensemble", "route", "fast", "strong", "waterfall")
 ROLE_NAMES = ("fast", "strong", "judge")
+PROMPTS = ("lean", "full")
+DEFAULT_PROMPT = "lean"  # since 2026-12-30: qwen passed 15 of 16 coding runs with it, 10 of 16 with full (CHANGELOG.md)
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 DEFAULT_ROLES = {"fast": "qwen", "strong": "muse", "judge": "decide"}
 DEFAULT_THRESHOLD = 0.5
@@ -66,7 +68,7 @@ def load_config(path=None):
     path = path or config_path()
     config = {"base_url": DEFAULT_BASE_URL, "roles": dict(DEFAULT_ROLES), "threshold": DEFAULT_THRESHOLD, "strategy": DEFAULT_STRATEGY,
               "serve": None, "first_token_seconds": DEFAULT_FIRST_TOKEN_SECONDS, "judge_seconds": DEFAULT_JUDGE_SECONDS,
-              "consult_on_repeat": False}
+              "consult_on_repeat": False, "prompt": DEFAULT_PROMPT, "consult": False}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -80,6 +82,14 @@ def load_config(path=None):
     config.update({key: value for key, value in data.items() if key != "roles"})
     config["roles"].update(data.get("roles", {}))
     return config
+
+
+def prompt_profile(config, env=None):
+    """Which prompt a session gets: HMD_LOCAL_PROMPT, else "prompt" of local.json. Neither profile is an error, never silently the other one."""
+    chosen = (os.environ if env is None else env).get("HMD_LOCAL_PROMPT") or config["prompt"]
+    if chosen not in PROMPTS:
+        raise LocalError("HMD_LOCAL_PROMPT must be one of %s, not %r" % (", ".join(PROMPTS), chosen), 500)
+    return chosen
 
 
 def _config_problem(data, config):
@@ -106,6 +116,10 @@ def _config_problem(data, config):
             return "%s must be a number of seconds above 0" % name
     if not isinstance(data.get("consult_on_repeat", False), bool):
         return "consult_on_repeat must be true or false"
+    if data.get("prompt", DEFAULT_PROMPT) not in PROMPTS:
+        return "prompt must be one of %s" % ", ".join(PROMPTS)
+    if not isinstance(data.get("consult", False), bool):
+        return "consult must be true or false"
     serve = data.get("serve")
     if "serve" in data and not (isinstance(serve, list) and serve and all(isinstance(item, str) for item in serve) and serve[0]):
         return "serve must be a non-empty list of strings: a command and its arguments, run without a shell"

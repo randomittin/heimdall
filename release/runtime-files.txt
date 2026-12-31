@@ -431,6 +431,7 @@ bin/lib/hmd_local_cloud_guard.py
 bin/lib/hmd_local_context.py
 bin/lib/hmd_local_gateway.py
 bin/lib/hmd_local_llama.py
+bin/lib/hmd_local_prompt.py
 bin/lib/hmd_local_server.py
 bin/lib/hmd_local_session.py
 bin/lib/hmd_local_strategy.py
@@ -882,6 +883,7 @@ evals/lean/prompt-parity.receipt.json
 evals/lean/prompt-parity.sh
 evals/live-isolation/LATEST.json
 evals/live-isolation/LATEST.md
+evals/local-coding/tasks/__init__.py
 evals/oracles/BLIND-VERIFICATION.md
 evals/oracles/README.md
 evals/oracles/REPORT-CONTRACT.md

@@ -37,9 +37,9 @@ As built (measured offline, 2.1.358): a resume without `--model` does not restor
 
 ### 1.2 Sizes
 
-Measured on this laptop: `qwen` (fast) ctx 131072, `muse` (strong) ctx 32768. hmd's own prompt takes about 34,000 tokens. Claude Code compacts no earlier than 100,000 (`MIN_COMPACT_WINDOW`), and the gateway reserves 31,072 for the answer.
+Measured on this laptop: `qwen` (fast) ctx 131072, `muse` (strong) ctx 32768. hmd's own prompt takes about 37,000 tokens in a cloud session and about 5,000 in a local one (its lean prompt, the default there since 2026-12-30). Claude Code compacts no earlier than 100,000 (`MIN_COMPACT_WINDOW`), and the gateway reserves 31,072 for the answer.
 
-- A choice is available only when `context - 31072 >= max(session_tokens, 40000)`.
+- A choice is available only when `context - 31072 >= max(session_tokens, room)`. `room` is 16,000 for a local model whose sessions get the lean prompt, else 40,000.
 - `local:fast` / `local:auto` use the fast model's context. Today: sessions up to 100,000 tokens.
 - `local:strong` is unavailable with a 32768 strong model (`context-too-small`); in a session it would overflow to the fast model anyway (`Engine._fit`).
 - Claude window: opus, sonnet (`sonnet[1m]`), fable 1,000,000; haiku taken as 200,000 (conservative, `bin/heimdall-model-resolve`).

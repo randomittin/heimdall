@@ -353,7 +353,7 @@ def scenarios():
     check("all available but the small model", [c["id"] for c in state["choices"] if not c["available"]], ["local:strong"])
     check("state verb", json.loads(cli("state", "--repo", plain.repo)[2])["current"]["choice"], "claude:default")
 
-    # -- the size rule: context - 31072 >= max(tokens, 40000) ----------------------------------------------------------
+    # -- the size rule: context - 31072 >= max(tokens, room); room: 16000 with the lean prompt of local sessions, else 40000 --
     big = World("size", tokens=100000)
     check("100000 tokens fit the fast model", (big.reason("local:fast"), big.reason("local:auto")), (None, None))
     check("a 32768 model is too small", big.reason("local:strong"), "context-too-small")
