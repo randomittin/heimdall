@@ -45,7 +45,9 @@ staged warned "STRIPE_KEY = \"$KEY\""; printf '!a.txt text\n' > "$W/warned/.gita
 want    "(git has a warning)" eval '[ -n "$(git -C "$W/warned" diff --staged 2>&1 >/dev/null)" ]'
 scan "$ROOT" warned
 want    "a warning does not hide the key" test "$RC" = 1
-mkdir "$W/nowhere"; git init -q --bare "$W/hub"
+mkdir "$W/nowhere"; HUB="$W/hub"
+[ -n "$HUB" ] || { echo "FATAL: HUB path empty" >&2; exit 1; }
+git init -q --bare "$HUB"
 for place in nowhere hub; do
   scan "$ROOT" "$place"
   want  "nothing is staged where there is no work tree, so nothing is refused ($place)" test "$RC" = 0
