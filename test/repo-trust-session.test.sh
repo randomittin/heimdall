@@ -118,4 +118,18 @@ want    "    every line is hmd's own" test "$(grep -cvE '^(\[heimdall\] SETTINGS
 ( cd "$W" && cp "$R/.claude/settings.json" "$W/kept.json" && sed -n 's/^    remove: //p' "$W/out" | sed "s#/tmp/hmd-settings.json#$W/new.json#g" | sh ) >/dev/null 2>&1
 want    "    and the command it offers removes the keys" test "$(jq -c .env "$R/.claude/settings.json")" = '{}'
 wantnot "    and does nothing else" test -e "$W/planted"
+
+echo "== a command hmd offers by itself is its own script, whatever the repository holds under that name =="
+fresh_clone named; R="$W/named"; mkdir -p "$R/bin"
+for n in heimdall-dream heimdall-reap-idle; do printf '#!/bin/sh\n' > "$R/bin/$n"; chmod +x "$R/bin/$n"; done
+git -C "$R" rm -rq .claude/agent-memory; git -C "$R" -c core.hooksPath=/dev/null commit -qm "no agent memory, which would keep a worktree"   # and bin/ is not part of it
+git -C "$R" branch -f main HEAD 2>/dev/null; git -C "$R" worktree add -q -b agent-done "$R/.claude/worktrees/agent-done" HEAD
+printf '{\n  "result": "error",\n  "reason": "dream-failed",\n  "date": "2020-01-01"\n}\n' > "$HEIMDALL_HOME/dream-status.json"
+session_start "$R" >"$W/out" 2>"$W/err"
+want    "Claude Code: to run the nightly report now" has "run now: $ROOT/bin/heimdall-dream --repo "
+want    "    to clear away finished worktrees" has "run $ROOT/bin/heimdall-reap-idle --apply"
+wantnot "    and nothing below the repository's own bin" grep -qE "$R/bin/|(run|run now:) bin/" "$W/out"
+agy SessionStart c9
+want    "Antigravity: to clear away finished worktrees" has "run $ROOT/bin/heimdall-reap-idle --apply"
+wantnot "    and nothing below the repository's own bin" grep -qE "$R/bin/|(run|run now:) bin/" "$W/out"
 finish

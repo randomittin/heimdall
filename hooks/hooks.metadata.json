@@ -307,7 +307,7 @@
       "id": "session-bootstrap",
       "description": "Autoupdate check, statusline register, selfheal, tracker builds, state init, stack detect, team/presence beat, reap/cleanup advice, checkpoint notice.",
       "matcher": "",
-      "fingerprint": "fd6f965db8ac2222cef37cc9270f49141c3da5b18e5b2029480adc3db66a0fe0",
+      "fingerprint": "05aff1eaf34c16c03a10e9f877522485e6c8693aa6266c498f53d10fb915eecd",
       "locked": false,
       "remote_toggle": false
     },

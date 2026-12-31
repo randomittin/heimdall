@@ -154,7 +154,7 @@ fi
 # ── speak ────────────────────────────────────────────────────────────────────────
 p() { printf '[heimdall] %s\n' "$*"; }
 
-REMEDY="$REPO/bin/heimdall-dream"
+REMEDY="$BINDIR/heimdall-dream"   # hmd's own: a file of that name in the repository is the repository's
 [ -x "$REMEDY" ] || REMEDY="${S_DREAM:-heimdall-dream}"
 
 # how long it has been broken — one phrase, shared by both renderings. The newest report's

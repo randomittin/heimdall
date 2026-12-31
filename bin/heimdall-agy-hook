@@ -680,7 +680,7 @@ def handle_session_start(payload, repo_dir, env):
                 reap_n = sum(1 for ln in reap_out.splitlines() if ln.startswith("[REAP"))
                 if reap_n > 0:
                     messages.append(
-                        f"[heimdall] {reap_n} agent worktree(s) reapable — run bin/heimdall-reap-idle --apply to reclaim disk."
+                        f"[heimdall] {reap_n} agent worktree(s) reapable — run {os.path.join(PLUGIN_ROOT, 'bin', 'heimdall-reap-idle')} --apply to reclaim disk."
                     )
         _, adv_out, _, _ = run_bin("bin/heimdall-cleanup", ["--advise", "--quick", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=4)
         if adv_out and adv_out.strip():

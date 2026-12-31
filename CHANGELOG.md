@@ -37,6 +37,7 @@ real history is in git:
   - **Which AI starts** in a repository that is not trusted is your choice for this computer, also for the maintainer loop's fixes and the phone's model calls. `local` needs no yes: it keeps every model call on your computer.
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you. The same holds in Antigravity, where the notes,
     settings, `CLAUDE.md` and rules of a repository that is not trusted are now left out (your own memory and `~/.claude/CLAUDE.md` stay).
+  - A command hmd offers at the start of a session (run the nightly report now, clear away finished worktrees) names hmd's own script by its full path, never a file of the repository with that name.
   - hmd's own lines about a quota stop or a settings override show what a repository's file says only in the form it should have, or quoted on one line.
   - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so.
   - `hmd route` asks only the `heimdall-fallback` installed with it, never another one on `PATH`.
