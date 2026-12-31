@@ -355,7 +355,7 @@ cmd_check_quality_gates() {
   # reporter). grep 'receipts/last-sweep.json' to find all three call sites.
   local sweep_repo
   if sweep_repo="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    . "$HMD_STATE_SELF_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$sweep_repo" || export GIT_CONFIG_PARAMETERS="'"
+    [ -r "$HMD_STATE_SELF_DIR/lib/hmd_repo_trust.sh" ] && . "$HMD_STATE_SELF_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$sweep_repo" || export GIT_CONFIG_PARAMETERS="'"
     local receipt cur_sha full_receipt hint uc_receipt uc_out="" uc_ok=0 failed_other sweep_failed
     receipt="${HEIMDALL_HOME:-$sweep_repo/.heimdall}/receipts/last-sweep.json"
     # The chain anchor an incremental receipt must lead back to: written by test/run-all.sh ONLY for a green, clean, FULL sweep.

@@ -10,11 +10,12 @@
 # runs, because the failure happens at the dot-command's own file-open step, not at the
 # "last command in an OR-list" step that -e's OR-list exemption covers.
 #
-# Two more shapes that LOOK like they should be exempt but are NOT (proved in §0 below
-# — neither was in the original incident, and both are easy to reach for as a
+# Three more shapes that LOOK like they should be exempt but are NOT (proved in §0 below
+# — none was in the original incident, and all are easy to reach for as a
 # "safer-looking" rewrite, so this lint treats them as the same class):
 #   - `if . "$path"; then ... fi`   — aborts before the if-condition is ever evaluated.
 #   - `! . "$path"`                 — negation does not exempt it either.
+#   - `{ . "$path" && ...; } || ...` — nor does a group, under an if or a `!` or not.
 #
 # The ONLY safe shape is CHECK-THEN-SOURCE: never invoke `.`/`source` on a path unless
 # its existence/readability was already confirmed on an earlier, SEPARATE statement, so
@@ -22,6 +23,7 @@
 #   if [ -r "$path" ]; then
 #     . "$path"
 #   fi
+# or the same on one line: `[ -r "$path" ] && . "$path" && ... || <fallback>`.
 #
 # WHAT THE FULL-TREE AUDIT BEHIND THIS FILE FOUND
 #   Every shape of this bug (bare `|| true` / `|| :` / `|| exit N` / `|| { ...; }`,
@@ -87,11 +89,13 @@ scan_one_file() {
       if ($0 ~ /^[ \t]*(\.|source)[ \t]+[^ \t].*\|\|/) shape = "dot-source-or-fallback"
       else if ($0 ~ /(^|[ \t])(if|while|until)[ \t]+!?[ \t]*(\.|source)[ \t]+[^=|\t ]/) shape = "conditional-dot-source"
       else if ($0 ~ /^[ \t]*![ \t]*(\.|source)[ \t]+[^ \t]/) shape = "negated-dot-source"
+      else if ($0 ~ /(^|[ \t])\{[ \t]+(\.|source)[ \t]+[^ \t]/) shape = "grouped-dot-source"
       if (shape == "") next
 
       p = $0
       sub(/^[ \t]*(if|while|until)[ \t]+/, "", p)
       sub(/^[ \t]*![ \t]*/, "", p)
+      if (shape == "grouped-dot-source") sub(/^.*\{[ \t]+/, "", p)
       sub(/^[ \t]*(\.|source)[ \t]+/, "", p)
       split(p, arr, /[ \t]/)
       pathexpr = arr[1]
@@ -169,6 +173,14 @@ else bad "WITHOUT set -e: the identical line is a normal, catchable failure" "go
 r5="$(bash -c 'set -e; [ -r '"$MISSING"' ] && . '"$MISSING"'; echo REACHED' 2>/dev/null)"
 if [ "$r5" = "REACHED" ]; then ok "set -e: check-then-source (the f4de34bf shape) never invokes . on a missing path"
 else bad "set -e: check-then-source (the f4de34bf shape) never invokes . on a missing path" "got: [$r5]"; fi
+
+r6="$(bash -c 'set -e; if ! { . '"$MISSING"' && true; } 2>/dev/null; then echo CAUGHT; fi; echo REACHED' 2>/dev/null)"
+if [ -z "$r6" ]; then ok "set -e: dot-source of a missing file inside a { group } aborts too, even under if and !"
+else bad "set -e: dot-source of a missing file inside a { group } aborts too, even under if and !" "got: [$r6]"; fi
+
+r7="$(bash -c 'set -e; [ -r '"$MISSING"' ] && . '"$MISSING"' && true || echo CAUGHT; echo REACHED' 2>/dev/null)"
+if [ "$r7" = "$expect4" ]; then ok "set -e: the check on the same line reaches the fallback"
+else bad "set -e: the check on the same line reaches the fallback" "got: [$r7]"; fi
 
 # ── §1: real-tree scan ────────────────────────────────────────────────────────────
 printf '\n%%1 -- real-tree scan (bin/, hooks/, sentinels/, install.sh)\n'
@@ -269,6 +281,22 @@ else
   bad "positive control fixture actually crashes when run" "rc=$bad_run_rc out=[$bad_run_out]"
 fi
 
+BAD_GROUP="$WORK/bad-group.sh"
+cat > "$BAD_GROUP" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+X="$WORK/no-such-lib.sh"
+if ! { . "\$X" && true; } 2>/dev/null; then
+  echo fallback
+fi
+EOF
+bad_group_out="$(scan_one_file "$BAD_GROUP")"
+if [ "$bad_group_out" = "AFFECTED $BAD_GROUP:4 [grouped-dot-source] path=\"\$X\"" ]; then
+  ok "positive control: a dot-source inside a { group } under set -e is flagged AFFECTED"
+else
+  bad "positive control: a dot-source inside a { group } under set -e is flagged AFFECTED" "got: [$bad_group_out]"
+fi
+
 # ── §3: negative controls — must NOT be flagged AFFECTED ──────────────────────────
 printf '\n%%3 -- negative controls (a scanner that flags everything is not a scanner)\n'
 
@@ -294,6 +322,21 @@ if [ "$guarded_run_rc" = 0 ] && [ "$guarded_run_out" = "done" ]; then
   ok "negative control fixture actually runs to completion (proves GUARDED is truthful, not just unflagged)"
 else
   bad "negative control fixture actually runs to completion" "rc=$guarded_run_rc out=[$guarded_run_out]"
+fi
+
+GOOD_INLINE="$WORK/good-inline.sh"
+cat > "$GOOD_INLINE" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+X="$WORK/no-such-lib.sh"
+[ -r "\$X" ] && . "\$X" && true || echo fallback
+if ! { [ -r "\$X" ] && . "\$X"; } 2>/dev/null; then echo fallback; fi
+EOF
+good_inline_out="$(scan_one_file "$GOOD_INLINE")"
+if [ -z "$good_inline_out" ] && [ "$(bash "$GOOD_INLINE" 2>&1)" = "$(printf 'fallback\nfallback')" ]; then
+  ok "negative control: the check on the same line is not flagged, and both forms reach their fallback when run"
+else
+  bad "negative control: the check on the same line is not flagged, and both forms reach their fallback when run" "got: [$good_inline_out]"
 fi
 
 GOOD_NOERREXIT="$WORK/good-noerrexit.sh"

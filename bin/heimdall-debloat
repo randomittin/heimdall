@@ -228,7 +228,8 @@ case "$LADDER_MODE" in on|off) ;; *) echo "error: --ladder must be on|off (got '
 REPO="$(cd "$REPO" && pwd)"
 # No hook and no program of a repository nobody trusts. Telling takes python3, which the scorecard does without: where there is none, git runs as it is set up.
 if command -v python3 >/dev/null 2>&1; then
-  . "$(cd "$(dirname "$0")" && pwd)/lib/hmd_repo_trust.sh" && hmd_repo_git "$REPO" asked || export GIT_CONFIG_PARAMETERS="'"
+  [ -r "$BIN_DIR/lib/hmd_repo_trust.sh" ] && . "$BIN_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$REPO" asked ||
+    { echo "error: hmd's own files are incomplete ($BIN_DIR/lib/hmd_repo_trust.sh is missing), so git is not run: hmd update" >&2; exit 2; }
 fi
 command -v jq  >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 2; }
 command -v git >/dev/null 2>&1 || { echo "error: git is required" >&2; exit 2; }

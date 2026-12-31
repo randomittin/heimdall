@@ -177,7 +177,7 @@ _context_effective() {
   if [ "$(_context_decision "$repo")" = disabled ]; then printf 'off|explicit opt-out (context off)'; return; fi
   if _listed "$repo" context-sync.consent; then on='explicit opt-in (context on)'; fi
   # A sync commits and pushes by itself: only where the repository is trusted. What an earlier version left in one that is not proves nothing about the person.
-  if ! { . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_trusted "$repo"; } 2>/dev/null; then
+  if ! { [ -r "$BINDIR/lib/hmd_repo_trust.sh" ] && . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_trusted "$repo"; } 2>/dev/null; then
     [ -z "$on" ] || { printf "off|this repository is not trusted ('hmd trust')"; return; }
   elif [ -z "$on" ] && _earlier_opt_in "$repo"; then
     _list_add "$repo" context-sync.consent
@@ -447,7 +447,7 @@ do_sync() {
     fi
   fi
 
-  . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
+  [ -r "$BINDIR/lib/hmd_repo_trust.sh" ] && . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
 
   # Past the no-op gates: from here the run intends to touch the remote, so from here
   # every exit path states whether it did. The subject is resolved once — a run that

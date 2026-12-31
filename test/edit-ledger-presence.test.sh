@@ -71,6 +71,12 @@
 #      missed file closes the gap and a normal PASS resumes. Proved
 #      falsifiable: a mutant with this cross-check excised reproduces the old
 #      false-green.
+#  12. The cross-checks of 9 and 11 ask git, and git does not always run: without
+#      an answer about what a repository's settings may start (hmd's own files
+#      are incomplete, or the settings name a program that cannot be switched
+#      off) hmd holds it back. Nothing was compared then, so it is NON_VERIFIED
+#      (exit 2, reason git-not-run), never a pass. Proved falsifiable: a mutant
+#      without this check passes a dirty tree.
 #
 # Usage:  bash test/edit-ledger-presence.test.sh   (exit 0 = all guarantees hold)
 set -uo pipefail
@@ -932,6 +938,40 @@ esac
 # right here, and rm-then-clear would let this clear repopulate .clears.
 trk clear >/dev/null 2>&1
 rm -f "$SANDBOX/heimdall-edits/$SID.clears"
+
+# ── 12. GIT IS HELD BACK -> NOT VERIFIED ──
+# An incomplete install: verify-edits without the library that says what git may start.
+NOLIB="$SANDBOX/nolib/bin"
+mkdir -p "$NOLIB"
+cp "$VERIFY" "$NOLIB/verify-edits"
+vfy_nolib() { ( cd "$GITREPO" && env TMPDIR="$SANDBOX" CLAUDE_CODE_SESSION_ID="$SID" CLAUDE_PLUGIN_ROOT="$PLUGIN_SANDBOX" "$1" "$2" 2>&1 ); }
+printf 'changed, and no edit was tracked\n' >> "$GITREPO/logged.txt"
+held_out="$(vfy_nolib "$NOLIB/verify-edits" --quick)"; held_rc=$?
+case "$held_rc:$held_out" in
+  2:*"verify-edits: NOT VERIFIED"*"hmd does not let git run here"*"VERDICT: NON-VERIFIED") ok "git held back: exit 2, NOT VERIFIED, and it says that git was not asked" ;;
+  *) bad "git held back: expected exit 2 and NOT VERIFIED, got $held_rc: $held_out" ;;
+esac
+held_json="$(vfy_nolib "$NOLIB/verify-edits" --json)"; held_rc=$?
+if [ "$held_rc" -eq 2 ] && [ "$(printf '%s' "$held_json" | jq -r '.verdict + " " + .reason' 2>/dev/null)" = "NON_VERIFIED git-not-run" ]; then
+  ok "git held back, --json: exit 2, NON_VERIFIED, reason git-not-run"
+else
+  bad "git held back, --json: expected exit 2 and git-not-run, got $held_rc: $held_json"
+fi
+
+# ── 12a. PROVE-RED: without the check the same dirty tree passes ──
+sed '/# --- git-not-run check: begin ---/,/# --- git-not-run check: end ---/d' "$NOLIB/verify-edits" > "$NOLIB/verify-edits.mutant5"
+chmod +x "$NOLIB/verify-edits.mutant5"
+if grep -q "git-not-run" "$NOLIB/verify-edits.mutant5" || cmp -s "$NOLIB/verify-edits" "$NOLIB/verify-edits.mutant5"; then
+  bad "mutant5: the git-not-run check was not removed"
+else
+  ok "mutant5: the git-not-run check is removed"
+fi
+mutant5_out="$(vfy_nolib "$NOLIB/verify-edits.mutant5" --quick)"; mutant5_rc=$?
+if [ "$mutant5_rc" -eq 0 ]; then
+  ok "PROVE-RED: mutant5 passes a tree with an untracked change (exit 0)"
+else
+  bad "PROVE-RED: mutant5 exits $mutant5_rc, so the assertions above may prove nothing: $mutant5_out"
+fi
 
 echo "--------------------------------------------------------------------"
 echo "RESULT: $PASS passed, $FAIL failed"
