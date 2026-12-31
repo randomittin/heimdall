@@ -60,6 +60,10 @@ own "$W/odd" git status
 want    "where a program cannot be switched off, git does not run" nothing_ran
 wantnot "and says so" own "$W/odd" git status
 
+fresh_clone alone; marker "$W/programs/watch" git-watch; git -C "$W/alone" config core.fsmonitor "$W/programs/watch"; ran_reset     # no submodules here
+own "$W/alone" true
+want    "asking for the environment starts nothing itself, also where git has to look for .gitmodules in the index" nothing_ran
+
 echo "== the person's own settings =="
 cp "$GIT_CONFIG_GLOBAL" "$W/gitconfig.before"
 marker "$W/programs/mine" mine; printf '[filter "f"]\n\tclean = %s\n[filter "own"]\n\tclean = %s\n' "$W/programs/mine" "$W/programs/mine" >> "$GIT_CONFIG_GLOBAL"
