@@ -457,10 +457,11 @@ eq "L: a wrong source is refused before anyone is asked" "2:0" "$RC:$(installs)"
 
 echo "M. an ask stored before this version"
 cat > "$TMP/pty.py" <<'PTY'
-import os, pty, select, sys, time
+import os, pty, select, signal, sys, time
 steps = [step.split("=", 1) for step in sys.argv[1].split("|")]
 pid, fd = pty.fork()
 if pid == 0:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)      # a run started in the background ignores Ctrl-C and hands that on; a terminal does not
     os.execvp(sys.argv[2], sys.argv[2:])
 out, seen, deadline = b"", 0, time.time() + 40
 while time.time() < deadline:
