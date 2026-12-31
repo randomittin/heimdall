@@ -19,6 +19,9 @@
 # exists do we write <cwd>/.heimdall/team/<haid>.json. The watchman watches
 # your gates, not your team.
 #
+# <cwd>/.heimdall is a name the repository controls: both files are written by
+# bin/lib/hmd_nofollow_write.py, which refuses a link there.
+#
 # Best-effort by contract: NEVER errors, NEVER blocks. On a non-TTY it skips
 # the animation so nothing hangs; every write tolerates failure silently.
 set -u
@@ -53,17 +56,16 @@ STATE_VERDICT="$VERDICT"
 
 NOW="$(date +%s 2>/dev/null || echo 0)"
 DIR=".heimdall"
-mkdir -p "$DIR" 2>/dev/null || true
+# put REL NAME — stdin becomes $PWD/REL/NAME, whole or not at all, never through a link
+put() { python3 -I "$ROOT/bin/lib/hmd_nofollow_write.py" write --root . --rel "$1" --name "$2" --mode 666 2>/dev/null; }
 
-# ── 1) statusline.json (atomic tmp+mv) ───────────────────────────────────────
+# ── 1) statusline.json (atomic) ──────────────────────────────────────────────
 write_state() {
-  local out="$DIR/statusline.json" tmp="$DIR/.statusline.$$.$RANDOM"
   local pj tj
   if [ -n "$PASSED" ]; then pj="$PASSED"; else pj="null"; fi
   if [ -n "$TOTAL" ];  then tj="$TOTAL";  else tj="null"; fi
   printf '{"verdict":"%s","passed":%s,"total":%s,"gate":"%s","ts":%s}\n' \
-    "$STATE_VERDICT" "$pj" "$tj" "$GATE" "$NOW" >"$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$out" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    "$STATE_VERDICT" "$pj" "$tj" "$GATE" "$NOW" | put "$DIR" statusline.json
 }
 write_state
 
@@ -76,11 +78,8 @@ if [ -f "$DIR/team/CONSENT" ]; then
     *) TEAM_VERDICT="working" ;;
   esac
   AGENT="${HMD_AGENT:-${HMD_ROLE:-gate}}"
-  out="$DIR/team/$SLUG.json"
-  tmp="$DIR/team/.hb.$$.$RANDOM"
   printf '{"haid":"%s","name":"%s","agent":"%s","verdict":"%s","file":"%s","claim":"%s","ts":%s}\n' \
-    "$HAID" "$HANDLE" "$AGENT" "$TEAM_VERDICT" "$GATE" "$GATE" "$NOW" >"$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$out" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    "$HAID" "$HANDLE" "$AGENT" "$TEAM_VERDICT" "$GATE" "$GATE" "$NOW" | put "$DIR/team" "$SLUG.json"
 fi
 
 # ── 3) inline animation — interactive only (non-TTY must not hang) ───────────

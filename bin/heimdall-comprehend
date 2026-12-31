@@ -106,6 +106,10 @@ REPO="$(cd "$REPO" && pwd)"
 # gitignored runtime state. The capsule file is context.json under that home.
 HOME_DIR="${HEIMDALL_HOME:-$REPO/.heimdall}"
 CAPSULE="$HOME_DIR/context.json"
+# Where the way to it starts. A HEIMDALL_HOME is the person's own word; .heimdall is a name the repository controls, so it is
+# walked, and the capsule written, by hmd_nofollow_write.py: never through a link.
+CAPSULE_ROOT="${HEIMDALL_HOME:-$REPO}"; CAPSULE_REL=""
+[ -n "${HEIMDALL_HOME:-}" ] || CAPSULE_REL=.heimdall
 
 # Deterministic-output contract: the engine never reads the clock. The CLI
 # supplies the timestamp (UTC ISO-8601).
@@ -146,12 +150,13 @@ vm_readout() {
 # shell never parses/quotes capsule contents.
 case "$CMD" in
   comprehend)
-    mkdir -p "$HOME_DIR" 2>/dev/null || true
-    REPO="$REPO" CAPSULE="$CAPSULE" TS="$TS" FORCE="$FORCE" PRINT="$PRINT" LIB="$LIB" \
+    mkdir -p "$CAPSULE_ROOT" 2>/dev/null || true
+    REPO="$REPO" CAPSULE="$CAPSULE" CAPSULE_ROOT="$CAPSULE_ROOT" CAPSULE_REL="$CAPSULE_REL" TS="$TS" FORCE="$FORCE" PRINT="$PRINT" LIB="$LIB" \
     "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF'
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["LIB"]))
 import comprehension as C
+import hmd_nofollow_write
 
 repo = os.environ["REPO"]
 capsule_path = os.environ["CAPSULE"]
@@ -171,11 +176,11 @@ else:
     if existing and isinstance(existing.get("derivation"), dict):
         prior = int(existing["derivation"].get("count", 0) or 0)
     capsule = C.derive(repo, ts, derivations=prior)
-    tmp = capsule_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(capsule, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, capsule_path)
+    raw = (json.dumps(capsule, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        hmd_nofollow_write.write(os.environ["CAPSULE_ROOT"], os.environ["CAPSULE_REL"], os.path.basename(capsule_path), raw, 0o666)
+    except OSError as exc:
+        sys.exit("error: the capsule was not written: %s" % exc)
     action = "derived:fresh(was:%s)" % status
 
 count = capsule["derivation"]["count"]

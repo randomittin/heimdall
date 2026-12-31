@@ -349,16 +349,19 @@ team_no_commit() {
 # when that file cannot be written). `ls-files --others
 # --exclude-standard` lists the file only when it is untracked AND not already ignored, and
 # hands back its repo-relative path, so this is a no-op for a tracked file (tracking overrides
-# ignore rules), an already-ignored one, or a team dir outside the repo. Best-effort, never fatal.
+# ignore rules), an already-ignored one, or a team dir outside the repo. Best-effort, never fatal. git's own folder can hold
+# links too when the repository was unpacked from an archive: hmd_nofollow_write.py refuses them.
 ensure_team_excluded() {
-  local root rel ex
+  local root rel ex own=""
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"; [ -n "$root" ] || return 0
   rel="$(git -C "$root" ls-files --others --exclude-standard --full-name -- "$TEAM_FILE" 2>/dev/null | head -n 1)"
   [ -n "$rel" ] || return 0
   ex="$(git -C "$root" rev-parse --git-path info/exclude 2>/dev/null || true)"; [ -n "$ex" ] || return 0
   case "$ex" in /*) ;; *) ex="$root/$ex" ;; esac
-  mkdir -p "$(dirname "$ex")" 2>/dev/null || true
-  printf '# heimdall: the team secret is never committed from this clone\n%s\n' "$rel" >> "$ex" 2>/dev/null || true
+  # an exclude whose last line has no newline keeps that line
+  if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then own=$'\n'; fi
+  printf '%s# heimdall: the team secret is never committed from this clone\n%s\n' "$own" "$rel" \
+    | "$PY" -I "$LIB_DIR/hmd_nofollow_write.py" append --root "${ex%/info/exclude}" --rel info --name exclude --mode 666 2>/dev/null || true
 }
 
 # Commit team.json (tracked). The caller MUST have verified the repo is PRIVATE.

@@ -38,8 +38,7 @@ real history is in git:
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you. The same holds in Antigravity, where the notes,
     settings, `CLAUDE.md` and rules of a repository that is not trusted are now left out (your own memory and `~/.claude/CLAUDE.md` stay).
   - hmd's own lines about a quota stop or a settings override show what a repository's file says only in the form it should have, or quoted on one line.
-  - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so. What hmd leaves in a
-    repository by itself (receipts, verdicts, notes, stamps, caches, logs) keeps to the same rule.
+  - `hmd init` and `hmd wrap` write `AGENTS.md` inside the repository only: a link that leads out of it is left alone, and they say so.
   - `hmd route` asks only the `heimdall-fallback` installed with it, never another one on `PATH`.
   - The end-of-turn checks start hmd's own `heimdall-agents` and `heimdall-deadcode`, never files of those names in the open repository.
 
@@ -69,10 +68,13 @@ real history is in git:
   no longer counts as a yes to a command. What hmd installs by itself at first launch is unchanged.
 
 ### Changed
-- **What hmd writes by itself in a repository never goes through a link.** Its files below `.heimdall` and `.planning`, `.gitignore` and `heimdall-state.json`
+- **What hmd writes by itself in a repository never goes through a link.** Its files below `.heimdall` and `.planning`, `.gitignore`, `CLAUDE.md` and `heimdall-state.json`
   are written only when the name and every folder on the way to it are plain ones of that repository. A linked `heimdall-state.json` is not read either, and the
   push gate says no there. The same holds for what a commit records (the verdict, `beats.log`, `unproven.log`), the audit of `hmd init`, a captured gate failure
   below `evals/corpus`, the autopilot's checkpoint and what an Antigravity session start leaves. Fields of the two logs keep only letters, digits and `._/@+=,:-`.
+  - It holds for every file hmd writes without being asked: at a launch (the map of the project, the usage record), from a hook (stamps, counters, the status
+    line's roster and verdicts, the probe's log, hmd's lines in `.git/info/exclude`), and from what runs unattended (the Control UI's stores, the morning report,
+    the maintainer loop's queue, briefs and proofs).
   - `HMD_SKIP=1` and autocommit say so when their receipt could not be written, instead of naming a file that is not there.
   - **What changes for you:** if you keep `.heimdall`, `.planning` or one of these files as a link, hmd no longer writes there, even when the link stays inside the
     repository: put a real folder or file in its place. The team secret stays out of git either way.

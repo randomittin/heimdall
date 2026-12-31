@@ -9,6 +9,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HEIMDALL_HOME="$T/home/.heimdall" GIT_CONFIG_NOSYSTEM=1 HEIMDALL_FORCE_VISIBILITY=public
 export PATH="$T/stubs:$PATH" HMD_AUTO_TEAM_DISABLE=1
 unset CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR HEIMDALL_PLANNING_DIR HEIMDALL_TEAM_DIR
+umask 022
 export HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0 HMD_ROSTER_NO_GITHUB=1
 unset HEIMDALL_PRESENCE_DIR HMD_ACTIVITY_STAMP HMD_ROSTER_CACHE_DIR
 mkdir -p "$HOME/.heimdall" "$T/stubs"
@@ -26,24 +27,31 @@ new_repo() {
   if [ "$1" = dirs ]; then
     mkdir -p "$O/heimdall" "$O/planning" "$O/evals"; ln -s "$O/heimdall" "$R/.heimdall"; ln -s "$O/planning" "$R/.planning"; ln -s "$O/evals" "$R/evals"
   elif [ "$1" = below ]; then
-    mkdir -p "$O/receipts" "$O/journal" "$O/corpus" "$R/.heimdall" "$R/.planning" "$R/evals"
-    ln -s "$O/receipts" "$R/.heimdall/receipts"; ln -s "$O/journal" "$R/.planning/journal"; ln -s "$O/corpus" "$R/evals/corpus"
+    mkdir -p "$O/corpus" "$R/.heimdall" "$R/.planning" "$R/evals"; ln -s "$O/corpus" "$R/evals/corpus"
+    local d; for d in .heimdall/receipts .heimdall/ui .heimdall/issues .heimdall/attestations .planning/journal .planning/dream; do
+      mkdir -p "$O/${d#*/}"; ln -s "$O/${d#*/}" "$R/$d"
+    done
   else
-    mkdir -p "$R/.heimdall/receipts" "$R/.heimdall/ui" "$R/.planning/journal"
+    mkdir -p "$R/.heimdall/receipts" "$R/.heimdall/ui/panels" "$R/.heimdall/ui/dashboards" "$R/.heimdall/issues/pr-bodies" "$R/.heimdall/attestations" "$R/.planning/journal" "$R/.planning/dream"
     local i=0 p
     for p in .heimdall/team.json .heimdall/receipts/unproven.log .heimdall/.live-slugs-cache .heimdall/ui/stop-request.json \
              .heimdall/verdict.json .heimdall/gate-metric-state.json .heimdall/receipts/beats.log .heimdall/statusline-latest.txt \
              .heimdall/.activity-stamp .heimdall/presence.json .heimdall/.repo-roster-refresh.lock .heimdall/probe.ndjson \
+             .heimdall/last-run-usage.json .heimdall/context.json .heimdall/context.json.tmp .heimdall/attestations/fixed.json \
+             .heimdall/.context-sync-stamp .heimdall/statusline.json .heimdall/ui/asks.json .heimdall/ui/panels/p1.json \
+             .heimdall/ui/dashboards/.lock .heimdall/ui/dashboards/rev .heimdall/issues/queue.json .heimdall/issues/queue.json.tmp \
+             .heimdall/issues/pr-bodies/i1.md .heimdall/issues/pr-bodies/i1.md.tmp .planning/dream/2020-01-02.md \
              .planning/metrics.jsonl .planning/settings.json .planning/detected-stack.json .planning/CHECKPOINT.md \
              "$(cd "$R" && "$ROOT/bin/heimdall-journal" path | sed "s|^.*/\(\.planning/\)|\1|")"; do
       i=$((i+1)); printf 'ORIGINAL\n' > "$O/s$i"; touch -t 202001010000 "$O/s$i"; ln -s "$O/s$i" "$R/$p"   # old, as a person's files are: a stamp or a lock of that age is renewed
     done
   fi
 }
-untouched() {  # nothing outside changed and nothing new appeared there
+untouched() {  # nothing outside changed, its permissions included, and nothing new appeared there
   local f
   for f in "$O"/s*; do [ -f "$f" ] && [ "$(cat "$f")" != ORIGINAL ] && { echo "  changed: $f"; return 1; }; done
-  [ -z "$(find "$O" -type f ! -name 's[0-9]*' 2>/dev/null)" ] || { find "$O" -type f ! -name 's[0-9]*' | sed 's/^/  created: /'; return 1; }
+  [ -z "$(find "$O" ! -type d ! -name 's[0-9]*' 2>/dev/null)" ] || { find "$O" ! -type d ! -name 's[0-9]*' | sed 's/^/  created: /'; return 1; }
+  [ -z "$(find "$O" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \))" ] || { echo "  permissions changed: $(find "$O" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) | head -3 | tr '\n' ' ')"; return 1; }
 }
 PY_STOP='import sys; sys.path.insert(0, sys.argv[1]); import companion_ui_controls as c
 for f in (lambda: c.set_enabled(sys.argv[2], False), lambda: c._write_stop(sys.argv[2], {"ts": 1}), lambda: c.consume_stop_request(sys.argv[2])):
@@ -86,12 +94,48 @@ scenario presence-off  env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdal
 scenario roster        python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib"
 scenario resume-probe  env -u HEIMDALL_HOME "$ROOT/bin/heimdall-resume-probe" run --repo .
 
-# The two files at the top of a repository. "there": each is a link to a file outside; "new": to one that is not there yet.
+# the launcher: the usage record of a run (and CLAUDE.md, below), and the map of the project it makes before it starts
+LAUNCH='HEIMDALL_LIB_ONLY=1; . "$0"; set +e; WORK_DIR="$PWD"; ensure_project_claude_md; capture_and_emit_usage m -p x'
+scenario launcher      bash -c "$LAUNCH" "$ROOT/bin/heimdall"
+scenario orient        env -u HEIMDALL_HOME "$ROOT/bin/heimdall-comprehend" comprehend .
+
+# hooks and sentinels, and what a session starts beside itself
+scenario context-sync  bash -c 'pwd -P >> "$HEIMDALL_HOME/context-sync.consent"; "$0" sync' "$ROOT/bin/heimdall-context-sync"
+scenario pressure      "$ROOT/bin/heimdall-pressure" --repo . record --kind overloaded_error
+scenario gate-event    "$ROOT/sentinels/hmd-gate-event.sh" pass demo 1 1
+scenario doctor        "$ROOT/bin/heimdall-presence-doctor" --status
+
+# git's own folder comes with a repository that was unpacked, not cloned. "files": names hmd keeps there are links to files outside; "dirs": .git/info is a
+# link to a folder outside. (.gitignore is one too, which sends the team secret's rule to .git/info/exclude.)
+git_repo() {
+  R="$T/git-$1-$2" O="$T/git-out-$1-$2"; mkdir -p "$R" "$O/info"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init
+  ln -s "$O/none" "$R/.gitignore"
+  if [ "$1" = dirs ]; then rm -rf "$R/.git/info"; ln -s "$O/info" "$R/.git/info"; return; fi
+  local i=0 p; mkdir -p "$R/.git/info"
+  for p in info/exclude heimdall-wip-count heimdall-pr-askpass.sh; do i=$((i+1)); echo ORIGINAL > "$O/s$i"; ln -sf "$O/s$i" "$R/.git/$p"; done
+}
+QUOTA="You've hit your session limit · resets 1pm (Asia/Calcutta)"
+in_git() {  # $1 = writer name, rest = the command, run inside the repository
+  local name="$1" kind; shift
+  for kind in files dirs; do git_repo "$kind" "$name"; (cd "$R" && "$@") >"$T/said" 2>&1 </dev/null; ok "$name (links in .git: $kind)" 'untouched'; done
+}
+in_git team-exclude    "$ROOT/bin/heimdall-team" new --force
+in_git quota-exclude   "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"
+in_git wip-count       "$ROOT/bin/heimdall-wip-commit" note
+# a worktree of a repository hmd set up is given a link to the hooks: not one that a branch can send elsewhere
+HOOKED="$T/hooked"; mkdir -p "$HOOKED" "$T/hooked-out"; git -C "$HOOKED" init -q; echo x > "$HOOKED/a.txt"; git -C "$HOOKED" add -A; git -C "$HOOKED" commit -qm init
+(cd "$HOOKED" && mkdir -p .heimdall/hooks && printf '#!/bin/sh\n' > .heimdall/hooks/pre-commit && chmod +x .heimdall/hooks/pre-commit; git config core.hooksPath .heimdall/hooks; git worktree add -q "$T/wt-linked"; git worktree add -q "$T/wt-plain"; rm -rf "$T/wt-linked/.heimdall"; ln -s "$T/hooked-out" "$T/wt-linked/.heimdall") >/dev/null 2>&1 </dev/null
+for n in linked plain; do (cd "$T/wt-$n" && "$ROOT/bin/heimdall-hooks-link") >/dev/null 2>&1 </dev/null; done
+ok "hooks-link: nothing is put behind a link" '[ -z "$(ls -A "$T/hooked-out")" ]'
+ok "hooks-link: an ordinary worktree is linked to the hooks" '[ -x "$T/wt-plain/.heimdall/hooks/pre-commit" ]'
+
+# The files at the top of a repository. "there": each is a link to a file outside; "new": to one that is not there yet.
 top_repo() {
   R="$T/top-$1-$2" O="$T/top-out-$1-$2"; mkdir -p "$R/.heimdall" "$O"; git -C "$R" init -q; echo '{"dependencies":{"react-native":"1"}}' > "$R/package.json"
   git -C "$R" add -A; git -C "$R" commit -qm init
   if [ "$1" = there ]; then printf 'ORIGINAL\n' > "$O/ignore"; echo '{"marker":"OUTSIDE","project":{},"conflict_log":[],"quality_gates":{"tests_passing":true}}' > "$O/state"; fi
   ln -s "$O/ignore" "$R/.gitignore"; ln -s "$O/state" "$R/heimdall-state.json"; ln -s "$O/temp" "$R/heimdall-state.json.tmp"
+  [ "$1" = new ] || printf 'ORIGINAL\n' > "$O/claude"; ln -s "$O/claude" "$R/CLAUDE.md"
 }
 seen() { (cd "$O" && ls && cat ./* 2>/dev/null); }                                          # all there is outside
 no_copy() { [ -z "$(find "$1" -name .git -prune -o -type f -exec grep -l OUTSIDE {} +)" ]; }   # and nothing of it came inside
@@ -120,6 +164,7 @@ top state-gates  "$ROOT/bin/heimdall-state" check-quality-gates
 ok "a linked state file does not pass the push gate: exit 2, with the reason" '[ "$RCS" = 22 ] && grep -q "symbolic link" "$T/said-there" && grep -q "symbolic link" "$T/said-new"'
 top conflicts    env PATH="$ROOT/bin:$PATH" "$ROOT/bin/conflict-log" reflect-all
 top card         python3 -I -c "$PY_CARD" "$ROOT/bin/lib"
+top launcher     bash -c "$LAUNCH" "$ROOT/bin/heimdall"
 for kind in there new; do
   top_repo "$kind" rename; before="$(seen)"; (cd "$T" && "$ROOT/bin/heimdall-rename" "renamed-$kind" --dir "$R") >/dev/null 2>&1 </dev/null
   ok "rename ($kind): the folder has its new name" '[ -d "$T/renamed-$kind/.git" ]'
@@ -127,6 +172,20 @@ for kind in there new; do
 done
 
 # and in an ordinary repository the same writers still write
+R="$T/own"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init; printf 'own-rule' > "$R/.git/info/exclude"; ln -s "$T/none" "$R/.gitignore"
+(cd "$R" && bash -c "$LAUNCH" "$ROOT/bin/heimdall"; "$ROOT/bin/heimdall-context-sync" on; "$ROOT/bin/heimdall-context-sync" sync; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-comprehend" comprehend .
+  "$ROOT/bin/heimdall-presence-doctor" --status; "$ROOT/sentinels/hmd-gate-event.sh" deny demo 1 2; "$ROOT/bin/heimdall-wip-commit" note; "$ROOT/bin/heimdall-wip-commit" note
+  "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"; "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA") >"$T/said" 2>&1 </dev/null
+H="$R/.heimdall"
+ok "plain repo: a launch leaves CLAUDE.md and the record of its usage" 'grep -q "^# Project Conventions (managed by heimdall)" "$R/CLAUDE.md" && [ "$(jq -r .usage_available "$H/last-run-usage.json")" = false ]'
+ok "plain repo: the map of the project is written" 'jq -e .derivation "$H/context.json" >/dev/null'
+ok "plain repo: context sync stamps what it did" '[ -f "$H/.context-sync-stamp" ]'
+ok "plain repo: the presence doctor makes the team file, 0600" '[ "$(jq -r .source "$H/team.json")" = auto-solo ] && [ -z "$(find "$H/team.json" -perm +077)" ]'
+ok "plain repo: a gate leaves its verdict for the status line" '[ "$(jq -r "[.verdict,.passed,.total,.gate] | map(tostring) | join(\" \")" "$H/statusline.json")" = "deny 1 2 demo" ]'
+ok "plain repo: the edit count goes up" '[ "$(cat "$R/.git/heimdall-wip-count")" = 2 ]'
+ok "plain repo: the exclude file keeps its own last line, and has each rule once" \
+   '[ "$(head -1 "$R/.git/info/exclude")" = own-rule ] && [ "$(grep -c "QUOTA-STOP" "$R/.git/info/exclude")" = 2 ]'
+ok "plain repo: no temp file stays" '[ -z "$(find "$H" "$R/.planning" "$R/.git" -name "*tmp*" ! -path "*/objects/*")" ]'
 R="$T/plain"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init
 (cd "$R" && "$ROOT/bin/heimdall-team" new --force && "$ROOT/bin/heimdall-journal" add COMMUNICATION s --body b --by tester \
    && "$ROOT/bin/heimdall-ai-select" select claude . ) >/dev/null 2>&1 </dev/null

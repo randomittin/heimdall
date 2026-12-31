@@ -147,22 +147,21 @@ _qs_scan_git() { # <repo>
 # Keep the runtime state out of commits. A client repo commits its .planning/, and QUOTA-STOP.json / QUOTA-STOP.lock are one operator
 # session's state, not the repo's: a committed record is a wake order for whoever checks it out. Done through the repo's LOCAL exclude
 # (.git/info/exclude, shared by every linked worktree), never the committed .gitignore. Idempotent and fail-open: no git repo, an
-# exclude that is a link or cannot be written, leaves the record itself untouched. A record already tracked stays tracked.
+# exclude that is a link, is reached through one (hmd_nofollow_write.py refuses both) or cannot be written, leaves the record itself
+# untouched. A record already tracked stays tracked.
 _qs_exclude_state() { # <repo>
-  local repo="$1" ex pat
+  local repo="$1" ex pat add=""
   ex="$(git -C "$repo" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
   [ -n "$ex" ] || return 0
   case "$ex" in /*) ;; *) ex="$repo/$ex" ;; esac
   [ -L "$ex" ] && return 0
-  mkdir -p "$(dirname "$ex")" 2>/dev/null || return 0
   for pat in '**/.planning/QUOTA-STOP.json' '**/.planning/QUOTA-STOP.lock'; do
-    grep -qxF -- "$pat" "$ex" 2>/dev/null && continue
-    # an exclude whose last line has no newline keeps that line: start the pattern on a line of its own
-    if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then
-      printf '\n' >> "$ex" 2>/dev/null || return 0
-    fi
-    printf '%s\n' "$pat" >> "$ex" 2>/dev/null || return 0
+    grep -qxF -- "$pat" "$ex" 2>/dev/null || add="$add$pat"$'\n'
   done
+  [ -n "$add" ] || return 0
+  # an exclude whose last line has no newline keeps that line: start the patterns on a line of their own
+  if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then add=$'\n'"$add"; fi
+  printf '%s' "$add" | "${QS_PY:-python3}" -I "$QS_LIB_DIR/hmd_nofollow_write.py" append --root "${ex%/info/exclude}" --rel info --name exclude --mode 666 2>/dev/null
   return 0
 }
 

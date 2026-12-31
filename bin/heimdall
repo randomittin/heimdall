@@ -1721,7 +1721,9 @@ except Exception: pass
 ensure_project_claude_md() {
   local project_md="$WORK_DIR/CLAUDE.md"
   [ -f "$project_md" ] && return 0
-  cat > "$project_md" <<'CLAUDEMD'
+  # the repository may have put a link here: refused, never written through
+  python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" write --root "$WORK_DIR" --name CLAUDE.md --mode 666 2>/dev/null <<'CLAUDEMD' \
+    || printf '  CLAUDE.md not written: it is a link, or this folder cannot be written.\n' >&2
 # Project Conventions (managed by heimdall)
 
 ## Rules
@@ -6035,8 +6037,10 @@ capture_and_emit_usage() {
   local model="$1"; shift
   local fmt; fmt="$(usage_capture_format)"
   local out; out="$(usage_out_path)"
-  local outdir; outdir="$(dirname "$out")"
-  mkdir -p "$outdir" 2>/dev/null || true
+  # The default place is below .heimdall, a name the repository controls: hmd_nofollow_write.py makes that folder and writes the
+  # record there, never through a link. A path in HEIMDALL_USAGE_OUT is the person's own word.
+  local in_repo="$WORK_DIR"
+  if [ -n "${HEIMDALL_USAGE_OUT:-}" ]; then in_repo=""; mkdir -p "$(dirname "$out")" 2>/dev/null || true; fi
 
   # A scratch file to hold the captured structured output (the final `result`
   # event for stream-json, or the single blob for json). Fail-open if mktemp
@@ -6160,17 +6164,22 @@ capture_and_emit_usage() {
   # preserves the cost null/number distinction. Uncapturable => usage_available
   # false + zeros + a reason. NEVER fabricates.
   if command -v python3 >/dev/null 2>&1; then
-    CAP="${cap:-}" python3 -I - "$out" "$model" <<'PYEOF'
+    CAP="${cap:-}" python3 -I - "$out" "$model" "$in_repo" "$PLUGIN_DIR/bin/lib" <<'PYEOF'
 import json, os, sys
-out, model = sys.argv[1:3]
+out, model, in_repo, lib = sys.argv[1:5]
 cap = os.environ.get("CAP", "")
 
 def emit(record):
     try:
+        if in_repo:
+            sys.path.insert(0, lib)
+            import hmd_nofollow_write
+            hmd_nofollow_write.write(in_repo, ".heimdall", os.path.basename(out), (json.dumps(record) + "\n").encode("utf-8"), 0o666)
+            return
         with open(out, "w", encoding="utf-8") as fh:
             json.dump(record, fh)
             fh.write("\n")
-    except OSError as e:
+    except (OSError, ImportError) as e:
         sys.stderr.write("heimdall: could not write usage record: %s\n" % e)
 
 def unavailable(reason):
@@ -6276,8 +6285,9 @@ PYEOF
   else
     reason="python3 unavailable for usage extraction"
     # Best-effort honest record without python3 (python3 is a hard dep, so this
-    # branch is defensive only).
-    printf '{"session_id":null,"input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"total_cost_usd":null,"model":%s,"usage_available":false,"reason":"%s"}\n' \
+    # branch is defensive only, and leaves out the repository's own folder, which
+    # nothing but python3 can write without following a link).
+    [ -n "$in_repo" ] || printf '{"session_id":null,"input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"total_cost_usd":null,"model":%s,"usage_available":false,"reason":"%s"}\n' \
       "$( [ -n "$model" ] && printf '"%s"' "$model" || printf 'null' )" "$reason" \
       > "$out" 2>/dev/null || true
   fi

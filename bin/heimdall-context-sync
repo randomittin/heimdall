@@ -187,6 +187,10 @@ _write_context_state() {  # 0644 write of context.json ($1=repo, $2=json), never
   printf '%s\n' "$2" | python3 -I "$(dirname "$SELF")/lib/hmd_nofollow_write.py" write --root "$1" --rel .heimdall --name context.json --mode 644
 }
 
+_stamp_sync() {  # the time of this sync, for the throttle ($1=repo); never through a link either
+  python3 -I "$(dirname "$SELF")/lib/hmd_nofollow_write.py" write --root "$1" --rel .heimdall --name .context-sync-stamp --mode 644 </dev/null 2>/dev/null || true
+}
+
 # repo owner/repo ref from the git remote (best-effort; "local/session" fallback).
 _derive_repo_ref() {
   local dir="$1" url slug
@@ -431,7 +435,6 @@ do_sync() {
 
   # idle-checkpoint throttle: no-op if the last sync was < throttle seconds ago.
   local stamp; stamp="$(_context_state_dir "$repo")/.context-sync-stamp"
-  mkdir -p "$(_context_state_dir "$repo")" 2>/dev/null || true
   if [ -n "$throttle" ] && [ "$throttle" -gt 0 ] 2>/dev/null && [ -f "$stamp" ]; then
     local now mt; now="$(date +%s 2>/dev/null || echo 0)"
     mt="$(stat -f %m "$stamp" 2>/dev/null || stat -c %Y "$stamp" 2>/dev/null || echo 0)"
@@ -497,20 +500,20 @@ do_sync() {
       # THE ONLY reached=yes in this file: the push itself returned success.
       _liveness complete "$subject" yes "pushed $CONTEXT_BRANCH ($sha) to $remote ($repo_ref)"
       echo "context-sync: pushed $CONTEXT_BRANCH ($sha) to $remote ($repo_ref)"
-      : > "$stamp" 2>/dev/null || true
+      _stamp_sync "$repo"
       return 0
     fi
     # The fact exit 3 throws away today: the commit exists locally, the remote does not
     # have it, and nothing downstream would ever learn that.
     _liveness complete "$subject" no "push to $remote rejected/unreachable — commit is on local $CONTEXT_BRANCH ($sha)"
     echo "heimdall-context-sync: push to $remote rejected/unreachable — commit is on local $CONTEXT_BRANCH ($sha)" >&2
-    : > "$stamp" 2>/dev/null || true
+    _stamp_sync "$repo"
     return 3
   fi
   # Exit 0, and still unreached: a local-only commit is not a synced one.
   _liveness complete "$subject" no "no '$remote' remote — committed to local $CONTEXT_BRANCH ($sha) only"
   echo "context-sync: no '$remote' remote — committed to local $CONTEXT_BRANCH ($sha) only"
-  : > "$stamp" 2>/dev/null || true
+  _stamp_sync "$repo"
   return 0
 }
 

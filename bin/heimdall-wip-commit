@@ -38,6 +38,10 @@ case "$THRESHOLD" in ''|*[!0-9]*) THRESHOLD=6 ;; esac
 # test/heimdall-wip-commit.test.sh pins it independently.
 HMD_TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
 
+SELF="$0"
+[ ! -L "$SELF" ] || SELF="$(readlink -f "$SELF" 2>/dev/null || readlink "$SELF")"
+NOFOLLOW="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib/hmd_nofollow_write.py"
+
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
 _git_dir()  { git rev-parse --absolute-git-dir 2>/dev/null; }
@@ -101,6 +105,11 @@ _read_count() { # <file>
   printf '%s' "$n"
 }
 
+# git's own folder comes with a repository that was unpacked from an archive, links included: hmd_nofollow_write.py refuses one.
+_put_count() { # <count> <file>
+  printf '%s' "$1" | python3 -I "$NOFOLLOW" write --root "${2%/*}" --name "${2##*/}" --mode 666 2>/dev/null
+}
+
 _dirty_count() { git status --porcelain 2>/dev/null | wc -l | tr -d ' '; }
 
 # The team off switch — the SAME predicate as team_no_commit in bin/heimdall-team (HMD_TEAM_NO_COMMIT,
@@ -144,7 +153,7 @@ cmd_note() {
     # that this stays true; an earlier placement above the counter returned first and
     # test/gate-in-flight-guard.test.sh guarantee 3 caught it.
     if _gate_in_flight "$top"; then
-      printf '%s' "$count" > "$cf" 2>/dev/null
+      _put_count "$count" "$cf"
       return 0
     fi
     if [ "$(_dirty_count)" -gt 0 ]; then
@@ -152,7 +161,7 @@ cmd_note() {
     fi
     count=0
   fi
-  printf '%s' "$count" > "$cf" 2>/dev/null
+  _put_count "$count" "$cf"
   return 0
 }
 
@@ -163,7 +172,7 @@ cmd_checkpoint() {
   if [ "$(_dirty_count)" -gt 0 ]; then
     _do_commit "wip: forced checkpoint (heimdall-wip)"
   fi
-  cf="$(_count_file)" 2>/dev/null && printf '0' > "$cf" 2>/dev/null
+  cf="$(_count_file)" 2>/dev/null && _put_count 0 "$cf"
   return 0
 }
 
