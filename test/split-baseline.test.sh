@@ -6,15 +6,20 @@
 # The later waves mirror the files into two new repos and prove, against this recording, that no byte moved (INV-S1), that the registered entry points
 # are where they were (INV-S2) and that the renderers print the same bytes (INV-S3). A recording is worth something only if it is the right one and
 # its check can go RED, so:
-#   A. the recording is the plan's inventory: 101 paths in four groups (skills 21, statusline runtime 18, conformance 26, suites 36) whose byte totals
-#      are the numbers the plan measured (skills 163,291 B; hooks 2,775; bin 63,077; sentinels 323,741), every suite of the 36 has a host-call row,
-#      and the host calls are the real ones (agent-pool.json is a data file, not a call of bin/agent-pool; prose "heimdall" is not bin/heimdall).
-#      One figure moved after the plan measured it: hmd-skills v1.0.1 rewrote the four stack packs (51,336 B then, 62,765 B now, re-recorded), so the skills
-#      total is held as the 17 files the plan measured and the four packs apart.
+#   A. the recording is the plan's inventory: 102 paths in four groups (skills 22, statusline runtime 18, conformance 26, suites 36) whose byte totals
+#      are the plan's numbers (skills 163,291 B; hooks 2,775; bin 63,077; sentinels 323,741) plus what a pin bump changed since, every suite of the 36
+#      has a host-call row, and the host calls are the real ones (agent-pool.json is a data file, not a call of bin/agent-pool; prose "heimdall" is not
+#      bin/heimdall). A bump records the files again (docs/split-repos.md), and the totals below follow it:
+#        hmd-skills v1.0.1      the four stack packs, 51,336 -> 62,765 B; since then the skills total is held as the 17 files the plan measured and the packs apart
+#        hmd-skills v1.0.2      designmatch opens a browser through scripts/browser.js, a file the plan did not have (19,249 B, held apart): SKILL.md and three
+#                               scripts, the 17 files 111,955 -> 113,511 B; the nextjs pack, the four 62,765 -> 63,519 B
+#        hmd-statusline v1.0.1  the seven sentinels, 323,741 -> 330,148 B
+#        hmd-statusline v1.0.2  the missing-plugin row, the sentinels 330,148 -> 331,224 B
+#        hmd-statusline v1.0.3  both registers leave settings they cannot read alone, the five bin files 63,077 -> 66,814 B
 #      The recording stays whole after T3.2 moved 41 of those files out of heimdall (24 renderer-only suites, 17 conformance files that are not a sigil
 #      golden; they live in hmd-statusline at v1.0.0): it is the record of the tree BEFORE the split, so all 41 are still in it.
 #   B. the renders were not made up: the 21 recorded density and sigil renders are, byte for byte, the goldens committed under conformance/statusline.
-#   C. the tool reproduces the recording: `check` on this tree is green (60 recorded files here and equal, 41 gone), and `record` writes the committed
+#   C. the tool reproduces the recording: `check` on this tree is green (61 recorded files here and equal, 41 gone), and `record` writes the committed
 #      file byte for byte (the 41 gone entries carried over from the previous baseline: they cannot be measured here any more).
 #   D. every check can go RED. Each runs on a throwaway copy of the recorded files that are still in heimdall (a control run of the same copy is green
 #      first): one flipped byte of the same size, a deleted file, a dropped exec bit, a link where hooks/statusline.sh belongs, a doctored baseline (a
@@ -86,19 +91,21 @@ jq -r '.paths[].path' "$BASE" | grep -vxFf "$WORK/gone.list" > "$WORK/kept.list"
 
 echo "== A) the recording is the plan's inventory =="
 jqok "the plan's accept: at least 60 paths" '.paths|length>=60'
-jqok "101 paths: skills 21, statusline-runtime 18, statusline-conformance 26, statusline-tests 36" \
-  '(.paths|length)==101 and ([.paths[]|select(.group=="skills")]|length)==21 and ([.paths[]|select(.group=="statusline-runtime")]|length)==18
+jqok "102 paths: skills 22, statusline-runtime 18, statusline-conformance 26, statusline-tests 36" \
+  '(.paths|length)==102 and ([.paths[]|select(.group=="skills")]|length)==22 and ([.paths[]|select(.group=="statusline-runtime")]|length)==18
    and ([.paths[]|select(.group=="statusline-conformance")]|length)==26 and ([.paths[]|select(.group=="statusline-tests")]|length)==36'
 jqok "every path appears once, with a sha256 and a positive byte count" \
   'all(.paths[]; (.sha256|test("^[0-9a-f]{64}$")) and .bytes>0) and ((.paths|map(.path)|unique|length)==(.paths|length))'
-jqok "skills: the 17 files the plan measured and hmd-skills v1.0.1 left alone total 111955 bytes (plan 1a: 163291, less the four stack packs' 51336)" \
-  '[.paths[]|select(.group=="skills" and (.path|test("^skills/stacks/[a-z-]+/PACK\\.md$")|not))|.bytes]|add==111955'
-jqok "skills: the four stack packs hmd-skills v1.0.1 rewrote total 62765 bytes (51336 in the plan's tree), the skills group 174720" \
-  '([.paths[]|select(.path|test("^skills/stacks/[a-z-]+/PACK\\.md$"))|.bytes]|add)==62765 and ([.paths[]|select(.group=="skills")|.bytes]|add)==174720'
-jqok "hooks 2775, the five bin files 63077, the seven measured sentinels 330148 bytes (plan 1b 323741 + hmd-statusline v1.0.1)" \
+jqok "skills: the 17 files the plan measured, less the stack packs, total 113511 bytes (plan 1a: 163291 - 51336 = 111955, + hmd-skills v1.0.2)" \
+  '[.paths[]|select(.group=="skills" and .path!="skills/designmatch/scripts/browser.js" and (.path|test("^skills/stacks/[a-z-]+/PACK\\.md$")|not))|.bytes]
+   | length==17 and add==113511'
+jqok "skills: the four stack packs total 63519 bytes (51336 in the plan's tree), designmatch/scripts/browser.js (hmd-skills v1.0.2) 19249, the group 196279" \
+  '([.paths[]|select(.path|test("^skills/stacks/[a-z-]+/PACK\\.md$"))|.bytes]|add)==63519
+   and ([.paths[]|select(.path=="skills/designmatch/scripts/browser.js")|.bytes]|add)==19249 and ([.paths[]|select(.group=="skills")|.bytes]|add)==196279'
+jqok "hooks 2775, the five bin files 66814 (plan 1b 63077 + hmd-statusline v1.0.3), the seven measured sentinels 331224 bytes (323741 + v1.0.1, v1.0.2)" \
   '([.paths[]|select(.path|startswith("hooks/"))|.bytes]|add)==2775
-   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("bin/")))|.bytes]|add)==63077
-   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("sentinels/")) and (.path|test("hmd_(layout|termcaps|ledger|wall)")|not))|.bytes]|add)==330148'
+   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("bin/")))|.bytes]|add)==66814
+   and ([.paths[]|select(.group=="statusline-runtime" and (.path|startswith("sentinels/")) and (.path|test("hmd_(layout|termcaps|ledger|wall)")|not))|.bytes]|add)==331224'
 jqok "a host-call row for each of the 36 suites, and no other" \
   '([.paths[]|select(.group=="statusline-tests")|.path]|sort)==(.host_calls|keys|sort)'
 if jq -e --rawfile gone "$WORK/gone.list" '[.paths[].path] as $p | .host_calls as $h | ($gone | split("\n") | map(select(length > 0))) as $g
@@ -127,7 +134,7 @@ if [ "$T" = 21 ] && [ "$F" = 0 ]; then ok "all 21 recorded density and sigil ren
 else bad "recorded renders vs committed goldens: $T equal, $F not (want 21 and 0)"; fi
 
 echo "== C) the tool reproduces the recording =="
-green "check: this tree is the recorded tree (60 recorded files here and equal, 41 gone; 12 suites here, 24 gone; 32 renders)" check
+green "check: this tree is the recorded tree (61 recorded files here and equal, 41 gone; 12 suites here, 24 gone; 32 renders)" check
 run record --out "$WORK/rec.json"
 if [ "$RC" = 0 ] && cmp -s "$WORK/rec.json" "$BASE"; then ok "record writes the committed baseline byte for byte (the 41 gone entries carried over, two renders of each fixture agree)"
 else bad "record: exit $RC, $(cmp "$WORK/rec.json" "$BASE" 2>&1 | head -1)"; fi
@@ -135,8 +142,8 @@ else bad "record: exit $RC, $(cmp "$WORK/rec.json" "$BASE" 2>&1 | head -1)"; fi
 echo "== D) every check can go RED =="
 M="$WORK/tree"
 NKEPT="$(grep -c . "$WORK/kept.list")"
-if [ "$NKEPT" = 60 ] && [ "$(grep -c . "$WORK/gone.list")" = 41 ]; then ok "the 101 recorded paths are the 60 that stay in heimdall and the 41 that left"
-else bad "the recorded paths split into $NKEPT that stay and $(grep -c . "$WORK/gone.list") that left (want 60 and 41)"; fi
+if [ "$NKEPT" = 61 ] && [ "$(grep -c . "$WORK/gone.list")" = 41 ]; then ok "the 102 recorded paths are the 61 that stay in heimdall and the 41 that left"
+else bad "the recorded paths split into $NKEPT that stay and $(grep -c . "$WORK/gone.list") that left (want 61 and 41)"; fi
 fresh "$M"
 green "control: a clean copy of the $NKEPT recorded files that stay passes the paths and host-calls checks (the 41 that left are absent)" check --root "$M" --only paths --only host-calls
 

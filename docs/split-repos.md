@@ -82,7 +82,14 @@ Example: `hmd-skills` from `v1.0.0` to `v1.1.0`.
    bin/heimdall-vendor verify --all
    ```
    A refused `sync` means the lock and the tag disagree. Fix the lock, never the mirror.
-4. Commit the lock and the mirrored files together, staging them by path, for example `chore(vendor): bump hmd-skills to v1.1.0`.
+4. Record the files again. `evals/split/baseline.json` holds the bytes of every mirrored file, and three suites compare it with the lock and the tree:
+   ```bash
+   python3 -I bin/lib/split_baseline.py record
+   bash test/vendor-parity.test.sh
+   bash test/split-baseline.test.sh
+   ```
+   A file the tag adds goes into the path lists of `bin/lib/split_baseline.py` first. `test/split-baseline.test.sh` states the byte totals: change the ones the bump moved, and say there which bump it was.
+5. Commit the lock, the mirrored files and the recording together, staging them by path, for example `chore(vendor): bump hmd-skills to v1.1.0`.
 
 Until a repo is published, pass `--source /Users/rj/Downloads/hmd-skills` to `diff` and `sync` (both take one NAME).
 

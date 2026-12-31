@@ -14,7 +14,8 @@ statusline suite is the whole of heimdall): the boundary is the explicit path li
 whatever --root is, so a doctored copy of the files can be checked against the real recording.
 
 WHAT IS RECORDED
-  paths       sha256, byte count and exec bit of every moved file: skills (21: stacks, designmatch, self-improve, system-health, mac-deep-clean),
+  paths       sha256, byte count and exec bit of every moved file: skills (22: stacks, designmatch, self-improve, system-health, mac-deep-clean; the plan's
+              21 and designmatch/scripts/browser.js, a file of designmatch's that the pin has listed since hmd-skills v1.0.2),
               statusline runtime (18: hooks, bin, sentinels), conformance/statusline (26: invariants, 21 goldens, 4 fixtures) and the statusline,
               sigil, status-json, cursor-statusline and subagent-statusline suites (36). A link or a directory where a file belongs is a difference, not a file.
   host-calls  per suite of the 36: which HOST files (the plan's "stays core" list and the reverse-dependency list) the suite names. Read from the
@@ -71,6 +72,7 @@ def render_jobs():
 SKILLS = """
 skills/designmatch/SKILL.md skills/designmatch/assets/visual-qa.ts skills/designmatch/package-lock.json skills/designmatch/package.json
 skills/designmatch/references/anti-patterns.md skills/designmatch/references/canonical-values.md
+skills/designmatch/scripts/browser.js
 skills/designmatch/scripts/emit-parity.js skills/designmatch/scripts/fetch-canonical.js skills/designmatch/scripts/iterate-screen.sh
 skills/designmatch/scripts/render-canonical.js skills/designmatch/scripts/render-web-candidate.js skills/designmatch/scripts/visual-diff.js
 skills/mac-deep-clean/SKILL.md skills/self-improve/SKILL.md skills/system-health/SKILL.md
