@@ -4,7 +4,8 @@
 # Reuses test/use-cases/lib.sh to snapshot the checkout and walk real user doors:
 #   Journey A: clean install with `agy` present -> stages .agy-plugin, installs plugin & statusline config
 #   Journey B: cold launch (`hmd --backend agy "task"`) -> auto-links native plugin, sets HMD_EXEC_BACKEND=agy, no CC sign-in nag
-#   Journey C: resume (`hmd --backend agy --resume`) -> continues conversation & restores goal/state preamble
+#   Journey C: resume (`hmd --backend agy --resume`) -> continues conversation & restores goal/state preamble,
+#              in a repository the person trusts, and only there
 #   Journey D: session-fork wave under HMD_EXEC_BACKEND=agy -> routes worker tasks through agy, never claude
 #   Journey E: uninstall (`hmd --uninstall --yes`) -> cleans up ~/.heimdall, agy statusline, and plugins/hmd link
 set -uo pipefail
@@ -12,6 +13,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=use-cases/lib.sh
 . "$HERE/use-cases/lib.sh"
+# shellcheck source=lib/trust-repo.sh
+. "$HERE/lib/trust-repo.sh"
 
 uc_begin 99_agy_use_cases
 uc_need_crypto
@@ -106,13 +109,23 @@ uc_run "$UC_HOME" "$PROJ" -- "$UC_TREE/bin/heimdall-state" goal-set "$GOAL" agen
 uc_rc "C1 goal-set recorded" 0
 printf '# State\nphase: integration\n' > "$PROJ/.planning/STATE.md"
 
+# What a repository keeps in .planning reaches the session once the person trusts that repository, and then marked as project
+# notes, not as the person's own instructions (f913da4, 2026-12-30). First the same resume without that yes.
+PRE_UNTRUSTED="$UC_ROOT/resume-preamble-untrusted.txt"
+uc_run "$UC_HOME" "$PROJ" UC_AGY_LOG="$UC_AGY_LOG" UC_PREAMBLE_COPY="$PRE_UNTRUSTED" \
+  HMD_AGY_BIN="$UC_BIN/agy" -- "$HMD" --backend agy --resume
+uc_has "(control) before the person trusts the repository, agy is handed hmd's preamble" "$PRE_UNTRUSTED" '^heimdall resumed\.$'
+uc_lacks "...and the repository's goal is not in it" "$PRE_UNTRUSTED" "$GOAL"
+HOME="$UC_HOME" HEIMDALL_HOME="$HH" trust_repo "$PROJ" || uc_bad "(setup) the person trusts the repository"
+
 PRE_COPY="$UC_ROOT/resume-preamble.txt"
 : > "$UC_AGY_LOG"
 uc_run "$UC_HOME" "$PROJ" UC_AGY_LOG="$UC_AGY_LOG" UC_PREAMBLE_COPY="$PRE_COPY" \
   HMD_AGY_BIN="$UC_BIN/agy" -- "$HMD" --backend agy --resume
 uc_rc "C2 --backend agy --resume exits 0" 0
 uc_has "C3 calls agy --continue with --agent heimdall" "$UC_AGY_LOG" '^agy --continue --agent heimdall '
-uc_has "C4 resume preamble carries restored goal" "$PRE_COPY" "^/goal ${GOAL}\$"
+sed -n '/^--- PROJECT NOTES [0-9a-f]* ---$/,/^--- END PROJECT NOTES [0-9a-f]* ---$/p' "$PRE_COPY" > "$UC_ROOT/resume-notes.txt"
+uc_has "C4 resume preamble carries restored goal, among the project notes" "$UC_ROOT/resume-notes.txt" "^ACTIVE GOAL: /goal ${GOAL}\$"
 
 # ── Journey D: session-fork routes workers through agy when HMD_EXEC_BACKEND=agy ─
 WAVES_JSON="$UC_ROOT/waves.json"
