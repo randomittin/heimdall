@@ -91,12 +91,16 @@ FAKE
   chmod +x "$FAKEBIN/git"
 }
 
+# Every case below loads the launcher as `bash -c '...source "$0"...' "$HMD"`: it finds its own folder from $0. With no name
+# given that is the parent of the folder the suite was started in, and the update check asks git about that one: T3b passed in
+# a checkout that lies inside another repository and was red in an ordinary clone.
+
 # check_for_update in lib-only mode (the [ -t 1 ] guard governs whether it acts).
 run_check() {
   PATH="$FAKEBIN:$PATH" HEIMDALL_LIB_ONLY=1 bash -c '
-    source "'"$HMD"'"
+    source "$0"
     check_for_update
-  ' 2>&1
+  ' "$HMD" 2>&1
 }
 
 # Directly print-from-cache (bypasses the [ -t 1 ] guard) to assert notice text
@@ -104,9 +108,9 @@ run_check() {
 run_print_from_cache() {
   local installed="$1" cache="$2"
   PATH="$FAKEBIN:$PATH" HEIMDALL_LIB_ONLY=1 bash -c '
-    source "'"$HMD"'"
+    source "$0"
     _update_print_from_cache "'"$installed"'" "'"$cache"'"
-  ' 2>&1
+  ' "$HMD" 2>&1
 }
 
 seed_cache() {
@@ -157,7 +161,7 @@ seed_cache "$CACHE3" "v2.0.0" "v2.0.5" "$(date +%s)"   # fresh (now)
 NETLOG="$SCRATCH/t3/netlog"; : > "$NETLOG"
 OUT3="$(FAKE_GIT_NETLOG="$NETLOG" HEIMDALL_HOME="$SCRATCH/t3/.heimdall" \
         PATH="$FAKEBIN:$PATH" HEIMDALL_LIB_ONLY=1 bash -c '
-  source "'"$HMD"'"
+  source "$0"
   installed="v2.0.0"; cache="'"$CACHE3"'"
   fresh="$(CACHE="$cache" python3 - <<PYEOF
 import json,os,time
@@ -169,7 +173,7 @@ PYEOF
   _update_print_from_cache "$installed" "$cache"
   if [ "$fresh" != "1" ]; then ( _update_refresh_cache "$installed" "$cache" ) >/dev/null 2>&1; fi
   echo "FRESH=$fresh"
-' 2>&1)"
+' "$HMD" 2>&1)"
 net_hits="$(wc -l < "$NETLOG" | tr -d ' ')"
 if grep -q "FRESH=1" <<<"$OUT3" && [ "$net_hits" -eq 0 ]; then
   ok "T3 daily-cache: fresh cache reused, zero network (second same-day launch)"
@@ -185,9 +189,9 @@ seed_cache "$CACHE3B" "v2.0.0" "v2.0.4" "$(( $(date +%s) - 200000 ))"  # >24h ol
 NETLOG2="$SCRATCH/t3b/netlog"; : > "$NETLOG2"
 FAKE_GIT_NETLOG="$NETLOG2" HEIMDALL_HOME="$SCRATCH/t3b/.heimdall" \
   PATH="$FAKEBIN:$PATH" HEIMDALL_LIB_ONLY=1 bash -c '
-  source "'"$HMD"'"
+  source "$0"
   _update_refresh_cache "v2.0.0" "'"$CACHE3B"'"
-' >/dev/null 2>&1
+' "$HMD" >/dev/null 2>&1
 new_latest="$(CACHE="$CACHE3B" python3 -c 'import json,os;print(json.load(open(os.environ["CACHE"]))["latest"])' 2>/dev/null)"
 if [ -s "$NETLOG2" ] && [ "$new_latest" = "v2.0.5" ]; then
   ok "T3b stale-cache: background refresh probes remote + rewrites latest (v2.0.5)"
