@@ -1339,7 +1339,10 @@ def _put(path, data):
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
-    import hmd_nofollow_write
+    try:
+        import hmd_nofollow_write
+    except ImportError as e:
+        raise OSError("bin/lib/hmd_nofollow_write.py could not be loaded") from e
     directory, name = os.path.split(path)
     parent, last = os.path.split(directory)
     root, rel = (parent, last) if last == ".heimdall" else (directory, "")
