@@ -13,12 +13,15 @@ export HMD_SIGIL_DIR="$HERE"
 # Slurp stdin (may be empty); hand it to python as argv so the heredoc owns stdin.
 JSON="$(cat 2>/dev/null || true)"
 
-HMD_JSON="$JSON" python3 - <<'PY' 2>/dev/null || { printf '\033[38;2;34;211;238m◉\033[0m \033[38;2;90;100;114mwatching\033[0m\n'; exit 0; }
+HMD_JSON="$JSON" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PY' 2>/dev/null || { printf '\033[38;2;34;211;238m◉\033[0m \033[38;2;90;100;114mwatching\033[0m\n'; exit 0; }
 import os, json, importlib.util
 
 HERE = os.environ["HMD_SIGIL_DIR"]
-spec = importlib.util.spec_from_file_location("hmd_sigil", os.path.join(HERE, "hmd_sigil.py"))
-SIG = importlib.util.module_from_spec(spec); spec.loader.exec_module(SIG)
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+SIG, LEDGER = load("hmd_sigil"), load("hmd_ledger")
 
 CY="\033[38;2;34;211;238m"; GR="\033[38;2;34;197;94m"; RD="\033[38;2;239;68;68m"
 AM="\033[38;2;245;158;11m"; DIM="\033[38;2;90;100;114m"; B="\033[1m"; X="\033[0m"
@@ -37,11 +40,12 @@ haid = os.environ.get("HMD_HAID") or os.environ.get("USER") or "you"
 label = (os.environ.get("HMD_AGENT_LABEL") or os.environ.get("HMD_SUBAGENT")
          or os.environ.get("CLAUDE_AGENT_NAME") or os.environ.get("CLAUDE_SUBAGENT_TYPE")
          or os.environ.get("AGENT_NAME") or model)
+label = LEDGER.TC.clean(label)
 
 # live gate verdict
 p = os.environ.get("HEIMDALL_STATE") or os.path.join(cwd, ".heimdall", "statusline.json")
 try:
-    with open(p) as f: st = json.load(f)
+    st = LEDGER.load_json(LEDGER.read_file(cwd, p))
 except Exception:
     st = {}
 verdict = st.get("verdict", "watching")

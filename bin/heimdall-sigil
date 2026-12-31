@@ -16,6 +16,9 @@
 # the HEIMDALL_STATUSLINE_MODE override), so the calibration shows EXACTLY what this
 # terminal will render — never raw truecolor blind on a 256/tmux/16-color terminal.
 set -euo pipefail
+# The current directory may be any opened repository, and an empty or relative PYTHONPATH entry is the current directory: drop such
+# a PYTHONPATH before python starts.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 self="$0"
 if command -v readlink >/dev/null 2>&1; then

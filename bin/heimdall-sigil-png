@@ -16,6 +16,9 @@
 #   hmd sigil-png --seed lisa --scale 32 --out l.png  a bigger render (px/pixel)
 #   hmd sigil-png --seed fox > fox.png                PNG bytes to stdout (no --out)
 set -euo pipefail
+# The current directory may be any opened repository, and an empty or relative PYTHONPATH entry is the current directory: drop such
+# a PYTHONPATH before python starts.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 self="$0"
 if command -v readlink >/dev/null 2>&1; then

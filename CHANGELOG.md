@@ -23,10 +23,11 @@ real history is in git:
 ## [Unreleased]
 
 ### Security
-- **The python hmd starts no longer imports files from the open repository** (one exception below). Inline code runs with `-I`. Where installed packages must stay visible (`cryptography`, tree-sitter, a `PYTHONPATH` set on purpose) it drops the current directory from `sys.path` first. Hooks, status lines and the tools that keep your `PYTHONPATH` drop one that has an empty or relative entry, and hmd never builds such an entry. The environment of your Claude session is left as you set it.
+- **The python hmd starts no longer imports files from the open repository.** Inline code runs with `-I`. Where installed packages must stay visible (`cryptography`, tree-sitter, a `PYTHONPATH` set on purpose) it drops the current directory from `sys.path` first. Hooks, status lines and the tools that keep your `PYTHONPATH` drop one that has an empty or relative entry, and hmd never builds such an entry. The environment of your Claude session is left as you set it.
   - **What changes for you.** Scripts isolated with `-I` or `-E` ignore `PYTHON*` variables; `-I` ones also skip user site-packages (none of them needs a package). A relative `PYTHONPATH` entry no longer reaches hmd. `test/python_isolation_lint.py` states the rule and fails on a new unisolated start; `test/python-isolated-hostile-repo.test.sh` runs every hook and both status lines inside a repository that shadows the standard library.
-  - **Not covered yet.** Parts of the status lines are copies vendored from hmd-statusline and change there first: until then the
-    status line's fallback renderer and the registered subagent status line can still read the open repository in some environments.
+- **The status lines treat the open repository as anybody's files** (hmd-statusline v1.0.4). Their python starts isolated like the rest. Counting changes takes no
+  program from the repository's git settings. The notes in its `.heimdall` count only as plain files of a sensible size with no link on the way to them, the bar writes
+  its own there under the same rule, and names and notes are shown without control characters.
 
 ### Added
 - **`hmd trust`: files a repository brings are used only after you said yes to it.** This covers its own js/ts checkers at the end of a turn, its git hooks, its oracles and corpus at commit, its `.planning` notes in a session's prompt, its routing file `.heimdall/fallback.json`, and the AI it wants (`ai_backend` in `.planning/settings.json`, `.heimdall/wrap/default`). hmd asks once, at a terminal; `hmd trust`, `hmd trust --revoke` and `hmd trust --status` change and show the answer. Claude Code's trust dialog, accepted for the same folder, counts as a yes, and so does a project `hmd new` made. The answer is private to your account, covers one clone and its worktrees, and no environment variable or file in a repository can give it. [Trusted repositories](docs/INSTALL.md#trusted-repositories).

@@ -178,7 +178,7 @@ def save(path, data, prefix):
     except OSError:
         refuse(UNWRITABLE)
 PY
-settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | "$PY3" -; }
+settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | "$PY3" -I -; }
 
 if [ "$SUB" = status ]; then
   HMD_SL_PLUGIN="$ROOT" HMD_SL_SETTINGS="$SETTINGS" HMD_SL_MODE=status settings_py <<'PY' 2>/dev/null || printf 'skipped'

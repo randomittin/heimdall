@@ -127,8 +127,8 @@ def build_row(task, columns, now):
     """The faint transcript row for ONE running task, downgraded to the terminal tier.
     Returns the emitted (color-safe) string. The description is truncated so the
     VISIBLE row fits `columns`."""
-    name = str(task.get("name") or "agent")
-    desc = str(task.get("description") or "")
+    name = TC.clean(str(task.get("name") or "agent"))
+    desc = TC.clean(str(task.get("description") or ""))
 
     # metric cluster: `· <elapsed> ↓<tokens> <pct>%` — each segment independently
     # omitted when its source field is absent/invalid.

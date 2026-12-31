@@ -33,6 +33,9 @@
 # the fallback only after confirming the primary produced nothing usable. Every
 # branch ends in `exit 0`.
 
+# The current directory may be any opened repository, and an empty or relative PYTHONPATH entry is the current directory: drop such
+# a PYTHONPATH before python starts.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WATCHMAN="$HERE/../sentinels/hmd-statusline.py"
 FACE_BIN="$HERE/heimdall-face"
@@ -289,13 +292,42 @@ if [ -n "$AGENTS_BIN" ]; then
   AC_LOCK_TTL_NS=$(( AGENTS_LOCK_TTL * 1000000000 ))
   AC_FAIL_BACKOFF_NS=$(( AGENTS_FAIL_BACKOFF * 1000000000 ))
 
+  AC_TMP="$AC_CACHE.$$.tmp"
+  AC_SWEPT="$AC_DIR/.cache-sweep-marker"
+  # These notes are kept in the repository the bar is drawn for, which may be
+  # anybody's: it can hold a link or a pipe under each of their names, and a link
+  # as .heimdall itself or as a directory on the way there from its top (the
+  # nearest directory up that holds .git; what lies above that is not its doing).
+  # True when it holds none. Asked before the count is read and before each write:
+  # a redirection follows a link and waits at a pipe, and `mv` onto a link to a
+  # directory moves into it. In the home of whoever runs this the links are their
+  # own, and a .git there is no top. Builtins only, for the render path.
+  _ac_plain() {
+    local note at="$AC_CWD" linked=0
+    [ "$at" -ef "${HOME:-}" ] && return 0
+    [ -L "$AC_DIR" ] && return 1
+    for note in "$AC_CACHE" "$AC_LOCK" "$AC_FAIL" "$AC_TMP" "$AC_SWEPT"; do
+      [ -L "$note" ] && return 1
+      [ -e "$note" ] && [ ! -f "$note" ] && return 1
+    done
+    while [ ! -e "$at/.git" ] && [ ! -L "$at/.git" ]; do
+      [ -L "$at" ] && linked=1
+      case "$at" in */?*) at="${at%/*}" ;; *) return 0 ;; esac
+      [ "$at" -ef "${HOME:-}" ] && return 0
+    done
+    return "$linked"
+  }
+
   AC_FRESH=0
-  if [ -f "$AC_CACHE" ]; then
+  if [ -f "$AC_CACHE" ] && _ac_plain; then
     AC_MTIME_NS="$(_ac_mtime_ns "$AC_CACHE")"
     case "$AC_MTIME_NS" in ''|*[!0-9]*) AC_MTIME_NS=0 ;; esac
     if [ $(( AC_NOW_NS - AC_MTIME_NS )) -lt "$AC_TTL_NS" ]; then
       AC_FRESH=1
-      IFS= read -r HMD_LIVE_SUBAGENTS <"$AC_CACHE" 2>/dev/null || HMD_LIVE_SUBAGENTS=""
+      # Its first line, of which 16 characters or a NUL are the end: a file with
+      # no newline in it would be read as far as it goes.
+      IFS= read -r -d '' -n 16 HMD_LIVE_SUBAGENTS <"$AC_CACHE" 2>/dev/null
+      HMD_LIVE_SUBAGENTS=${HMD_LIVE_SUBAGENTS%%$'\n'*}
     fi
   fi
 
@@ -318,9 +350,8 @@ if [ -n "$AGENTS_BIN" ]; then
     [ $(( AC_NOW_NS - AC_FAIL_MTIME_NS )) -lt "$AC_FAIL_BACKOFF_NS" ] && FAIL_FRESH=1
   fi
 
-  if [ "$AC_FRESH" = 0 ] && [ "$LOCK_FRESH" = 0 ] && [ "$FAIL_FRESH" = 0 ] && mkdir -p "$AC_DIR" 2>/dev/null; then
+  if [ "$AC_FRESH" = 0 ] && [ "$LOCK_FRESH" = 0 ] && [ "$FAIL_FRESH" = 0 ] && _ac_plain && mkdir -p "$AC_DIR" 2>/dev/null; then
     : >"$AC_LOCK" 2>/dev/null
-    AC_TMP="$AC_CACHE.$$.tmp"
     # Publishes via a tmp-write + rename + unconditional lock/tmp cleanup (the
     # final `rm` below runs no matter which branch of the if/else just ran) so
     # a failed refresh never leaves an orphaned tmp file (the exact bug
@@ -347,9 +378,10 @@ if [ -n "$AGENTS_BIN" ]; then
     # second time — they target the identical two paths, never a glob.
     _ac_refresh() {
       local rc
-      trap 'rm -f "$AC_TMP" "$AC_LOCK"' EXIT TERM INT
+      trap '_ac_plain && rm -f "$AC_TMP" "$AC_LOCK"' EXIT TERM INT
       "$@" >"$AC_TMP" 2>/dev/null
       rc=$?
+      _ac_plain || return 0   # the count took its time, and a pull may have brought a link
       if [ "$rc" -eq 0 ] && mv -f "$AC_TMP" "$AC_CACHE" 2>/dev/null; then
         rm -f "$AC_FAIL" 2>/dev/null
       else
@@ -375,16 +407,17 @@ if [ -n "$AGENTS_BIN" ]; then
     # swallowed, since this must never be able to affect a render, only tidy
     # up after one.
     _ac_sweep_stale() {
-      local marker="$AC_DIR/.cache-sweep-marker" now_ns marker_ns every_ns
+      local now_ns marker_ns every_ns
       now_ns="$(_ac_now_ns)"
       case "$now_ns" in ''|*[!0-9]*) now_ns=0 ;; esac
       every_ns=$(( CACHE_SWEEP_EVERY * 1000000000 ))
-      if [ -f "$marker" ]; then
-        marker_ns="$(_ac_mtime_ns "$marker")"
+      if [ -f "$AC_SWEPT" ]; then
+        marker_ns="$(_ac_mtime_ns "$AC_SWEPT")"
         case "$marker_ns" in ''|*[!0-9]*) marker_ns=0 ;; esac
         [ $(( now_ns - marker_ns )) -lt "$every_ns" ] && return 0
       fi
-      : >"$marker" 2>/dev/null || return 0
+      _ac_plain || return 0
+      : >"$AC_SWEPT" 2>/dev/null || return 0
       find "$AC_DIR" -maxdepth 1 \
         \( -name '.agents-count-cache.*.tmp' -o -name '.wall-cache.json.*.tmp' -o -name '.roster-cache*.tmp' \) \
         -mmin +2 -delete 2>/dev/null
@@ -435,7 +468,7 @@ if [ -n "$AGENTS_BIN" ]; then
     disown 2>/dev/null || true
   fi
 fi
-case "$HMD_LIVE_SUBAGENTS" in ''|*[!0-9]*) HMD_LIVE_SUBAGENTS="" ;; esac
+case "$HMD_LIVE_SUBAGENTS" in ''|*[!0-9]*|??????????*) HMD_LIVE_SUBAGENTS="" ;; esac
 export HMD_LIVE_SUBAGENTS
 
 # ── Host-boundary corrections: Cursor label, render_width_chars, CTX honesty ──
@@ -536,7 +569,7 @@ resolve_signals() {
   local blob="$1"
   [ -n "$blob" ] || { echo ". - 0"; return; }
   if [ -n "$PY3" ]; then
-    printf '%s' "$blob" | "$PY3" -c '
+    printf '%s' "$blob" | "$PY3" -I -c '
 import json, os, sys
 try:
     b = json.load(sys.stdin)

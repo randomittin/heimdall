@@ -39,7 +39,7 @@ Modes:
 """
 import hashlib
 import re as _re_drain
-import sys, os, json, time, re, hashlib, importlib.util, subprocess, shlex, contextlib
+import sys, os, io, json, time, re, errno, hashlib, importlib.util, subprocess, shlex, contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.normpath(os.path.join(HERE, "..", "bin"))  # heimdall-identity / heimdall-presence
@@ -361,8 +361,10 @@ def resolve_cols(data=None):
 def _git_branch(cwd):
     """The current git branch for `cwd`, read STRAIGHT from `.git/HEAD` — no
     subprocess, no network. Walks up parents until a `.git` (dir OR the worktree
-    `gitdir:` file) is found, then parses `ref: refs/heads/<branch>` (a detached HEAD
-    → the short sha). Returns None outside any git repo (→ no branch suffix). Total:
+    `gitdir:` file, OR a link to either: git-annex and Google's repo make those) is found,
+    then parses `ref: refs/heads/<branch>` (a detached HEAD → the short sha). Returns None
+    outside any git repo (→ no branch suffix). The git directory can be anywhere, so links
+    are followed to it, but a HEAD the ledger's reader refuses is as good as absent. Total:
     any fault degrades to None, never raises."""
     try:
         d = os.path.abspath(cwd)
@@ -373,19 +375,22 @@ def _git_branch(cwd):
         head = None
         try:
             if os.path.isdir(gitpath):
-                head = os.path.join(gitpath, "HEAD")
+                where, head = d, os.path.join(gitpath, "HEAD")
             elif os.path.isfile(gitpath):
                 # a linked worktree: `.git` is a file `gitdir: <path-to-gitdir>`.
-                with open(gitpath, "r", encoding="utf-8") as f:
-                    line = f.read().strip()
+                line = LEDGER.read_file(d, os.path.realpath(gitpath), by_links=True).decode("utf-8").strip()
                 if line.startswith("gitdir:"):
-                    head = os.path.join(line.split(":", 1)[1].strip(), "HEAD")
+                    where = os.path.join(d, line.split(":", 1)[1].strip())   # a submodule's is relative, to `d`
+                    head = os.path.join(where, "HEAD")
             if head and os.path.isfile(head):
-                with open(head, "r", encoding="utf-8") as f:
-                    ref = f.read().strip()
+                ref = TC.clean(LEDGER.read_file(where, head, by_links=True).decode("utf-8")).strip()
                 if ref.startswith("ref: refs/heads/"):
                     return ref[len("ref: refs/heads/"):].strip() or None
                 return ref[:7] if ref else None   # detached HEAD → short sha
+        except OSError as e:
+            if e.errno not in (None, errno.ELOOP):
+                return None   # there is one, and it cannot be read
+            # refused, so the next .git up decides, as when there is no HEAD
         except Exception:
             return None
         parent = os.path.dirname(d)
@@ -398,8 +403,7 @@ def _git_branch(cwd):
 def gate_state(cwd):
     p = os.environ.get("HEIMDALL_STATE", os.path.join(cwd, ".heimdall", "statusline.json"))
     try:
-        with open(p) as f:
-            return json.load(f)
+        return LEDGER.load_json(LEDGER.read_file(cwd, p))
     except Exception:
         return {}
 
@@ -439,7 +443,7 @@ def _identity_cache_read(session_id):
     try:
         fresh = (time.time() - os.path.getmtime(p)) <= IDENTITY_TTL
         with open(p, encoding="utf-8") as f:
-            d = json.load(f)
+            d = LEDGER.load_json(f.read())
         if isinstance(d, dict) and isinstance(d.get("seed"), str) and isinstance(d.get("handle"), str):
             return (d["seed"], d["handle"]), fresh
     except Exception:
@@ -483,9 +487,9 @@ def identity(cwd, fallback, session_id=""):
     bin_path = os.path.join(BIN_DIR, "heimdall-identity")
     try:
         if os.access(bin_path, os.X_OK):
-            r = subprocess.run([bin_path, "--json"], cwd=cwd, timeout=1.0,
+            r = subprocess.run([bin_path, "--json"], cwd=cwd, timeout=1.0, env=LEDGER.identity_env(cwd),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            rec = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+            rec = LEDGER.load_json(r.stdout.decode("utf-8", "replace") or "{}")
             seed = (rec.get("seed") or "").strip() or None
             handle = (rec.get("handle") or "").strip() or None
     except Exception:
@@ -520,12 +524,18 @@ def _github_handle(cwd, fallback):
     already warms this exact cache file — the signal simply lands on a later prompt. A
     missing `gh`, an unauthenticated or rate-limited one, no network, and a cold cache all
     resolve to '' and fall back, so Row1 degrades to the previous handle and is NEVER blank.
-    Never raises: a broken or absent roster lib is just another way to have no signal."""
+    Never raises: a broken or absent roster lib is just another way to have no signal.
+
+    That cache is in the repository. The lib makes the directory when it is missing, so it is
+    not asked where a link leads there, and what it opens it gets from the ledger's reader."""
     try:
+        with contextlib.suppress(FileNotFoundError):
+            os.close(_notes_dir(cwd))
         spec = importlib.util.spec_from_file_location("hmd_repo_roster", _ROSTER_LIB)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        login = mod.local_github_login(cwd, spawn=False)
+        mod.open = lambda path, *_, **__: io.StringIO(LEDGER.read_file(cwd, path).decode("utf-8"))
+        login = TC.clean(mod.local_github_login(cwd, spawn=False))
     except Exception:
         return fallback
     return login.strip() if isinstance(login, str) and login.strip() else fallback
@@ -640,11 +650,61 @@ def _sigil_override_seed(seed):
         runs = 0
     return choice if runs >= 5 else seed
 
-# ── presence (opt-out + one coordinated fire-and-forget beat/roster fork) ─────
-def _quiet_rm(path):
-    with contextlib.suppress(OSError):
-        os.remove(path)
+# ── the bar's notes: <cwd>/.heimdall ──────────────────────────────────────────
+# The bar keeps its caches, locks and stamps in the repository it is drawn for, and that repository may be
+# anybody's: it can hold a link or a pipe under each of these names, or a link as .heimdall itself. None is
+# followed to write, or waited for. The directory is opened step by step and held, and its files are made, dated
+# and renamed relative to it, by the render and by the one detached child that fills the caches.
+def _notes_dir(cwd, make=False):
+    """An open descriptor of <cwd>/.heimdall, made first when `make` is set. OSError when the repository has a link
+    in its place or on the way there."""
+    return LEDGER.open_dir(cwd, os.path.join(cwd, ".heimdall"), make)
 
+def _stamp_note(notes, name):
+    """Date the empty note `name` of the directory `notes` now, made when it is missing. OSError when it is a link,
+    or a pipe nobody reads."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=notes)
+    try:
+        os.utime(fd)
+    finally:
+        os.close(fd)
+
+def _refresh_notes(notes, cwd, refills, env=None, first=()):
+    """ONE detached, fire-and-forget child that runs the commands `first` in `cwd`, then fills caches of the
+    directory `notes`: for each of `refills` [(name, command)] what the command prints in `cwd` becomes the note
+    `name`, in one rename. A lock beside it says a refill is under way. The child starts in `notes` and names its
+    files relative to it, so it writes there and nowhere else, whatever .heimdall has become when it is done."""
+    repo = shlex.quote(os.path.abspath(cwd))
+    pieces = ["(cd %s && %s) >/dev/null 2>&1" % (repo, command) for command in first]
+    made = []
+    for name, command in refills:
+        lock = name + ".lock"; tmp = name + ".%d.tmp" % os.getpid()
+        try:
+            _stamp_note(notes, lock)
+            made.append(lock)
+            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=notes))   # new, so no link
+            made.append(tmp)
+        except Exception:
+            continue
+        # `rm -f` the TEMP as well as the lock. The `&&` short-circuits when the refresh
+        # exits non-zero, so `mv` never runs — and without this the temp is orphaned on
+        # EVERY failed background refresh. Measured before the fix: 1163 orphaned
+        # `.roster-cache.json.<pid>.tmp` files beside a single live cache, on a statusline
+        # that respawns this on every prompt.
+        # `[ ! -d ]`: a rename replaces a link, but `mv` onto a link to a directory moves INTO that directory.
+        pieces.append("(cd %s && %s) > %s 2>/dev/null && [ ! -d %s ] && mv -f %s %s; rm -f %s %s" %
+                      (repo, command, tmp, name, tmp, name, tmp, lock))
+    if not pieces: return
+    try:
+        subprocess.Popen(["/bin/sh", "-c", "; ".join(pieces)], env=env, preexec_fn=lambda: os.fchdir(notes),
+                         start_new_session=True, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except Exception:
+        for name in made:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=notes)
+
+# ── presence (opt-out + one coordinated fire-and-forget beat/roster fork) ─────
 def _roster_cache_path(cwd): return os.path.join(cwd, ".heimdall", ".roster-cache.json")
 def _beat_stamp_path(cwd): return os.path.join(cwd, ".heimdall", ".beat-stamp")
 
@@ -655,8 +715,7 @@ def _presence_state(cwd):
         if os.path.exists(gp):
             present = False
     try:
-        with open(os.path.join(cwd, ".heimdall", "presence.json")) as f:
-            st = json.load(f)
+        st = json.loads(LEDGER.read_file(cwd, os.path.join(cwd, ".heimdall", "presence.json")))
         if isinstance(st, dict):
             if st.get("enabled") is False: present = False
             if st.get("files") is False: files_shown = False
@@ -705,61 +764,32 @@ def _spawn_presence(cwd, handle, verdict, present=True):
     if not beat_due and not roster_due and not wall_due:
         return
     try:
-        os.makedirs(os.path.join(cwd, ".heimdall"), exist_ok=True)
+        notes = _notes_dir(cwd, make=True)
     except Exception:
         return
-    pieces = []; env = dict(os.environ)
-    if beat_due:
-        try:
-            open(stamp, "w").close()
-        except Exception:
-            beat_due = False
-    if beat_due:
-        pv = {"pass": "pass", "deny": "deny", "scanning": "working",
-              "watching": "watching"}.get(verdict, "working")
-        env["HMD_HANDLE"] = handle or ""; env["HMD_VERDICT"] = pv
-        pieces.append("%s beat >/dev/null 2>&1" % shlex.quote(bin_path))
-    if roster_due:
-        try:
-            open(lock, "w").close()
-        except Exception:
-            roster_due = False
-    if roster_due:
-        tmp = cache + ".%d.tmp" % os.getpid()
-        # `rm -f` the TEMP as well as the lock. The `&&` short-circuits when the refresh
-        # exits non-zero, so `mv` never runs — and without this the temp is orphaned on
-        # EVERY failed background refresh. Measured before the fix: 1163 orphaned
-        # `.roster-cache.json.<pid>.tmp` files beside a single live cache, on a statusline
-        # that respawns this on every prompt.
-        pieces.append("%s roster --json > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-                      (shlex.quote(bin_path), shlex.quote(tmp), shlex.quote(tmp),
-                       shlex.quote(cache), shlex.quote(tmp), shlex.quote(lock)))
-    if wall_due:
-        try:
-            open(wlock, "w").close()
-        except Exception:
-            wall_due = False
-    if wall_due:
-        wtmp = wall_cache + ".%d.tmp" % os.getpid()
-        pieces.append("%s %s --repo %s --blocking > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-                      (shlex.quote(sys.executable or "python3"), shlex.quote(roster_lib),
-                       shlex.quote(cwd), shlex.quote(wtmp), shlex.quote(wtmp),
-                       shlex.quote(wall_cache), shlex.quote(wtmp), shlex.quote(wlock)))
-    if not pieces: return
     try:
-        subprocess.Popen(["/bin/sh", "-c", "; ".join(pieces)], cwd=cwd, env=env,
-                         start_new_session=True, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except Exception:
-        if roster_due: _quiet_rm(lock)
-        if wall_due: _quiet_rm(wlock)
+        first = []; refills = []; env = dict(os.environ)
+        if beat_due:
+            with contextlib.suppress(Exception):
+                _stamp_note(notes, os.path.basename(stamp))
+                pv = {"pass": "pass", "deny": "deny", "scanning": "working",
+                      "watching": "watching"}.get(verdict, "working")
+                env["HMD_HANDLE"] = handle or ""; env["HMD_VERDICT"] = pv
+                first.append("%s beat" % shlex.quote(bin_path))
+        if roster_due:
+            refills.append((os.path.basename(cache), "%s roster --json" % shlex.quote(bin_path)))
+        if wall_due:
+            refills.append((os.path.basename(wall_cache), "%s %s --repo %s --blocking" %
+                            (shlex.quote(sys.executable or "python3"), shlex.quote(roster_lib), shlex.quote(cwd))))
+        _refresh_notes(notes, cwd, refills, env, first)
+    finally:
+        os.close(notes)
 
 def roster_presence(cwd):
     """SERVER-synced ONLINE team, served instantly from the short-TTL roster cache."""
     cache = _roster_cache_path(cwd); rows = None
     try:
-        with open(cache) as f:
-            rows = json.load(f)
+        rows = LEDGER.load_json(LEDGER.read_file(cwd, cache))
     except Exception:
         rows = None
     if not isinstance(rows, list): return []
@@ -790,17 +820,15 @@ def team_presence(cwd, ttl=30):
     """Prefer the SERVER roster, else local .heimdall/team/*.json heartbeats."""
     roster = roster_presence(cwd)
     if roster: return roster
-    d = os.path.join(cwd, ".heimdall", "team"); out = []
+    out = []
     try:
-        names = os.listdir(d)
+        beats = LEDGER.read_dir(cwd, os.path.join(cwd, ".heimdall", "team"))
     except Exception:
         return out
     now = time.time()
-    for n in names:
-        if not n.endswith(".json"): continue
+    for beat in beats:
         try:
-            with open(os.path.join(d, n)) as f:
-                t = json.load(f)
+            t = LEDGER.load_json(beat)
         except Exception:
             continue
         if now - t.get("ts", 0) > ttl: continue
@@ -821,7 +849,7 @@ def _pool_swarm_agents():
     """Live roster from agent-pool: status=='active' agents whose PID is still alive."""
     try:
         with open(_agent_pool_file()) as f:
-            pool = json.load(f)
+            pool = LEDGER.load_json(f.read())
     except Exception:
         return [], 0
     if not isinstance(pool, dict): return [], 0
@@ -871,7 +899,8 @@ def active_agy_subagents(cwd=None):
         p = os.path.join(d, n)
         try:
             with open(p, encoding="utf-8") as f:
-                rec = json.load(f)
+                raw = json.load(f)
+            rec = TC.clean(raw)
         except Exception:
             continue
         if not isinstance(rec, dict) or rec.get("status", "active") != "active":
@@ -890,7 +919,7 @@ def active_agy_subagents(cwd=None):
             ttl_val = float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else 900.0
             if now - float(started_ep) > ttl_val:
                 continue
-        rec_repo = rec.get("repo") or ""
+        rec_repo = raw.get("repo") or ""   # a path, so it is taken as it is
         if cwd_real and rec_repo:
             try:
                 if os.path.realpath(rec_repo) != cwd_real:
@@ -958,21 +987,14 @@ def _spawn_agent_tiers_refresh(cwd):
         return
     if fresh or locked: return
     try:
-        os.makedirs(os.path.join(cwd, ".heimdall"), exist_ok=True)
-        open(lock, "w").close()
+        notes = _notes_dir(cwd, make=True)
     except Exception:
         return
-    tmp = cache + ".%d.tmp" % os.getpid()
-    cmd = ("%s agents --json --repo %s > %s 2>/dev/null && mv -f %s %s; rm -f %s %s" %
-           (shlex.quote(bin_path), shlex.quote(cwd), shlex.quote(tmp), shlex.quote(tmp),
-            shlex.quote(cache), shlex.quote(tmp), shlex.quote(lock)))
     try:
-        subprocess.Popen(["/bin/sh", "-c", cmd], cwd=cwd, env=dict(os.environ),
-                          start_new_session=True, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except Exception:
-        try: os.remove(lock)
-        except Exception: pass
+        _refresh_notes(notes, cwd, [(os.path.basename(cache), "%s agents --json --repo %s" %
+                                     (shlex.quote(bin_path), shlex.quote(cwd)))])
+    finally:
+        os.close(notes)
 
 def agent_tier_map(cwd):
     """Best-effort {agent_name: row} from the cached `heimdall-tier agents --json`
@@ -984,8 +1006,7 @@ def agent_tier_map(cwd):
     swarm-row field (surface, gate verdict) already follows."""
     out = {}
     try:
-        with open(_agent_tiers_cache_path(cwd)) as f:
-            data = json.load(f)
+        data = LEDGER.load_json(LEDGER.read_file(cwd, _agent_tiers_cache_path(cwd)))
     except Exception:
         data = None
     if isinstance(data, dict):
@@ -1049,17 +1070,15 @@ def swarm_claims(cwd):
     HEIMDALL_PLANNING_DIR (tests + non-default checkouts), else <cwd>/.planning.
     TTL-expired claims are skipped so a stale surface never renders."""
     base = os.environ.get("HEIMDALL_PLANNING_DIR") or os.path.join(cwd, ".planning")
-    d = os.path.join(base, "ledger", "claims")
     out = {}
     try:
-        names = os.listdir(d)
+        claims = LEDGER.read_dir(cwd, os.path.join(base, "ledger", "claims"))
     except Exception:
         return out
     now = time.time()
-    for n in names:
-        if not n.endswith(".json"): continue
+    for claim in claims:
         try:
-            with open(os.path.join(d, n)) as f: c = json.load(f)
+            c = LEDGER.load_json(claim)
         except Exception:
             continue
         if not isinstance(c, dict): continue
@@ -1092,7 +1111,7 @@ def swarm_shared(ns):
         for k, v, exp in conn.execute(
                 "SELECT key, value, expires_at FROM memory WHERE namespace=?", (ns,)):
             if exp is not None and exp < now: continue
-            out[k] = v
+            out[TC.clean(k)] = TC.clean(v)
         conn.close()
     except Exception:
         return {}
@@ -1487,7 +1506,7 @@ def _wall_self_ids(handle, seed):
     for v in (handle, seed, os.environ.get("HMD_HANDLE"), os.environ.get("HMD_HAID"),
               os.environ.get("USER")):
         if v and str(v).strip():
-            ids.add(str(v).strip())
+            ids.add(TC.clean(str(v)).strip())   # as the names they are compared with
     return ids
 
 
@@ -2057,6 +2076,88 @@ def daemon_rail(verdict):
 
 
 # ── git working-tree counts (cached — Spec v2 §5) ─────────────────────────────
+# A repository's own git settings can name programs, and a mere `git status` runs some of them: a file monitor,
+# the hooks that hear of a written index, the filters contents pass through, the transport that fetches a missing
+# object. The bar runs git in whatever repository it is drawn for, so it takes none of them from there. The -c
+# options and the environment also reach the submodules git looks into. (An external diff, a pager, an editor or
+# an alias is never run by the commands below.)
+_GIT_OFF = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null")
+_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0",   # the index is not written, so no hook is due, not even one the settings define
+            "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}   # nothing is fetched (older git knows only the second)
+_GIT_SETTINGS = ("config", "--null", "--show-scope", "--get-regexp", r"^(filter|lfs)\.")
+_GIT_FILES = ("ls-files", "--stage", "-z", "--full-name", ":/")
+GIT_WAIT_S = 0.6   # the longest a render waits for git: once for what is set, once for the counts
+
+
+def _git(calls, ends):
+    """Run git commands side by side, `calls` [(directory, environment, arguments)] -> [(output, exit code)].
+    Raises when `ends` (time.monotonic) comes first. None is left running either way."""
+    runs = []
+    try:
+        for where, env, args in calls:
+            runs.append(subprocess.Popen(["git", "-C", where, *_GIT_OFF, *args], env=env, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        return [(run.communicate(timeout=max(0.0, ends - time.monotonic()))[0], run.returncode) for run in runs]
+    finally:
+        for run in runs:
+            run.kill(); run.wait(); run.stdout.close()   # nothing to kill once it has answered
+
+
+def _may_be_there(path):
+    """Whether something is at `path`, if only a link that leads nowhere. Yes, too, when I cannot tell, for git may find
+    what I do not: it goes to a submodule step by step, where the whole path can be too long for the system, and a link
+    can lead each program elsewhere."""
+    try:
+        os.lstat(path)
+    except OSError as e:
+        return e.errno not in (errno.ENOENT, errno.ENOTDIR)
+    return True
+
+
+def _git_named_off(cwd, env, ends):
+    """The -c options that turn off every filter the repository at `cwd` sets for itself, and every one set by a
+    repository nested in it: `git status` looks into a submodule by that one's own settings. With them come the
+    options for `status`: when git cannot tell for a submodule, for whatever reason, it is to look into none.
+
+    A filter is a program the settings name and the attributes choose, so no one option covers them all: git is
+    asked what is set, and by whom. What the person set (system, global, command line) stays in force, also where
+    the repository replaced it; the rest is emptied, which is no filter. The extensions git-lfs takes from the
+    settings are programs too and go the same way. Raises when git cannot tell for the repository itself, or when -c
+    cannot carry a name."""
+    mine = {}; theirs = set(); todo = [(cwd, env)]; skip = []
+    while todo:
+        repos, todo = todo[:8], todo[8:]   # side by side: one after another, a dozen submodules use up the wait
+        said = _git([(where, e, args) for where, e in repos for args in (_GIT_SETTINGS, _GIT_FILES)], ends)
+        for (where, e), (settings, rc), (files, files_rc) in zip(repos, said[::2], said[1::2]):
+            if rc == 129:   # git before 2.26 cannot tell who set what: every filter is taken for the repository's
+                plain = [a for a in _GIT_SETTINGS if a != "--show-scope"]
+                (settings, rc), = _git([(where, e, plain)], ends)
+                settings = b"".join(b"local\0" + s + b"\0" for s in settings.split(b"\0")[:-1])
+            if rc not in (0, 1) or files_rc:   # 1: nothing of the kind is set
+                if where == cwd:
+                    raise ValueError("git cannot tell what is set in " + where)
+                skip = ["--ignore-submodules=dirty"]
+                continue
+            words = os.fsdecode(settings).split("\0")
+            for scope, word in zip(words[::2], words[1::2]):
+                key, _, value = word.partition("\n")
+                if scope in ("system", "global", "command"):
+                    mine[key] = value
+                elif key.lower().startswith(("filter.", "lfs.extension.")):
+                    theirs.add(key)
+            links = [os.fsdecode(f.partition(b"\t")[2]) for f in files.split(b"\0") if f.startswith(b"160000 ")]
+            if links:   # their names count from the top of the working tree, which core.worktree can put anywhere
+                (top, rc), = _git([(where, e, ("rev-parse", "--show-toplevel"))], ends)
+                if rc:
+                    raise ValueError("no working tree at " + where)
+                nested = [os.path.join(os.fsdecode(top)[:-1], name) for name in links]
+                # (one without a .git is not checked out: git does not look into it)
+                todo += [(n, dict(e, GIT_DIR=".git")) for n in nested if _may_be_there(os.path.join(n, ".git"))]
+    if any("=" in key for key in theirs):
+        raise ValueError("a filter -c cannot name")
+    return [word for key in sorted(theirs) for word in ("-c", key + "=" + mine.get(key, ""))], skip
+
+
 def _gitcount_cache_path(cwd):
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.abspath(str(cwd)))[-80:] or "root"
     tmp = os.environ.get("HMD_STATUSLINE_TMP") or "/tmp"
@@ -2064,10 +2165,10 @@ def _gitcount_cache_path(cwd):
 
 
 def git_counts(cwd):
-    """(staged, modified) working-tree counts for `cwd`, cached 5s (Spec v2 §5). ONE
-    `git status --porcelain` fork on a cache MISS; a warm render reads the cache with ZERO
-    forks. Returns (0,0) when clean, or None on any fault / non-repo (→ the `+n ~n` segment
-    is omitted). Never raises."""
+    """(staged, modified) working-tree counts for `cwd`, cached 5s (Spec v2 §5). On a cache MISS
+    one `git status --porcelain`, after two git calls that ask what must be off for it (and two or
+    three per submodule); a warm render reads the cache with ZERO forks. Returns (0,0) when clean,
+    or None on any fault / non-repo (→ the `+n ~n` segment is omitted). Never raises."""
     p = _gitcount_cache_path(cwd)
     with contextlib.suppress(Exception):
         if time.time() - os.path.getmtime(p) <= 5.0:
@@ -2078,11 +2179,12 @@ def git_counts(cwd):
             return None
     result = None
     try:
-        r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain"],
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=0.6)
-        if r.returncode == 0:
+        where = str(cwd); env = dict(os.environ, **_GIT_ENV)
+        off, skip = _git_named_off(where, env, time.monotonic() + GIT_WAIT_S)
+        (out, rc), = _git([(where, env, (*off, "status", "--porcelain", *skip))], time.monotonic() + GIT_WAIT_S)
+        if rc == 0:
             staged = modified = 0
-            for line in r.stdout.decode("utf-8", "replace").splitlines():
+            for line in out.decode("utf-8", "replace").splitlines():
                 if len(line) < 2:
                     continue
                 if line[0] not in (" ", "?"):
@@ -2172,19 +2274,18 @@ def update_notice():
 # one-shot moment, so it belongs to the merge that crosses the line and to no other.
 BADGE_OFFER_AT = 10
 
-def _proven_merges(beats_path):
-    """Count of `pass` verdicts in a beats.log — one `<iso-ts>\\t<verdict>\\t<file>` line per
-    gated commit. Byte-wise and streaming: a half-written or binary-garbled line can never
-    raise, and the file is never held in memory. This is the SAME reader shape as
-    bin/heimdall-badge:59-63 and bin/heimdall-clip:61-65, so the HUD's number and the
-    number `hmd badge` prints cannot drift apart. Any fault → None (never a false count)."""
+def _proven_merges(cwd):
+    """Count of `pass` verdicts in this repo's beats.log — one `<iso-ts>\\t<verdict>\\t<file>` line
+    per gated commit. Byte-wise: a half-written or binary-garbled line can never raise. This is
+    the SAME reader shape as bin/heimdall-badge:59-63 and bin/heimdall-clip:61-65, so the HUD's
+    number and the number `hmd badge` prints cannot drift apart. Any fault → None (never a false
+    count), and so is a log the ledger's reader finds too large: that is long past the offer."""
     try:
         n = 0
-        with open(beats_path, "rb") as f:
-            for raw in f:
-                parts = raw.split(b"\t")
-                if len(parts) >= 2 and parts[1].strip() == b"pass":
-                    n += 1
+        for raw in LEDGER.read_file(cwd, os.path.join(cwd, ".heimdall", "receipts", "beats.log")).split(b"\n"):
+            parts = raw.split(b"\t")
+            if len(parts) >= 2 and parts[1].strip() == b"pass":
+                n += 1
         return n
     except Exception:
         return None
@@ -2216,7 +2317,7 @@ def badge_offer_notice(cwd, width=None):
             return ""
     except Exception:
         return ""
-    n = _proven_merges(os.path.join(hd, "receipts", "beats.log"))
+    n = _proven_merges(cwd)
     if n != BADGE_OFFER_AT:
         return ""
     note = (f"{GR}🛡 {n} proven merges{X} {FAINT}·{X} {DIM}hmd badge{X} "
@@ -2224,7 +2325,11 @@ def badge_offer_notice(cwd, width=None):
     if width is not None and vis(note) > width:
         return ""
     try:
-        fd = os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        notes = _notes_dir(cwd)
+        try:
+            fd = os.open(".badge-offer", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=notes)
+        finally:
+            os.close(notes)
         try:
             os.write(fd, (json.dumps({"count": n, "epoch": int(time.time())}) + "\n").encode())
         finally:
@@ -2562,8 +2667,12 @@ def main():
 
     persist_rate_limits(data, float(os.environ.get("HMD_NOW") or time.time()))
 
+    # The directories are used as they are. The rest of the payload is shown, with names in it that the repository gave.
     ws = data.get("workspace") or {}
     cwd = ws.get("current_dir") or data.get("cwd") or os.getcwd()
+    project_dir = ws.get("project_dir")
+    data = TC.clean(data)
+    ws = data.get("workspace") or {}
     model = (data.get("model") or {}).get("display_name") or "Claude"
     cw = data.get("context_window") or {}
     up = cw.get("used_percentage")
@@ -2582,9 +2691,9 @@ def main():
             branch = _git_branch(cwd)
         repo_str = str(repo_name) + (":" + str(branch) if branch else "")
     else:
-        repo_str = os.path.basename(str(cwd).rstrip("/")) or str(cwd)
+        repo_str = TC.clean(os.path.basename(str(cwd).rstrip("/")) or str(cwd))
 
-    fallback = os.environ.get("HMD_HAID") or os.environ.get("USER") or "you"
+    fallback = TC.clean(os.environ.get("HMD_HAID") or os.environ.get("USER") or "you")
     seed, handle = identity(cwd, fallback, session_id)
 
     # legacy verdict for the eye + --widget only.
@@ -2725,7 +2834,6 @@ def main():
     # The code is the repo's, keyed on the directory Claude Code was started in (workspace.project_dir -- what
     # CLAUDE_PROJECT_DIR names for every hook and for `hmd app connect` run from a session), not on the live cwd,
     # which follows a `cd` into a subdirectory and would show another repo path's code there.
-    project_dir = ws.get("project_dir")
     code_dir = project_dir if isinstance(project_dir, str) and project_dir.strip() else cwd
     # The code is SHOWN only while a relay client holds it registered (_code_registered): typed on the phone at any other time it is
     # answered "no open session for that code". Not registered, and no phone paired by it, the hint says how to open one instead.
