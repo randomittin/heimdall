@@ -13,6 +13,7 @@
 #   hmd_repo_trust_new DIR       a yes for a repository hmd has just made, while it is still empty. Never fails.
 #   hmd_repo_trust_moved DIR OLD the answer for OLD (as hmd_repo_trust_where gave it) follows a repository hmd has just renamed to DIR. Never fails.
 #   hmd_repo_trust_cmd [ARG]     `hmd trust`
+#   hmd_repo_hmd_hooks DIR PATH  0 when PATH, as core.hooksPath has it, is a folder hmd keeps its git hooks in, in that repository or outside it
 #   hmd_repo_holds DIR FILE      0 when FILE, at the top of that repository, is no link that leads out of it or into its git directory
 _HMD_REPO_TRUST_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -23,6 +24,8 @@ hmd_repo_trusted() { _hmd_repo_trust check --repo "${1:-.}" >/dev/null 2>&1 || r
 hmd_repo_is_own() { _hmd_repo_trust own --repo "${1:-.}" >/dev/null 2>&1 || return 1; }
 
 hmd_repo_holds() { [ ! -L "$2" ] || _hmd_repo_trust holds --repo "$1" --file "$2" >/dev/null 2>&1 || return 1; }
+
+hmd_repo_hmd_hooks() { _hmd_repo_trust hooks --repo "$1" --value "$2" >/dev/null 2>&1 || return 1; }
 
 hmd_repo_trust_where() { _hmd_repo_trust where --repo "${1:-.}" 2>/dev/null || printf '%s\n' "${1:-.}"; }
 

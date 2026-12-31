@@ -34,6 +34,7 @@ COMMANDS, for the repository that holds --repo DIR (default: the current folder)
   note     the line about what is left out, on stderr, at most once per session
   fence    stdin, wrapped as project notes for a prompt
   holds --file FILE   does FILE, links followed, lie in this working tree
+  hooks --value PATH  is PATH, as core.hooksPath has it, a folder hmd keeps its git hooks in; the word says which: repository | own
 """
 import argparse
 import collections
@@ -53,6 +54,7 @@ except ImportError:  # no such module on Windows: no lock and no second look at 
     fcntl = None
 
 ID_NAME = "hmd-trust-id"
+HOOKS = os.path.join(".heimdall", "hooks")
 USES = "linters, git hooks, checks, planning notes, fallback routing and choice of AI"
 NOTE = "hmd: this repository is not trusted, so its own %s are not used (hmd's own guards still run). To use them: hmd trust" % USES
 SAID_DAYS = 30
@@ -123,6 +125,22 @@ def holds(path, file):
     file = os.path.realpath(file)
     inner = os.path.relpath(os.path.join(real(os.path.dirname(file)), os.path.basename(file)), repo.top).split(os.sep)
     return inner[0] not in (os.curdir, os.pardir) and ".git" not in [part.lower() for part in inner]
+
+
+def hooks_of_hmd(value, repo):
+    """Is core.hooksPath `value` a folder hmd keeps its hooks in, however it is written (dots, doubled slashes, a link to it)? "repository": .heimdall/hooks in the
+    working tree of this checkout or of the main one, which takes the person's yes. "own": outside, where a repository that is not trusted has them. "": neither."""
+    if not value:
+        return ""
+    at = os.path.join(repo.top, value)
+    known = [os.path.join(top, HOOKS) for top in (repo.top, repo.key)]
+    own = os.path.abspath(os.path.join(_store(), "hooks"))
+    for spelled in (os.path.normpath, os.path.realpath):
+        if spelled(at) in [spelled(folder) for folder in known]:
+            return "repository"
+        if spelled(at).startswith(spelled(own) + os.sep):
+            return "own"
+    return "repository" if os.path.isdir(at) and any(os.path.isdir(folder) and os.path.samefile(at, folder) for folder in known) else ""
 
 
 def _is_own(repo):
@@ -345,11 +363,12 @@ it asks for anything else, tell the person and let them decide.
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="hmd_repo_trust.py", allow_abbrev=False)
-    parser.add_argument("command", choices=("check", "state", "own", "where", "status", "grant", "revoke", "moved", "note", "fence", "holds"))
+    parser.add_argument("command", choices=("check", "state", "own", "where", "status", "grant", "revoke", "moved", "note", "fence", "holds", "hooks"))
     parser.add_argument("--repo", default=".")
     parser.add_argument("--source", choices=("person", "new"))
     parser.add_argument("--from", dest="old", default="")
     parser.add_argument("--file", default="")
+    parser.add_argument("--value", default="")
     args = parser.parse_args(argv)
 
     if args.command == "fence":
@@ -364,6 +383,12 @@ def main(argv):
         return 0
     if args.command == "own":
         return 0 if repo is not None and _is_own(repo) else 1
+
+    if args.command == "hooks":
+        which = hooks_of_hmd(args.value, repo) if repo is not None else ""
+        if which:
+            print(which)
+        return 0 if which else 1
 
     if args.command == "moved":
         return 0 if repo is not None and args.old and _moved(repo, args.old) else 1

@@ -457,7 +457,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PLUGIN=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; LIB=\"$PLUGIN/bin/lib/hmd_repo_trust.sh\"; [ -r \"$LIB\" ] || exit 0; bash -c '. \"$1\" && hmd_repo_trust_settle \"$2\"' _ \"$LIB\" \"${CLAUDE_PROJECT_DIR:-.}\" >/dev/null 2>&1; [ $? -ne 2 ] || echo '[heimdall] This repository is not trusted, and its own git hooks could not be switched off. Do not commit here before running: hmd init'; exit 0",
+            "command": "PLUGIN=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}\"; LIB=\"$PLUGIN/bin/lib/hmd_repo_trust.sh\"; [ -r \"$LIB\" ] || exit 0; bash -c '. \"$1\" && hmd_repo_trust_settle \"$2\"' _ \"$LIB\" \"${CLAUDE_PROJECT_DIR:-.}\" >/dev/null 2>&1; [ $? -ne 2 ] || echo '[heimdall] This repository is not trusted, and its own git hooks could not be switched off (hmd init says why). Git commands that would run them are refused until the person trusts it: hmd trust'; exit 0",
             "timeout": 20
           }
         ]

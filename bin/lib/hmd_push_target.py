@@ -585,8 +585,8 @@ UNKNOWN = (None, (), ())      # a shell state whose working directory cannot be 
 
 
 class Push(object):
-    """One push as the shell would run it: the directory git starts in, git's global options that decide WHICH repository (-C, -c,
-    --git-dir, --work-tree, --bare: the literal words, in order), the GIT_* environment it runs with, and the words after `push`."""
+    """One push (or, for a reader that looks for other commands, one git command) as the shell would run it: the directory git starts in, git's global options that decide WHICH repository (-C, -c,
+    --git-dir, --work-tree, --bare: the literal words, in order), the GIT_* environment it runs with, and the words after the subcommand."""
     __slots__ = ("cwd", "opts", "env", "args")
 
     def __init__(self, cwd, opts, env, args):
@@ -986,23 +986,26 @@ class Resolver(object):
             if xargs:
                 self.complete = False    # xargs may hand the subcommand over on stdin
             return
+        self.subcommand(sub, Push(cwd, opts, genv, args[k + 1:]), known, placed, args[:k + 1])
+
+    def subcommand(self, sub, call, known, placed, words):
+        """git's subcommand `sub`, run as `call`; `words` are the ones up to it, for a message. A push is recorded, and what may be one is not understood."""
         if sub.dyn:
             self.complete = False
         elif sub.text == "push":
             if placed:
-                push = Push(cwd, opts, genv, args[k + 1:])
-                self.targets.append(push)
-                walked, named = push_dirs(push)
+                self.targets.append(call)
+                walked, named = push_dirs(call)
                 for place in walked + named:
                     see(place)
                 if not known:
                     self.complete = False    # a value this could not read (-c's): the push may see other configuration than the gate reads
             else:
                 self.complete = False
-                why = ("the directory it runs in cannot be followed (a cd to a variable, a conditional or looped cd, source, CDPATH, env -C)" if cwd is None else
+                why = ("the directory it runs in cannot be followed (a cd to a variable, a conditional or looped cd, source, CDPATH, env -C)" if call.cwd is None else
                        "a git option names the repository in words that cannot be read (a variable, substitution, glob or brace in -C, --git-dir or --work-tree, "
                        "option words held in a variable, or an option this does not know)")
-                self.lost.append("%s: %s" % (one_line("git " + " ".join(w.text for w in args[:k + 1]), 120), why))
+                self.lost.append("%s: %s" % (one_line("git " + " ".join(w.text for w in words), 120), why))
         elif sub.text not in GIT_BUILTINS:
             self.complete = False        # an alias, or an external subcommand: either may be a push
 

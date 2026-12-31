@@ -273,14 +273,7 @@ fi
 # old place): never the "prior" one, so never chained.
 is_own_hooks() {
   case "$1" in '') return 1 ;; "$HOOKS_REL"|"$REPO/$HOOKS_REL"|"$MAIN/$HOOKS_REL"|"$OWN_ROOT"/*) return 0 ;; esac
-  python3 -I -c 'import os, sys
-value, repo, main, rel, own = sys.argv[1:]
-at = os.path.join(repo, value)
-for spelled in (os.path.normpath, os.path.realpath):
-    if spelled(at) in (spelled(os.path.join(repo, rel)), spelled(os.path.join(main, rel))) or spelled(at).startswith(spelled(own) + os.sep):
-        sys.exit(0)
-known = [os.path.join(top, rel) for top in (repo, main)]
-sys.exit(0 if os.path.isdir(at) and any(os.path.isdir(k) and os.path.samefile(at, k) for k in known) else 1)' "$1" "$REPO" "$MAIN" "$HOOKS_REL" "$OWN_ROOT"
+  hmd_repo_hmd_hooks "$REPO" "$1"
 }
 
 # set_config KEY VALUE: git uses VALUE from here on, or this fails with the reason on stderr. A key can be there more than once, and a worktree's own configuration

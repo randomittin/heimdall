@@ -507,7 +507,7 @@
       "id": "repo-trust-hooks",
       "description": "In a repository the person has not trusted (bin/lib/hmd_repo_trust.py), git takes its hooks from hmd's own folder and no longer from .heimdall/hooks in the repository, also when the session was not started with hmd's launcher (hmd_repo_trust_settle: heimdall-init --refresh-hooks). Changes nothing in a trusted repository, where hmd's hooks are not installed, or where core.hooksPath names somebody else's folder. Silent unless that failed.",
       "matcher": "",
-      "fingerprint": "448e5e3a5e2f74f8368126273001d7cffe896c4c10b5deae12e27fa51d7c5a58",
+      "fingerprint": "04a0cb7ed8d7b21ce2b400d1ae257080a67b40674d41695768a753451d14ab06",
       "locked": true,
       "remote_toggle": false
     },

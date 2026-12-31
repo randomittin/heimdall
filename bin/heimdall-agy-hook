@@ -273,8 +273,8 @@ def _settle_repo_hooks(repo_dir, env):
                                  cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode != 2
     except (OSError, subprocess.SubprocessError):
         settled = False
-    return "" if settled else ("[heimdall] This repository is not trusted, and its own git hooks could not be switched off. "
-                               "Do not commit here before running: hmd init")
+    return "" if settled else ("[heimdall] This repository is not trusted, and its own git hooks could not be switched off (hmd init says why). "
+                               "Git commands that would run them are refused until the person trusts it: hmd trust")
 
 
 def _repo_trusted(repo_dir):

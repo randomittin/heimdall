@@ -39,7 +39,8 @@
 #   stderr  every advisory: gate verdicts, "UNAVAILABLE" notices, the native-hook
 #           delegation line, falsify/corpus output, and a copy of every deny verdict.
 #   exit 2  DENY — a gate failed (secret in staged diff, quality gate rc 2, push
-#           secret gate, self-scan, non-falsifiable oracle, corpus regression, CI waste guard, sweep guard, wait guard).
+#           secret gate, self-scan, non-falsifiable oracle, corpus regression, CI waste guard, sweep guard, wait guard,
+#           hooks of a repository that is not trusted).
 #   exit 0  everything else, including "gate never evaluated" (the quality-gate
 #           verdict UNAVAILABLE branch warns and allows, as before).
 #
@@ -75,7 +76,7 @@
 # An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
 case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 case "${1:-}" in
-  -h|--help) sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,74p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 # SINCE THE EXTRACTION — eight deliberate deltas from the historical inline chain
@@ -198,6 +199,11 @@ esac
 #      starts claude after the session's routing or credential variables were removed or replaced, or through hmd_gate_exec / hmd_signed_exec, or a judgment through hmd-route-claude, is denied. bin/lib/hmd_local_cloud_guard.py is
 #      the one definition (its docstring has the rule and what it cannot see): it reads the command the way a shell does by reusing the kill guard's lexer. Best effort, not a security boundary: a script file, another interpreter
 #      or an older installed hmd run as usual is not read. Proof: test/local-session-cloud-leak.test.sh.
+#  12. HOOKS OF A REPOSITORY NOBODY SAID YES TO (2026-12-31). In a repository that is not trusted (`hmd trust`) git takes no hooks from its .heimdall/hooks: the start of a session sees to that. Its own configuration can have the last
+#      word, and a session can go on to another clone, so a git command that starts hooks (commit, push, merge, checkout, switch, rebase, am, pull, worktree add, ...) is denied while git would take them from there: after the repository
+#      the command is about, by `git -C`, a `cd` before it or the folder it is run in, has been settled the same way and that failed. The deny names the repository and `hmd trust`. bin/lib/hmd_repo_hooks_guard.py is the one definition
+#      (its docstring has the rule and what it cannot see). A trusted repository, a core.hooksPath of the person's own and a plain clone are not held. FAILS CLOSED for the folder the session is in: when the check cannot finish, git's
+#      own answer there decides. No operator switch: `hmd trust` is the switch. Proof: test/repo-hooks-guard.test.sh.
 deny() { printf '%s' "$1"; printf '%s\n' "$1" >&2; exit 2; }
 
 INPUT=$(cat)
@@ -267,6 +273,34 @@ case ${HMD_LOCAL_SESSION_URL:-} in
           esac
         fi ;;
     esac ;;
+esac
+# HOOKS OF A REPOSITORY NOBODY SAID YES TO (delta 12 in the header above), before git-guard so a refused command starts nothing. The `case` on the raw command is the pre-filter and the
+# only statement a command without git in it runs. The helper's exit status is the verdict: 3 denies, 0 goes on, and anything else means that it did not finish: then the command goes on
+# only when git takes its hooks from somewhere else in the folder the session is in, or that repository is trusted. A plugin root without the helper (a fixture root, a partial copy) is
+# silent. `[ -r helper ]` is the one statement besides `case` and GP_ assignments here, and test/heimdall-precheck-bash.test.sh's equiv() drops it like the sweep advice's.
+case $CMD in
+  git[!A-Za-z0-9_-]*|*[!A-Za-z0-9_.-]git[!A-Za-z0-9_-]*|*gh*checkout*|*gh*merge*|*gh*sync*)
+    if [ -r "$PLUGIN/bin/lib/hmd_repo_hooks_guard.py" ]; then
+      GP_RH_CWD=$(jq -r '.cwd // empty' <<<"$INPUT" 2>/dev/null)
+      case $GP_RH_CWD in '') GP_RH_CWD=$PWD ;; esac
+      GP_RH_WHY=$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$PLUGIN/bin/lib/hmd_repo_hooks_guard.py" "$GP_RH_CWD" <<<"$CMD" 2>/dev/null)
+      GP_RH_RC=$?
+      case $GP_RH_RC in
+        0|3) ;;
+        *)
+          case $(git -C "$GP_RH_CWD" config --get core.hooksPath 2>/dev/null) in
+            .heimdall/hooks|*/.heimdall/hooks)
+              # shellcheck source=lib/hmd_repo_trust.sh disable=SC1091  # the path is $PLUGIN-derived at runtime
+              { . "$PLUGIN/bin/lib/hmd_repo_trust.sh" 2>/dev/null && hmd_repo_trusted "$GP_RH_CWD"; } || { GP_RH_RC=3; GP_RH_WHY=$(printf 'a git command\t%s' "$GP_RH_CWD"); } ;;
+          esac ;;
+      esac
+      case $GP_RH_RC in
+        3)
+          GP_RH_VERB=$(printf '%s' "${GP_RH_WHY%%$'\t'*}" | jq -Rsa . | sed -e 's/^"//' -e 's/"$//')
+          GP_RH_REPO=$(printf '%s' "${GP_RH_WHY#*$'\t'}" | jq -Rsa . | sed -e 's/^"//' -e 's/"$//')
+          deny "$(printf '{"error": "BLOCKED: %s is not trusted, and its own git settings make git run the hooks it brings along. hmd could not switch them off, so this command (%s) would run scripts of that repository. Tell the person: if you know where the repository comes from and want to use it, run this in a terminal, in that folder: hmd trust . Until then nothing is committed, merged, pushed or checked out there. To see where the setting comes from: git config --show-origin --get-all core.hooksPath"}' "$GP_RH_REPO" "$GP_RH_VERB")" ;;
+      esac
+    fi ;;
 esac
 if [ -x "$GITGUARD" ] && printf '%s\n' "$CMD" | grep -qE '(^|[;&|]|[[:space:]])git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(add|commit|merge|rebase|stash|cherry-pick|revert|am|apply|pull)([[:space:]]|$)'; then
   "$GITGUARD"
