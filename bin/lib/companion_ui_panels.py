@@ -570,8 +570,13 @@ def read_panels(root, now=None, log=None):
     now = time.time() if now is None else now
     log = sys.stderr.write if log is None else log
     d = panels_dir(root)
+    helper = _nofollow()
     try:
+        helper.check(root, [PANELS_REL + "/"])   # what is over is removed below, and only from the repository's own folder
         names = sorted(os.listdir(d))
+    except helper.Refused as e:
+        log("hmd-ui panels: no panel is read: %s\n" % e)
+        return []
     except OSError:
         return []
     _reap_orphan_tmps(d, now)

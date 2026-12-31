@@ -522,49 +522,37 @@ def enqueue_event(root, kind, fields, key=None, now=None, environ=None):
         return False
     if len(raw) > SPOOL_FILE_CAP:
         return False
-    directory = _spool_dir(root)
     try:
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        os.chmod(directory, 0o700)
-        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+        state = _private_state()   # the spool lies in the repository: nothing is written or removed in it through a link
+        names = [n for n in state.names(root, SPOOL_REL) if n.endswith(".json")]
         for old in names[:max(0, len(names) - SPOOL_MAX_FILES + 1)]:
-            with contextlib.suppress(OSError):
-                os.unlink(os.path.join(directory, old))
-        _write_private_json(os.path.join(directory, "%013d-%s.json" % (int(now * 1000), secrets.token_hex(4))),
-                            json.loads(raw))
+            state.remove(root, SPOOL_REL, old)
+        state.write(root, SPOOL_REL, "%013d-%s.json" % (int(now * 1000), secrets.token_hex(4)), raw.encode("utf-8"))
     except OSError:
         return False
     return True
 
 
 def read_spool(root, now):
-    """[(path, event)] of the fresh, well-formed spooled events, oldest first; an expired or malformed file is removed. `event` is the
-    Planner's shape {"kind", "key", "ep", "fields"}. Reads only -- the caller that serves an event removes its file."""
-    directory = _spool_dir(root)
+    """[(path, event)] of the fresh, well-formed spooled events, oldest first; an expired or malformed file, and one that is not a private
+    file of ours, is removed -- in the repository's own spool only: a spool reached through a link holds no events and keeps its files.
+    `event` is the Planner's shape {"kind", "key", "ep", "fields"}. Reads only -- the caller that serves an event removes its file."""
     try:
-        names = sorted(n for n in os.listdir(directory) if n.endswith(".json") and ".tmp-" not in n)
+        state = _private_state()
     except OSError:
         return []
     out = []
-    for name in names:
-        path = os.path.join(directory, name)
-        try:
-            with open(path, "rb") as f:
-                raw = f.read(SPOOL_FILE_CAP + 1)
-            held = json.loads(raw.decode("utf-8")) if len(raw) <= SPOOL_FILE_CAP else None
-        except OSError:
+    for name in state.names(root, SPOOL_REL):
+        if not name.endswith(".json") or ".tmp-" in name:
             continue
-        except (ValueError, UnicodeDecodeError):
-            held = None
-        held = _dict(held)
+        held = _dict(state.read_json(root, SPOOL_REL, name, SPOOL_FILE_CAP))
         kind, key, at = held.get("kind"), held.get("key"), _num(held.get("at"))
         spec = _EXT.get(kind)
         if (spec is None or held.get("v") != 1 or not isinstance(key, str) or not 0 < len(key) <= 80 or at is None
                 or not isinstance(held.get("fields"), dict) or now - at > spec["ttl"] or at - now > SPOOL_SKEW_S):
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+            state.remove(root, SPOOL_REL, name)
             continue
-        out.append((path, {"kind": kind, "key": key, "ep": None, "fields": held["fields"]}))
+        out.append((os.path.join(_spool_dir(root), name), {"kind": kind, "key": key, "ep": None, "fields": held["fields"]}))
     return out
 
 
@@ -948,24 +936,6 @@ def _write_small_json(root, rel, obj):
     state.write(root, directory, name, json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
-def _write_private_json(path, obj):
-    """Replace `path` with `obj`, atomically and privately: a fully written, fsynced 0600 temp file renamed into
-    place, so a reader sees the old file or the new one and never half of either. Raises OSError."""
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = "%s.tmp-%d-%s" % (path, os.getpid(), secrets.token_hex(4))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(obj, sort_keys=True, separators=(",", ":")))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-
-
 def registered_devices(root, store=None):
     """[{"device": <8 hex of sha256(token)>, "platform": "ios" | "android" | None}] for every registered token the
     sender would send to, in registry order -- what `hmd app push-test` counts and lists. Never a token. `store`
@@ -1309,8 +1279,7 @@ class PushMonitor:
         if data is None or not data["devices"] or not self._own_lock():
             return
         for path, _ in spooled:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+            _private_state().remove(self.root, SPOOL_REL, os.path.basename(path))
         self._accept([(now, event) for _, event in spooled], now)
 
     def _runtime(self, fp, record):

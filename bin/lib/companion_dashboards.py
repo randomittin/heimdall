@@ -657,8 +657,7 @@ def _do_remove(root, meta, f, rid, now):
         return False, "unknown-tile", {}
     gone = {t["tile_id"] for t in tiles}
     for tile in tiles:
-        with contextlib.suppress(OSError):
-            os.unlink(_tile_path(root, tile["dashboard_id"], tile["tile_id"]))
+        _private().remove(root, os.path.join(STORE_REL, tile["dashboard_id"]), tile["tile_id"] + ".json")
         _TILE_REFRESH.pop((root, tile["tile_id"]), None)
     meta["queue"] = [j for j in meta["queue"] if j.get("tile_id") not in gone]
     if _alerts() is not None:

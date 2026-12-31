@@ -1016,44 +1016,39 @@ def _run_command(root, action, params, device_id, started, caps=None):
 _TIMELINE_WARNED = set()
 
 
-def _timeline_path(root):
-    """The relay client's own event log: HMD_RELAY_EVENT_LOG ("" = off, no file), else <repo>/.heimdall/app/relay-events.jsonl."""
+def _timeline_target(root):
+    """(folder, rel, name) of the relay client's own event log: HMD_RELAY_EVENT_LOG ("" = off, None; else a file of the person's
+    choosing), or <repo>/.heimdall/app/relay-events.jsonl."""
     override = os.environ.get(EVENT_LOG_ENV)
     if override == "":
         return None
-    return override or os.path.join(root, ".heimdall", "app", "relay-events.jsonl")
+    if override:
+        folder, name = os.path.split(os.path.abspath(override))
+        return folder, "", name
+    return root, os.path.join(".heimdall", "app"), "relay-events.jsonl"
 
 
 def _timeline(root, line, repo):
     """The second record of an expand attempt (and of a launch-stop): one `remote-action` line in relay-events.jsonl, the log
     the relay client already keeps, so it is the single timeline. Same ts as the audit line; `ref` is the audit line's `id`.
-    Never a param, a path or free text. Best effort: a failure costs the line and ONE stderr notice, never the command."""
-    path = _timeline_path(root)
-    if path is None:
+    Never a param, a path or free text. Best effort: a failure -- a link on the way included -- costs the line and ONE stderr
+    notice, never the command."""
+    target = _timeline_target(root)
+    if target is None:
         return
+    folder, rel, name = target
     ref, detail = line.get("id"), line.get("detail")
     record = {"ts": line["ts"], "event": "remote-action", "action": line["action"], "device": line["device"], "repo": repo,
               "ok": line["ok"], "detail": detail if isinstance(detail, str) and DETAIL_RE.fullmatch(detail) else None,
               "ref": ref if isinstance(ref, str) and HOOK_ID_RE.fullmatch(ref) else None}
+    data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        try:
-            oversized = os.stat(path).st_size >= EVENT_LOG_MAX_BYTES
-        except OSError:
-            oversized = False
-        if oversized:
-            os.replace(path, path + ".1")
-        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if not rel:
+            os.makedirs(folder, mode=0o700, exist_ok=True)   # the person named it; what lies in the repository append() makes itself
+        _private().append(folder, rel, name, data, rotate_at=EVENT_LOG_MAX_BYTES)
     except OSError as e:
-        if path not in _TIMELINE_WARNED:
-            _TIMELINE_WARNED.add(path)
+        if target not in _TIMELINE_WARNED:
+            _TIMELINE_WARNED.add(target)
             sys.stderr.write("companion_ui_controls: relay event log not written (%s)\n" % type(e).__name__)
 
 

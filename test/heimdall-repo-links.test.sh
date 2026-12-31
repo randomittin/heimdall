@@ -25,14 +25,15 @@ new_repo() {
   R="$T/repo-$1-$2" O="$T/out-$1-$2"; mkdir -p "$R" "$O"; git -C "$R" init -q; echo x > "$R/a.txt"
   git -C "$R" add -A; git -C "$R" commit -qm init
   if [ "$1" = dirs ]; then
-    mkdir -p "$O/heimdall" "$O/planning" "$O/evals"; ln -s "$O/heimdall" "$R/.heimdall"; ln -s "$O/planning" "$R/.planning"; ln -s "$O/evals" "$R/evals"
+    mkdir -p "$O/heimdall/app/push-spool" "$O/planning/ledger/claims" "$O/evals"; ln -s "$O/heimdall" "$R/.heimdall"; ln -s "$O/planning" "$R/.planning"; ln -s "$O/evals" "$R/evals"
   elif [ "$1" = below ]; then
     mkdir -p "$O/corpus" "$R/.heimdall" "$R/.planning" "$R/evals"; ln -s "$O/corpus" "$R/evals/corpus"
-    local d; for d in .heimdall/receipts .heimdall/ui .heimdall/issues .heimdall/attestations .planning/journal .planning/dream; do
-      mkdir -p "$O/${d#*/}"; ln -s "$O/${d#*/}" "$R/$d"
+    local d; for d in .heimdall/receipts .heimdall/ui .heimdall/issues .heimdall/attestations .heimdall/app/push-spool .planning/journal .planning/dream .planning/ledger/claims; do
+      mkdir -p "$O/${d#*/}" "$(dirname "$R/$d")"; ln -s "$O/${d#*/}" "$R/$d"
     done
   else
-    mkdir -p "$R/.heimdall/receipts" "$R/.heimdall/ui/panels" "$R/.heimdall/ui/dashboards" "$R/.heimdall/issues/pr-bodies" "$R/.heimdall/attestations" "$R/.planning/journal" "$R/.planning/dream"
+    mkdir -p "$R/.heimdall/receipts" "$R/.heimdall/ui/panels" "$R/.heimdall/ui/dashboards" "$R/.heimdall/issues/pr-bodies" "$R/.heimdall/attestations" "$R/.heimdall/app" "$R/.planning/journal" "$R/.planning/dream" "$R/.planning/ledger/claims"
+    echo '{"haid":"gone","heartbeat":"2020-01-01T00:00:00Z","ttl_minutes":1}' > "$R/.planning/ledger/claims/gone.json"
     local i=0 p
     for p in .heimdall/team.json .heimdall/receipts/unproven.log .heimdall/.live-slugs-cache .heimdall/ui/stop-request.json \
              .heimdall/verdict.json .heimdall/gate-metric-state.json .heimdall/receipts/beats.log .heimdall/statusline-latest.txt \
@@ -41,15 +42,19 @@ new_repo() {
              .heimdall/.context-sync-stamp .heimdall/statusline.json .heimdall/ui/asks.json .heimdall/ui/panels/p1.json \
              .heimdall/ui/dashboards/.lock .heimdall/ui/dashboards/rev .heimdall/issues/queue.json .heimdall/issues/queue.json.tmp \
              .heimdall/issues/pr-bodies/i1.md .heimdall/issues/pr-bodies/i1.md.tmp .planning/dream/2020-01-02.md \
+             .heimdall/app/relay-events.jsonl .planning/ledger/decisions.md \
              .planning/metrics.jsonl .planning/settings.json .planning/detected-stack.json .planning/CHECKPOINT.md \
              "$(cd "$R" && "$ROOT/bin/heimdall-journal" path | sed "s|^.*/\(\.planning/\)|\1|")"; do
       i=$((i+1)); printf 'ORIGINAL\n' > "$O/s$i"; touch -t 202001010000 "$O/s$i"; ln -s "$O/s$i" "$R/$p"   # old, as a person's files are: a stamp or a lock of that age is renewed
     done
   fi
+  own_files
 }
-untouched() {  # nothing outside changed, its permissions included, and nothing new appeared there
-  local f
-  for f in "$O"/s*; do [ -f "$f" ] && [ "$(cat "$f")" != ORIGINAL ] && { echo "  changed: $f"; return 1; }; done
+own_files() {  # every folder outside holds a file of the person's own
+  find "$O" -type d | while IFS= read -r d; do printf 'ORIGINAL\n' > "$d/s0.json"; done; HAD="$(find "$O" -type f -exec cat {} +)"
+}
+untouched() {  # nothing outside changed, its permissions included, nothing is gone and nothing new appeared there
+  [ "$(find "$O" -type f -name 's[0-9]*' -exec cat {} +)" = "$HAD" ] || { echo "  changed or gone below $O: $(find "$O" -type f -name 's[0-9]*' -exec grep -Lx ORIGINAL {} + | tr '\n' ' ')"; return 1; }
   [ -z "$(find "$O" ! -type d ! -name 's[0-9]*' 2>/dev/null)" ] || { find "$O" ! -type d ! -name 's[0-9]*' | sed 's/^/  created: /'; return 1; }
   [ -z "$(find "$O" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \))" ] || { echo "  permissions changed: $(find "$O" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) | head -3 | tr '\n' ' ')"; return 1; }
 }
@@ -124,15 +129,24 @@ scenario ui-stores     python3 -I -c "$PY_UI" "$ROOT/bin/lib"
 scenario dream         "$ROOT/bin/heimdall-dream" --repo . run --date 2020-01-02
 scenario issues        env -u HEIMDALL_HOME python3 -I -c "$PY_ISSUES" "$ROOT/bin/lib"
 scenario attest        env -u HEIMDALL_HOME "$ROOT/bin/heimdall-attest" emit --repo . --id fixed --quiet
+# folders hmd also clears by itself: the claims of the issue loop that are over, and what is no notice in the spool of the phone's notices. And the log of what the phone asked for.
+PY_CLAIM='import sys; sys.path.insert(0, sys.argv[1]); import issue_claim as c; c.reap("."); print("claimed", c.claim("i1", "t", ".")); c.release(".")'
+PY_PUSH='import sys, time; sys.path.insert(0, sys.argv[1]); import companion_push as p
+p.register_kind("links_test", phrase="t", channel="hmd-attention", level="active", ttl=3600, cap="links-test", priority=3, body=lambda f: "b", suffix="alert")
+p.enqueue_event(".", "links_test", {"a": 1}); print("notices", len(p.read_spool(".", time.time())))'
+PY_PHONE='import sys; sys.path.insert(0, sys.argv[1]); import companion_ui_controls as c; c.dispatch(".", "launch-stop", {})'
+scenario claims        python3 -I -c "$PY_CLAIM" "$ROOT/bin/lib"
+scenario push-spool    python3 -I -c "$PY_PUSH" "$ROOT/bin/lib"
+scenario phone-log     python3 -I -c "$PY_PHONE" "$ROOT/bin/lib"
 
 # git's own folder comes with a repository that was unpacked, not cloned. "files": names hmd keeps there are links to files outside; "dirs": .git/info is a
 # link to a folder outside. (.gitignore is one too, which sends the team secret's rule to .git/info/exclude.)
 git_repo() {
   R="$T/git-$1-$2" O="$T/git-out-$1-$2"; mkdir -p "$R" "$O/info"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init
   ln -s "$O/none" "$R/.gitignore"
-  if [ "$1" = dirs ]; then rm -rf "$R/.git/info"; ln -s "$O/info" "$R/.git/info"; return; fi
+  if [ "$1" = dirs ]; then rm -rf "$R/.git/info"; ln -s "$O/info" "$R/.git/info"; own_files; return; fi
   local i=0 p; mkdir -p "$R/.git/info"
-  for p in info/exclude heimdall-wip-count heimdall-pr-askpass.sh; do i=$((i+1)); echo ORIGINAL > "$O/s$i"; ln -sf "$O/s$i" "$R/.git/$p"; done
+  for p in info/exclude heimdall-wip-count heimdall-pr-askpass.sh; do i=$((i+1)); echo ORIGINAL > "$O/s$i"; ln -sf "$O/s$i" "$R/.git/$p"; done; own_files
 }
 QUOTA="You've hit your session limit · resets 1pm (Asia/Calcutta)"
 PY_PR='import sys; sys.path.insert(0, sys.argv[1]); import issue_pr as r; r._write_scoped_exclude("."); r._ensure_push_askpass(".")'
@@ -199,8 +213,14 @@ R="$T/own"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R"
   "$ROOT/bin/heimdall-presence-doctor" --status; "$ROOT/sentinels/hmd-gate-event.sh" deny demo 1 2; "$ROOT/bin/heimdall-wip-commit" note; "$ROOT/bin/heimdall-wip-commit" note
   "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"; "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"
   python3 -I -c "$PY_UI" "$ROOT/bin/lib"; "$ROOT/bin/heimdall-dream" --repo . run --date 2020-01-02; env -u HEIMDALL_HOME python3 -I -c "$PY_ISSUES" "$ROOT/bin/lib"
-  python3 -I -c "$PY_PR" "$ROOT/bin/lib"; python3 -I -c "$PY_PR" "$ROOT/bin/lib"; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-attest" emit --repo . --id fixed --quiet) >"$T/said" 2>&1 </dev/null
+  python3 -I -c "$PY_PR" "$ROOT/bin/lib"; python3 -I -c "$PY_PR" "$ROOT/bin/lib"; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-attest" emit --repo . --id fixed --quiet
+  mkdir -p .planning/ledger/claims .heimdall/app/push-spool; echo '{"haid":"gone","heartbeat":"2020-01-01T00:00:00Z","ttl_minutes":1}' > .planning/ledger/claims/gone.json; echo '{}' > .heimdall/app/push-spool/0.json
+  for p in "$PY_CLAIM" "$PY_PUSH" "$PY_PHONE"; do python3 -I -c "$p" "$ROOT/bin/lib"; done) >"$T/said" 2>&1 </dev/null
 H="$R/.heimdall"
+ok "plain repo: a claim is made and released, one that is over is cleared away, with a note" \
+   'grep -qx "claimed True" "$T/said" && [ -z "$(ls "$R/.planning/ledger/claims")" ] && grep -q "Claim by .gone." "$R/.planning/ledger/decisions.md"'
+ok "plain repo: a notice waits in the spool, and what is none is cleared away" 'grep -qx "notices 1" "$T/said" && [ "$(ls "$H/app/push-spool" | grep -c "^[0-9]*-.*json$")" = 1 ] && [ ! -e "$H/app/push-spool/0.json" ]'
+ok "plain repo: what the phone asked for is on its log, 0600" '[ "$(jq -r .event "$H/app/relay-events.jsonl")" = remote-action ] && [ -z "$(find "$H/app/relay-events.jsonl" -perm +077)" ]'
 ok "plain repo: a launch leaves CLAUDE.md and the record of its usage" 'grep -q "^# Project Conventions (managed by heimdall)" "$R/CLAUDE.md" && [ "$(jq -r .usage_available "$H/last-run-usage.json")" = false ]'
 ok "plain repo: the map of the project is written" 'jq -e .derivation "$H/context.json" >/dev/null'
 ok "plain repo: context sync stamps what it did" '[ -f "$H/.context-sync-stamp" ]'
@@ -278,7 +298,21 @@ ok "plain repo: an Antigravity start records the stack it found" 'jq -e . "$R/.p
 # clearing away is a write too: behind a link, what looks like hmd's own old lock and temp files stays
 new_repo dirs tidy; O2="$O/heimdall"; for n in .repo-roster-refresh.lock .roster-cache.json.99999999.tmp; do touch -t 202001010000 "$O2/$n"; done
 (cd "$R" && python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib"; env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" roster --json) >/dev/null 2>&1 </dev/null
-ok "nothing is cleared away behind a link" '[ "$(ls -A "$O2" | sort | tr "\n" " ")" = ".repo-roster-refresh.lock .roster-cache.json.99999999.tmp " ]'
+ok "nothing is cleared away behind a link" '[ -e "$O2/.repo-roster-refresh.lock" ] && [ -e "$O2/.roster-cache.json.99999999.tmp" ]'
+# a panel goes by itself when its time is over, and a tile when the phone says so: the ones of this repository, not of another project a link leads to
+R="$T/other"; mkdir -p "$R" "$T/borrows/.heimdall/ui/dashboards"
+PY_TIDY='import sys; sys.path.insert(0, sys.argv[1]); import companion_dashboards as d, companion_ui_panels as p
+ID = {"tile_id": "t-00000001", "dashboard_id": "d-00000001"}
+if sys.argv[2] == "make":
+    p.write_panel(".", "p1", {"title": "t", "type": "number", "data": {"value": 1}, "updated_at": 1})
+    d._write_tile(".", d._new_tile(dict(ID, screen_id="s-00000001", text="t"), 1))
+else:
+    p.read_panels("."); print(d._do_remove(".", d._load_meta("."), ID, "q-00000001", 1))'
+kept() { [ "$(ls "$R/.heimdall/ui/panels" "$R/.heimdall/ui/dashboards/d-00000001" | grep -c json)" = "$1" ]; }
+(cd "$R" && python3 -I -c "$PY_TIDY" "$ROOT/bin/lib" make); ln -s "$R/.heimdall/ui/panels" "$T/borrows/.heimdall/ui/panels"; ln -s "$R/.heimdall/ui/dashboards/d-00000001" "$T/borrows/.heimdall/ui/dashboards/d-00000001"
+ok "another project has a panel and a tile" 'kept 2'
+(cd "$T/borrows" && python3 -I -c "$PY_TIDY" "$ROOT/bin/lib" tidy) >"$T/said" 2>&1; ok "they stay when a repository only links to them" 'kept 2'
+(cd "$R" && python3 -I -c "$PY_TIDY" "$ROOT/bin/lib" tidy) >"$T/said" 2>&1; ok "in the project itself they go" 'kept 0'
 new_repo files silent; (cd "$R" && env HEIMDALL_CP_URL=http://127.0.0.1:9 "$ROOT/bin/heimdall-presence" off) >"$T/said" 2>&1 </dev/null; RC=$?
 ok "presence that could not be switched off does not say OFF" '[ "$RC" -ne 0 ] && grep -q "NOT changed" "$T/said" && ! grep -q "OFF for this repo" "$T/said"'
 R="$T/plain"; (cd "$R" && rm -rf .heimdall/.activity-stamp && "$ROOT/bin/heimdall-presence" activity && python3 -I -c "$PY_ROSTER" "$ROOT/bin/lib" && env -u HEIMDALL_HOME "$ROOT/bin/heimdall-resume-probe" run --repo .

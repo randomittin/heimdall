@@ -37,6 +37,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _BIN_DIR = os.path.dirname(_HERE)  # bin/  (this file is bin/lib/issue_claim.py)
@@ -140,10 +141,12 @@ def check(issue_id, repo=None, planning=None):
 def claim(issue_id, task_ref, repo=None, planning=None, ttl=DEFAULT_TTL_MINUTES):
     """Claim `issue_id` for THIS HAID (git-shared, HAID-attributed). Returns True on a granted
     claim, False on a collision (exit 3 — a teammate won a race between our check and claim) or
-    any fault. heimdall-claim's own collision gate makes this the atomic arbiter: even if two
+    any fault, which is said on stderr. heimdall-claim's own collision gate makes this the atomic arbiter: even if two
     teammates both passed check(), only one claim() succeeds."""
     pl = planning or planning_dir(repo)
     r = _run(["claim", issue_surface(issue_id), "--task", str(task_ref), "--ttl", str(int(ttl))], pl)
+    if r is not None and r.returncode not in (0, 3):
+        sys.stderr.write("issue_claim: %s is not claimed: %s\n" % (issue_id, " ".join((r.stderr or "").split())[:300]))
     return bool(r is not None and r.returncode == 0)
 
 
