@@ -882,7 +882,8 @@ cmd_auto() {
   # OFF SWITCH: team.json was still minted on disk above, but nothing below may stage or commit
   # it. Keep the untracked secret out of blanket `git add`s instead and stop — before the `active`
   # gate, since that protection is exactly what the switch promises even where heimdall is idle.
-  if team_no_commit; then ensure_team_excluded; exit 0; fi
+  # A repository the person has not trusted (`hmd trust`) gets no commit by itself either.
+  if team_no_commit || ! { . "$LIB_DIR/hmd_repo_trust.sh" && hmd_repo_trusted .; } 2>/dev/null; then ensure_team_excluded; exit 0; fi
 
   # PRIVATE + heimdall ACTIVE here -> auto-commit team.json (tracked; teammates
   # auto-join on pull). The `active` gate keeps us from injecting a commit into a

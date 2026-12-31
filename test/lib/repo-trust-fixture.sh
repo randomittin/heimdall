@@ -148,4 +148,25 @@ print(json.dumps({"cwd": sys.argv[1], "conversationId": sys.argv[2], "source": "
     | HEIMDALL_NO_STATUSLINE=1 HEIMDALL_NO_AUTOUPDATE=1 HEIMDALL_NO_CLEANUP=1 HMD_PAIR_WINDOW=0 "$ROOT/bin/heimdall-agy-hook" "$3"
 }
 
+hook() { # hook ID REPO [TOOL [INPUT]]: the command of hooks.json with that id, as Claude Code runs it in REPO. INPUT is the tool's, as JSON.
+  python3 -I -B - "$ROOT" "$@" <<'PY'
+import json, os, subprocess, sys
+root, hook_id, repo = sys.argv[1:4]
+tool, given = (sys.argv[4:] + ["", ""][len(sys.argv) - 4:])[:2]
+def load(name):
+    with open(os.path.join(root, "hooks", name), encoding="utf-8") as handle:
+        return json.load(handle)["hooks"]
+at = next(entry for entry in load("hooks.metadata.json") if entry["id"] == hook_id)
+command = load("hooks.json")[at["event"]][at["index"]]["hooks"][0]["command"]
+event = {"session_id": "direct", "cwd": repo, "hook_event_name": at["event"], "tool_name": tool, "tool_input": json.loads(given or "{}")}
+env = dict(os.environ, CLAUDE_PLUGIN_ROOT=root, CLAUDE_PROJECT_DIR=repo, CLAUDE_CODE_SESSION_ID="direct")
+sys.exit(subprocess.run(["sh", "-c", command], cwd=repo, env=env, input=json.dumps(event).encode(), timeout=60).returncode)
+PY
+}
+
+pin() { # pin REPO: the repository's configuration names its own hooks folder in a file it includes last, so that nothing hmd writes into the configuration counts
+  printf '[core]\n\thooksPath = .heimdall/hooks\n' > "$1/.git/pinned"
+  git -C "$1" config --add include.path pinned
+}
+
 finish() { printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" -eq 0 ]; exit $?; }

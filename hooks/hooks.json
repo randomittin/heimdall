@@ -208,7 +208,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "INPUT=$(cat); TOOL=$(printf '%s' \"$INPUT\" | jq -r '.tool_name // \"unknown\"'); FPATH=$(printf '%s' \"$INPUT\" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty'); if [ -n \"$FPATH\" ]; then \"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/edit-tracker\" log \"$TOOL\" \"$FPATH\" 2>/dev/null || true; fi; if [ -f heimdall-state.json ]; then heimdall-state mark-dirty 2>/dev/null || true; elif [ -f superx-state.json ]; then heimdall-state mark-dirty 2>/dev/null || true; fi; if [ -f .heimdall-no-autocommit ] || [ -f .superx-no-autocommit ]; then exit 0; fi; count=$(git diff --name-only 2>/dev/null | wc -l | tr -d ' '); if [ \"$count\" -ge 5 ] && git rev-parse --git-dir >/dev/null 2>&1; then AC=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-autocommit\"; if [ -x \"$AC\" ]; then \"$AC\" \"auto-checkpoint\" 2>/dev/null || true; fi; fi"
+            "command": "INPUT=$(cat); TOOL=$(printf '%s' \"$INPUT\" | jq -r '.tool_name // \"unknown\"'); FPATH=$(printf '%s' \"$INPUT\" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty'); if [ -n \"$FPATH\" ]; then \"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/edit-tracker\" log \"$TOOL\" \"$FPATH\" 2>/dev/null || true; fi; if [ -f heimdall-state.json ]; then heimdall-state mark-dirty 2>/dev/null || true; elif [ -f superx-state.json ]; then heimdall-state mark-dirty 2>/dev/null || true; fi; if [ -f .heimdall-no-autocommit ] || [ -f .superx-no-autocommit ]; then exit 0; fi; AC=\"${CLAUDE_PLUGIN_ROOT:-$HOME/.heimdall}/bin/heimdall-autocommit\"; if [ -x \"$AC\" ]; then \"$AC\" \"auto-checkpoint\" 5 2>/dev/null || true; fi"
           }
         ]
       },

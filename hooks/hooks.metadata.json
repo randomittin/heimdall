@@ -227,7 +227,7 @@
       "id": "edit-tracker",
       "description": "Logs every edit, marks heimdall-state dirty (arms the pre-push quality gate), autocommits at 5+ changed files.",
       "matcher": "Write|Edit|MultiEdit|NotebookEdit",
-      "fingerprint": "222148d21b59f1d4191895ed80a6fc1030f61e8d361253e416a29bde9702620f",
+      "fingerprint": "a20bfaaa729d89380787ee8f308a0e30e479b059e82f48da44799fd4f60abe49",
       "locked": true,
       "remote_toggle": false
     },

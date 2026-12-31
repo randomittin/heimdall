@@ -130,6 +130,10 @@
 # hmd trailer itself. Not covered: clean/smudge filter drivers and
 # diff.external, which the neutralisation above does not reach.
 #
+# THE PERSON'S YES: hmd commits nothing by itself in a repository the person has
+# not trusted (`hmd trust`, bin/lib/hmd_repo_trust.py). There the work stays in
+# its worktree as it is, and the preserve reason says `repo_not_trusted`.
+#
 # USAGE
 #   heimdall-agent-watchdog run  [--repo DIR] [--states s1,s2,...]
 #                                [--base REF] [--id ID] [--json] [--no-preserve]
@@ -160,6 +164,8 @@ command -v jq >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 2; }
 
 # shellcheck source=lib/hmd_worktree_trust.sh disable=SC1091  # the path is derived from this script's own location at runtime
 . "$WD_BIN_DIR/lib/hmd_worktree_trust.sh" 2>/dev/null || { echo "error: cannot read $WD_BIN_DIR/lib/hmd_worktree_trust.sh" >&2; exit 2; }
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+. "$WD_BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null || { echo "error: cannot read $WD_BIN_DIR/lib/hmd_repo_trust.sh" >&2; exit 2; }
 
 # Same literal as HMD_TRAILER in bin/heimdall-wip-commit.
 _WD_TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
@@ -221,6 +227,10 @@ _wd_preserve() {
     return 0
   fi
   wt="$vetted"
+  if ! hmd_repo_trusted "$repo_real"; then
+    jq -n '{attempted:false, reason:"repo_not_trusted", committed:false, commit_sha:null, before_dirty:0, after_dirty:0, error:null}'
+    return 0
+  fi
 
   local before before_n
   # a failing status is a refusal by the config re-scan (stderr already says why) or a broken worktree: never read it as "clean"

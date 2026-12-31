@@ -22,6 +22,8 @@
 #
 # Respects .heimdall-no-autocommit / .superx-no-autocommit at the repo root, same
 # as the PostToolUse hook — a project that opted out of auto-commits stays opted out.
+# A repository the person has not trusted (`hmd trust`) gets no commit either: `note`
+# goes on counting, so what was held back is committed after the yes.
 #
 # All subcommands are best-effort and exit 0 on any internal git failure — a
 # checkpoint tool must never be the reason a coding task fails.
@@ -42,7 +44,7 @@ SELF="$0"
 [ ! -L "$SELF" ] || SELF="$(readlink -f "$SELF" 2>/dev/null || readlink "$SELF")"
 LIB_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib"
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 
 _git_dir()  { git rev-parse --absolute-git-dir 2>/dev/null; }
 _toplevel() { git rev-parse --show-toplevel 2>/dev/null; }
@@ -50,6 +52,11 @@ _count_file() { local gd; gd="$(_git_dir)" || return 1; printf '%s/heimdall-wip-
 
 _no_autocommit() { # <toplevel>
   [ -f "$1/.heimdall-no-autocommit" ] || [ -f "$1/.superx-no-autocommit" ]
+}
+
+# What a commit runs is for the repository's own git settings to say, so without the person's yes hmd makes none by itself. No answer is a no.
+_trusted() { # <toplevel>
+  . "$LIB_DIR/hmd_repo_trust.sh" 2>/dev/null && hmd_repo_trusted "$1"
 }
 
 # _gate_in_flight <toplevel> — is a full gate sweep grading THIS tree RIGHT NOW?
@@ -151,8 +158,9 @@ cmd_note() {
     # every future checkpoint, which is the failure the counter exists to prevent. The
     # guard sits inside the threshold branch rather than at the top of the function so
     # that this stays true; an earlier placement above the counter returned first and
-    # test/gate-in-flight-guard.test.sh guarantee 3 caught it.
-    if _gate_in_flight "$top"; then
+    # test/gate-in-flight-guard.test.sh guarantee 3 caught it. The same holds for a
+    # repository that is not trusted: the yes finds the work still counted.
+    if _gate_in_flight "$top" || ! _trusted "$top"; then
       _put_count "$count" "$cf"
       return 0
     fi
@@ -169,6 +177,10 @@ cmd_checkpoint() {
   local top cf
   top="$(_toplevel)" || return 0
   _no_autocommit "$top" && return 0
+  if ! _trusted "$top"; then
+    echo "heimdall-wip-commit: no checkpoint: this repository is not trusted, so hmd commits nothing here by itself. To allow it: hmd trust" >&2
+    return 0
+  fi
   if [ "$(_dirty_count)" -gt 0 ]; then
     _do_commit "wip: forced checkpoint (heimdall-wip)"
   fi

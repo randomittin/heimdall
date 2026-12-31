@@ -54,6 +54,8 @@ SANDBOX="$TMP/repo"; mkdir -p "$SANDBOX"
 ) >/dev/null 2>&1
 
 HOME_DIR="$TMP/hmdhome"; mkdir -p "$HOME_DIR"
+# shellcheck source=test/lib/trust-repo.sh
+. "$SELF_DIR/lib/trust-repo.sh"; HEIMDALL_HOME="$HOME_DIR" trust_repo "$SANDBOX"   # without the person's yes there is no checkpoint to hold back
 MARKER="$HOME_DIR/.gate-in-flight"
 
 # note_n <n> — fire the checkpointer n times against the sandbox, with a dirty tree.

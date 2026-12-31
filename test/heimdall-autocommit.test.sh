@@ -57,6 +57,9 @@
 #
 # Usage: bash test/heimdall-autocommit.test.sh   (exit 0 = all hold)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
+# shellcheck source=test/lib/trust-repo.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/trust-repo.sh"   # hmd commits by itself only in a repository with the person's yes
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -78,6 +81,7 @@ make_project() {
   printf 'hello\n' > "$d/README.md"
   git -C "$d" add README.md
   git -C "$d" commit -qm "initial commit" --no-verify
+  trust_repo "$d"
   printf '%s' "$d"
 }
 

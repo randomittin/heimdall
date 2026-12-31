@@ -16,6 +16,8 @@ mkdir -p "$HOME/.heimdall" "$T/stubs"
 : > "$HOME/.heimdall/presence-off"      # no commit and no session start below leaves a presence process behind or reaches for the network
 for n in gh curl claude; do printf '#!/bin/sh\nexit 1\n' > "$T/stubs/$n"; chmod +x "$T/stubs/$n"; done
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n' > "$HOME/.gitconfig"
+# shellcheck source=test/lib/trust-repo.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/trust-repo.sh"
 FAIL=0 PASS=0
 ok() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $1"; fi; }
 
@@ -75,7 +77,12 @@ scenario team-new      "$ROOT/bin/heimdall-team" new --force
 scenario team-auto     "$ROOT/bin/heimdall-team" auto
 scenario journal       "$ROOT/bin/heimdall-journal" add COMMUNICATION s --body b --by tester
 scenario metric        "$ROOT/bin/heimdall-metric" --repo . task --model sonnet --type code
-scenario autocommit    bash -c 'echo y > b.txt && git add b.txt && "$0" t' "$ROOT/bin/heimdall-autocommit"
+autocommit() { # an edit of the session, committed by hmd itself: only with the person's yes
+  trust_repo "$PWD"; export TMPDIR="$T" SESSION_ID=links; unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID
+  echo y > b.txt; "$ROOT/bin/edit-tracker" log Write "$PWD/b.txt"; "$ROOT/bin/heimdall-autocommit" t; git log -1 --format=%s > "$T/last-$kind"
+}
+scenario autocommit    autocommit
+ok "autocommit did commit" 'grep -q "^heimdall: t (1 files)" "$T/last-files" && grep -q "^heimdall: t (1 files)" "$T/last-below"'
 scenario ai-select     "$ROOT/bin/heimdall-ai-select" select claude .
 scenario agents-cache  "$ROOT/bin/heimdall-agents" list
 scenario reel          "$ROOT/bin/heimdall-reel" record . --name fixed
@@ -256,7 +263,7 @@ NAME='a;touch RAN;$(touch RAN)`touch RAN`&touch RAN|touch RAN b.txt'
 (cd "$R" && echo 1 > "$NAME" && git add "$NAME" && git commit -qm gated && echo 2 > "$NAME" && git add "$NAME" && HMD_SKIP=1 git commit -qm skipped \
    && echo 3 > "$NAME" && git add "$NAME" && echo 3 > edited.txt \
    && export TMPDIR="$T" SESSION_ID=links && unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID \
-   && "$ROOT/bin/edit-tracker" log Write "$PWD/edited.txt" && "$ROOT/bin/heimdall-autocommit" t) >"$T/said" 2>&1 </dev/null
+   && "$ROOT/bin/edit-tracker" log Write "$PWD/edited.txt" && trust_repo "$PWD" && "$ROOT/bin/heimdall-autocommit" t) >"$T/said" 2>&1 </dev/null
 L="$R/.heimdall/receipts"
 ok "plain repo: a gated commit leaves its verdict and its beat" '[ "$(jq -r .verdict "$R/.heimdall/verdict.json")" = pass ] && [ "$(awk -F"\t" "NF == 3 && \$2 == \"pass\"" "$L/beats.log" | wc -l)" -eq 3 ]'
 ok "plain repo: an autocommit leaves a receipt as well" '[ "$(awk -F"\t" "NF == 4 && \$2 == \"AUTOCOMMIT\" && \$4 ~ /^staged=.*b\\.txt.*edited\\.txt$/" "$L/unproven.log" | wc -l)" -eq 1 ]'

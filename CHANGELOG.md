@@ -33,6 +33,9 @@ real history is in git:
   - **Without a yes, or without a terminal, hmd works**, leaves those files out and says so in one line, at most once per session. Its stub, secret and push guards run either way, from hooks in a folder of its own, and hooks you had before stay in the chain.
   - **Without the launcher as well**: a session you start with `claude` or Antigravity itself switches a repository's own `.heimdall/hooks` off in the same way (locked hook
     `repo-trust-hooks`), however the setting is written. A `core.hooksPath` that is not hmd's stays as it is. `hmd init` now fails, with the reason, when it could not set it.
+  - **No automatic commits without a yes.** The checkpoints while an agent edits, at five changed files, at the end of a session and before a compaction, the journal's own commit, the commit of `team.json`
+    in a private repository and the rescue of an interrupted agent's work wait for it: the files stay as they are, and the first checkpoint after the yes takes them along. This holds in a plain clone too.
+    `hmd trust`, or Claude Code's own trust question for that folder, is the yes. Commits you or an agent make are not affected.
   - **What changes for you:** a machine where nobody has said yes (CI, runs without a terminal) no longer runs a project's own oracles, linters or extra hooks: say `hmd trust` there once. `hmd fallback set`, `arm` and `coop add|remove` refuse in a repository that is not trusted. A repository's own `bin/heimdall-gate-run` is used only in hmd's checkout.
   - **Which AI starts** in a repository that is not trusted is your choice for this computer, also for the maintainer loop's fixes and the phone's model calls. `local` needs no yes: it keeps every model call on your computer.
   - Notes from a trusted repository reach the session marked as project notes, not as instructions from you. The same holds in Antigravity, where the notes,

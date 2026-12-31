@@ -2013,13 +2013,7 @@ def handle_post_tool_use(payload, repo_dir, env):
         if not os.path.exists(os.path.join(repo_dir, ".heimdall-no-autocommit")) and not os.path.exists(
             os.path.join(repo_dir, ".superx-no-autocommit")
         ):
-            try:
-                diff_proc = subprocess.run(["git", "-C", repo_dir, "diff", "--name-only"], capture_output=True, text=True, timeout=5)
-                dirty_n = len([ln for ln in diff_proc.stdout.splitlines() if ln.strip()])
-                if dirty_n >= 5:
-                    run_bin("bin/heimdall-autocommit", ["auto-checkpoint"], cwd=repo_dir, env=env, timeout_s=10)
-            except Exception:
-                _ = None
+            run_bin("bin/heimdall-autocommit", ["auto-checkpoint", "5"], cwd=repo_dir, env=env, timeout_s=10)
         if hook_enabled("context-sync") and os.path.exists(os.path.join(repo_dir, ".git")):
             ctxsync = os.path.join(BIN_DIR, "heimdall-context-sync")
             if os.path.isfile(ctxsync) and os.access(ctxsync, os.X_OK):
@@ -2211,6 +2205,8 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
                 "cwd": repo_dir,
             }).encode("utf-8")
             run_bin("bin/heimdall-agent-watchdog", ["stop-hook", "--repo", repo_dir], stdin_bytes=wd_payload, cwd=repo_dir, env=env, timeout_s=10)
+    if not _repo_trusted(repo_dir):  # hmd commits nothing by itself there: the work stays in its worktree as it is
+        return wt_real, wt_branch
     # wt_real is a linked worktree git lists for repo_dir (_resolve_worktree_info); its config still runs no code here.
     try:
         # safe_git re-scans the config right before each call: the agent could rewrite it after the gate above.
