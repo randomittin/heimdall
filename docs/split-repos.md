@@ -89,6 +89,8 @@ Example: `hmd-skills` from `v1.0.0` to `v1.1.0`.
    bash test/split-baseline.test.sh
    ```
    A file the tag adds goes into the path lists of `bin/lib/split_baseline.py` first. `test/split-baseline.test.sh` states the byte totals: change the ones the bump moved, and say there which bump it was.
+
+   A bump of `hmd-statusline` also moves the line that `evals/split/mutants/M2-flip-a-lock-tree-sha256.patch` edits. Make that patch again the way its header says: one digit of the new hash changed, not two swapped. `bash test/split-falsify.test.sh` applies it.
 5. Commit the lock, the mirrored files and the recording together, staging them by path, for example `chore(vendor): bump hmd-skills to v1.1.0`.
 
 Until a repo is published, pass `--source /Users/rj/Downloads/hmd-skills` to `diff` and `sync` (both take one NAME).
