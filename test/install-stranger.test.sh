@@ -32,10 +32,6 @@
 # Exit 0 = all guarantees hold. Non-zero = a guarantee regressed (prints which).
 set -uo pipefail
 
-# A session hmd restarted exports HEIMDALL_NO_INTRO=1 (_hmd_sv_relaunch, bin/lib/hmd_supervise.sh). The demo-arc check below runs the installed demo under a pty with
-# `env HOME=... PATH=...` (no `env -i`), so an inherited value switches the narration off: the arc never renders and the check reads "deny=0 pass=0".
-unset HEIMDALL_NO_INTRO 2>/dev/null || true
-
 # ── Resolve the repo + ref under test (this working tree by default) ──────────
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${REPO:-$(cd "$SELF_DIR/.." && pwd)}"
@@ -233,30 +229,29 @@ fi
 # the demo right after the gate-inspector frame — so the RED denial, the fix, the
 # GOLD pass and the summary card never rendered (the product's signature moment,
 # silently gone). The arc's narration is TTY-gated, so we drive the INSTALLED demo
-# under a pty (`script`) with --intro, gitleaks on PATH (the catch needs the real
-# gate), and assert BOTH the denial AND the pass stages render. A future early
-# exit between "inspecting" and the pass fails THIS loudly. gitleaks/script absent
-# → skip (the arc legitimately needs the real scanner; we never assert a fake).
+# at a terminal (test/lib/tty_run.py) with --intro, gitleaks on PATH (the catch
+# needs the real gate), and assert BOTH the denial AND the pass stages render. A
+# future early exit between "inspecting" and the pass fails THIS loudly. gitleaks
+# absent → skip (the arc legitimately needs the real scanner; we never assert a fake).
+#
+# The first start of hmd at a terminal asks which AI to use, before the demo too
+# (2f73d62c). The stranger takes the one offered, with Enter. Nobody else may have
+# answered: an HMD_BACKEND from the session this suite is started in would, and a
+# HEIMDALL_NO_INTRO would switch the narration off, so the demo gets the stranger's
+# own environment and nothing of ours.
 GL_DIR=""; command -v gitleaks >/dev/null 2>&1 && GL_DIR="$(cd "$(dirname "$(command -v gitleaks)")" && pwd)"
-if [ -n "$GL_DIR" ] && command -v script >/dev/null 2>&1; then
-  ARC_OUT="$TMPH/demo-arc.out"; : > "$ARC_OUT"
-  ( script -q "$ARC_OUT" env HOME="$TMPH" PATH="$GL_DIR:$STRANGER_PATH" \
-      "$LAUNCHER" demo --intro --dry >/dev/null 2>&1 ) &
-  _arc_pid=$!
-  ( sleep 40; kill -9 "$_arc_pid" 2>/dev/null; pkill -9 -f heimdall-demo 2>/dev/null ) &
-  _arc_kp=$!
-  wait "$_arc_pid" 2>/dev/null
-  kill "$_arc_kp" 2>/dev/null
-  ARC="$(sed 's/\x1b\[[0-9;]*m//g' "$ARC_OUT" 2>/dev/null)"
+if [ -n "$GL_DIR" ]; then
+  ARC="$(env -i "${ISO_ENV[@]}" HOME="$TMPH" TERM=xterm-256color PATH="$GL_DIR:$STRANGER_PATH" \
+    python3 -I -B "$SELF_DIR/lib/tty_run.py" 'choose your AI CLI backend=\r' -- "$LAUNCHER" demo --intro --dry 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
   _deny="$(grep -ciE 'caught|denial|barred' <<<"$ARC" || true)"
   _pass="$(grep -ciE 'gate ✓|Bifröst open|PASS — secret-scan' <<<"$ARC" || true)"
   if [ "${_deny:-0}" -ge 1 ] && [ "${_pass:-0}" -ge 1 ]; then
     ok "demo plays the full deny→fix→pass arc (denial + pass stages both render)"
   else
-    bad "demo arc incomplete — deny=$_deny pass=$_pass (early exit after gate-inspector?)"
+    bad "demo arc incomplete — deny=$_deny pass=$_pass, it ended with: $(grep -v '^[[:space:]]*$' <<<"$ARC" | tail -2 | cut -c1-160 | tr '\n' '|')"
   fi
 else
-  ok "demo-arc check skipped — gitleaks/script unavailable (arc needs the real gate, never faked)"
+  ok "demo-arc check skipped — gitleaks unavailable (arc needs the real gate, never faked)"
 fi
 
 # (1b) COMPONENT RESOLUTION (real task path) — prove the launcher resolves every
