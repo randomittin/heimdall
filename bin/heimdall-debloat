@@ -226,6 +226,7 @@ case "$LADDER_MODE" in on|off) ;; *) echo "error: --ladder must be on|off (got '
 : "${REPO:=$(pwd)}"
 [ -d "$REPO" ] || { echo "error: --repo not a dir: $REPO" >&2; exit 2; }
 REPO="$(cd "$REPO" && pwd)"
+. "$(cd "$(dirname "$0")" && pwd)/lib/hmd_repo_trust.sh" && hmd_repo_git "$REPO" asked || export GIT_CONFIG_PARAMETERS="'"     # no hook and no program of a repository nobody trusts
 command -v jq  >/dev/null 2>&1 || { echo "error: jq is required" >&2; exit 2; }
 command -v git >/dev/null 2>&1 || { echo "error: git is required" >&2; exit 2; }
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "error: --repo is not a git repo: $REPO" >&2; exit 2; }

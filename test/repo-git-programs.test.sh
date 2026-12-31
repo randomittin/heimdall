@@ -120,6 +120,7 @@ edits() { export CLAUDE_CODE_SESSION_ID=edits; "$B/edit-tracker" init >/dev/null
 python() { python3 -I -B -c "import os, sys; sys.path.insert(0, sys.argv[1]); $1" "$B/lib"; }
 view() { python 'import companion_view as v; m = v.ViewManager(os.getcwd()); print(m.handle({"rid": "r1", "kind": "diff"}, True), m.snapshot())'; }
 launch_guard() { . "$B/lib/hmd-harness-guards.sh"; hmd_snapshot_dirty_paths "$PWD" "$W/dirty"; [ -z "${GIT_CONFIG_PARAMETERS:-}" ] && hmd_guard_changed_stubs "$ROOT" "$PWD" "$(git rev-parse HEAD)" "$W/dirty"; }
+antigravity() { local e; for e in SessionStart PreInvocation PreToolUse PostToolUse Stop SessionEnd; do agy_event "$PWD" "agy-${PWD##*/}" "$e" "look at the readme"; done; }
 row() { # row LABEL COMMAND...: starts nothing the repository names; in a trusted one it does, so the command is one that reaches git
   local label="$1"; shift
   ran_reset; touch "$W/held/bin/foo"; ( cd "$W/held" && "$@" ) >"$W/out" 2>"$W/err" </dev/null
@@ -144,14 +145,30 @@ row "a task given to another assistant"     launch_guard
 row "the diff on the phone"                 view
 row "what a fix has changed"                python 'import issue_loop; print(issue_loop._changed_file_count(os.getcwd()))'
 row "a quota stop in Antigravity"           python 'import importlib.machinery as m, importlib.util as u; p = os.path.join(sys.argv[1], "..", "heimdall-agy-hook"); l = m.SourceFileLoader("agy", p); a = u.module_from_spec(u.spec_from_loader("agy", l)); l.exec_module(a); print(a._scan_git_quick(os.getcwd()))'
+row "the collector of leftovers"            "$B/heimdall-gc" worktrees --repo .
+row "the card at the end of a session"      bash "$ROOT/sentinels/hmd-farewell.sh"
+row "a session in Antigravity"              antigravity
+row "a session that hmd starts"             "$B/heimdall" "look at the readme"
+wantnot "  and the assistant gets nothing of what kept git quiet" grep -E '^GIT_(CONFIG_PARAMETERS|NO_LAZY_FETCH|ALLOW_PROTOCOL)=' "$W/claude.env"
+want    "  (it was started, though)" grep -q '^GIT_CONFIG_GLOBAL=' "$W/claude.env"
+row "whether a sweep is needed"             python 'import hmd_sweep_guard as g; print(g.dirty(os.getcwd(), ""))'
+row "whether the checks saw this state"     python 'import hmd_repo_checks as c; print(c.tree_dirty(os.getcwd()))'
+row "the document in a hand-over"           python 'import hmd_send as s; print(s.source_info(os.path.join(os.getcwd(), "README.md")))'
 row "the note about a commit"               bash -c 'printf "{\"tool_input\":{\"command\":\"git commit\"}}" | "$1/heimdall-journal-hook" commit --repo .' _ "$B"
 
+echo "== what a person asks hmd for: no hook and no program of a repository nobody trusts either =="
+row "a team"                                env HEIMDALL_FORCE_VISIBILITY=private "$B/heimdall-team" new
+row "the pull request of a fix"             python 'import issue_pr as p; print([p._git(os.getcwd(), a).returncode for a in (["checkout", "-B", "heimdall/fix"], ["add", "-A"], ["commit", "--no-verify", "-m", "fix"], ["push", "origin", "heimdall/fix"])])'
+row "landing a branch"                      "$B/heimdall-land" --repo . --branch topic --gate-cmd true
+row "taking out what nobody uses"           "$B/heimdall-debloat" --repo . --report-only --report "$W/bloat.md"
+
 echo "== and those that only read the history =="
-read_only() { # read_only LABEL COMMAND...: in a partial clone that nobody trusts, and in one the person trusts, nothing is fetched along the way
+every="headless headless-yes held yes"
+read_only() { # read_only LABEL COMMAND...: nothing is started or fetched along the way in any of $in, whether the repository is trusted or not
   local label="$1" repo; shift
-  for repo in "$W/headless" "$W/headless-yes"; do
-    ran_reset; ( cd "$repo" && "$@" ) >"$W/out" 2>"$W/err" </dev/null
-    want "$label (${repo##*/})" nothing_ran
+  for repo in ${in:-$every}; do
+    ran_reset; ( cd "$W/$repo" && "$@" ) >"$W/out" 2>"$W/err" </dev/null
+    want "$label ($repo)" nothing_ran
   done
 }
 fresh_clone headless; partial "$W/headless" head; fresh_clone headless-yes; partial "$W/headless-yes" head; trust_repo "$W/headless-yes"
@@ -160,9 +177,22 @@ for n in headless headless-yes; do   # the notes a sync has left on a branch of 
   git -C "$n" -c core.hooksPath=/dev/null update-ref refs/heads/hmd/context "$(git -C "$n" commit-tree -m notes "$t")"; rm -f "$n/.git/objects/${b:0:2}/${b:2}"
 done
 read_only "where unpushed work is at risk"  "$B/heimdall-volatile-repo-guard" --repo .
+in="headless headless-yes" \
 read_only "a stop at the usage limit"       "$B/heimdall-quota-resume" record --repo . --text "$QUOTA"
+read_only "the files of the map"            python 'import symbolgraph as s; print(s._git_files(os.getcwd()))'
+read_only "the audit of a repository"       python 'import repo_audit as a; print(a.audit(os.getcwd()))'
 read_only "the synced notes"                bash -c '. "$1/lib/resume-contract.sh"; rc_ctx_branch .' _ "$B"
 read_only "the notes of another session"    python 'import chat_worklog; print(chat_worklog.read_worklog(os.getcwd()))'
 read_only "whether there is a history"      python 'import frontdoor; print(frontdoor.git_commit_count(os.getcwd()))'
 read_only "who else is on these files"      python 'import branch_context as b; print(b._git(os.getcwd(), "log", "--all"))'
+
+echo "== the look for an update, which is about hmd and not about the repository a session is in =="
+printf '#!/bin/sh\nexit 7\n' > "$STUBS/curl"; chmod +x "$STUBS/curl"       # the page with the releases does not answer, so git is asked
+mkdir -p "$W/hub/randomittin"; ln -s "$W/upstream" "$W/hub/randomittin/heimdall"; git -C "$W/upstream" tag v99.0.0
+printf '[url "%s/"]\n\tinsteadOf = https://github.com/\n' "$W/hub" >> "$GIT_CONFIG_GLOBAL"
+marker "$W/programs/update" git-update
+for n in held yes; do git -C "$W/$n" config protocol.ext.allow always; git -C "$W/$n" config "url.ext::$W/programs/update x.insteadOf" https://github.com/randomittin/heimdall; done
+in="held yes" \
+read_only "the look for an update" "$B/heimdall-autoupdate" status
+want    "the newest version is found" grep -q '99\.0\.0' "$W/out"
 finish

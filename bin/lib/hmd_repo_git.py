@@ -9,7 +9,8 @@ settings. Whoever types a git command there has decided to run it; a command hmd
                          and nothing is asked first, so a status line can afford it. Nothing is written and nothing is fetched.
   environment(DIR, ENV)  for every other command, in the repository that holds DIR. Trusted (hmd_repo_trust.py): as the person set it up; only a missing object is
                          not fetched along the way. Not trusted: what that repository's own settings name is off, or the person's own setting is back in its place.
-                         ASKED is for a command the person has asked for (`hmd land`): the same, but a missing object may be fetched.
+                         ASKED is for a command the person has asked for (`hmd land`), which may commit: a missing object may be fetched, and what the
+                         submodules name in their settings is off as well, because `git add` looks into their files whatever it is told.
   hmd_repo_trust.sh, hmd_repo_git DIR [asked]   the same for a shell script and all it starts
 
 Both return a whole environment (ENV, this process's by default, with the changes made). Being the environment and not options, it reaches every git command further
@@ -18,8 +19,8 @@ command itself is added behind it and still counts. A command that prints a patc
 
 WHAT IS SWITCHED OFF. Some settings have one name and are always overridden (ALWAYS). The others are called whatever the repository likes, so git is asked what is set,
 and by whom: system, global and command line are the person's, all the rest is the repository's, files it includes too (NAMED says what takes the place of each). A
-submodule has settings of its own, which nobody has looked at, so git does not look into its files here, only at the commit it is on. When git cannot say what is set, or a name cannot be written
-as an override, there is no safe way to run git in that repository, and with the environment returned then every git command fails (REFUSE).
+submodule has settings of its own, so git does not look into its files here, only at the commit it is on. When git cannot say what is set, or a name cannot be written as
+an override, there is no safe way to run git in that repository, and with the environment returned then every git command fails (REFUSE).
 
 Command line: hmd_repo_git.py DIR [asked] prints that environment's difference to its own as lines for a shell to evaluate; the last one sets HMD_REPO_GIT to trusted or held.
 Python 3.7+, standard library only.
@@ -84,7 +85,7 @@ def environment(path, env=None, asked=False):
         return env
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat")
     try:
-        overrides, partial = _overrides(repo, os.path.realpath(path), env)
+        overrides, partial = _overrides(repo, os.path.realpath(path), env, asked)
         env["GIT_CONFIG_PARAMETERS"] = _with(given, [(OURS, repo.top)] + overrides)
     except (OSError, ValueError, subprocess.SubprocessError, Unsure):
         env["GIT_CONFIG_PARAMETERS"] = REFUSE
@@ -159,10 +160,22 @@ def _submodules(repo, cwd, env):
     return []
 
 
-def _overrides(repo, cwd, env):
+def _inside_submodules(top, env):
+    """What the submodules that are checked out have set for themselves, and those inside them."""
+    status, text = _git(["ls-files", "--stage", "-z"], top, reading(env))
+    if status:
+        raise Unsure("git does not list the submodules")
+    found = []
+    for path in [os.path.join(top, entry.partition("\t")[2]) for entry in text.split("\0") if entry.startswith("160000 ")]:
+        if os.path.lexists(os.path.join(path, ".git")):
+            found += _listed(path, env)[1] + _inside_submodules(path, env)
+    return found
+
+
+def _overrides(repo, cwd, env, asked=False):
     """([(name, value)] that switch off what the repository's own settings name, whether it is a partial clone)."""
     mine, theirs = _listed(cwd, env)
-    theirs += _of_other_worktrees(repo, cwd, env)
+    theirs += _of_other_worktrees(repo, cwd, env) + (_inside_submodules(repo.top, env) if asked else [])
     person = dict(mine)
     out = list(ALWAYS)
     hooks = [value for key, value in mine + theirs if key == "core.hookspath"][-1:]

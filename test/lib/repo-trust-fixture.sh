@@ -26,7 +26,7 @@ cat > "$STUBS/claude" <<STUB
 printf '%s\n' "\$(basename "\$0") \$*" >> "$CLAUDE_LOG"
 case "\$*" in --version) echo '2.9.9 (Claude Code)' ;; esac
 while [ \$# -gt 0 ]; do
-  if [ "\$1" = --append-system-prompt-file ]; then cat "\$2" > "$PROMPT_SEEN"; env | grep -E '^(ANTHROPIC|HMD_RUN_ID)' > "$W/claude.env"; fi
+  if [ "\$1" = --append-system-prompt-file ]; then cat "\$2" > "$PROMPT_SEEN"; env | grep -E '^(ANTHROPIC|HMD_RUN_ID|GIT_)' > "$W/claude.env"; fi
   shift
 done
 exit 0

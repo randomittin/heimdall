@@ -99,6 +99,8 @@ done
 
 REPO="$(cd "$REPO" 2>/dev/null && pwd || true)"
 [ -n "$REPO" ] || { echo "error: repo dir not found" >&2; exit 2; }
+# The merge, the commit and the pushes below start no hook and no program of a repository nobody trusts.
+. "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$REPO" asked || export GIT_CONFIG_PARAMETERS="'"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "error: not a git repo: $REPO" >&2; exit 2; }
 
 [ -n "$BRANCH" ] || BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"

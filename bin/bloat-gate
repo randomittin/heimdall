@@ -276,7 +276,7 @@ if [ "${#CHANGED_LOCKS[@]}" -gt 0 ] && [ -n "${CHANGED_LOCKS[0]:-}" ]; then
   # Count added dependency-ish lines (heuristic, deterministic: added lines that
   # look like a new package entry). This is a FLAG for plan-time approval, not a
   # hard fail — the orchestrator decides if the dep was approved.
-  DEP_NEW="$(git -C "$REPO" diff "$RANGE" -- "${CHANGED_LOCKS[@]}" 2>/dev/null \
+  DEP_NEW="$(git -C "$REPO" diff --no-ext-diff --no-textconv "$RANGE" -- "${CHANGED_LOCKS[@]}" 2>/dev/null \
     | grep -E '^\+' | grep -vE '^\+\+\+' \
     | grep -Ec '("name":|^\+[a-zA-Z0-9_.@/-]+(==|@|~|\^|>=| =)|resolved|integrity)' || echo 0)"
   [ -n "$DEP_NEW" ] || DEP_NEW=0

@@ -70,6 +70,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_repo_git  # none of the clone's own hooks and programs, unless it is trusted
 import hmd_nofollow_write  # writes into the clone's .git, never through a link
 import issue_queue  # piece (b); sibling on sys.path
 
@@ -472,7 +473,7 @@ def _git(repo, args, env=None):
     non-zero exit — the caller branches on returncode + scrubs stderr."""
     return subprocess.run(
         ["git", "-C", repo] + list(args),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=hmd_repo_git.environment(repo, env, asked=True),
     )
 
 
