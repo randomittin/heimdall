@@ -1053,15 +1053,16 @@ def run(entry):
 
 TOOK = []
 wanted = [entry for entry in SCENES if not ONLY or entry[0] in ONLY]
-failures = 0
+passes = failures = 0
 with concurrent.futures.ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool:
     for results in pool.map(run, wanted):
         for ok, label, detail in results:
+            passes += bool(ok)
             failures += not ok
             print("  %s %s" % ("ok  " if ok else "FAIL", label))
             if detail:
                 print("       " + detail.replace("\n", "\n       "))
-print("\n  supervise-switch: %d failed; the slowest scenes: %s" % (failures, ", ".join("%s %d s" % (name, took) for took, name in sorted(TOOK)[:-4:-1])))
+print("\n  supervise-switch: %d passed, %d failed; the slowest scenes: %s" % (passes, failures, ", ".join("%s %d s" % (name, took) for took, name in sorted(TOOK)[:-4:-1])))
 sys.exit(1 if failures or not wanted else 0)
 EOF
 env -i PATH="$PATH" HOME="$T" TMPDIR="$T" LC_ALL=C python3 -I -B "$T/scenes.py" "$REPO" "$T" "$@"
