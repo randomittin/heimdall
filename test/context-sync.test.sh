@@ -27,6 +27,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+# shellcheck source=test/lib/trust-repo.sh
+. "$HERE/lib/trust-repo.sh"
 SYNC="$ROOT/bin/heimdall-context-sync"
 STATE_BIN="$ROOT/bin/heimdall-state"
 
@@ -67,6 +69,7 @@ new_repo_with_remote() {
   git -C "$repo" add app.py
   git -C "$repo" commit -qm "MAIN_SENTINEL_first: seed the tree"
   git -C "$repo" push -q origin HEAD 2>/dev/null || git -C "$repo" push -q origin master 2>/dev/null || true
+  trust_repo "$repo"          # a sync only runs where the person has said yes (test/repo-trust-git.test.sh has the cases without it)
   printf '%s' "$repo"
 }
 

@@ -70,7 +70,7 @@ mkdir -p "$PLUGIN/bin" "$PROJECT"
 
 cp "$REPO_ROOT/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal-hook"
 cp "$REPO_ROOT/bin/heimdall-journal" "$PLUGIN/bin/heimdall-journal"
-mkdir -p "$PLUGIN/bin/lib" && cp "$REPO_ROOT/bin/lib/hmd_nofollow_write.py" "$REPO_ROOT"/bin/lib/hmd_repo_trust.* "$PLUGIN/bin/lib/"   # the journal writes through the first and asks the others before it commits
+mkdir -p "$PLUGIN/bin/lib" && cp "$REPO_ROOT"/bin/lib/{hmd_nofollow_write,hmd_repo_git,hmd_worktree_trust}.py "$REPO_ROOT"/bin/lib/hmd_repo_trust.* "$PLUGIN/bin/lib/"   # the journal writes through the first and asks the others before it commits
 chmod +x "$PLUGIN/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal"
 
 git -C "$PROJECT" init -q

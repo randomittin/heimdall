@@ -80,7 +80,7 @@ mkfix() { # dir [commit-date]
   cp "$RUN_ALL" "$d/test/run-all.sh"
   cp "$LIB_HOOK" "$d/bin/lib/hook-owned-path.sh"
   [ -f "$LIB_CHAIN" ] && cp "$LIB_CHAIN" "$d/bin/lib/sweep-chain.sh"
-  cp "$STATE_BIN" "$d/bin/heimdall-state"
+  cp "$STATE_BIN" "$d/bin/heimdall-state"; cp "$ROOT"/bin/lib/hmd_repo_trust.* "$ROOT"/bin/lib/hmd_{repo_git,worktree_trust}.py "$d/bin/lib/"      # what it asks git with
   printf '#!/bin/sh\necho tool-a\n' > "$d/bin/tool-a"; printf '#!/bin/sh\necho tool-b\n' > "$d/bin/tool-b"
   echo "guide v1" > "$d/docs/guide.md"; echo "notes v1" > "$d/notes.txt"
   echo "# helper" > "$d/test/lib/helper.sh"; echo '{}' > "$d/hooks/hooks.json"

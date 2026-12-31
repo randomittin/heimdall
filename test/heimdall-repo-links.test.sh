@@ -216,7 +216,9 @@ done
 
 # and in an ordinary repository the same writers still write
 R="$T/own"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init; printf 'own-rule' > "$R/.git/info/exclude"; ln -s "$T/none" "$R/.gitignore"
-(cd "$R" && bash -c "$LAUNCH" "$ROOT/bin/heimdall"; "$ROOT/bin/heimdall-context-sync" on; "$ROOT/bin/heimdall-context-sync" sync; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-comprehend" comprehend .
+(cd "$R" && bash -c "$LAUNCH" "$ROOT/bin/heimdall"
+  trust_repo "$PWD"; "$ROOT/bin/heimdall-context-sync" on; "$ROOT/bin/heimdall-context-sync" sync; rm -rf "$HEIMDALL_HOME/repo-trust"      # a sync only runs with the yes, the rest without it too
+  env -u HEIMDALL_HOME "$ROOT/bin/heimdall-comprehend" comprehend .
   "$ROOT/bin/heimdall-presence-doctor" --status; "$ROOT/sentinels/hmd-gate-event.sh" deny demo 1 2; "$ROOT/bin/heimdall-wip-commit" note; "$ROOT/bin/heimdall-wip-commit" note
   "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"; "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"
   python3 -I -c "$PY_UI" "$ROOT/bin/lib"; "$ROOT/bin/heimdall-dream" --repo . run --date 2020-01-02; env -u HEIMDALL_HOME python3 -I -c "$PY_ISSUES" "$ROOT/bin/lib"

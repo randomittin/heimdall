@@ -345,6 +345,7 @@ else
   mkdir -p "$SANDE/bin/lib"
   cp "$GATE_RUN" "$SANDE/bin/heimdall-gate-run"
   cp "$ROOT/bin/lib/heimdall-stub-patterns.sh" "$SANDE/bin/lib/heimdall-stub-patterns.sh"
+  cp "$ROOT"/bin/lib/hmd_repo_trust.* "$ROOT"/bin/lib/hmd_{repo_git,worktree_trust}.py "$SANDE/bin/lib/"    # without them the gate runs no git, and denies
   printf '#!/bin/sh\nexit 17\n' > "$SANDE/bin/heimdall-metric"
   chmod +x "$SANDE/bin/heimdall-gate-run" "$SANDE/bin/heimdall-metric"
 

@@ -15,7 +15,7 @@ set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$REPO/bin/heimdall-precheck-bash"
 MANIFEST="$REPO/guardrails.manifest.json"
-LIBS=(hmd_guardrail_enabled.sh hmd_ci_guard.py hmd_kill_guard.py hmd_push_target.py hmd_repo_receipt.py hmd_disk_floor.sh hmd_sweep_guard.py hmd_wait_guard.py hook-owned-path.sh)
+LIBS=(hmd_guardrail_enabled.sh hmd_ci_guard.py hmd_kill_guard.py hmd_push_target.py hmd_repo_receipt.py hmd_disk_floor.sh hmd_sweep_guard.py hmd_repo_git.py hmd_repo_trust.py hmd_worktree_trust.py hmd_wait_guard.py hook-owned-path.sh)
 SWITCHED=(ci-waste-guard disk-floor sweep-guard wait-guard)
 ADVISED=(sweep-advice)  # a recommended guard that gives advice and never denies: the hook asks the switch for it too, but it has no canonical bad command for the loops below (test/sweep-advice.test.sh drives it)
 PASS=0

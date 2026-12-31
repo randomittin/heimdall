@@ -71,7 +71,7 @@ mkfix() { # dir suite... -- a git repo holding the run-all.sh under test with it
   cp "$RA_SRC" "$d/test/run-all.sh"
   cp "$LIB_HOOK" "$d/bin/lib/hook-owned-path.sh"
   [ -f "$LIB_CHAIN" ] && cp "$LIB_CHAIN" "$d/bin/lib/sweep-chain.sh"
-  cp "$STATE_SRC" "$d/bin/heimdall-state"
+  cp "$STATE_SRC" "$d/bin/heimdall-state"; cp "$ROOT"/bin/lib/hmd_repo_trust.* "$ROOT"/bin/lib/hmd_{repo_git,worktree_trust}.py "$d/bin/lib/"      # what it asks git with
   for s in "$@"; do mksuite "$d" "$s"; done
   git -C "$d" add -A
   git -C "$d" -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm fixture

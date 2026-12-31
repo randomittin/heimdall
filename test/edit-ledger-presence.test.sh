@@ -582,7 +582,7 @@ esac
 # independently by the mid-session-clear blocks added alongside `edit-tracker
 # clears`, so a fair "what if NO cross-check existed" mutant has to remove
 # every block that could catch it, not just the first one ever written.
-MUTANT="$SANDBOX/verify-edits.mutant"
+MUTANT="$SANDBOX/verify-edits.mutant"; ln -s "$REPO/bin/lib" "$SANDBOX/lib"      # the mutants find the library where the real one does
 sed -e '/# --- ledger-git cross-check: begin ---/,/# --- ledger-git cross-check: end ---/d' \
     -e '/# --- mid-session-clear cross-check: begin ---/,/# --- mid-session-clear cross-check: end ---/d' \
     -e '/# --- mid-session-clear cross-check (full-report): begin ---/,/# --- mid-session-clear cross-check (full-report): end ---/d' \

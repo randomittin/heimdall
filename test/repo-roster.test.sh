@@ -955,7 +955,7 @@ echo "── K-RED. FALSIFIABILITY: break the new rule, watch the owner split ag
 # ONE delta: the two directional probes in signals() are ANDed instead of ORed. Because the
 # class fires only when its FIRST argument is the anchor, requiring BOTH directions is
 # unsatisfiable — so this both DISABLES the class and PROVES it is directional.
-KMUT_DIR="$TMP/k-mutant"; mkdir -p "$KMUT_DIR"
+KMUT_DIR="$TMP/k-mutant"; mkdir -p "$KMUT_DIR"; cp "$LIB"/hmd_{repo_git,repo_trust,worktree_trust}.py "$KMUT_DIR/"      # what it asks git with
 sed -e 's/_self_email_alias(a, b) or _self_email_alias(b, a)/_self_email_alias(a, b) and _self_email_alias(b, a)/' \
     "$LIB/repo_roster.py" > "$KMUT_DIR/repo_roster.py"
 if grep -q '_self_email_alias(a, b) and _self_email_alias(b, a)' "$KMUT_DIR/repo_roster.py"; then
