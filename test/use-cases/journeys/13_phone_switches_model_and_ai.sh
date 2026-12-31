@@ -108,7 +108,7 @@ case "${1:-}" in
   --version) echo "2.1.323 (Claude Code)"; exit 0 ;;
   plugin|plugins) exit 0 ;;
 esac
-case " $* " in *" --agent heimdall "*|*" --no-session-persistence "*) exec bash "${FAKE_CLAUDE_SH:?}" "$@" ;; esac
+case " $* " in *" --agent heimdall "*|*" --agent hmd-local "*|*" --no-session-persistence "*) exec bash "${FAKE_CLAUDE_SH:?}" "$@" ;; esac
 exit 0
 EOF
 cat > "$UC_BIN/gh" <<EOF

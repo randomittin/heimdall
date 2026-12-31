@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import hmd_local_context
+import hmd_local_prompt
 from hmd_local_gateway import Gateway
 
 # Removed from the environment; blanked (or turned off) in --settings, where they cannot be removed.
@@ -70,14 +71,14 @@ def with_settings(command, path):
     return command[:end] + ["--settings", path] + command[end:]
 
 
-def _write_settings(directory, url, token, base, context):
+def _write_settings(directory, url, token, base, context, more):
     path = os.path.join(directory, "settings.json")
     values = dict(REMOVED)
     values.update(routing(url, token, base, context))
     values["HMD_LOCAL_SESSION_SETTINGS"] = path
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(handle, "w") as stream:
-        json.dump({"env": values}, stream)
+        json.dump(dict(more, env=values), stream)
     return path
 
 
@@ -86,8 +87,9 @@ def _outlive(signum, frame):
     return None
 
 
-def run(engine, command, context=None):
-    """Run command against a fresh gateway (`context`: see routing) and return its exit status (128+N when signal N ended it)."""
+def run(engine, command, context=None, lean=None):
+    """Run command against a fresh gateway (`context`: see routing) and return its exit status (128+N when signal N ended it). `lean`: the
+    options of hmd_local_prompt.lean when the session gets that prompt; None leaves the command as it is."""
     gateway = Gateway(engine)
     gateway.start()
     directory = tempfile.mkdtemp(prefix="hmd-local-")
@@ -98,7 +100,10 @@ def run(engine, command, context=None):
                          "that it is local\n")
     try:
         base = dict(os.environ)
-        settings = _write_settings(directory, gateway.url, gateway.token, base, context)
+        more = {}
+        if lean is not None:
+            command, more = hmd_local_prompt.lean(command, directory, PLUGIN_ROOT, **lean)
+        settings = _write_settings(directory, gateway.url, gateway.token, base, context, more)
         env = child_env(gateway.url, gateway.token, base, context)
         env["HMD_LOCAL_SESSION_SETTINGS"] = settings  # a nested launch hands claude the same file
         child = subprocess.Popen(with_settings(command, settings), env=env)

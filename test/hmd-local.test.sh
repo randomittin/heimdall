@@ -490,7 +490,7 @@ has "via local: goal mode is off and says why" "$LOUT" "Goal mode is off"
 lacks "via local: no /goal prompt" "$LOG" "/goal"
 launch -b local
 has "interactive: claude behind the gateway" "$LOG" "base=http://127.0.0.1:"
-has "interactive: heimdall agent, no print flag" "$LOG" "--agent heimdall"
+has "interactive: hmd's agent for local sessions, no print flag" "$LOG" "--agent hmd-local"
 lacks "interactive: not a one-shot" "$LOG" " -p "
 launch local status; has "hmd local status goes through the launcher" "$LOUT" "strategy  ensemble"
 launch local "what is it"; has "hmd local answers through the launcher" "$LOUT" "qwen answer=7"
@@ -949,8 +949,9 @@ check "$BIN/lib" hangup; expect "a server that is there but hangs up is not star
 # mutant NAME CHECK FILE OLD NEW — the check holds on the real code and fails on a copy with OLD replaced by NEW.
 mutant() {
   local dir="$WORK/mutants/$1"
-  mkdir -p "$dir"; cp "$BIN"/lib/hmd_local*.py "$dir/"
+  mkdir -p "$dir"; cp "$BIN"/lib/hmd_local*.py "$BIN/lib/hmd_agy_context.py" "$BIN/lib/hmd_repo_trust.py" "$dir/"
   python3 -I -c 'import sys; p, old, new = sys.argv[1:4]; t = open(p).read(); assert t.count(old) == 1, old; open(p, "w").write(t.replace(old, new))' "$dir/$3" "$4" "$5" || { bad "mutant $1 applies"; return; }
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import hmd_local' "$dir" 2>/dev/null || { bad "mutant $1 still starts (is a module of the copy missing?)"; return; }
   check "$BIN/lib" "$2"; local real=$?
   check "$dir" "$2"; local broken=$?
   expect "$1: holds, and goes red without the check" "$real/$broken" "0/1"

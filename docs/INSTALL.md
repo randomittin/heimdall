@@ -101,7 +101,7 @@ Guardrails are tiered in `guardrails.manifest.json`. `hmd guardrails list|why|of
 
 ## Trusted repositories
 
-A repository you open can bring files that hmd works with: its own js/ts checkers (`node_modules/.bin`), git hooks in `.heimdall/hooks`, checks in `evals/oracles` and `evals/corpus`, the routing file `.heimdall/fallback.json`, the AI it wants (`ai_backend` in `.planning/settings.json`, or `.heimdall/wrap/default`) and notes in `.planning`. hmd uses them only once you trust the repository.
+A repository you open can bring files that hmd works with: its own js/ts checkers (`node_modules/.bin`), git hooks in `.heimdall/hooks`, checks in `evals/oracles` and `evals/corpus`, the routing file `.heimdall/fallback.json`, the AI it wants (`ai_backend` in `.planning/settings.json`, or `.heimdall/wrap/default`) and notes (in `.planning`, and those agents keep in `.claude/agent-memory`). hmd uses them only once you trust the repository.
 
 - **To say yes:** `hmd` asks once, at a terminal. `hmd trust` says yes at any time, `hmd trust --revoke` takes it back, `hmd trust --status` shows the answer and where it comes from. In the question, Enter alone is a no and Esc leaves it open for the next start.
 - **Also a yes:** Claude Code's own trust dialog, accepted for exactly that folder; a project `hmd new` made; the checkout hmd itself runs from.

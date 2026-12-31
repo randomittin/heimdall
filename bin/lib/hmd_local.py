@@ -3,6 +3,7 @@
 
 Usage:
   heimdall-local [ask] PROMPT...      print one answer (piped or redirected input is appended; with no PROMPT it is the prompt)
+  heimdall-local ask --strong PROMPT  the same from the strong model alone, whatever the strategy is
   heimdall-local status               the server, its models, the strategy; starts nothing
   heimdall-local run -- CMD ARGS...   run CMD (claude) against a loopback gateway that lives as long as CMD does; refuses to
                                       start it when nothing could answer
@@ -12,7 +13,8 @@ Usage:
 
 CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is optional:
   {"base_url": "http://127.0.0.1:8080", "roles": {"fast": "qwen", "strong": "muse", "judge": "decide"},
-   "threshold": 0.5, "strategy": "waterfall", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false}
+   "threshold": 0.5, "strategy": "waterfall", "first_token_seconds": 300, "judge_seconds": 30, "consult_on_repeat": false,
+   "prompt": "lean", "consult": false}
   base_url must be an http URL on this machine. strategy: waterfall (default: the fast model answers at low effort, and the answer
   stands unless it is empty, cut off (at 12288 tokens at the latest), looping, a refusal, wrong in its own arithmetic, or judged
   inconsistent; then the strong model answers at high effort) | ensemble (judge; hard requests to fast AND strong, the strong one
@@ -20,19 +22,27 @@ CONFIG  $HEIMDALL_HOME/local.json (default ~/.heimdall/local.json); every key is
   conversation (waterfall: the fast one). A request too long for the strong model goes to the fast one. A strategy named here is kept.
   Measured 2026-12-30: waterfall and ensemble were both right on 42 of 42 questions and waterfall was faster; 42 questions, one run
   each, no coding tasks, and 26 of them had been seen while its arithmetic check was written.
+  prompt: what a session (hmd via local) tells the model. lean (default): a first request of about 5,000 tokens, written for one model that
+  does the work itself and lists the edge cases before it edits; no subagents, no skills list (a /command you type works), no MCP servers,
+  and the superpowers plugin is off. In a repository you trust (hmd trust) it gets the index of the notes cloud sessions keep
+  (.claude/agent-memory/hmd-heimdall/MEMORY.md, up to about 1,500 tokens more), marked as project notes. It is not asked to set a /goal
+  again. full: what a cloud session gets, about 37,000 tokens, written for an orchestrator with parallel agents.
+  hmd's hooks and guards are the same in both. HMD_LOCAL_PROMPT=lean|full overrides it. Measured 2026-12-30 with the fast model on 8 coding
+  tasks, twice each: lean passed 15 of 16, median 82 s; full 10 of 16, 365 s (one model, few tasks, a busy machine).
+  consult (lean only, default false): tell the model it may ask the strong model once when a test still fails after its second fix.
 
 FAILOVER  In every strategy, a model that errors, hangs, gives no first token within first_token_seconds, is unloaded or crashes,
-  answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it; the
-  takeover is noted on stderr (in a session: after claude exits). The model asked last is not timed: a server busy elsewhere makes a
-  request slow, not failed. When the other one cannot take the request (hmd's own session
-  prompts do not fit a 32K model), the reply is passed on as it comes, untimed and unchecked; when it takes over and does no better, the
-  first reply is passed on as it came. Time spent queued behind your own requests is not counted. A tool session's text and tool input
-  are held until 240 characters have arrived, so that a bad call after a short preamble can still be replaced; thinking is shown at
-  once, and once anything has been shown nothing is replaced (a stream that breaks then is reported as an error). A client that goes
-  away stops the model at once. A pinned conversation returns to its model at the next request. A server that is down is not failed
-  over: both models are on it, and nothing goes to the cloud. The judge being down or slower than judge_seconds is carried on
-  without. consult_on_repeat (default false): when a tool result fails for the third time (same call or same error), the strong model
-  is asked once, briefly, and its advice goes with the request.
+  answers nothing, or sends a tool call that cannot run is replaced by the other one, once per request, when the request fits it;
+  the takeover is noted on stderr (in a session: after claude exits). The model asked last is not timed: a server busy elsewhere
+  makes a request slow, not failed. When the other one cannot take the request (a session with the full prompt does not fit a 32K
+  model), the reply is passed on as it comes, untimed and unchecked; when it takes over and does no better, the first reply is
+  passed on as it came. Time spent queued behind your own requests is not counted. A tool session's text and tool input are held
+  until 240 characters have arrived, so that a bad call after a short preamble can still be replaced; thinking is shown at once,
+  and once anything has been shown nothing is replaced (a stream that breaks then is reported as an error). A client that goes
+  away stops the model at once. A pinned conversation returns to its model at the next request. A server that is down is not
+  failed over: both models are on it, and nothing goes to the cloud. The judge being down or slower than judge_seconds is carried
+  on without. consult_on_repeat (default false): when a tool result fails for the third time (same call or same error), the strong
+  model is asked once, briefly, and its advice goes with the request.
 
 STARTING  "serve" (optional, no default): a command that runs the server in the foreground, as a list of strings, run without a shell,
   e.g. {"serve": ["/path/to/bin/serve"]}. Used only when base_url refuses the connection: ask, run (hmd via local) and start then run it
@@ -42,11 +52,11 @@ STARTING  "serve" (optional, no default): a command that runs the server in the 
   router mode), also into a server that was already up; one that fails is named and the session goes on if fast or strong loaded. A
   one-off question only needs the server to answer. Progress goes to stderr.
 
-SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default of
-  512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing (waterfall: the answer stands). --models-max 3 keeps all
-  three loaded; with fewer, models are reloaded between calls. For sessions give the fast model ctx-size 131072 or more: hmd's own prompt
-  takes about 34,000 tokens, and Claude Code does not compact below 100,000. With --parallel N each request gets ctx-size/N unless
-  --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
+SERVER  llama-server in router mode, serving the three models. Give the judge ubatch-size 8192 (and batch-size 8192): the default
+  of 512 tokens rejects longer judge inputs, and then a prompt counts as hard and two drafts as disagreeing (waterfall: the answer
+  stands). --models-max 3 keeps all three loaded; with fewer, models are reloaded between calls. For sessions give the fast model
+  ctx-size 131072 or more: hmd's own full prompt takes about 37,000 tokens, and Claude Code does not compact below 100,000. With
+  --parallel N each request gets ctx-size/N unless --kv-unified. Set cache-ram too: it defaults to 8192 MiB per model.
 
 LOCAL SESSION (hmd via local, or local as the backend)
   claude talks to a gateway on 127.0.0.1 with a token made for that session. base_url must be loopback, nothing falls back to a cloud
@@ -79,7 +89,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import hmd_local_server
 import hmd_local_session
-from hmd_local_llama import Llama, LocalError, config_path, load_config
+from hmd_local_llama import Llama, LocalError, config_path, load_config, prompt_profile
 from hmd_local_strategy import Engine, answer_text
 
 CLI_MAX_TOKENS = 16384  # right answers of 9677 tokens have been measured: 8192 cut them off
@@ -106,7 +116,8 @@ def _stdin_extra(have_prompt):
 
 
 def ask(words):
-    prompt = " ".join(words)
+    strong = words[:1] == ["--strong"]
+    prompt = " ".join(words[1:] if strong else words)
     extra = _stdin_extra(bool(prompt))
     if extra.strip():
         prompt = "%s\n\n%s" % (prompt, extra) if prompt else extra
@@ -117,6 +128,10 @@ def ask(words):
     hmd_local_server.ready(config, engine.client)  # starts the server when it is down
     notes = []
     body = {"max_tokens": CLI_MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
+    if strong:
+        config["strategy"] = "strong"
+        os.environ.pop("HMD_LOCAL_STRATEGY_FILE", None)  # asked inside a session: its own choice of model is not for this question
+        body["extra_params"] = {"chat_template_kwargs": {"reasoning_effort": "high"}}
     try:
         _, message = engine.handle(body, False, notes)
     finally:
@@ -151,6 +166,7 @@ def status(words):
     path = config_path()
     out = sys.stdout.write
     out("strategy  %s (threshold %s)\n" % (config["strategy"], config["threshold"]))
+    out("prompt    %s\n" % prompt_profile(config))
     out("config    %s%s\n" % (path, "" if os.path.isfile(path) else " (not present: defaults)"))
     try:
         served = Llama(config["base_url"]).models()
@@ -221,11 +237,12 @@ def run(words):
         _say("run: give the command after --")
         return 2
     config, engine = _build()
+    lean = {"consult": config["consult"]} if prompt_profile(config) == "lean" else None
     failed, context = _preflight(config, engine.client)
     if failed:
         return failed
     try:
-        return hmd_local_session.run(engine, command, context)
+        return hmd_local_session.run(engine, command, context, lean)
     except FileNotFoundError as exc:
         _say("cannot start %s: %s" % (command[0], exc))
         return 127
