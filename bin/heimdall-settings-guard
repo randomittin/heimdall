@@ -77,6 +77,8 @@ tool exists to prevent.
 import argparse
 import json
 import os
+import re
+import shlex
 import sys
 import tempfile
 
@@ -92,6 +94,9 @@ WATCHED_PREFIX = "ANTHROPIC_"
 # future *_TOKEN/*_KEY/*_SECRET spelling all redact by default.
 SECRET_MARKERS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 
+# How much of a value a warning shows.
+SHOWN_MAX = 200
+
 
 def _is_secret_key(key):
     upper = key.upper()
@@ -103,7 +108,15 @@ def _render(key, value):
     text = value if isinstance(value, str) else json.dumps(value)
     if not _is_secret_key(key):
         return text
-    return "%s...(redacted, %d chars)" % (text[:5], len(text))
+    return "%s...(redacted, %d chars)" % (_shown(text[:5]), len(text))
+
+
+def _shown(text):
+    """A key or a value on a line of hmd's own words, which a terminal and a session's context get: cut, and quoted unless every
+    character of it is a plain one. The file can be the open repository's."""
+    if len(text) > SHOWN_MAX:
+        text = text[:SHOWN_MAX] + "..."
+    return text if re.fullmatch(r"[A-Za-z0-9_.:/@%+=,()\[\]-]+", text) else json.dumps(text)
 
 
 def settings_paths(repo):
@@ -170,10 +183,11 @@ def scan_file(path):
 
 
 def _remediation(path, keys):
-    """The exact jq one-liner that removes these keys from this file."""
-    dels = ", ".join(".env.%s" % key for key in keys)
-    return ("jq 'del(%s)' %s > /tmp/hmd-settings.json && "
-            "mv /tmp/hmd-settings.json %s" % (dels, path, path))
+    """The exact jq one-liner that removes these keys from this file. A key can be any text, and so can the path."""
+    dels = ", ".join(".env.%s" % key if re.fullmatch(r"[A-Za-z0-9_]+", key) else ".env[%s]" % json.dumps(key) for key in keys)
+    where = shlex.quote(path)
+    return ("jq %s %s > /tmp/hmd-settings.json && "
+            "mv /tmp/hmd-settings.json %s" % (shlex.quote("del(%s)" % dels), where, where))
 
 
 def cmd_check(args):
@@ -211,7 +225,7 @@ def cmd_check(args):
             "[heimdall] SETTINGS OVERRIDE in %s -- this env block is applied by Claude "
             "Code on EVERY launch, in every repo, and is invisible to `env`:\n" % item["path"])
         for key, value in item["findings"]:
-            sys.stderr.write("    %s = %s\n" % (key, value))
+            sys.stderr.write("    %s = %s\n" % (_shown(key), value if _is_secret_key(key) else _shown(value)))
         if item["mode"] is not None and item["mode"] & 0o077 and any(
                 _is_secret_key(key) for key in keys):
             sys.stderr.write(

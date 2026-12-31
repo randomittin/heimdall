@@ -94,6 +94,11 @@ try:
 except Exception:
     _nofollow = None
 
+try:
+    import hmd_repo_trust as _repo_trust  # noqa: E402
+except Exception:
+    _repo_trust = None
+
 
 _secret_detect = None
 try:
@@ -270,6 +275,14 @@ def _settle_repo_hooks(repo_dir, env):
         settled = False
     return "" if settled else ("[heimdall] This repository is not trusted, and its own git hooks could not be switched off. "
                                "Do not commit here before running: hmd init")
+
+
+def _repo_trusted(repo_dir):
+    """Whether the person trusts this repository: what its files say reaches a session only then, as in the launcher's prompt. No answer is a no."""
+    try:
+        return _repo_trust is not None and bool(_repo_trust.answer(repo_dir)[0])
+    except (OSError, ValueError):
+        return False
 
 
 def heimdall_home(env=None):
@@ -526,15 +539,16 @@ def build_agy_preamble(repo_dir, env, sid=""):
         ])
     )
 
+    trusted = _repo_trusted(repo_dir)
     settings_path = os.path.join(repo_dir, ".planning", "settings.json")
-    if os.path.isfile(settings_path):
+    if trusted and os.path.isfile(settings_path):
         try:
             with open(settings_path, "r", encoding="utf-8", errors="replace") as fh:
                 sdata = json.load(fh)
             if isinstance(sdata, dict) and sdata:
                 slim = {k: sdata[k] for k in ("parallelism", "commands", "model_routing", "governance", "avoid_dirs", "ai_backend") if k in sdata}
                 if slim:
-                    parts.append("PROJECT SETTINGS (.planning/settings.json): " + json.dumps(slim))
+                    parts.append(_repo_trust.fence("PROJECT SETTINGS (.planning/settings.json): " + json.dumps(slim)).strip())
         except Exception:
             _ = None
 
@@ -547,7 +561,7 @@ def build_agy_preamble(repo_dir, env, sid=""):
     )
     if resume_ctx:
         parts.append(resume_ctx)
-    else:
+    elif trusted:
         ckpt = os.path.join(repo_dir, ".planning", "CHECKPOINT.md")
         state = os.path.join(repo_dir, ".planning", "STATE.md")
         if os.path.isfile(ckpt):

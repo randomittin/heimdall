@@ -249,17 +249,15 @@ cmd_status() {
 
   local state="$repo/.planning/QUOTA-STOP.json"
   [ -f "$state" ] || return 0
-  command -v jq >/dev/null 2>&1 || return 0
+  [ -n "$QA_PY" ] || return 0
 
-  local status
-  status="$(jq -r '.status' "$state" 2>/dev/null)"
+  # The record comes with the checkout: only what has the shape its recorder gives it is repeated (quota_stop.py, quotable_lines).
+  local status="" resolved=false reset_local reset_tz reset_epoch _
+  { IFS= read -r status; IFS= read -r reset_epoch; read -r _; read -r _; read -r _; read -r _; read -r _; IFS= read -r reset_local; IFS= read -r reset_tz; } <<EOF
+$("$QA_PY" "$QA_LIB_DIR/quota_stop.py" quotable --file "$state" 2>/dev/null)
+EOF
   [ "$status" = "waiting" ] || return 0
-
-  local resolved reset_local reset_tz reset_epoch
-  resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
-  reset_local="$(jq -r '.reset_local' "$state" 2>/dev/null)"
-  reset_tz="$(jq -r '.reset_tz' "$state" 2>/dev/null)"
-  reset_epoch="$(jq -r '.reset_epoch' "$state" 2>/dev/null)"
+  [ -z "$reset_epoch" ] || resolved=true
   _qa_print_advisory "$reset_local" "$reset_tz" "$resolved" "$reset_epoch" "$repo"
   return 0
 }

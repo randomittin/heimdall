@@ -38,6 +38,11 @@ except Exception as exc:  # a missing sqlite3 or module file must not take the C
     bs = None
     BACKEND_LOAD_ERROR = f"{type(exc).__name__}: {exc}"
 
+try:
+    import hmd_repo_trust as _trust  # noqa: E402
+except Exception:
+    _trust = None  # nobody can have said yes
+
 DEFAULT_MAX_BYTES = 16384
 CLAUDE_BACKEND = "claude"
 SUPPORTED_BACKENDS = (CLAUDE_BACKEND,) + (bs.BACKENDS if bs is not None else ())
@@ -268,17 +273,25 @@ def format_state(repo_dir):
     return "\n\n".join(parts)
 
 
-def format_claude_docs(repo_dir, env=None):
-    """Load repo CLAUDE.md, .claude/rules/*.md, and user ~/.claude/CLAUDE.md."""
+def repo_trusted(repo_dir):
+    """Whether the person trusts this repository (hmd_repo_trust.py). No answer is a no."""
+    try:
+        return _trust is not None and bool(_trust.answer(repo_dir)[0])
+    except (OSError, ValueError):
+        return False
+
+
+def format_claude_docs(repo_dir, env=None, repo_files=True):
+    """Load repo CLAUDE.md, .claude/rules/*.md (unless repo_files is False), and user ~/.claude/CLAUDE.md."""
     env = env or os.environ
     chunks = []
-    for rel in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"):
+    for rel in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md") if repo_files else ():
         txt = _safe_read_rel(repo_dir, rel, max_bytes=16384)
         if txt.strip():
             chunks.append(f"[{rel}]\n" + _clip(txt, 2400))
 
     rules_dir = os.path.join(os.path.realpath(repo_dir), ".claude", "rules")
-    if os.path.isdir(rules_dir) and not os.path.islink(rules_dir):
+    if repo_files and os.path.isdir(rules_dir) and not os.path.islink(rules_dir):
         try:
             rule_files = sorted(
                 fn for fn in os.listdir(rules_dir) if fn.endswith(".md") and not fn.startswith(".")
@@ -338,9 +351,8 @@ def _claude_project_dirs(repo_dir, env=None):
 
 
 def format_memory(repo_dir, env=None):
-    """Load Claude project auto-memory and repo .claude/agent-memory/*/MEMORY.md."""
+    """Load the person's own Claude memory of this project (~/.claude/projects/<slug>/memory/)."""
     chunks = []
-    # 1. User/project Claude memory (~/.claude/projects/<slug>/memory/)
     for pdir in _claude_project_dirs(repo_dir, env):
         mdir = os.path.join(pdir, "memory")
         if not os.path.isdir(mdir) or os.path.islink(mdir):
@@ -366,7 +378,14 @@ def format_memory(repo_dir, env=None):
                     chunks.append(f"[{os.path.basename(top)}]\n" + _clip(ttxt, 600))
         break
 
-    # 2. Repo .claude/agent-memory/*/MEMORY.md
+    if not chunks:
+        return ""
+    return "--- CLAUDE PERSISTENT MEMORY ---\n" + _clip("\n\n".join(chunks), 3800)
+
+
+def format_agent_memory(repo_dir):
+    """Load the repository's own .claude/agent-memory/*/MEMORY.md."""
+    chunks = []
     am_base = os.path.join(os.path.realpath(repo_dir), ".claude", "agent-memory")
     if os.path.isdir(am_base) and not os.path.islink(am_base):
         try:
@@ -398,7 +417,7 @@ def format_memory(repo_dir, env=None):
 
     if not chunks:
         return ""
-    return "--- CLAUDE PERSISTENT MEMORY ---\n" + _clip("\n\n".join(chunks), 3800)
+    return "--- AGENT MEMORY (.claude/agent-memory) ---\n" + _clip("\n\n".join(chunks), 3800)
 
 
 def _extract_jsonl_text(msg_obj):
@@ -976,59 +995,55 @@ def render_context(
     include_external=True,
     exclude_session_id="",
 ):
-    """Build capped, prioritized resume + Claude context block for agy/external backends."""
+    """Build capped, prioritized resume + Claude context block for agy/external backends.
+
+    The repository's own files count only when the person trusts it (hmd_repo_trust.py). What earlier sessions left in them is
+    then marked as project notes, like in the launcher's prompt; its CLAUDE.md and rules are what Claude Code gives a session in a
+    trusted folder, and so are given as they are."""
     if not repo_dir or not os.path.isdir(repo_dir):
         return ""
     env = env or os.environ
+    trusted = repo_trusted(repo_dir)
 
-    ordered_sections = []
-    if include_goal:
+    notes, journal, own = [], "", []
+    if include_goal and trusted:
         goal = _read_goal(repo_dir)
         if goal:
-            ordered_sections.append(
+            notes.append(
                 f"RESTORE GOAL: /goal {redact_secrets(goal)}\nContinue toward this goal from the checkpoint and prior history below."
             )
-    if include_checkpoint:
-        ckpt = format_checkpoint(repo_dir)
-        if ckpt:
-            ordered_sections.append(ckpt)
-        state = format_state(repo_dir)
-        if state:
-            ordered_sections.append(state)
+    if include_checkpoint and trusted:
+        notes += [format_checkpoint(repo_dir), format_state(repo_dir)]
     if include_external:
-        mem = format_memory(repo_dir, env=env)
-        if mem:
-            ordered_sections.append(mem)
-        docs = format_claude_docs(repo_dir, env=env)
-        if docs:
-            ordered_sections.append(docs)
-        sess = format_older_sessions(repo_dir, env=env, exclude_session_id=exclude_session_id)
-        if sess:
-            ordered_sections.append(sess)
-        jnl = format_journal_and_notes(repo_dir)
-        if jnl:
-            ordered_sections.append(jnl)
-
-    if not ordered_sections:
-        return ""
+        if trusted:
+            notes.append(format_agent_memory(repo_dir))
+            journal = format_journal_and_notes(repo_dir)
+        own = [
+            format_memory(repo_dir, env=env),
+            format_claude_docs(repo_dir, env=env, repo_files=trusted),
+            format_older_sessions(repo_dir, env=env, exclude_session_id=exclude_session_id),
+        ]
+    noted = "\n\n".join(sec.strip() for sec in notes if sec.strip())
 
     header = "[CLAUDE & PROJECT RESUME CONTEXT]"
     out_parts = [header]
     used = len(header.encode("utf-8"))
-    for sec in ordered_sections:
-        sec_clean = sec.strip()
-        if not sec_clean:
+    for sec, is_note in [(noted, True)] + [(sec, False) for sec in own] + [(journal, True)]:
+        body = sec.strip()
+        if not body:
             continue
-        sep_cost = 2
-        b = len(sec_clean.encode("utf-8")) + sep_cost
-        if used + b <= max_bytes:
-            out_parts.append(sec_clean)
-            used += b
-        else:
-            remain = max_bytes - used - sep_cost
-            if remain >= 300:
-                out_parts.append(_clip(sec_clean, remain))
-            break
+        text = _trust.fence(body).strip() if is_note else body
+        room = max_bytes - used - 2  # the blank line between two sections
+        size = len(text.encode("utf-8"))
+        if size <= room:
+            out_parts.append(text)
+            used += size + 2
+            continue
+        room -= size - len(body.encode("utf-8"))  # the marks stay whole: only what is between them is cut
+        if room >= 300:
+            body = _clip(body, room)
+            out_parts.append(_trust.fence(body).strip() if is_note else body)
+        break
     if len(out_parts) <= 1:
         return ""
     return "\n\n".join(out_parts)
