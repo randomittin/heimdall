@@ -44,14 +44,16 @@ HMD="$PLUG/bin/heimdall"
 cat > "$STUBS/claude" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in --version|-v|version|plugins|plugin|mcp) exit 0 ;; esac
-{
+record() {
   printf '== LAUNCH %s\n' "${0##*/}"
   printf 'CWD<%s>\nPWD<%s>\nTOP<%s>\n' "$(pwd -P)" "$PWD" "$(git rev-parse --show-toplevel 2>/dev/null)"
   printf 'ROOT<%s>\nPROJECT<%s>\nTASKENV<%s>\n' "${HEIMDALL_REPO_ROOT:-}" "${HMD_PROJECT:-}" "${HMD_NEW_SESSION_TASK-unset}"
   env | grep -E '^(HMD|HEIMDALL|SUPERX|CLAUDE_PROJECT|ANTHROPIC_BASE)' | grep -vE '^[A-Z_]*(RUN_ID|_PID|RESTART|PREAMBLE|RUN_COUNTED)[A-Z_]*=' | sort | sed 's/.*/ENV<&>/'
   for a in "$@"; do printf 'ARG<%s>\n' "$a"; done
   printf '== END\n'
-} >> "$STUB_LOG"
+}
+# in one write: hmd asks `claude auth status` while a local session starts, and two records written line by line would mix
+cat <<<"$(record "$@")" >> "$STUB_LOG"
 for a in "$@"; do [ "$a" != -p ] || printf '{"type":"result","result":"stub done","usage":{}}\n'; done
 exit "${STUB_EXIT:-0}"
 EOF
