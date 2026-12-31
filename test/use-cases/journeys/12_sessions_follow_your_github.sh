@@ -16,7 +16,7 @@
 #
 # The relay and the phones are one python process this journey starts and stops by pid (test/lib/fake_relay_code.py and pair_code_harness.py). `gh` is a
 # double whose login is a file this journey rewrites. Account sync keeps its grant in the ACCOUNT's own home, which the account database names and no
-# variable moves, so every python process of this journey reads a stand-in entry from it (a sitecustomize on PYTHONPATH) -- proved in effect before
+# variable moves, so every python process of this journey reads a stand-in entry from it (test/lib/account_python.sh) -- proved in effect before
 # anything runs, and the real home is checked to hold nothing of this journey's afterwards. That stand-in home is laid out as install.sh lays it out: a
 # git clone of the plugin with the .gitignore it ships. A work tree, so every store of this journey (approvals, grants, choices) is kept in one, and what
 # hmd keeps there must not read as a local change to the clone, which `hmd update` would take for a developer's edit.
@@ -27,6 +27,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib.sh
 . "$HERE/../lib.sh"
+# shellcheck source=../../lib/account_python.sh
+. "$HERE/../../lib/account_python.sh"
 uc_begin 12_sessions_follow_your_github
 uc_tree
 uc_fakebin
@@ -37,7 +39,7 @@ uc_sandbox acct
 HH="$UC_HOME/.heimdall"
 CTL="$UC_ROOT/acct/relay"
 SEEN="$CTL/seen.json"
-SHIM="$UC_ROOT/acct/pwdshim"
+ACCT_PY="$UC_ROOT/acct/py"
 TOKEN_FILE="$UC_ROOT/acct/gh-token"
 TOKEN1="journey-12-fake-github-token-one-0123456789"    # fake on purpose, and looked for verbatim below
 TOKEN2="journey-12-fake-github-token-two-0123456789"
@@ -46,7 +48,7 @@ DRIVER_PID="" CLAUDE_PID="" RELAY="" CMD_N=0 PHONE_RES=""
 REPOS="shop off legacy"
 
 HMD_ENV=(HEIMDALL_HOME="$HH" HMD_SESSION_LOGIN_STORE=file HMD_RELAY_STREAM_TRANSPORT=ndjson HMD_RELAY_BACKOFF_BASE_MS=200
-  HMD_TAILSCALE_BIN="$UC_ROOT/acct/no-tailscale" PYTHONPATH="$SHIM" UC_PWD_HOME="$UC_HOME" HMD_ACCOUNT_CHECK_S=1 HMD_ACCOUNT_RETRY_S=1
+  HMD_TAILSCALE_BIN="$UC_ROOT/acct/no-tailscale" HMD_PYTHON="$ACCT_PY/bin/python3" UC_PWD_HOME="$UC_HOME" HMD_ACCOUNT_CHECK_S=1 HMD_ACCOUNT_RETRY_S=1
   HMD_PAIR_WINDOW_POLL_S=1 HMD_PAIR_WINDOW_RESTART_S=1 HMD_RESUME_RECONCILE_S=5)
 
 repo_dir() { printf '%s/%s' "$UC_WORK" "$1"; }
@@ -116,28 +118,17 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ── the world: repos, a signed-in `gh`, the account-database stand-in, the relay and the phones ─────────────────────────────────────────────────────
-mkdir -p "$HH" "$CTL" "$SHIM"
+mkdir -p "$HH" "$CTL"
 cp "$UC_TREE/.gitignore" "$HH/.gitignore"
 uc_run "$UC_HOME" "$UC_WORK" -- git init -q "$HH"
 uc_run "$UC_HOME" "$HH" -- git add .gitignore
 uc_run "$UC_HOME" "$HH" -- git -c user.email=dev@example.com -c user.name=Dev -c commit.gpgsign=false commit -q -m "the installed plugin"
 uc_rc "(setup) hmd's home is a git clone, as install.sh leaves it" 0
 : > "$HH/setup-done"
-cat > "$SHIM/sitecustomize.py" <<'PY'
 # this journey's account database: the entry of the account running it says its home is the sandbox HOME
-import os
-import pwd
-
-_home = os.environ.get("UC_PWD_HOME")
-if _home:
-    _lookup = pwd.getpwuid
-
-    def getpwuid(uid):
-        entry = _lookup(uid)
-        return pwd.struct_passwd((entry.pw_name, entry.pw_passwd, entry.pw_uid, entry.pw_gid, entry.pw_gecos, _home, entry.pw_shell))
-
-    pwd.getpwuid = getpwuid
-PY
+account_python "$ACCT_PY" || uc_fatal "no python3 with a stand-in account could be made"
+UC_PATH="$ACCT_PY/bin:$UC_PATH"
+UC_PY="$ACCT_PY/bin/python3"
 printf '%s\n' "$TOKEN1" > "$TOKEN_FILE"
 cat > "$UC_BIN/gh" <<EOF
 #!/bin/sh
