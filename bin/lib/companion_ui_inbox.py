@@ -141,6 +141,7 @@ import argparse
 import bisect
 import contextlib
 import datetime
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -468,8 +469,8 @@ def _seal_key():
     directory, outside every repo. Made here when absent -- written whole to a private temp file and linked into
     place (hmd_private_state.create_once), so a racing second maker gets EEXIST and reads the winner's key, never a
     half-written one. The way down from $HEIMDALL_HOME is walked link-free: a link at app, or at the key, makes no key
-    and writes nothing through it. None when it can be neither read nor made: no key, no seal, no stamp -- and the
-    message still goes through."""
+    and writes nothing through it. None when it can be neither read nor made: append() then refuses the message as
+    `unsealed`. OSError when the disk is full: that is the write failure every other full disk is, and it passes."""
     home = _heimdall_home()
     if home is None:
         return None
@@ -480,7 +481,9 @@ def _seal_key():
         os.makedirs(home, exist_ok=True)   # the root is the operator's own choice (a link AT it is fine); everything below it is walked link-free
         with contextlib.suppress(FileExistsError):   # EEXIST: another maker linked its key first, and that one is the key
             _state().create_once(home, SEAL_KEY_DIR, SEAL_KEY_NAME, os.urandom(SEAL_KEY_BYTES))
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise
         return None
     return _read_seal_key(home)
 
