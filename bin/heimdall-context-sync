@@ -173,14 +173,17 @@ _earlier_opt_in() {
 # same line so callers get it WITHOUT a shared global (command-substitution runs in a
 # subshell, so a global assignment here would never reach the parent).
 _context_effective() {
-  local repo="$1"
+  local repo="$1" on=""
   if [ "$(_context_decision "$repo")" = disabled ]; then printf 'off|explicit opt-out (context off)'; return; fi
-  if _listed "$repo" context-sync.consent; then printf 'on|explicit opt-in (context on)'; return; fi
-  if _earlier_opt_in "$repo"; then
+  if _listed "$repo" context-sync.consent; then on='explicit opt-in (context on)'; fi
+  # A sync commits and pushes by itself: only where the repository is trusted. What an earlier version left in one that is not proves nothing about the person.
+  if ! { . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_trusted "$repo"; } 2>/dev/null; then
+    [ -z "$on" ] || { printf "off|this repository is not trusted ('hmd trust')"; return; }
+  elif [ -z "$on" ] && _earlier_opt_in "$repo"; then
     _list_add "$repo" context-sync.consent
-    printf 'on|explicit opt-in (context on, from an earlier version)'; return
+    on='explicit opt-in (context on, from an earlier version)'
   fi
-  printf "off|you have not turned it on for this repository ('hmd context on')"
+  if [ -n "$on" ]; then printf 'on|%s' "$on"; else printf "off|you have not turned it on for this repository ('hmd context on')"; fi
 }
 
 _write_context_state() {  # 0644 write of context.json ($1=repo, $2=json), never through a link
@@ -444,6 +447,8 @@ do_sync() {
     fi
   fi
 
+  . "$BINDIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
+
   # Past the no-op gates: from here the run intends to touch the remote, so from here
   # every exit path states whether it did. The subject is resolved once — a run that
   # dies later still leaves a receipt naming what it was trying to reach.
@@ -556,6 +561,8 @@ case "$CMD" in
     _list_add "$REPO" context-sync.consent || { echo "heimdall-context-sync: cannot record your choice under $(_home_dir)" >&2; exit 2; }
     printf 'context-sync: ON for this repo — %s\n' "$(_context_state_file "$REPO")"
     printf 'session state will sync to the %s orphan branch (secret-scanned; main stays clean).\n' "$CONTEXT_BRANCH"
+    RES="$(_context_effective "$REPO")"
+    [ "${RES%%|*}" = on ] || printf 'nothing syncs yet: %s.\n' "${RES#*|}"
     ;;
   off)
     _list_drop "$REPO" context-sync.consent || { echo "heimdall-context-sync: cannot update $(_home_dir)/context-sync.consent" >&2; exit 2; }
@@ -565,7 +572,7 @@ case "$CMD" in
     ;;
   notice)
     RES="$(_context_effective "$REPO")"
-    if [ "${RES%%|*}" = off ] && [ "$(_context_decision "$REPO")" != disabled ] && ! _listed "$REPO" context-sync.told \
+    if [ "${RES%%|*}" = off ] && [ "$(_context_decision "$REPO")" != disabled ] && ! _listed "$REPO" context-sync.consent && ! _listed "$REPO" context-sync.told \
        && { [ "$(_context_decision "$REPO")" = enabled ] || git -C "$REPO" rev-parse -q --verify "refs/heads/$CONTEXT_BRANCH" >/dev/null 2>&1; }; then
       _list_add "$REPO" context-sync.told \
         && echo "[heimdall] Context sync is off for this repository until you turn it on yourself: 'hmd context on' pushes session notes to origin's $CONTEXT_BRANCH branch."

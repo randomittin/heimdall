@@ -54,6 +54,20 @@ want    "nothing is committed by itself there either" test "$(count "$C")" = "$N
 git -C "$C" add one.txt; ( cd "$C" && git commit -q -m mine ) >"$W/out" 2>"$W/err"
 want    "the person's own commit lands" test "$(count "$C")" = $((N + 1))
 
+echo "== session notes, which sync by themselves once a person has turned that on =="
+notes() { ( cd "$1" && HMD_CONTEXT_VISIBILITY=private "$ROOT/bin/heimdall-context-sync" "$2" --repo "$1" ) >"$W/out" 2>"$W/err"; }
+synced() { git -C "$W/upstream" rev-parse -q --verify refs/heads/hmd/context >"$W/ref"; }
+fresh_clone notes; S="$W/notes"; notes "$S" on
+want    "turning it on says what it still waits for" grep -q 'nothing syncs yet: .*not trusted.*hmd trust' "$W/out"
+notes "$S" sync
+wantnot "nothing is pushed from a repository nobody trusts" synced
+want    "which says why" grep -q 'not trusted.*hmd trust' "$W/out"
+fresh_clone unpacked; U="$W/unpacked"; mkdir -p "$U/.heimdall"; printf '{"enabled": true}\n' > "$U/.heimdall/context.json"; git -C "$U" branch hmd/context
+git -C "$W/upstream" update-ref -d refs/heads/hmd/context; notes "$U" sync
+wantnot "nor where the repository itself says that it was turned on" synced
+trust_repo "$S"; notes "$S" sync
+want    "after the yes they are" synced
+
 echo "== the yes =="
 trust_repo "$P"; ran_reset
 HEIMDALL_WIP_EDIT_THRESHOLD=3 edit "$P" five.txt
