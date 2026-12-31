@@ -374,7 +374,7 @@
       "pack": {
         "name": "@runhmd/stacks",
         "version": "1.0.0",
-        "sha256": "8fe211c9ad683c7991f692cf4ee8df530dc9ff9d4c773d29626417924431c7c4",
+        "sha256": "16d517e3a8269f5841323193a145939d7f92da10b6ef8e4f2b46b263cc304a63",
         "paths": ["skills/stacks"]
       },
       "legacy": [
