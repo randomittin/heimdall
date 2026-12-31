@@ -406,16 +406,10 @@ def _load_stamps(root, now):
 
 
 def _save_stamps(root, stamps):
-    path = _stamps_path(root)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        os.write(fd, json.dumps({"stamps": stamps}, separators=(",", ":")).encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+    state = _sibling("hmd_private_state")         # the repository controls the way there: written 0600, never through a link
+    if state is None:
+        raise OSError("cannot reach the repository's state safely")
+    state.write(root, os.path.join(".heimdall", "ui"), "asks.json", json.dumps({"stamps": stamps}, separators=(",", ":")).encode("utf-8"))
 
 
 def _finish(root, rid, text, tiles, detail):

@@ -174,8 +174,16 @@ if [ -z "$TASK" ]; then
 fi
 
 SDIR="$(store_dir "$REPO")"
-mkdir -p "$SDIR" 2>/dev/null || true
 OUT="$SDIR/$ID.json"
+# Written by hmd_nofollow_write.py: .heimdall is a name the repository controls, and a link there is refused. HEIMDALL_HOME is the person's own word.
+put_record() {
+  if [ -n "${HEIMDALL_HOME:-}" ]; then
+    mkdir -p "$SDIR" 2>/dev/null || true
+    "$PY" -I "$BINDIR/lib/hmd_nofollow_write.py" write --root "$SDIR" --name "$ID.json" --mode 666
+  else
+    "$PY" -I "$BINDIR/lib/hmd_nofollow_write.py" write --root "$REPO" --rel .heimdall/attestations --name "$ID.json" --mode 666
+  fi
+}
 
 # ── run evidence commands (capture REAL exit codes — never self-report) ───────
 # Each --evidence command is executed in the repo; we record {cmd, exit}. A
@@ -385,7 +393,7 @@ PYEOF
 )"
 fi
 
-printf '%s\n' "$REC" > "$OUT"
+printf '%s\n' "$REC" | put_record || { echo "error: the record was not written: $OUT" >&2; exit 1; }
 [ "$PRINT" -eq 1 ] && printf '%s\n' "$REC"
 if [ "$QUIET" -ne 1 ]; then
   if [ -n "$SUMMARY" ]; then

@@ -25,9 +25,9 @@ already gates the git-tracked activity record. It is run over the title and ever
 string leaf inside `data`; a hit refuses the whole panel (reject, never truncate:
 a truncated secret is still a leak). Numeric x/y values are never scanned.
 
-Atomic write: `<id>.json.<pid>.tmp` then os.replace -- the exact tmp-suffix
-convention bin/heimdall-presence uses for `.roster-cache.json.<pid>.tmp`, with the
-same age-first orphan reaper that never touches the live `.json`.
+Atomic write: a temp file beside the panel, then a rename, by hmd_nofollow_write (the
+repository controls the way there, so never through a link), with an age-first orphan
+reaper that never touches the live `.json`.
 
 Stdlib only (json, re, os, time, math, stat) -- Decision 1's zero-toolchain posture.
 """
@@ -418,7 +418,7 @@ def panel_path(root, pid):
     return os.path.join(panels_dir(root), pid + ".json")
 
 
-_TMP_RE = re.compile(r"^([A-Za-z0-9_-]{1,64})\.json\.([0-9]+)\.tmp$")
+_TMP_RE = re.compile(r"^([A-Za-z0-9_-]{1,64})\.json\.(?:([0-9]+)\.tmp|tmp-[0-9a-f]{8})$")
 
 
 def _pid_alive(pid):
@@ -432,7 +432,8 @@ def _pid_alive(pid):
 
 
 def _reap_orphan_tmps(d, now=None):
-    """Remove `<id>.json.<pid>.tmp` files a crashed writer left behind. Age is the
+    """Remove the temp files a crashed writer left behind: `<id>.json.<pid>.tmp`, and
+    write_panel's own `<id>.json.tmp-<8 hex>`, which names no process. Age is the
     primary discriminator (a real writer opens, dumps and renames in one breath);
     the pid liveness check only guards the window under TMP_ORPHAN_AGE_S. Strict
     shape only: this can never match a live `<id>.json`. Fails open -- housekeeping."""
@@ -450,11 +451,21 @@ def _reap_orphan_tmps(d, now=None):
             st = os.lstat(p)
             if not stat.S_ISREG(st.st_mode):
                 continue
-            if now - st.st_mtime < TMP_ORPHAN_AGE_S and _pid_alive(int(m.group(2))):
+            if now - st.st_mtime < TMP_ORPHAN_AGE_S and (m.group(2) is None or _pid_alive(int(m.group(2)))):
                 continue
             os.remove(p)
         except (OSError, ValueError):
             continue
+
+
+def _nofollow():
+    """bin/lib/hmd_nofollow_write: the repository controls the way to the panels, so they are written and removed
+    through it, never through a link."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import hmd_nofollow_write
+    return hmd_nofollow_write
 
 
 def write_panel(root, pid, obj):
@@ -475,29 +486,17 @@ def write_panel(root, pid, obj):
     raw = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_FILE_BYTES:
         raise PanelError("panel serialises to %d bytes; cap is %d" % (len(raw), MAX_FILE_BYTES))
-    d = panels_dir(root)
-    os.makedirs(d, exist_ok=True)
-    _reap_orphan_tmps(d)
     final = panel_path(root, pid)
-    tmp = "%s.%d.tmp" % (final, os.getpid())
-    try:
-        with open(tmp, "wb") as f:
-            f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, final)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            sys.stderr.write("hmd ui panel: could not remove %s after a failed write\n" % tmp)
-        raise
+    _nofollow().check(root, [PANELS_REL + "/"])
+    _reap_orphan_tmps(panels_dir(root))
+    _nofollow().write(root, PANELS_REL, os.path.basename(final), raw, 0o666)
     return final
 
 
 def remove_panel(root, pid):
     """`hmd ui panel rm`: unlink the live file. True if a file was removed."""
     p = panel_path(root, pid)
+    _nofollow().check(root, [PANELS_REL + "/"])
     try:
         os.remove(p)
         return True

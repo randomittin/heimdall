@@ -173,6 +173,16 @@ def _report_path(repo, date, out):
     return os.path.join(_report_dirs(repo)[0], "%s.md" % date)
 
 
+def _put_in_repo(repo, name, text):
+    """<repo>/.planning/dream/<name> := text. The repository controls that path: written by hmd_nofollow_write, never
+    through a link (an OSError, nothing written)."""
+    try:
+        import hmd_nofollow_write
+    except ImportError as exc:
+        raise OSError("cannot write below the repository safely: %s" % exc)
+    hmd_nofollow_write.write(repo, os.path.join(".planning", "dream"), name, text.encode("utf-8"), 0o666)
+
+
 def _write_report(repo, date, out, body):
     """Write the report everywhere it can go. Returns (primary_path, all_written).
 
@@ -189,6 +199,10 @@ def _write_report(repo, date, out, body):
     for path in targets:
         try:
             parent = os.path.dirname(path)
+            if not out and parent == os.path.join(repo, ".planning", "dream"):
+                _put_in_repo(repo, os.path.basename(path), body)
+                written.append(path)
+                continue
             if parent:
                 os.makedirs(parent, exist_ok=True)
             with open(path, "w", encoding="utf-8") as fh:
@@ -220,7 +234,6 @@ def _backfill_reports(repo):
             return 0
         if not (_usable_dir(dst_dir) or _usable_dir(os.path.dirname(dst_dir))):
             return 0
-        os.makedirs(dst_dir, exist_ok=True)
         names = sorted(os.listdir(src_dir))
     except OSError:
         return 0
@@ -235,8 +248,7 @@ def _backfill_reports(repo):
         try:
             with open(os.path.join(src_dir, name), "r", encoding="utf-8") as fh:
                 blob = fh.read()
-            with open(dst, "w", encoding="utf-8") as fh:
-                fh.write(blob)
+            _put_in_repo(repo, name, blob)
             copied += 1
         except OSError:
             continue

@@ -104,6 +104,26 @@ scenario context-sync  bash -c 'pwd -P >> "$HEIMDALL_HOME/context-sync.consent";
 scenario pressure      "$ROOT/bin/heimdall-pressure" --repo . record --kind overloaded_error
 scenario gate-event    "$ROOT/sentinels/hmd-gate-event.sh" pass demo 1 1
 scenario doctor        "$ROOT/bin/heimdall-presence-doctor" --status
+# the Control UI's stores, and what the unattended loops leave: the morning report, the issue queue with its briefs, the proof of a fix
+PY_UI='import sys; sys.path.insert(0, sys.argv[1])
+import companion_dashboards as d, companion_quick_ask as q, companion_ui_panels as p, companion_ui_decisions as a, dashboard_alerts as al
+PANEL = {"id": "p1", "title": "t", "type": "number", "data": {"value": 1}, "updated_at": 1}
+def lock():
+    with d._locked("."): d._touch(".")
+def alert():
+    with al._alock(d._alert_kit(), "."): al._save(d._alert_kit(), ".", {})
+for f in (lock, alert, lambda: q._save_stamps(".", [1]), lambda: p.write_panel(".", "p1", PANEL), lambda: p.remove_panel(".", "p1"), lambda: a.request(".", "Bash", "ls", 5)):
+    try: f()
+    except OSError as e: print("refused: %s" % e)'
+PY_ISSUES='import sys; sys.path.insert(0, sys.argv[1])
+import issue_queue as q, issue_loop as l, issue_pr as r
+for f in (lambda: q.IssueQueue(repo=".").save(), lambda: l.default_fix_runner({"id": "i1"}, {}, "."), lambda: r._write_body_file("i1", "body", "."), lambda: r._write_receipt_file({"commit": "c1"}, "body", ".")):
+    try: f()
+    except OSError as e: print("refused: %s" % e)'
+scenario ui-stores     python3 -I -c "$PY_UI" "$ROOT/bin/lib"
+scenario dream         "$ROOT/bin/heimdall-dream" --repo . run --date 2020-01-02
+scenario issues        env -u HEIMDALL_HOME python3 -I -c "$PY_ISSUES" "$ROOT/bin/lib"
+scenario attest        env -u HEIMDALL_HOME "$ROOT/bin/heimdall-attest" emit --repo . --id fixed --quiet
 
 # git's own folder comes with a repository that was unpacked, not cloned. "files": names hmd keeps there are links to files outside; "dirs": .git/info is a
 # link to a folder outside. (.gitignore is one too, which sends the team secret's rule to .git/info/exclude.)
@@ -115,6 +135,7 @@ git_repo() {
   for p in info/exclude heimdall-wip-count heimdall-pr-askpass.sh; do i=$((i+1)); echo ORIGINAL > "$O/s$i"; ln -sf "$O/s$i" "$R/.git/$p"; done
 }
 QUOTA="You've hit your session limit · resets 1pm (Asia/Calcutta)"
+PY_PR='import sys; sys.path.insert(0, sys.argv[1]); import issue_pr as r; r._write_scoped_exclude("."); r._ensure_push_askpass(".")'
 in_git() {  # $1 = writer name, rest = the command, run inside the repository
   local name="$1" kind; shift
   for kind in files dirs; do git_repo "$kind" "$name"; (cd "$R" && "$@") >"$T/said" 2>&1 </dev/null; ok "$name (links in .git: $kind)" 'untouched'; done
@@ -122,6 +143,7 @@ in_git() {  # $1 = writer name, rest = the command, run inside the repository
 in_git team-exclude    "$ROOT/bin/heimdall-team" new --force
 in_git quota-exclude   "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"
 in_git wip-count       "$ROOT/bin/heimdall-wip-commit" note
+in_git pr-exclude      python3 -I -c "$PY_PR" "$ROOT/bin/lib"
 # a worktree of a repository hmd set up is given a link to the hooks: not one that a branch can send elsewhere
 HOOKED="$T/hooked"; mkdir -p "$HOOKED" "$T/hooked-out"; git -C "$HOOKED" init -q; echo x > "$HOOKED/a.txt"; git -C "$HOOKED" add -A; git -C "$HOOKED" commit -qm init
 (cd "$HOOKED" && mkdir -p .heimdall/hooks && printf '#!/bin/sh\n' > .heimdall/hooks/pre-commit && chmod +x .heimdall/hooks/pre-commit; git config core.hooksPath .heimdall/hooks; git worktree add -q "$T/wt-linked"; git worktree add -q "$T/wt-plain"; rm -rf "$T/wt-linked/.heimdall"; ln -s "$T/hooked-out" "$T/wt-linked/.heimdall") >/dev/null 2>&1 </dev/null
@@ -175,7 +197,9 @@ done
 R="$T/own"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init; printf 'own-rule' > "$R/.git/info/exclude"; ln -s "$T/none" "$R/.gitignore"
 (cd "$R" && bash -c "$LAUNCH" "$ROOT/bin/heimdall"; "$ROOT/bin/heimdall-context-sync" on; "$ROOT/bin/heimdall-context-sync" sync; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-comprehend" comprehend .
   "$ROOT/bin/heimdall-presence-doctor" --status; "$ROOT/sentinels/hmd-gate-event.sh" deny demo 1 2; "$ROOT/bin/heimdall-wip-commit" note; "$ROOT/bin/heimdall-wip-commit" note
-  "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"; "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA") >"$T/said" 2>&1 </dev/null
+  "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"; "$ROOT/bin/heimdall-quota-resume" record --repo . --text "$QUOTA"
+  python3 -I -c "$PY_UI" "$ROOT/bin/lib"; "$ROOT/bin/heimdall-dream" --repo . run --date 2020-01-02; env -u HEIMDALL_HOME python3 -I -c "$PY_ISSUES" "$ROOT/bin/lib"
+  python3 -I -c "$PY_PR" "$ROOT/bin/lib"; python3 -I -c "$PY_PR" "$ROOT/bin/lib"; env -u HEIMDALL_HOME "$ROOT/bin/heimdall-attest" emit --repo . --id fixed --quiet) >"$T/said" 2>&1 </dev/null
 H="$R/.heimdall"
 ok "plain repo: a launch leaves CLAUDE.md and the record of its usage" 'grep -q "^# Project Conventions (managed by heimdall)" "$R/CLAUDE.md" && [ "$(jq -r .usage_available "$H/last-run-usage.json")" = false ]'
 ok "plain repo: the map of the project is written" 'jq -e .derivation "$H/context.json" >/dev/null'
@@ -184,7 +208,12 @@ ok "plain repo: the presence doctor makes the team file, 0600" '[ "$(jq -r .sour
 ok "plain repo: a gate leaves its verdict for the status line" '[ "$(jq -r "[.verdict,.passed,.total,.gate] | map(tostring) | join(\" \")" "$H/statusline.json")" = "deny 1 2 demo" ]'
 ok "plain repo: the edit count goes up" '[ "$(cat "$R/.git/heimdall-wip-count")" = 2 ]'
 ok "plain repo: the exclude file keeps its own last line, and has each rule once" \
-   '[ "$(head -1 "$R/.git/info/exclude")" = own-rule ] && [ "$(grep -c "QUOTA-STOP" "$R/.git/info/exclude")" = 2 ]'
+   '[ "$(head -1 "$R/.git/info/exclude")" = own-rule ] && [ "$(grep -c "QUOTA-STOP" "$R/.git/info/exclude")" = 2 ] && [ "$(grep -c "^node_modules/$" "$R/.git/info/exclude")" = 1 ]'
+ok "plain repo: the push helper can be run, by its owner only" '[ -x "$R/.git/heimdall-pr-askpass.sh" ] && [ -z "$(find "$R/.git/heimdall-pr-askpass.sh" -perm +077)" ]'
+ok "plain repo: the Control UI's stores are private and hold what was put there" \
+   '[ -f "$H/ui/dashboards/rev" ] && [ -f "$H/ui/dashboards/alerts.json" ] && [ "$(jq -c . "$H/ui/asks.json")" = "{\"stamps\":[1]}" ] && [ "$(ls "$H/ui/approvals" | grep -c "^p-.*json$")" = 1 ] && [ -z "$(find "$H/ui/dashboards" "$H/ui/approvals" "$H/ui/asks.json" -perm +077)" ] && [ -d "$H/ui/panels" ] && [ ! -e "$H/ui/panels/p1.json" ]'
+ok "plain repo: the unattended loops leave their files" \
+   '[ -s "$R/.planning/dream/2020-01-02.md" ] && jq -e .issues "$H/issues/queue.json" >/dev/null && [ "$(jq -r .issue_id "$H/issues/fix-briefs/i1.json")" = i1 ] && [ "$(cat "$H/issues/pr-bodies/i1.md")" = body ] && [ -f "$H/issues/pr-receipts/c1.md" ] && jq -e .commit "$H/attestations/fixed.json" >/dev/null'
 ok "plain repo: no temp file stays" '[ -z "$(find "$H" "$R/.planning" "$R/.git" -name "*tmp*" ! -path "*/objects/*")" ]'
 R="$T/plain"; mkdir -p "$R"; git -C "$R" init -q; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" commit -qm init
 (cd "$R" && "$ROOT/bin/heimdall-team" new --force && "$ROOT/bin/heimdall-journal" add COMMUNICATION s --body b --by tester \

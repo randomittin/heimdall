@@ -70,6 +70,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_nofollow_write  # writes into the clone's .git, never through a link
 import issue_queue  # piece (b); sibling on sys.path
 
 # the queue machine-state this piece marks on a gate-PASS issue (dossier §4/§6).
@@ -438,13 +439,11 @@ def _ensure_push_askpass(repo):
         if not os.path.isdir(gitdir):
             # a worktree / submodule points .git at a file; fall back to the repo root.
             gitdir = repo
-        path = os.path.join(gitdir, "heimdall-pr-askpass.sh")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(_ASKPASS_BODY)
-        os.chmod(path, 0o700)
+        # what is in that folder came with the clone: a link at the name is refused, not written through
+        hmd_nofollow_write.write(gitdir, "", "heimdall-pr-askpass.sh", _ASKPASS_BODY.encode("utf-8"), 0o700)
     except OSError:
         return None
-    return path
+    return os.path.join(gitdir, "heimdall-pr-askpass.sh")
 
 
 def _bot_push_env(repo, token):
@@ -539,7 +538,6 @@ def _write_scoped_exclude(repo):
         info_dir = _resolve_git_info_dir(repo)
         if not info_dir:
             return False
-        os.makedirs(info_dir, exist_ok=True)
         exclude_path = os.path.join(info_dir, "exclude")
         existing = ""
         if os.path.isfile(exclude_path):
@@ -547,12 +545,11 @@ def _write_scoped_exclude(repo):
                 existing = fh.read()
         if _COMMIT_EXCLUDE_MARKER in existing:
             return True  # already applied — idempotent, do not duplicate.
-        with open(exclude_path, "a", encoding="utf-8") as fh:
-            if existing and not existing.endswith("\n"):
-                fh.write("\n")
-            fh.write(_COMMIT_EXCLUDE_MARKER + "\n")
-            for pat in _COMMIT_EXCLUDE_PATTERNS:
-                fh.write(pat + "\n")
+        rules = "\n".join((_COMMIT_EXCLUDE_MARKER,) + tuple(_COMMIT_EXCLUDE_PATTERNS)) + "\n"
+        if existing and not existing.endswith("\n"):
+            rules = "\n" + rules
+        # neither the folder nor the file may be a link: refused, not written through
+        hmd_nofollow_write.append(os.path.dirname(info_dir), "info", "exclude", rules.encode("utf-8"), 0o666)
         return True
     except OSError:
         return False
@@ -994,21 +991,12 @@ def _write_receipt_file(record, body, repo):
     """Persist the rendered receipt body under the gitignored runtime home so the
     `gh pr comment --body-file` reads the exact receipt. Atomic write, mirroring the
     PR-body / queue-store discipline."""
-    home = issue_queue.heimdall_home(repo)
-    rc_dir = os.path.join(home, "issues", "pr-receipts")
-    os.makedirs(rc_dir, exist_ok=True)
+    rc_dir = os.path.join(issue_queue.heimdall_home(repo), "issues", "pr-receipts")
     stem = str(record.get("commit") or record.get("task") or "receipt")
     safe = (
         stem.replace(":", "_").replace("/", "_").replace("#", "_").replace(" ", "_")
     )
-    path = os.path.join(rc_dir, safe + ".md")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(body)
-        if not body.endswith("\n"):
-            fh.write("\n")
-    os.replace(tmp, path)
-    return path
+    return issue_queue.write_home_file(os.path.join(rc_dir, safe + ".md"), body if body.endswith("\n") else body + "\n", repo)
 
 
 def post_receipt(record, pr_ref, repo=None, gh_runner=None):
@@ -1056,19 +1044,10 @@ def post_receipt(record, pr_ref, repo=None, gh_runner=None):
 def _write_body_file(issue_id, body, repo):
     """Persist the rendered PR body under the gitignored runtime home so the
     runtime `gh pr create --body-file` reads the exact body the loop produced.
-    Atomic write (.tmp -> os.replace), mirroring the queue store discipline."""
-    home = issue_queue.heimdall_home(repo)
-    pr_dir = os.path.join(home, "issues", "pr-bodies")
-    os.makedirs(pr_dir, exist_ok=True)
+    Atomic write, mirroring the queue store discipline."""
+    pr_dir = os.path.join(issue_queue.heimdall_home(repo), "issues", "pr-bodies")
     safe = issue_id.replace(":", "_").replace("/", "_").replace("#", "_")
-    path = os.path.join(pr_dir, safe + ".md")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(body)
-        if not body.endswith("\n"):
-            fh.write("\n")
-    os.replace(tmp, path)
-    return path
+    return issue_queue.write_home_file(os.path.join(pr_dir, safe + ".md"), body if body.endswith("\n") else body + "\n", repo)
 
 
 # ── on_merged: the WRITE-BACK — the ONLY close/post path, HUMAN-triggered ──────

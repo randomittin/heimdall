@@ -43,7 +43,7 @@ READ-ONLY from the same store): the same rows and panels, but no confirmation co
 `hmd ui` has no route that creates, edits or removes a tile: its only POST routes are /api/send (the inbox) and /api/control, and a
 dashboard-request through /api/control is `caps-missing` (no phone caps on the direct route).
 
-STORE. <repo>/.heimdall/ui/dashboards/<dashboard_id>/<tile_id>.json (dir 0700, file 0600, `<id>.json.<pid>.tmp` -> os.replace, regular
+STORE. <repo>/.heimdall/ui/dashboards/<dashboard_id>/<tile_id>.json (dir 0700, file 0600, written by hmd_private_state, regular
 files only, never a symlink) is ONE tile definition; meta.json beside them holds the request ring, the generation queue and the
 day's count; `rev` is rewritten on every change (hmd-ui watches that one stat). Every writer holds the flock on `.lock`, so the relay
 client, the producer runtime and the confirmation CLI -- separate processes -- cannot lose each other's update. A tile file is
@@ -270,13 +270,20 @@ def parse_params(body):
 
 
 # -- the store ---------------------------------------------------------------------------------------------------
+STORE_REL = os.path.join(".heimdall", "ui", "dashboards")
+
+
 def store_dir(root):
-    return os.path.join(root, ".heimdall", "ui", "dashboards")
+    return os.path.join(root, STORE_REL)
 
 
-def _mkdir(path):
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
+def _private():
+    """bin/lib/hmd_private_state: every write of the store goes through it (0700 folders, 0600 files), never through a link: the
+    repository controls the way there."""
+    state = _sibling("hmd_private_state")
+    if state is None:
+        raise OSError("cannot reach the repository's state safely")
+    return state
 
 
 def _read_json(path, cap=262144):
@@ -298,23 +305,16 @@ def _read_json(path, cap=262144):
     return obj if isinstance(obj, dict) else None
 
 
-def _write_json(path, obj):
-    tmp = "%s.%d.tmp" % (path, os.getpid())
+def _write_json(root, below, obj):
+    """`obj` as <store>/<below>, whole or not at all; the folder is made when it is missing."""
     data = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+    folder, name = os.path.split(below)
+    _private().write(root, os.path.join(STORE_REL, folder), name, data)
 
 
 @contextlib.contextmanager
 def _locked(root):
-    d = store_dir(root)
-    _mkdir(d)
-    fd = os.open(os.path.join(d, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = _private().open_lockfile(root, STORE_REL, ".lock")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -324,7 +324,7 @@ def _locked(root):
 
 def _touch(root):
     """Bump the one file hmd-ui stats, so a change lands in the state within a poll, whichever process made it."""
-    _write_json(os.path.join(store_dir(root), "rev"), {"t": time.time_ns()})
+    _write_json(root, "rev", {"t": time.time_ns()})
 
 
 def _int(v):
@@ -352,8 +352,7 @@ def _read_tile(root, dashboard_id, tile_id):
 
 
 def _write_tile(root, tile):
-    _mkdir(os.path.join(store_dir(root), tile["dashboard_id"]))
-    _write_json(_tile_path(root, tile["dashboard_id"], tile["tile_id"]), tile)
+    _write_json(root, os.path.join(tile["dashboard_id"], tile["tile_id"] + ".json"), tile)
 
 
 def _all_tiles(root):
@@ -393,7 +392,7 @@ def _load_meta(root):
 
 def _save_meta(root, meta):
     meta = dict(meta, requests=meta["requests"][-REQUESTS_KEPT:])
-    _write_json(os.path.join(store_dir(root), "meta.json"), meta)
+    _write_json(root, "meta.json", meta)
     _touch(root)
 
 
@@ -470,7 +469,8 @@ def audit_event(root, op, tile_id, ok, detail, device="local", via="local"):
 
 def _alert_kit():
     """What dashboard_alerts needs of this module, as one namespace (so it never loads a second copy of the store)."""
-    return types.SimpleNamespace(store_dir=store_dir, read_json=_read_json, write_json=_write_json, mkdir=_mkdir, touch=_touch,
+    return types.SimpleNamespace(store_dir=store_dir, read_json=_read_json, write_json=_write_json, touch=_touch,
+                                 open_lock=lambda root, name: _private().open_lockfile(root, STORE_REL, name),
                                  find=_find, read_tile=_read_tile, enabled=enabled, audit=audit_event,
                                  take=_take, last_request_at=lambda root: _load_meta(root)["last_request_at"])
 

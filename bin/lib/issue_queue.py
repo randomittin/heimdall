@@ -109,6 +109,22 @@ def heimdall_home(repo=None):
     return os.path.join(base, ".heimdall")
 
 
+def write_home_file(path, text, repo=None):
+    """`path` := `text`, in one step (a temp file beside it, fsynced and renamed over it: a reader never sees half), and return it.
+    What is below the repository's own .heimdall is the repository's to arrange, so there nothing on the way may be a link
+    (hmd_nofollow_write refuses: an OSError, nothing written). A folder HEIMDALL_HOME or a caller names is the person's own word."""
+    folder, name = os.path.split(os.path.abspath(path))
+    root = _repo_root(repo or os.getcwd())
+    rel = os.path.relpath(folder, root)
+    parts = rel.split(os.sep)
+    if os.environ.get("HEIMDALL_HOME") or ".heimdall" not in parts or ".." in parts:
+        os.makedirs(folder, exist_ok=True)
+        root, rel = folder, ""
+    import hmd_nofollow_write  # here, not above: most importers (telemetry, for one) only ask for heimdall_home()
+    hmd_nofollow_write.write(root, rel, name, text.encode("utf-8"), 0o666)
+    return path
+
+
 def queue_path(repo=None):
     """Absolute path to the queue store JSON."""
     return os.path.join(heimdall_home(repo), "issues", "queue.json")
@@ -666,16 +682,9 @@ class IssueQueue:
         return data
 
     def save(self):
-        """Atomic write: temp file in the same dir, fsync, os.replace. Sorted keys
-        so the on-disk form is stable/diffable (persona_store discipline)."""
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self.data, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.path)
+        """Atomic write (write_home_file). Sorted keys so the on-disk form is
+        stable/diffable (persona_store discipline)."""
+        write_home_file(self.path, json.dumps(self.data, indent=2, sort_keys=True) + "\n", self.repo)
 
     # -- claim-state queries ---------------------------------------------------
 

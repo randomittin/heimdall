@@ -214,7 +214,6 @@ def default_fix_runner(issue, orient_result, repo):
     fixture runner (or a fake claude binary via HEIMDALL_CLAUDE_BIN) for hermetic runs."""
     home = os.environ.get("HEIMDALL_HOME") or os.path.join(repo, ".heimdall")
     brief_dir = os.path.join(home, "issues", "fix-briefs")
-    os.makedirs(brief_dir, exist_ok=True)
     safe = issue["id"].replace(":", "_").replace("/", "_").replace("#", "_")
     brief_path = os.path.join(brief_dir, safe + ".json")
     brief = {
@@ -224,11 +223,7 @@ def default_fix_runner(issue, orient_result, repo):
         "capsule_attached": orient_result.get("capsule_attached", False),
         "capsule_path": orient_result.get("capsule_path"),
     }
-    tmp = brief_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(brief, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, brief_path)
+    issue_queue.write_home_file(brief_path, json.dumps(brief, indent=2, sort_keys=True) + "\n", repo)
 
     fix_result = {"briefed": True, "brief_path": brief_path}
     # DRIVE THE ACTUAL FIX: the headless coder writes real edits into the workspace.

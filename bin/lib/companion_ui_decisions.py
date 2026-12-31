@@ -52,6 +52,7 @@ import math
 import os
 import re
 import secrets
+import sys
 import time
 
 APPROVALS_REL = os.path.join(".heimdall", "ui", "approvals")
@@ -105,12 +106,15 @@ def _approvals_dir(root):
 
 def _ensure_dir(root):
     """Create <root>/.heimdall/ui/approvals and force 0700 on it and on .heimdall/ui, on every
-    touch, so a directory that predates this (or a hostile umask) self-heals."""
-    d = _approvals_dir(root)
-    os.makedirs(d, exist_ok=True)
-    os.chmod(os.path.dirname(d), 0o700)
-    os.chmod(d, 0o700)
-    return d
+    touch, so a directory that predates this (or a hostile umask) self-heals. The repository controls the
+    way there: hmd_private_state walks it, and a link on it is an OSError with nothing made or changed."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import hmd_private_state
+    for rel in (os.path.dirname(APPROVALS_REL), APPROVALS_REL):
+        hmd_private_state.ensure_dir(root, rel)
+    return _approvals_dir(root)
 
 
 def _valid_id(value):
