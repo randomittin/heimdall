@@ -453,6 +453,8 @@ bin/lib/hmd_relay_approval.py
 bin/lib/hmd_relay_e2e.py
 bin/lib/hmd_relay_ws.py
 bin/lib/hmd_repo_checks.py
+bin/lib/hmd_repo_git.py
+bin/lib/hmd_repo_hooks_guard.py
 bin/lib/hmd_repo_receipt.py
 bin/lib/hmd_repo_trust.py
 bin/lib/hmd_repo_trust.sh
