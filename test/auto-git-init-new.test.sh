@@ -143,11 +143,18 @@ else
 fi
 
 # ── 2. Generic roots on launch (`hmd`) and `hmd init` ────────────────────────
+# 2b and 2c are two launches that must ask for the same folder name, and the name carries the minute. With the real clock the minute could change between
+# them, and then there was no collision to look at. So for these two the clock stands still, at a minute long past: a name that is not from it is noticed.
+HELD="20260228-2359"
+mkdir "$WORK/held"
+printf '#!/bin/sh\n[ "$*" = "+%%Y%%m%%d-%%H%%M" ] || exec "%s" "$@"\necho "%s"\n' "$(command -v date)" "$HELD" > "$WORK/held/date"
+chmod +x "$WORK/held/date"
+
 # Test ~/Downloads via `hmd` launch (short-circuit trace before claude)
 TRACE_DL="$WORK/trace.dl"
 PRE_DL="$WORK/preamble.dl"
 run_hmd_in "$FAKE_HOME/Downloads" \
-  env HEIMDALL_TRACE_ORDER="$TRACE_DL" "$TPLUG/bin/heimdall" "build a cli" >/dev/null 2>"$WORK/dl.err"
+  env PATH="$WORK/held:$TEST_PATH" HEIMDALL_TRACE_ORDER="$TRACE_DL" "$TPLUG/bin/heimdall" "build a cli" >/dev/null 2>"$WORK/dl.err"
 RC_DL=$?
 if [ "$RC_DL" -eq 0 ] && [ ! -e "$FAKE_HOME/Downloads/.git" ] && [ ! -e "$FAKE_HOME/Downloads/CLAUDE.md" ]; then
   ok "2a launch in ~/Downloads did NOT create .git or CLAUDE.md in ~/Downloads"
@@ -155,19 +162,19 @@ else
   bad "2a launch polluted ~/Downloads (rc=$RC_DL)" "$(ls -la "$FAKE_HOME/Downloads")"
 fi
 
-SUB1="$(find "$FAKE_HOME/Downloads" -maxdepth 1 -type d -name 'hmd-project-*' | head -n 1)"
+SUB1="$(find "$FAKE_HOME/Downloads" -maxdepth 1 -type d -name "hmd-project-$HELD")"
 if [ -n "$SUB1" ] && [ -d "$SUB1/.git" ] && [ -f "$SUB1/.heimdall/pending-rename" ]; then
   ok "2b launch in ~/Downloads created $(basename "$SUB1") with .git and .heimdall/pending-rename"
 else
-  bad "2b expected hmd-project-* with .git and .heimdall/pending-rename in ~/Downloads" "$(ls -la "$FAKE_HOME/Downloads")"
+  bad "2b expected hmd-project-$HELD with .git and .heimdall/pending-rename in ~/Downloads" "$(ls -la "$FAKE_HOME/Downloads")"
 fi
 
 # Collision test: running a second launch in ~/Downloads in the same minute creates -2 without clobbering
 TRACE_DL2="$WORK/trace.dl2"
 run_hmd_in "$FAKE_HOME/Downloads" \
-  env HEIMDALL_TRACE_ORDER="$TRACE_DL2" "$TPLUG/bin/heimdall" "second task" >/dev/null 2>"$WORK/dl2.err"
+  env PATH="$WORK/held:$TEST_PATH" HEIMDALL_TRACE_ORDER="$TRACE_DL2" "$TPLUG/bin/heimdall" "second task" >/dev/null 2>"$WORK/dl2.err"
 SUB_COUNT="$(find "$FAKE_HOME/Downloads" -maxdepth 1 -type d -name 'hmd-project-*' | wc -l | tr -d ' ')"
-SUB2="$(find "$FAKE_HOME/Downloads" -maxdepth 1 -type d -name 'hmd-project-*-2' | head -n 1)"
+SUB2="$(find "$FAKE_HOME/Downloads" -maxdepth 1 -type d -name "hmd-project-$HELD-2")"
 if [ "$SUB_COUNT" -eq 2 ] && [ -n "$SUB2" ] && [ -d "$SUB2/.git" ]; then
   ok "2c collision creates second folder $(basename "$SUB2") without clobbering first"
 else
