@@ -7,7 +7,7 @@
 05_receipt_round_trip	bin/lib/runhmd_receipt.py	s/os.O_EXCL, 0o600)/os.O_EXCL, 0o644)/	M05b-secret-key-world-readable
 05_receipt_round_trip	bin/lib/runhmd_attack.py	s/^    p.add_argument("--receipt", action="store_true")$/    p.add_argument("--receipt", action="store_true", dest="receipt_unused")/	M05c-receipt-flag-ignored
 06_init_a_repo_then_try_to_commit_a_stub	bin/lib/heimdall-stub-patterns.sh	s/^HEIMDALL_STUB_RE_TODO=.*$/HEIMDALL_STUB_RE_TODO='NEVER-MATCHES-xq7'/	M06a-stub-marker-pattern-never-matches
-06_init_a_repo_then_try_to_commit_a_stub	bin/heimdall-init	s/^git -C "$REPO" config core.hooksPath "$HOOKS_PATH"$/true/	M06b-init-never-wires-the-hooks
+06_init_a_repo_then_try_to_commit_a_stub	bin/heimdall-init	s/^if ! set_config core.hooksPath "$HOOKS_PATH"; then$/if false; then/	M06b-init-never-wires-the-hooks
 06_init_a_repo_then_try_to_commit_a_stub	bin/heimdall-init	s/318965969+runhmd/111111111+runhmd/	M06c-trailer-names-the-wrong-account
 01_install_on_a_clean_machine	install.sh	s#^  } >> "\$profile"$#  } >> /dev/null#	M01a-installer-never-writes-the-path-line
 01_install_on_a_clean_machine	install.sh	s#if ln -s "\$src" "\$dst" 2>/dev/null; then#if false; then#	M01b-entry-points-are-copies-not-symlinks
@@ -18,7 +18,7 @@
 07_push_blocked_until_checks_pass	bin/heimdall-precheck-bash	s/^        if \[ "\$PG_RC" = 0 \]; then$/        if true; then/	M07a-gate-lets-a-push-through-with-no-record
 07_push_blocked_until_checks_pass	bin/lib/hmd_repo_checks.py	s/stdin=subprocess.DEVNULL).returncode$/stdin=subprocess.DEVNULL).returncode * 0/	M07b-a-failing-check-is-recorded-as-passing
 11_start_and_join_a_team	bin/heimdall-team	s/^    write_team "\$SECRET" "join"$/    write_team "${SECRET}x" "join"/	M11a-join-stores-a-different-secret
-11_start_and_join_a_team	bin/heimdall-team	s/^os.chmod(path, 0o600)$/os.chmod(path, 0o644)/	M11b-team-secret-file-readable-by-everyone
+11_start_and_join_a_team	bin/heimdall-team	s/data.encode("utf-8"), 0o600)$/data.encode("utf-8"), 0o644)/	M11b-team-secret-file-readable-by-everyone
 09_resume_a_session	bin/heimdall	s/^      \*) _heimdall_resume_attach_bg "\${2:-}" ;;$/      *) true ;;/	M09a-resume-never-reattaches-a-background-session
 09_resume_a_session	bin/heimdall	s/^    "\${RESUME_TARGET\[@]}" \\$/    \\/	M09b-resume-forgets-to-continue-the-last-conversation
 10_update_lands_and_session_returns	bin/heimdall-autoupdate	s/^  if \[ "$vrc" -ne 0 \]; then$/  if false; then/	M10a-update-applied-without-checking-its-signature

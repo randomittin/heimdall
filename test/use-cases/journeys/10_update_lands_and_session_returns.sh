@@ -116,6 +116,9 @@ stop_if_red "there is no installed hmd to update"
 uc_run "$UC_HOME" "$UC_WORK" -- git init -q
 uc_run "$UC_HOME" "$UC_WORK" -- git config user.email dev@example.com
 uc_run "$UC_HOME" "$UC_WORK" -- git config user.name Dev
+# …and they have accepted Claude Code's trust dialog for it, which hmd takes as the yes to wire its hooks here (journey 09 does the same)
+TRUSTED="$([ -s "$UC_HOME/.claude.json" ] && cat "$UC_HOME/.claude.json" || echo '{}')"
+jq --arg p "$(cd "$UC_WORK" && pwd -P)" '.projects[$p].hasTrustDialogAccepted = true' <<<"$TRUSTED" > "$UC_HOME/.claude.json" || uc_fatal "could not record the trust answer"
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------- the release
 # a local snapshot of the next version: the tree under test with the version bumped, tagged. The signed installer is the real install.sh, signed by a throwaway key.
