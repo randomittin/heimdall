@@ -461,6 +461,18 @@ suite_timeout() {
     # app-pair-confirm: python cases drive real relay/pair flows (user 318s + sys 197s of CPU). Measured 2026-12-23:
     # 286s SOLO (10 passed, 0 failed) at load ~24, so the 300 budget timed it out in the parallel run; 900 = ~3x.
     app-pair-confirm.test.sh)        override=900 ;;
+    # heimdall-app: dozens of real `hmd app connect`, status and disconnect runs, with a real bin/heimdall-ui for every scenario
+    # that goes online, started and waited for until it listens or is gone, one after another. Measured 2027-01-02 (M5 Pro):
+    # 177s SOLO (320 passed, 0 failed) at load ~15, 3s short of the default, so any sibling suite can end it; 450 = ~2.5x.
+    heimdall-app.test.sh)            override=450 ;;
+    # heimdall-push-gate-per-repo: the real Bash hook once per push command and kind of repository, and every command of its
+    # corpus run by a real bash and a real zsh as well, with a git that records where it was started. Measured 2027-01-02
+    # (M5 Pro): 164s SOLO (767 passed, 0 failed) at load ~15; 450 = ~2.7x.
+    heimdall-push-gate-per-repo.test.sh) override=450 ;;
+    # reinstall-keeps-state: local clones, installs, updates and reinstalls, many of them stopped halfway and run again, one
+    # after another. Measured 2027-01-02 (M5 Pro): 178s SOLO (520 passed, 0 failed; user 53s + sys 67s of CPU) at load 20-28,
+    # and the default ended it at 182s in a parallel run of the same day; 450 = ~2.5x.
+    reinstall-keeps-state.test.sh)   override=450 ;;
   esac
   [ "$override" -gt "$TIMEOUT" ] && { echo "$override"; return 0; }
   echo "$TIMEOUT"
