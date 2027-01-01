@@ -204,6 +204,9 @@ esac
 #      the command is about, by `git -C`, a `cd` before it or the folder it is run in, has been settled the same way and that failed. The deny names the repository and `hmd trust`. bin/lib/hmd_repo_hooks_guard.py is the one definition
 #      (its docstring has the rule and what it cannot see). A trusted repository, a core.hooksPath of the person's own and a plain clone are not held. FAILS CLOSED for the folder the session is in: when the check cannot finish, git's
 #      own answer there decides. No operator switch: `hmd trust` is the switch. Proof: test/repo-hooks-guard.test.sh.
+#  13. A STAGED SCAN THAT COULD NOT LOOK (2027-01-02). bin/secret-scan exits 1 when it found something; any other failure means that it could not look. The commit is denied
+#      either way, but the historical message, "secret detected ... Remove it", sent the reader looking for a key that may not exist. After any exit but 1 the deny now says that
+#      the scan could not run, why (the scan's own words) and what to do. The deny for a finding is unchanged. Proof: test/heimdall-precheck-bash.test.sh, case 30.
 deny() { printf '%s' "$1"; printf '%s\n' "$1" >&2; exit 2; }
 
 INPUT=$(cat)
@@ -307,11 +310,15 @@ if [ -x "$GITGUARD" ] && printf '%s\n' "$CMD" | grep -qE '(^|[;&|]|[[:space:]])g
 fi
 if printf '%s\n' "$CMD" | grep -qE '(^|[;&|]\s*)git\s+commit'; then
   if [ -x "$SCAN" ]; then
-    if ! OUT=$("$SCAN" 2>&1); then
-      ESC=$(printf '%s' "$OUT" | jq -Rsa . | sed -e 's/^"//' -e 's/"$//')
-      deny "$(printf '{"error": "BLOCKED: secret detected in staged changes by gitleaks. A credential must never enter history. Remove it from the staged diff before committing. --- %s"}' "$ESC")"
-    else
+    if OUT=$("$SCAN" 2>&1); then
       printf '%s\n' "$OUT" >&2
+    else
+      GP_SCAN_RC=$?
+      ESC=$(printf '%s' "$OUT" | jq -Rsa . | sed -e 's/^"//' -e 's/"$//')
+      case $GP_SCAN_RC in
+        1) deny "$(printf '{"error": "BLOCKED: secret detected in staged changes by gitleaks. A credential must never enter history. Remove it from the staged diff before committing. --- %s"}' "$ESC")" ;;
+        *) deny "$(printf '{"error": "BLOCKED: the staged changes could not be scanned for secrets, so this commit has to wait. No secret was found and none was ruled out: there is nothing to take out of the diff. Fix the cause given below, then commit again. If it names hmd trust, that is for the person to decide, in a terminal. --- secret-scan (exit %s): %s"}' "$GP_SCAN_RC" "$ESC")" ;;
+      esac
     fi
   fi
 fi

@@ -602,8 +602,10 @@ EOF
       printf "  %b%bPASS%b %b— secret-scan re-checked the fixed wave: clean. Bifröst open.%b\n" "$G" "$B" "$R" "$D" "$R"
     else
       # The fixed wave should clear; if the local scanner still objects, do NOT
-      # fake a pass — surface the real verdict.
-      printf "\n  %b⚠%b %bsecret-scan still flags the fixed wave%b %b(exit %s):%b\n" "$W" "$R" "$B" "$R" "$D" "$refix_rc" "$R"
+      # fake a pass — surface the real verdict. Only 1 is a finding.
+      local refix_verdict="still flags"
+      [ "$refix_rc" -eq 1 ] || refix_verdict="could not check"
+      printf "\n  %b⚠%b %bsecret-scan %s the fixed wave%b %b(exit %s):%b\n" "$W" "$R" "$B" "$refix_verdict" "$R" "$D" "$refix_rc" "$R"
       printf '%s\n' "$scan_out" | sed 's/^/    /'
     fi
   fi
@@ -615,7 +617,7 @@ EOF
   if [ -x "$CARD_BIN" ]; then
     "$CARD_BIN" "$city_dir" 2>/dev/null || true
   fi
-  if [ "$scan_rc" -eq 1 ]; then
+  if [ "$scan_rc" -eq 1 ] && [ "$refix_rc" -eq 0 ]; then
     printf "\n  %bThe catch:%b %bone wave shipped a credential; secret-scan barred it,%b\n" "$B" "$R" "$D" "$R"
     printf "  %bthe fix wave loaded it from the environment, the gate re-passed.%b\n" "$D" "$R"
     printf "  %bThat deny → fix → pass is what a green-only demo can never show.%b\n" "$D" "$R"

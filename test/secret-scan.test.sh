@@ -144,6 +144,11 @@ installed partial; rm "$W/partial/bin/lib/hmd_repo_git.py"      # git then does 
 arc partial
 want    "when the check could not look, the demo says so" said "nothing could be scanned"
 wantnot "and shows no catch" grep -qE "DENIAL|caught|barred" "$W/said"
+installed later; mv "$W/later/bin/secret-scan" "$W/later/bin/real-scan"      # the first scan finds the key, the second one cannot look
+printf '#!/bin/sh\n"${0%%/*}/real-scan" "$@"; rc=$?; rm -f "${0%%/*}/lib/hmd_repo_git.py"; exit $rc\n' > "$W/later/bin/secret-scan"; chmod +x "$W/later/bin/secret-scan"
+arc later
+want    "when the fixed wave could not be checked, the demo says that, and why" eval 'said "could not check the fixed wave" && said "nothing could be scanned"'
+wantnot "and neither that the key is still there nor that the gate passed" grep -qE "still flags|re-passed" "$W/said"
 
 echo
 echo "secret-scan: $PASS passed, $FAIL failed"
