@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# test/secret-scan.test.sh: bin/secret-scan, the check of what is staged before a commit. A key is refused, a clean change passes, and a check that could not look
-# at anything is not a pass. The same in an installed copy, which holds only the files release/runtime-files.txt names.
+# test/secret-scan.test.sh: bin/secret-scan, the check of what is staged before a commit. A key is refused, whatever folder the commit is made from and whatever the
+# file's attributes say, a clean change passes, and a check that could not look at everything is not a pass. The same in an installed copy, which holds only the files
+# release/runtime-files.txt names.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -29,6 +30,76 @@ for hmd in "$ROOT" "$W/copy"; do
   scan "$hmd" clean
   want    "a clean change passes" test "$RC" = 0
 done
+
+echo "== every staged file is looked at, from any folder and whatever its attributes say =="
+mkdir "$W/planted/sub"; scan "$ROOT" planted/sub
+want    "from a folder further down the key at the top is found" test "$RC" = 1
+staged ruled "x = 1"; mkdir "$W/ruled/sub"; printf 'HOUSE-RULE\n' > "$W/ruled/sub/a.txt"
+printf "[[rules]]\nid = 'house'\nregex = 'HOUSE-[A-Z]+'\n" > "$W/ruled/.gitleaks.toml"; git -C "$W/ruled" add .
+scan "$ROOT" ruled/sub
+want    "and the .gitleaks.toml at the top counts there too" test "$RC" = 1
+marked() { # marked NAME ATTRIBUTES [FILE]: a repository with the key in a file that has these attributes
+  staged "$1" "STRIPE_KEY = \"$KEY\""; printf '*.py %s\n' "$2" > "$W/$1/${3:-.gitattributes}"
+}
+marked nodiff -diff; marked binary binary; marked private -diff .git/info/attributes
+marked driver diff=x; git -C "$W/driver" config diff.x.binary true
+marked converted diff=x; git -C "$W/converted" config diff.x.textconv true; trust_repo "$W/converted"      # `true` prints nothing. Without the yes git would not run it.
+staged rewritten x; printf 'a\0b\n' > "$W/rewritten/config.py"; git -C "$W/rewritten" add .; git -C "$W/rewritten" commit -q -m one
+staged rewritten "STRIPE_KEY = \"$KEY\""      # git shows no lines of a file that was a binary before
+staged coloured "STRIPE_KEY = \"$KEY\""; git -C "$W/coloured" config color.ui always
+staged lowered "STRIPE_KEY = \"$KEY\""; git -C "$W/lowered" config core.bigFileThreshold 1      # every file is too large to compare
+for way in nodiff binary private driver converted rewritten coloured lowered; do
+  scan "$ROOT" "$way"
+  want  "the key is found ($way)" test "$RC" = 1
+done
+marked moved -diff; git -C "$W/moved" commit -q -m one; git -C "$W/moved" mv config.py settings.py
+scan "$ROOT" moved
+want    "a file that was only moved has no new key" test "$RC" = 0
+
+echo "== a real binary is left out, as before =="
+staged program "x = 1"; printf '\0%s\n' "$KEY" > "$W/program/a.dat"; git -C "$W/program" add .      # not .png or .bin: gitleaks skips those by their name
+scan "$ROOT" program
+want    "without an attribute" test "$RC" = 0
+printf '*.dat binary\n' > "$W/program/.gitattributes"; scan "$ROOT" program
+want    "and with one" test "$RC" = 0
+staged sealed "x = 1"; printf '\0GITCRYPT\0x\n' > "$W/sealed/prod.env"; printf '*.env diff=c\n' > "$W/sealed/.gitattributes"; git -C "$W/sealed" add .
+printf '#!/bin/sh\necho "STRIPE_KEY = \\"%s\\""\n' "$KEY" > "$W/unseal"; chmod +x "$W/unseal"; git -C "$W/sealed" config diff.c.textconv "$W/unseal"; trust_repo "$W/sealed"
+want    "(git diff shows an encrypted file in the clear)" eval 'git -C "$W/sealed" diff --staged | grep -q STRIPE_KEY'
+scan "$ROOT" sealed
+want    "what is encrypted in the commit is no key in the clear" test "$RC" = 0
+mkdir "$W/giant"      # a git with a staged file of 600 MB: git takes that for a binary as well, and gitleaks would need minutes and gigabytes for it
+printf '#!/bin/sh\n[ "$1 $2" != "cat-file --batch" ] || { read -r blob; echo "$blob blob 600000000"; head -c 8000 /dev/zero | tr "\\0" a; exec cat > /dev/null; }\nexec "%s" "$@"\n' \
+  "$(command -v git)" > "$W/giant/git"; chmod +x "$W/giant/git"
+PATH="$W/giant:$PATH" scan "$ROOT" nodiff
+want    "a file of more than 512 MB is one too" test "$RC" = 0
+
+echo "== a large commit takes no git command per file =="
+git init -q "$W/large"; printf '*.py -diff\n*.bin binary\n' > "$W/large/.gitattributes"
+for ((n = 0; n < 300; n++)); do printf 'x = %s\n' "$n" > "$W/large/$n.py"; printf '\0%s' "$n" > "$W/large/$n.bin"; done
+{ printf '\0'; head -c 2000000 /dev/urandom; } > "$W/large/00.bin"; printf 'STRIPE_KEY = "%s"\n' "$KEY" > "$W/large/299.py"; git -C "$W/large" add .
+mkdir "$W/counting"; printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$W/gits" "$(command -v git)" > "$W/counting/git"; chmod +x "$W/counting/git"
+PATH="$W/counting:$PATH" scan "$ROOT" large
+want    "the key in one of 600 files is found" test "$RC" = 1
+want    "with fewer than 30 of them" test "$(wc -l < "$W/gits")" -lt 30
+
+echo "== what gitleaks was not shown is not a pass =="
+mkdir "$W/halfway" "$W/own"
+printf '#!/bin/sh\ncase " $* " in *" --text "*) echo "it broke off" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$W/halfway/git"
+printf '#!/bin/sh\nexit 0\n' > "$W/own/gitleaks"; chmod +x "$W/halfway/git" "$W/own/gitleaks"
+PATH="$W/halfway:$PATH" scan "$ROOT" nodiff
+want    "git fails halfway: refused, with what git said" eval '[ "$RC" = 2 ] && said "it broke off"'
+wantnot "and no key is claimed to be found" grep -q "detected a secret" "$W/said"
+PATH="$W/own:$PATH" scan "$ROOT" nodiff
+want    "a gitleaks with a git of its own: refused when there is a file which that git does not show" test "$RC" = 2
+PATH="$W/own:$PATH" scan "$ROOT" clean
+want    "and believed otherwise" test "$RC" = 0
+TMPDIR="$W/none" scan "$ROOT" nodiff
+want    "that TMPDIR names no folder does not keep it from looking" test "$RC" = 1
+mkdir "$W/older"; printf '#!/bin/sh\n[ "$1" = stdin ] || exit 1\nexec "%s" "$@"\n' "$(command -v gitleaks)" > "$W/older/gitleaks"; chmod +x "$W/older/gitleaks"
+PATH="$W/older:$PATH" scan "$ROOT" nodiff
+want    "a gitleaks that only reads what it is handed gets the same: the key is found" test "$RC" = 1
+PATH="$W/halfway:$W/older:$PATH" scan "$ROOT" nodiff
+want    "and git failing halfway is refused there too" eval '[ "$RC" = 2 ] && said "it broke off"'
 
 echo "== when git does not say what is staged =="
 staged held "STRIPE_KEY = \"$KEY\""
