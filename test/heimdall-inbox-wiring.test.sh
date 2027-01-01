@@ -12,9 +12,11 @@
 # hooks.metadata.json sidecar entries. Exit 0 = every proof holds.
 
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
+export HEIMDALL_HOME="$(mktemp -d)"   # scratch key for the sealed fixtures
 HEIMDALL="$REPO/bin/heimdall"
 HOOKS_TOOL="$REPO/bin/heimdall-hooks"
 HOOKS_JSON="$REPO/hooks/hooks.json"
@@ -166,7 +168,7 @@ PAYLOAD='{"session_id":"s1","transcript_path":"","cwd":"'"$D"'","hook_event_name
 # The message lands 3s in -- long enough that a slow hook start cannot beat it
 # and make a hook that never waits look like one that did. HMD_INBOX_WAIT_S=20
 # only bounds a broken run (the real default with a companion is 300).
-( sleep 3; printf '{"id":"w1","ts":1,"text":"idle hello from phone","source":"test"}\n' >> "$D/.heimdall/ui/inbox.jsonl" ) &
+( sleep 3; printf '{"id":"w1","ts":1,"text":"idle hello from phone","source":"test"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$D" >> "$D/.heimdall/ui/inbox.jsonl" ) &
 BGPID=$!
 START=$(date +%s)
 OUT="$(printf '%s' "$PAYLOAD" | CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$D" HMD_INBOX_WAIT_S=20 bash -c "$STOP_CMD" 2>&1)"
@@ -285,7 +287,7 @@ for PAIR in "PreToolUse $PRE_ID" "PostToolUse $POST_ID"; do
   EV="${PAIR%% *}"; ID="${PAIR##* }"
   CMD="$(cmd_of "$EV" "$ID")"
   D="$(make_project)"
-  printf '{"id":"d1","ts":1,"text":"queued behind a switch","source":"test"}\n' > "$D/.heimdall/ui/inbox.jsonl"
+  printf '{"id":"d1","ts":1,"text":"queued behind a switch","source":"test"}\n' | HEIMDALL_HOME="$TMPHOME" python3 -I "$REPO/test/lib/seal-line.py" "$D" > "$D/.heimdall/ui/inbox.jsonl"
   printf '%s\n' "$ID" > "$TMPHOME/hooks-disabled"
   OUT="$(tool_event "$EV" "$D" | HEIMDALL_HOME="$TMPHOME" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$D" CLAUDE_CODE_ENTRYPOINT=cli bash -c "$CMD" 2>&1)"
   RC=$?
@@ -372,7 +374,7 @@ for PAIR in "PreToolUse $PRE_ID" "PostToolUse $POST_ID"; do
   EV="${PAIR%% *}"; ID="${PAIR##* }"
   CMD="$(cmd_of "$EV" "$ID")"
   D="$(make_project)"
-  printf '{"id":"w1","ts":1,"text":"wired hello from phone","source":"test"}\n' > "$D/.heimdall/ui/inbox.jsonl"
+  printf '{"id":"w1","ts":1,"text":"wired hello from phone","source":"test"}\n' | HEIMDALL_HOME="$HOMEDIR" python3 -I "$REPO/test/lib/seal-line.py" "$D" > "$D/.heimdall/ui/inbox.jsonl"
   OUT="$(tool_event "$EV" "$D" | HEIMDALL_HOME="$HOMEDIR" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$D" CLAUDE_CODE_ENTRYPOINT=sdk-cli bash -c "$CMD" 2>&1)"
   [ -z "$OUT" ] && grep -q "wired hello from phone" "$D/.heimdall/ui/inbox.jsonl" && ok "$EV: a headless session (CLAUDE_CODE_ENTRYPOINT=sdk-cli) neither receives nor pops it" || bad "$EV: headless session consumed it: $OUT"
   OUT="$(tool_event "$EV" "$D" | HEIMDALL_HOME="$HOMEDIR" CLAUDE_PLUGIN_ROOT="$REPO" CLAUDE_PROJECT_DIR="$D" CLAUDE_CODE_ENTRYPOINT=cli bash -c "$CMD" 2>&1)"

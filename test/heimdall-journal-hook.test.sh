@@ -29,6 +29,7 @@
 #      `journal: [X] journal: [X] ...` subject appears, and the next real commit
 #      is still journaled.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
@@ -69,6 +70,7 @@ mkdir -p "$PLUGIN/bin" "$PROJECT"
 
 cp "$REPO_ROOT/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal-hook"
 cp "$REPO_ROOT/bin/heimdall-journal" "$PLUGIN/bin/heimdall-journal"
+mkdir -p "$PLUGIN/bin/lib" && cp "$REPO_ROOT"/bin/lib/{hmd_nofollow_write,hmd_repo_git,hmd_worktree_trust}.py "$REPO_ROOT"/bin/lib/hmd_repo_trust.* "$PLUGIN/bin/lib/"   # the journal writes through the first and asks the others before it commits
 chmod +x "$PLUGIN/bin/heimdall-journal-hook" "$PLUGIN/bin/heimdall-journal"
 
 git -C "$PROJECT" init -q
@@ -146,6 +148,8 @@ git -C "$CHAIN" config user.name "Sandbox"
 echo "seed" > "$CHAIN/seed.txt"
 git -C "$CHAIN" add seed.txt
 git -C "$CHAIN" commit -q -m "chore: seed"
+# shellcheck source=test/lib/trust-repo.sh
+. "$SELF_DIR/lib/trust-repo.sh"; trust_repo "$CHAIN"   # the entry is committed only in a repository with the person's yes
 echo "release" > "$CHAIN/release.txt"
 git -C "$CHAIN" add release.txt
 git -C "$CHAIN" commit -q -m "chore(release): v9.9.9"

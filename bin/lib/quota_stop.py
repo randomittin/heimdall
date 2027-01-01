@@ -107,6 +107,10 @@ CLI (invoked by bin/heimdall-quota-resume; also directly unit-testable)
                 and `claude-code` name the same backend), any other backend
                 needs its own `source`/`backend` stamp.
                 exit 0=quota+resolved 1=anything else
+    quotable    a QUOTA-STOP.json record (--file) as lines a shell can read and
+                print: quotable_lines() below. A record that is missing or not
+                safe to read gives the same lines with nothing in them.
+                exit 0
 
 Nothing the CLI commands above do touches git, the filesystem (beyond reading
 --file), or the network: pure text in, JSON out. The library helpers the wakers
@@ -462,8 +466,12 @@ def state_file_tracked_reason(repo_dir, timeout_s=5):
     Read-only: the index is never touched, so a tracked record stays tracked and is simply never woken from.
     """
     import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import hmd_repo_git
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = hmd_repo_git.reading({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
     env["LC_ALL"] = "C"
     argv = ["git", "-c", "core.fsmonitor=false", "-C", repo_dir, "ls-files", "--error-unmatch", "--", ":(icase).planning/QUOTA-STOP.json"]
     try:
@@ -1051,6 +1059,9 @@ def _cli(argv):
     pd.add_argument("--now", dest="now_epoch", default=None)
     pd.add_argument("--skew", dest="skew", type=int, default=DEFAULT_SKEW_SECONDS)
 
+    pq = sub.add_parser("quotable")
+    pq.add_argument("--file", required=True)
+
     ptr = sub.add_parser("transcript-record")
     ptr.add_argument("--text", default=None)
     ptr.add_argument("--file", default=None)
@@ -1132,6 +1143,10 @@ def _cli(argv):
         print(json.dumps(found, sort_keys=True))
         return 0
 
+    if args.cmd == "quotable":
+        print("\n".join(quotable_lines(safe_read_json(args.file)[0])))
+        return 0
+
     if args.cmd == "rate-limits":
         import os
         rl_path = args.file
@@ -1187,6 +1202,25 @@ def quote_record(rec):
         "reset_tz": quota_field(rec.get("reset_tz"), QUOTA_TZ_RE),
         "files": names,
     }
+
+
+QUOTA_STATES = ("waiting", "auto_woken", "cleared")
+
+
+def quotable_lines(rec):
+    """quote_record for a shell: one field per line, always these and in this order: status, reset_epoch, branch, head, base, ahead,
+    uncommitted, reset_local, reset_tz, "1" for an ephemeral worktree, when it was cleared or woken, why the reset time could not be
+    read (quote_text). reset_epoch is digits, and empty unless the record is resolved: the caller calculates with it, and a shell runs
+    what it finds in an expression."""
+    rec = rec if isinstance(rec, dict) else {}
+    said = quote_record(rec)
+    status = rec.get("status") if rec.get("status") in QUOTA_STATES else "unknown"
+    epoch = rec.get("reset_epoch") if rec.get("resolved") is True else None
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not 0 < epoch < 10 ** 11:
+        epoch = ""
+    when = quota_field(rec.get("cleared_at" if status == "cleared" else "auto_woken_at"), QUOTA_RESET_RE, "unknown")
+    return [status, str(int(epoch)) if epoch else "", said["branch"], said["head"], said["base"], str(said["ahead"]), str(said["uncommitted"]),
+            said["reset_local"], said["reset_tz"], "1" if rec.get("worktree_ephemeral") is True else "", when, quote_text(rec.get("resolve_error"), 160)]
 
 
 # A subagent registry row ($HEIMDALL_HOME/agy-subagents/*.json) is hmd's own record, not the checkout's, and its description and prompt are

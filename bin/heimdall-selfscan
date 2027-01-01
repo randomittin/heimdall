@@ -27,9 +27,8 @@
 #      because a gate that read nothing certifies nothing.
 #   2. IDENTITIES — the author AND committer email of every commit on every ref
 #      (`git log --all --format='%ae%n%ce'`) must be a subset of the allowlist
-#      {rj@runheimdall.dev, noreply@anthropic.com, rj@superpe.in}. Any other
-#      identity is a hard fail: an unrecognized author/committer in history must
-#      not leave the box.
+#      (ALLOWED_IDENTITIES below). Any other identity is a hard fail: an
+#      unrecognized author/committer in history must not leave the box.
 #
 # Why this exists: the existing bin/secret-scan guards the STAGED diff at commit
 # time and the push RANGE — but agents (and humans) commit with `--no-verify`,
@@ -110,9 +109,17 @@ set -euo pipefail
 # bin/heimdall-check-identities; proof 9 of test/heimdall-id-guard.test.sh fails
 # if the two lists differ.
 # rj@superpe.in: imported hmdapp relay history (merge eb5360e4), operator approved 2026-10-03.
+# 13771400+randomittin@users.noreply.github.com: the owner's GitHub noreply address, on the owner's commits since 2026-12-28, operator approved 2027-01-01.
+# therishabh16@gmail.com: the author GitHub puts on merge commits made with the owner's account, operator approved 2027-01-01.
+# noreply@github.com: GitHub itself, the committer of those merge commits, operator approved 2027-01-01.
+# dev@example.com: a placeholder on 25 published commits of 2026-12-28, operator approved 2027-01-01.
 ALLOWED_IDENTITIES="rj@runheimdall.dev
 noreply@anthropic.com
-rj@superpe.in"
+rj@superpe.in
+13771400+randomittin@users.noreply.github.com
+therishabh16@gmail.com
+noreply@github.com
+dev@example.com"
 
 # --- per-sub-gate evidence -------------------------------------------------
 # Print one sub-gate's verdict THE MOMENT that gate concludes, so the record of

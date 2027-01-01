@@ -57,11 +57,22 @@ stdlib only. Nothing here raises: every entry point degrades to the empty/least-
 answer so the statusline can never crash, hang, or blank the line.
 """
 
+import importlib.util
 import json
 import os
 import time
 
+# the reader of files a repository may have put there; by path, like hmd_gauge loads hmd_termcaps
+_ledger = importlib.util.spec_from_file_location(
+    "hmd_ledger", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hmd_ledger.py"))
+LEDGER = importlib.util.module_from_spec(_ledger)
+_ledger.loader.exec_module(LEDGER)
+
 # ── tunables ─────────────────────────────────────────────────────────────────────
+# The most bytes read of the wall cache. A person takes about 230, and the roster of a busy
+# monorepo has a few thousand of them.
+WALL_LIMIT = 1024 * 1024
+
 # The wall cache holds the SLOW tiers (git history + the GitHub collaborator list), which
 # move on the scale of hours. 15 minutes keeps it warm without ever forking per prompt; the
 # fast tier (presence) is re-decided live on every render and is NOT bounded by this.
@@ -111,8 +122,8 @@ def read_wall(repo, path=None):
     everyone else.
     """
     try:
-        with open(path or wall_cache_path(repo)) as f:
-            raw = json.load(f)
+        # numbers as _num() wants them; python before 3.11 takes seconds over an int of a million digits
+        raw = LEDGER.load_json(LEDGER.read_file(repo or ".", path or wall_cache_path(repo), WALL_LIMIT), parse_int=float)
     except Exception:
         return []
     if not isinstance(raw, list):

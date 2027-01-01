@@ -292,6 +292,7 @@ else
 fi
 
 git -C "$TARGET" init -q || abandon "git init"
+hmd_repo_trust_new "$TARGET"
 
 if [ "$IS_DEFAULT" -eq 1 ]; then
   hmd_mark_pending_rename "$TARGET" "$(basename "$TARGET")" || true

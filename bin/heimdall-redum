@@ -30,6 +30,8 @@
 #   2  usage error.
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 BINDIR="$(dirname "$SELF")"
@@ -88,7 +90,7 @@ fi
 # pre_files  = every tracked source file at BASE (the pre-build / pre-change repo).
 # changed_files = the working-tree-vs-BASE added/modified/renamed source files.
 build_file_maps() {
-  REPO="$REPO" BASE="$BASE" "$PY" - <<'PYEOF'
+  REPO="$REPO" BASE="$BASE" "$PY" -I - <<'PYEOF'
 import json, os, subprocess
 
 repo = os.environ["REPO"]
@@ -164,6 +166,7 @@ if [ "$SUB" = "factor" ]; then
   build_file_maps > "$MAPS_TMP"
   TASK="$TASK" WANT_KINDS="$WANT_KINDS" REDUM_LIB="$REDUM_LIB" \
   "$PY" - "$MAPS_TMP" <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["REDUM_LIB"]))
 import redum
@@ -212,6 +215,7 @@ if [ "$SUB" = "gate" ]; then
   set +e
   REDUM_LIB="$REDUM_LIB" FLOOR="$FLOOR" POLICY="$POLICY" \
   "$PY" - "$REC_FILE" "$MAPS_TMP" <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.environ["REDUM_LIB"]))
 import redum

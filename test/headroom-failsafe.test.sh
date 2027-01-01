@@ -40,6 +40,7 @@
 # parent then reads those names back from files, never from its own scope.
 # shellcheck disable=SC2030,SC2031
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -493,6 +494,7 @@ echo "RAN url=${ANTHROPIC_BASE_URL:-unset}" >> "${ROUTE_TOOL_LOG:?}"
 exit 0
 EOSH
 chmod +x "$TMP/route-bin/heimdall-fallback" "$TMP/route-bin/claude"
+cp "$ROOT/bin/heimdall-route" "$TMP/route-bin/heimdall-route"; ln -s "$ROOT/bin/lib" "$TMP/route-bin/lib"   # it asks the heimdall-fallback beside it, no other
 
 run_route() { # run_route <tag> <port> [VAR=val ...]  ->  $RROUTE_RC, $TMP/r-<tag>.{err,log}
   local tag="$1" port="$2"; shift 2
@@ -503,7 +505,7 @@ run_route() { # run_route <tag> <port> [VAR=val ...]  ->  $RROUTE_RC, $TMP/r-<ta
       FAKE_START_LOG="$TMP/start-r$tag.log" ROUTE_TOOL_LOG="$TMP/r-$tag.log" \
       LAUNCHCTL="$LC_SHIM" HEIMDALL_LAUNCH_AGENTS_DIR="$TMP/la-r$tag" \
       LC_CALLS="$TMP/lc-r$tag.calls" LC_SPAWN_LOG="$TMP/lcs-r$tag.log" LC_LOADED="$TMP/lc-r$tag.loaded" \
-      "$@" "$ROOT/bin/heimdall-route" claude --version ) >"$TMP/r-$tag.out" 2>"$TMP/r-$tag.err"
+      "$@" "$TMP/route-bin/heimdall-route" claude --version ) >"$TMP/r-$tag.out" 2>"$TMP/r-$tag.err"
   RROUTE_RC=$?
 }
 

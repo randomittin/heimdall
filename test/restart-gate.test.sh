@@ -487,7 +487,7 @@ cp "$GATE" "$MUT/bin/heimdall-restart-gate"
 mutant() {  # mutant <name> <sed expression> <expected output of the intact gate> [verdict args]; MUT_OF picks the file under bin/lib that is broken
   local name="$1" expr="$2" want="$3" of="${MUT_OF:-hmd_restart_gate.py}" f
   shift 3
-  for f in hmd_restart_gate.py hmd_git_watcher.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$MUT/bin/lib/$f"; done
+  for f in hmd_restart_gate.py hmd_git_watcher.py hmd_sweep_guard.py hmd_kill_guard.py hmd_repo_git.py hmd_repo_trust.py hmd_worktree_trust.py; do cp "$REPO/bin/lib/$f" "$MUT/bin/lib/$f"; done
   sed "$expr" "$REPO/bin/lib/$of" > "$MUT/bin/lib/$of"
   if cmp -s "$REPO/bin/lib/$of" "$MUT/bin/lib/$of"; then bad "$name: the one-line break did not apply to $of"; return; fi
   GUT="$MUT/bin/heimdall-restart-gate"

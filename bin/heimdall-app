@@ -602,7 +602,7 @@ _doc_field() {
 # that is a regular file of this user's; nothing, and 1, otherwise
 _state_mtime() {
   [ -n "$PY3" ] || return 1
-  "$PY3" -I -c 'import importlib.util, sys
+  "$PY3" -I ${PYTHONDONTWRITEBYTECODE:+-B} -c 'import importlib.util, sys
 spec = importlib.util.spec_from_file_location("hmd_private_state", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -623,7 +623,7 @@ _state_read_loose() {
 # that is a regular file of this user's; nothing, and 1, otherwise
 _state_mode() {
   [ -n "$PY3" ] || return 1
-  "$PY3" -I -c 'import importlib.util, sys
+  "$PY3" -I ${PYTHONDONTWRITEBYTECODE:+-B} -c 'import importlib.util, sys
 spec = importlib.util.spec_from_file_location("hmd_private_state", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -1676,7 +1676,7 @@ _ui_stop_superseded() {
       reaped\ *)   echo "hmd app connect: stopped a superseded hmd ui left behind for this repo (${line#reaped })" >&2 ;;
       SURVIVED\ *) echo "hmd app connect: a superseded hmd ui did not stop (${line#SURVIVED })" >&2 ;;
     esac
-  done < <("$PY3" -I "$helper" supersede --repo "$2" ${keep[@]+"${keep[@]}"} --timeout "$timeout" 2>/dev/null)
+  done < <("$PY3" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$helper" supersede --repo "$2" ${keep[@]+"${keep[@]}"} --timeout "$timeout" 2>/dev/null)
   return 0
 }
 
@@ -2906,7 +2906,7 @@ ACCT_PY_END
 # _acct OP [ARG..] -- one call of ACCT_PY. 9 when python3 or the library is missing.
 _acct() {
   [ -n "$PY3" ] && [ -r "$LIB_DIR/hmd_account_sync.py" ] || return 9
-  "$PY3" -c "$ACCT_PY" "$LIB_DIR" "$@"
+  "$PY3" -I ${PYTHONDONTWRITEBYTECODE:+-B} -c "$ACCT_PY" "$LIB_DIR" "$@"
 }
 
 _acct_sync_off() {

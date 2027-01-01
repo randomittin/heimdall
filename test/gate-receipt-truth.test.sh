@@ -29,6 +29,7 @@
 #
 # EXIT: 0 = every proof holds; 1 = any FAIL.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -112,9 +113,12 @@ RUNEOF
   rm -f "$roster"
 }
 
-newrepo() {  # <dir>
+# shellcheck source=test/lib/trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
+newrepo() {  # <dir>: a trusted one, whose own corpus the gate runs
   mkdir -p "$1"
   git -C "$1" init -q
+  trust_repo "$1"
   git -C "$1" config user.email dev@example.com
   git -C "$1" config user.name Dev
 }
@@ -341,6 +345,7 @@ else
   mkdir -p "$SANDE/bin/lib"
   cp "$GATE_RUN" "$SANDE/bin/heimdall-gate-run"
   cp "$ROOT/bin/lib/heimdall-stub-patterns.sh" "$SANDE/bin/lib/heimdall-stub-patterns.sh"
+  cp "$ROOT"/bin/lib/hmd_repo_trust.* "$ROOT"/bin/lib/hmd_{repo_git,worktree_trust}.py "$SANDE/bin/lib/"    # without them the gate runs no git, and denies
   printf '#!/bin/sh\nexit 17\n' > "$SANDE/bin/heimdall-metric"
   chmod +x "$SANDE/bin/heimdall-gate-run" "$SANDE/bin/heimdall-metric"
 

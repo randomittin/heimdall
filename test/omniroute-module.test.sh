@@ -102,6 +102,7 @@
 #
 # Usage:  bash test/omniroute-module.test.sh   (exit 0 = every guarantee holds)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -417,6 +418,10 @@ else
   PT_ARMED="$TMP/pt-armed-checkout"
   mkdir -p "$PT_ARMED/bin" "$PT_ARMED/.heimdall" "$PT_HOME/.heimdall" "$PT_SNAP" "$PT_TMP"
   ln -s "$REPO/bin/heimdall-fallback" "$PT_ARMED/bin/heimdall-fallback"
+  # an armed checkout is one the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh)
+  # shellcheck source=test/lib/trust-repo.sh
+  . "$REPO/test/lib/trust-repo.sh"
+  git -C "$PT_ARMED" init -q; HOME="$PT_HOME" HEIMDALL_HOME="$PT_HOME/.heimdall" trust_repo "$PT_ARMED"
   jq -n --arg db "$PT_ARMED/no-such.sqlite" \
     '{schema:1, state:"auto", target_provider:"aihorde", endpoint:"http://127.0.0.1:9", omniroute_db_path:$db}' \
     > "$PT_ARMED/.heimdall/fallback.json"

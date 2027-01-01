@@ -689,7 +689,7 @@ PY
 }
 
 compute_stats() {  # before.json after.json -> stats JSON
-  stats_py | python3 - "$1" "$2"
+  stats_py | python3 -I - "$1" "$2"
 }
 
 require_snap() {  # path

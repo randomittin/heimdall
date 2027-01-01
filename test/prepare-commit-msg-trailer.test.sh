@@ -97,6 +97,7 @@
 #
 # EXIT: 0 = every proof holds; 1 = any FAIL.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -126,7 +127,9 @@ TRAILER='Co-Authored-By: runhmd <318965969+runhmd@users.noreply.github.com>'
 OLD_TRAILER='Co-Authored-By: hmd <hmd@runheimdall.dev>'
 
 gitcfg() { git -C "$1" config user.email dev@example.com; git -C "$1" config user.name Dev; }
-newrepo() { mkdir -p "$1"; git -C "$1" init -q; gitcfg "$1"; }
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+newrepo() { mkdir -p "$1"; git -C "$1" init -q; gitcfg "$1"; trust_repo "$1"; }
 hmdinit() { ( cd "$1" && "$INIT_BIN" --no-cursor-statusline >/dev/null 2>&1 ); }
 trailer_count_commit() { git -C "$1" log -1 --format=%B 2>/dev/null | grep -Fc "$TRAILER"; }
 trailer_count_file() { grep -Fc "$TRAILER" "$1" 2>/dev/null; }

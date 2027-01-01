@@ -54,7 +54,8 @@ def _pip_argv():
     override = os.environ.get(PIP_BIN_ENV)
     if override:
         return [override]
-    return [sys.executable, "-m", "pip"]
+    # pip as `-m pip` runs it, without the current directory (the repository) on sys.path: its pip/ is never taken for pip.
+    return [sys.executable, "-E", "-c", "import sys; sys.path[:] = [p for p in sys.path if p]; import runpy; runpy.run_module(\"pip\", run_name=\"__main__\", alter_sys=True)"]
 
 
 def _timeout():

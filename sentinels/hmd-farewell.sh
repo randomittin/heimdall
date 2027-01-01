@@ -85,7 +85,8 @@ fi
 # One fork, not two: `git status --porcelain` itself exits non-zero outside a
 # work tree (stderr silenced), so its own exit code doubles as the "are we in
 # a repo" check — no separate `git rev-parse --git-dir` needed first.
-if _status_out="$(git status --porcelain 2>/dev/null)"; then
+# In a repository nobody trusts it starts nothing the settings there name (bin/lib/hmd_repo_git.py).
+if _status_out="$(. "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" && hmd_repo_git . || export GIT_CONFIG_PARAMETERS="'"; git status --porcelain 2>/dev/null)"; then
   [ -z "$_status_out" ] && clean="yes"
 fi
 

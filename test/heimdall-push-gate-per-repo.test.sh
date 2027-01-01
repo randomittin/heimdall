@@ -1332,7 +1332,7 @@ mk_plugin() {  # mk_plugin <name> [--no-resolver] [--real-state] -> path
   mkdir -p "$d/bin/lib"
   cp "$HOOK" "$d/bin/heimdall-precheck-bash"
   cp "$RC_BIN" "$d/bin/heimdall-repo-checks" 2>/dev/null
-  cp "$HELPER" "$RC_PY" "$RC_DEF" "$d/bin/lib/" 2>/dev/null
+  cp "$HELPER" "$RC_PY" "$RC_DEF" "$REPO"/bin/lib/hmd_repo_trust.* "$REPO"/bin/lib/hmd_{repo_git,worktree_trust}.py "$d/bin/lib/" 2>/dev/null
   for opt in "$@"; do
     case "$opt" in
       --no-resolver) rm -f "$d/bin/lib/hmd_push_target.py" ;;

@@ -72,6 +72,8 @@
 # error. The signing path REUSES the shipped cp_auth signer — never hand-rolled Ed25519.
 
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$SELF_DIR/heimdall-presence"   # this bin, resolved dynamically (the keeper re-invokes it for `beat`).
@@ -168,6 +170,7 @@ beat_noop() { exit 0; }   # an unconfigured/failed beat is a silent no-op (offli
 _signing_probe() {
   { [ -n "$PY" ] && [ -f "$LIB/cp_auth.py" ]; } || { printf 'unknown'; return; }
   LIB="$LIB" "$PY" - <<'PYEOF' 2>/dev/null
+import sys; sys.path[:] = [p for p in sys.path if p]
 import os, sys
 sys.path.insert(0, os.environ["LIB"])
 try:
@@ -197,7 +200,7 @@ HMD_DIR="${HOME:-}/.heimdall"
 CONFIG_FILE="$HMD_DIR/cp-endpoint.json"
 CFG_URL=""; CFG_TOKEN=""
 if [ -n "${HOME:-}" ] && [ -f "$CONFIG_FILE" ]; then
-  CFG_OUT="$("$PY" - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || true
+  CFG_OUT="$("$PY" -I - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -241,10 +244,17 @@ _repo_nofiles() {   # the --no-files sub-toggle: present, but file detail withhe
   local c; c="$(<"$PRES_STATE_FILE")" 2>/dev/null || return 1
   [[ "$c" =~ \"files\"[[:space:]]*:[[:space:]]*false ]]
 }
-_write_pres_state() {   # atomic write of presence.json (gitignored; non-secret).
-  mkdir -p "$PRES_STATE_DIR" 2>/dev/null || true
-  local tmp="$PRES_STATE_FILE.tmp.$$"
-  printf '%s\n' "$1" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PRES_STATE_FILE" 2>/dev/null
+# _put_state NAME: stdin becomes that file of the state folder, in one step. A repository can bring .heimdall, or a file in it, as a link: then nothing is written
+# (bin/lib/hmd_nofollow_write.py). A HEIMDALL_PRESENCE_DIR is the person's own word, so only the file in it is looked at.
+_put_state() {
+  local root="${PRES_STATE_DIR%/.heimdall}" rel=.heimdall
+  if [ -n "${HEIMDALL_PRESENCE_DIR:-}" ]; then root="$PRES_STATE_DIR"; rel=""; mkdir -p "$root" 2>/dev/null || return 1; fi
+  "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$LIB/hmd_nofollow_write.py" write --root "$root" --rel "$rel" --name "$1" --mode 666 2>/dev/null
+}
+_write_pres_state() {   # presence.json (gitignored; non-secret), for the verbs `on` and `off`: who is told OFF has to be off
+  printf '%s\n' "$1" | _put_state presence.json && return 0
+  printf 'presence: NOT changed — %s could not be written (is it, or its folder, a link?)\n' "$PRES_STATE_FILE" >&2
+  exit 1
 }
 
 # The one-time opt-in HINT throttle. When the dev is UNDECIDED and we cannot prompt (a
@@ -276,9 +286,9 @@ _cp_hint_throttled() {
 # beats stop. HMD_ACTIVITY_STAMP overrides the path (tests); HMD_ACTIVITY_TS overrides the value.
 _activity_stamp_path() { printf '%s' "${HMD_ACTIVITY_STAMP:-$PRES_STATE_DIR/.activity-stamp}"; }
 _bump_activity_stamp() {
-  local st; st="$(_activity_stamp_path)"
-  mkdir -p "$(dirname "$st")" 2>/dev/null || true
-  : > "$st" 2>/dev/null || true
+  if [ -z "${HMD_ACTIVITY_STAMP:-}" ]; then _put_state .activity-stamp </dev/null || true; return 0; fi
+  mkdir -p "$(dirname "$HMD_ACTIVITY_STAMP")" 2>/dev/null || true
+  : > "$HMD_ACTIVITY_STAMP" 2>/dev/null || true
 }
 # epoch-seconds mtime of $1 (macOS `stat -f %m` / GNU `stat -c %Y`); empty if absent.
 _stamp_mtime() { [ -f "$1" ] || return 0; stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || true; }
@@ -304,7 +314,7 @@ _stamp_mtime() { [ -f "$1" ] || return 0; stat -f %m "$1" 2>/dev/null || stat -c
 _ROSTER_TMP_ORPHAN_AGE_S=120   # matches repo_roster.py's _TMP_ORPHAN_AGE_S
 _reap_roster_cache_tmps() {
   local dir="${1:-$PRES_STATE_DIR}"
-  [ -n "${dir:-}" ] && [ -d "$dir" ] || return 0
+  [ -n "${dir:-}" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
   (
     shopt -s nullglob
     local base="$dir/.roster-cache.json" f name middle mtime age pid now
@@ -490,6 +500,7 @@ if [ -z "$TEAM_DIR" ]; then
 fi
 TEAM_FILE="$TEAM_DIR/team.json"
 SHARED_FILE="$TEAM_DIR/team.shared.json"   # LEGACY committed secret (read-only back-compat)
+export HMD_TEAM_LIB="$LIB"                  # the team.json writers below never follow a link
 TEAM_SECRET=""
 # READ the team secret — precedence IDENTICAL to heimdall-team `_resolve` so both readers
 # agree byte-for-byte: an EXPLICIT team.json (source new|join|rotate — a deliberate mint/join,
@@ -501,7 +512,7 @@ TEAM_SECRET=""
 # is python-side (no jq dependency); any failure leaves TEAM_SECRET empty (graceful, never a
 # traceback). An AUTO-GITHUB team.json carries a team_id + NO team_secret -> empty here (correct:
 # membership is server-side, no header rides).
-TEAM_SECRET="$(HMD_TEAM_FILE_R="$TEAM_FILE" HMD_TEAM_SHARED_R="$SHARED_FILE" "$PY" - 2>/dev/null <<'PYEOF' || true
+TEAM_SECRET="$(HMD_TEAM_FILE_R="$TEAM_FILE" HMD_TEAM_SHARED_R="$SHARED_FILE" "$PY" -I - 2>/dev/null <<'PYEOF' || true
 import json, os, sys
 path = os.environ["HMD_TEAM_FILE_R"]
 shared = os.environ["HMD_TEAM_SHARED_R"]
@@ -567,6 +578,7 @@ run_client() {
   PRES_CRYPTO_WARN_STAMP="$CRYPTO_WARN_STAMP" \
   PRES_GH_USER="${PRES_GH_USER:-}" PRES_GH_PROOF="${PRES_GH_PROOF:-}" PRES_REPO="${PRES_REPO:-}" \
   hmd_signed_exec "$PY" - <<'PYEOF'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import contextlib
 import json
 import os
@@ -995,7 +1007,7 @@ _solo_mint() {
   if [ -n "$(_github_slug)" ] && [ -z "${HMD_AUTO_TEAM_DISABLE:-}" ] && [ -z "${_AUTO_TEAM_TRIED:-}" ]; then
     return 0
   fi
-  TEAM_SECRET="$(HMD_TEAM_DIR_R="$TEAM_DIR" HMD_TEAM_FILE_R="$TEAM_FILE" "$PY" - 2>/dev/null <<'PYEOF' || true
+  TEAM_SECRET="$(HMD_TEAM_DIR_R="$TEAM_DIR" HMD_TEAM_FILE_R="$TEAM_FILE" "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - 2>/dev/null <<'PYEOF' || true
 import json, os, secrets, sys, time
 team_dir = os.environ["HMD_TEAM_DIR_R"]
 path = os.environ["HMD_TEAM_FILE_R"]
@@ -1008,6 +1020,10 @@ def _read(p):
     return s if isinstance(s, str) else ""
 
 try:
+    sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+    import hmd_nofollow_write   # the repository controls team_dir: refused when it or team.json is a link
+    where = os.path.abspath(path)
+    hmd_nofollow_write.check(os.path.dirname(os.path.dirname(where)), [os.path.basename(os.path.dirname(where)) + "/", os.path.basename(os.path.dirname(where)) + "/team.json"])
     os.makedirs(team_dir, mode=0o700, exist_ok=True)
     sec = secrets.token_urlsafe(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1050,12 +1066,17 @@ _auto_team_call() {
   [ -n "$team_id" ] || return 1
   # Persist the NON-SECRET team_id (0600; O_EXCL so a concurrent join never clobbers a binding).
   HMD_TEAM_FILE_W="$TEAM_FILE" HMD_TEAM_DIR_W="$TEAM_DIR" HMD_TEAM_ID_W="$team_id" \
-    "$PY" - <<'PYEOF' 2>/dev/null || return 1
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - <<'PYEOF' 2>/dev/null || return 1
 import json, os, sys, time
 d = os.environ["HMD_TEAM_DIR_W"]
 p = os.environ["HMD_TEAM_FILE_W"]
 tid = os.environ["HMD_TEAM_ID_W"]
 try:
+    sys.path.insert(0, os.environ["HMD_TEAM_LIB"])
+    import hmd_nofollow_write   # the repository controls .heimdall: refused when it or team.json is a link
+    top = os.path.dirname(os.path.dirname(os.path.abspath(p)))
+    rel = os.path.basename(os.path.dirname(os.path.abspath(p)))
+    hmd_nofollow_write.check(top, [rel + "/", rel + "/team.json"])
     os.makedirs(d, mode=0o700, exist_ok=True)
     # MERGE (not O_EXCL-create): a FRESH repo (no file) -> {team_id, source:auto-github, NO secret};
     # a repo whose team.json ALREADY carries a committed bearer secret -> that secret is PRESERVED
@@ -1102,7 +1123,7 @@ PYEOF
 # github binding short-circuits (idempotent, no /team/auto re-POST, no header).
 _team_file_has_id() {
   [ -f "$TEAM_FILE" ] || return 1
-  HMD_TEAM_FILE_R="$TEAM_FILE" "$PY" - <<'PYEOF' 2>/dev/null
+  HMD_TEAM_FILE_R="$TEAM_FILE" "$PY" -I - <<'PYEOF' 2>/dev/null
 import json, os, sys
 try:
     d = json.load(open(os.environ["HMD_TEAM_FILE_R"]))
@@ -1714,7 +1735,7 @@ case "$SUB" in
     # The self-heal doctor's LAST DIAGNOSIS (if it has run) — surfaces WHY presence is/isn't
     # healthy in the natural place a dev checks. `heimdall-presence doctor` heals it in the bg.
     if [ -n "$DOCTOR_DIAG" ] && [ -f "$DOCTOR_DIAG" ] && [ -n "$PY" ]; then
-      DIAG_LINE="$("$PY" - "$DOCTOR_DIAG" 2>/dev/null <<'PYEOF' || true
+      DIAG_LINE="$("$PY" -I - "$DOCTOR_DIAG" 2>/dev/null <<'PYEOF' || true
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))

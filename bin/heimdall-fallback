@@ -401,6 +401,9 @@ EXIT CODES
                               heimdall-session-usage did not report "crossed"
                               -- print the reasons, do not route blind; `coop`
                               never returns WAIT -- see header point 13)
+  set, arm, coop add/remove in a repository that is not trusted (hmd trust):
+                  refused, nothing written -> 1 (2 if --strict; arm always 1).
+                  `set off` there -> 0: it is off already.
   coop add/remove/list : add/remove exit 0 on success; add exits 1 (2 if
                   --strict) refusing an adjudication role or an unresolvable
                   argument, never writing the config in that case. list is a
@@ -759,8 +762,35 @@ def _cfg_path(repo):
     return os.path.join(repo, ".heimdall", "fallback.json")
 
 
+UNTRUSTED = ("this repository is not trusted, so its routing file .heimdall/fallback.json is not used and nothing is routed; "
+             "to use it, run in a terminal: hmd trust")
+
+
+def _trusted(repo):
+    """Has the person said yes to this repository (bin/lib/hmd_repo_trust.py)? The config names where a session's requests go and which database vouches
+    for that place, and it can come with a clone. Without the helper nobody can have said yes."""
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import hmd_repo_trust
+    except ImportError:
+        return False
+    return hmd_repo_trust.answer(repo)[0]
+
+
+def _refused(args, what):
+    """True, and the reason given, when a setting written here would not count: the repository is not trusted. Nothing is written into one that is not."""
+    if _trusted(args.repo):
+        return False
+    sys.stderr.write("heimdall-fallback %s: refusing -- %s\n" % (what, UNTRUSTED))
+    print("  REFUSED:               %s" % UNTRUSTED)
+    return True
+
+
 def load_config(repo):
-    """Fail-closed config load. Absent, unreadable, non-dict, or containing a
+    """Fail-closed config load. A config in a repository that is not trusted
+    counts as absent, with UNTRUSTED as the reason. Absent, unreadable, non-dict, or containing a
     FORBIDDEN_CONFIG_KEYS entry all resolve to a fresh DEFAULT_CFG copy
     (state off) -- never a partially-trusted merge. See header point 6. A
     persisted state of 'on' (removed; see header point 8) migrates to 'off',
@@ -789,6 +819,8 @@ def load_config(repo):
     (or its absence) was clean.
     """
     path = _cfg_path(repo)
+    if os.path.lexists(path) and not _trusted(repo):
+        return dict(DEFAULT_CFG), UNTRUSTED
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
@@ -1905,7 +1937,8 @@ def cmd_status(args):
             "operator_key_configured": key_present,
             "endpoint": cfg.get("endpoint", ""),
             "target_provider": target_provider,
-            "corrupt": corrupt_reason,
+            "corrupt": None if corrupt_reason == UNTRUSTED else corrupt_reason,
+            "untrusted": UNTRUSTED if corrupt_reason == UNTRUSTED else None,
             "switch_warning": switch_warning,
             "noauth_route": noauth_note,
         }
@@ -1921,7 +1954,9 @@ def cmd_status(args):
         print("  operator key:          %s (%s)" % (key_env or "(unset)", "configured" if key_present else "absent"))
         print("  endpoint:              %s" % (cfg.get("endpoint") or "(unset)"))
         print("  target provider:       %s" % (target_provider or "(unset)"))
-        if corrupt_reason:
+        if corrupt_reason == UNTRUSTED:
+            print("  NOTE: %s" % UNTRUSTED)
+        elif corrupt_reason:
             print("  NOTE: on-disk config was corrupt (%s) -- reset to safe defaults (state=off)" % corrupt_reason)
         if noauth_note:
             print("  NOTE: %s" % noauth_note)
@@ -1933,6 +1968,11 @@ def cmd_set(args):
     # choices= validation (raises Rejected -> handled in main() -> exit 0
     # unless --strict, exit 2). Nothing left to validate here.
     config_path = _cfg_path(args.repo)
+    if args.value == "off" and not _trusted(args.repo):
+        print("  state is 'off': %s" % UNTRUSTED)
+        return 0
+    if _refused(args, "set"):
+        return 2 if args.strict else 1
     cfg, _ = load_config(args.repo)
     cfg["state"] = args.value
     try:
@@ -2128,9 +2168,11 @@ def cmd_arm(args):
     and starting the OmniRoute gateway itself) so it reports them instead of
     pretending either is already done."""
     config_path = _cfg_path(args.repo)
-    cfg, corrupt_reason = load_config(args.repo)
     print("heimdall-fallback arm")
     print("  config:                %s" % config_path)
+    if _refused(args, "arm"):
+        return 1
+    cfg, corrupt_reason = load_config(args.repo)
     if corrupt_reason:
         print("  NOTE: on-disk config was corrupt (%s) -- reset to safe defaults "
               "(state=off) before arming" % corrupt_reason)
@@ -2362,6 +2404,8 @@ def cmd_coop_add(args):
         sys.stderr.write("heimdall-fallback coop add: refusing -- %s\n" % reason)
         print("  REFUSED:               %s" % reason)
         return 2 if args.strict else 1
+    if _refused(args, "coop add"):
+        return 2 if args.strict else 1
     cfg, _ = load_config(args.repo)
     roles = set(cfg.get("coop_roles") or [])
     already_present = role in roles
@@ -2384,12 +2428,15 @@ def cmd_coop_remove(args):
     """Remove `role` from the coop allowlist. Removing a role that was
     never present is not an error -- the end state (role absent) is
     identical either way, so this is naturally idempotent and, unlike add,
-    has no refusal path of its own: there is nothing unsafe about shrinking
+    has no refusal path of its own beyond a repository that is not trusted
+    (nothing is written there): there is nothing unsafe about shrinking
     an allowlist. Exits 0 on a successful write, matching add/list's own
     success contract; a write failure mirrors set's 3-if-strict-else-0."""
     role = (args.role or "").strip()
     print("heimdall-fallback coop remove")
     print("  config:                %s" % _cfg_path(args.repo))
+    if _refused(args, "coop remove"):
+        return 2 if args.strict else 1
     cfg, _ = load_config(args.repo)
     roles = set(cfg.get("coop_roles") or [])
     was_present = role in roles

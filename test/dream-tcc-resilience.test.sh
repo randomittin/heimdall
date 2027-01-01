@@ -413,6 +413,11 @@ LA7="$WORK/LaunchAgents7"
 HH7="$WORK/heimdall-home"
 PLIST7="$LA7/com.heimdall.dream.plist"
 
+# HEIMDALL_REAL_HOME (the seam bin/lib/real-home.sh documents for suites): register refuses
+# a $HOME that is not the passwd home, and launchctl is the shim here, so the suite must not
+# depend on being started in the person's own home. test/heimdall-dream-schedule.test.sh §8
+# proves the refusal.
+HEIMDALL_REAL_HOME="$HOME" \
 HEIMDALL_LAUNCH_AGENTS_DIR="$LA7" \
 HEIMDALL_HOME="$HH7" \
 HEIMDALL_DREAM_LOG="$WORK/logs7/dream.log" \

@@ -12,6 +12,8 @@ prove
 
 # dispatched by bin/heimdall, in dispatch order
 version
+local
+secret
 help
 demo
 rr
@@ -37,6 +39,9 @@ dashboard
 god
 telemetry
 init
+new
+trust
+rename
 verdict
 receipt
 sla
@@ -60,6 +65,7 @@ dash
 settings-guard
 hooks
 skills
+plugins
 guardrails
 caveman-audit
 cost-forensics

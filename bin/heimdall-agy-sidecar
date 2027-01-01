@@ -39,6 +39,8 @@ PLUGIN_ROOT = os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROO
 BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
 LIB_DIR = os.path.join(BIN_DIR, "lib")
 
+if os.environ.get("PYTHONDONTWRITEBYTECODE"):
+    sys.dont_write_bytecode = True   # -E, which the Antigravity command passes, drops the variable
 if LIB_DIR not in sys.path:
     sys.path.append(LIB_DIR)
 
@@ -369,12 +371,7 @@ def run_session_end_sweep(repo_dir, session_id=""):
         and not os.path.exists(os.path.join(repo_dir, ".superx-no-autocommit"))
         and os.path.exists(os.path.join(repo_dir, ".git"))
     ):
-        try:
-            st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
-            if st.stdout.strip():
-                _run_best_effort("bin/heimdall-autocommit", ["session-end checkpoint"], repo_dir, timeout_s=12)
-        except Exception:
-            _ = None
+        _run_best_effort("bin/heimdall-autocommit", ["session-end checkpoint"], repo_dir, timeout_s=12)
 
     _run_best_effort("bin/parallelism-tracker", ["grade"], repo_dir, timeout_s=5)
     _run_best_effort("bin/verify-edits", ["--quick"], repo_dir, timeout_s=10)
@@ -388,6 +385,28 @@ def run_session_end_sweep(repo_dir, session_id=""):
         _run_best_effort("bin/heimdall-context-sync", ["sync", "--repo", repo_dir], repo_dir, timeout_s=10)
 
 
+def _sealed_waiting(repo_dir, inbox):
+    """True when the inbox holds a line delivery would accept (bin/lib/hmd_inbox_seal.py)."""
+    lib = os.path.join(PLUGIN_ROOT, "bin", "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import hmd_inbox_seal
+        import hmd_private_state
+        key = hmd_inbox_seal.read_key(hmd_private_state)
+        with open(inbox, "rb") as fh:
+            lines = fh.read(1 << 20).split(b"\n")
+    except (OSError, ImportError):
+        return False
+    for line in lines:
+        try:
+            if hmd_inbox_seal.sealed(key, repo_dir, json.loads(line)):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _check_pending_wake(rec):
     repo_dir = rec.get("repo") or ""
     sid = rec.get("conversation_id") or ""
@@ -397,6 +416,8 @@ def _check_pending_wake(rec):
     connect = os.path.join(repo_dir, ".heimdall", "app", "connect.json")
     if not (os.path.isfile(inbox) and os.path.getsize(inbox) > 0 and os.path.isfile(connect)):
         return
+    if not _sealed_waiting(repo_dir, inbox):
+        return  # nothing in it would be delivered, so there is nothing to wake for
     # Prefer heimdall-inbox-wake tmux delivery when a pane is registered; fallback to `agy --conversation`.
     wake_stamp = os.path.join(heimdall_home(), "agy-sessions", sid + ".woken")
     try:

@@ -6,22 +6,15 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 W="$(cd "$HERE/.." && pwd)"
 S="$(mktemp -d)"; S="$(cd "$S" && pwd -P)"
-mkdir -p "$S/home/.heimdall" "$S/ctl" "$S/bin" "$S/shim" "$S/tmp"
+mkdir -p "$S/home/.heimdall" "$S/ctl" "$S/bin" "$S/tmp"
 PIDS="" RELAY_PID=""
 PASS=0 FAIL=0
 ok() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL: $1"; [ -z "${2:-}" ] || echo "      $2"; FAIL=$((FAIL + 1)); }
 
-cat > "$S/shim/sitecustomize.py" <<'PY'
-import os, pwd
-_h = os.environ.get("UC_PWD_HOME")
-if _h:
-    _l = pwd.getpwuid
-    def getpwuid(uid):
-        e = _l(uid)
-        return pwd.struct_passwd((e.pw_name, e.pw_passwd, e.pw_uid, e.pw_gid, e.pw_gecos, _h, e.pw_shell))
-    pwd.getpwuid = getpwuid
-PY
+# shellcheck source=lib/account_python.sh
+. "$HERE/lib/account_python.sh"
+account_python "$S/py" || { echo "FAIL: no python3 with a stand-in account could be made"; exit 1; }
 cat > "$S/bin/gh" <<EOF
 #!/bin/sh
 if [ -r "$S/token" ]; then cat "$S/token"; exit 0; fi
@@ -155,8 +148,8 @@ i=0; while [ ! -s "$S/ctl/port" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)
 RELAY="http://127.0.0.1:$(cat "$S/ctl/port")"
 
 # HEIMDALL_HOME is the account's own home (the patched account database names it): a repo pairs by default only from there
-ENVV=(HOME="$S/home" HEIMDALL_HOME="$S/home/.heimdall" TMPDIR="$S/tmp" PYTHONPATH="$S/shim" UC_PWD_HOME="$S/home"
-  PATH="$S/bin:$(dirname "$(command -v git)"):$(dirname "$(command -v jq)"):/usr/bin:/bin:/usr/sbin:/sbin" HMD_SESSION_LOGIN_STORE=file
+ENVV=(HOME="$S/home" HEIMDALL_HOME="$S/home/.heimdall" TMPDIR="$S/tmp" HMD_PYTHON="$S/py/bin/python3" UC_PWD_HOME="$S/home"
+  PATH="$S/py/bin:$S/bin:$(dirname "$(command -v git)"):$(dirname "$(command -v jq)"):/usr/bin:/bin:/usr/sbin:/sbin" HMD_SESSION_LOGIN_STORE=file
   HEIMDALL_RELAY_CLIENT_BIN="$S/bin/heimdall-relay-client" V_LIB="$W/bin/lib" V_CTL="$S/ctl" HMD_RELAY_URL="$RELAY" HMD_TAILSCALE_BIN="$S/no-tailscale"
   HMD_ACCOUNT_CHECK_S=1 HMD_ACCOUNT_RETRY_S=1 HMD_PAIR_WINDOW_POLL_S=0.2 HMD_PAIR_WINDOW_RESTART_S=1 HMD_RESUME_RECONCILE_S=2)
 run() { env -i "${ENVV[@]}" "$@"; }

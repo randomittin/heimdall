@@ -87,7 +87,7 @@ registry_on() {
 registry_status() {
   local project_dir="$1" block
   registry_on || return 1
-  if block="$(python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" status --manifest "$PLUGIN_DIR/skills.manifest.json" \
+  if block="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" status --manifest "$PLUGIN_DIR/skills.manifest.json" \
       --project "$project_dir" --settings "$SETTINGS")"; then
     printf '%s\n' "$block"
     return 0
@@ -104,7 +104,7 @@ cmd_status() {
 
   registry_status "$project_dir" && return 0
 
-  python3 <<PYEOF
+  python3 -I <<PYEOF
 import json, glob, os
 
 config_path = "$CONFIG"

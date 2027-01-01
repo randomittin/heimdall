@@ -36,7 +36,7 @@ about the tile or the value is in the event. AUDIT (controls-audit.jsonl, ids an
 STORE. <repo>/.heimdall/ui/dashboards/alerts.json (0600, beside the tiles; `alerts.lock` flock; companion_dashboards' helpers write it,
 nested INSIDE the dashboards lock when both are held -- always in that order). Definitions and arm state only: no panel, no frame data.
 
-Stdlib only. Every function takes `kit` first: the helper namespace companion_dashboards builds (store_dir, read_json, write_json, mkdir,
+Stdlib only. Every function takes `kit` first: the helper namespace companion_dashboards builds (store_dir, read_json, write_json, open_lock,
 touch, find, read_tile, enabled, audit, take, last_request_at) -- so this module never loads a second copy of the store.
 """
 import contextlib
@@ -164,9 +164,7 @@ def _path(kit, root):
 
 @contextlib.contextmanager
 def _alock(kit, root):
-    directory = kit.store_dir(root)
-    kit.mkdir(directory)
-    fd = os.open(os.path.join(directory, "alerts.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = kit.open_lock(root, "alerts.lock")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -186,7 +184,7 @@ def _load(kit, root):
 
 
 def _save(kit, root, alerts):
-    kit.write_json(_path(kit, root), {"v": 1, "alerts": alerts})
+    kit.write_json(root, "alerts.json", {"v": 1, "alerts": alerts})
     kit.touch(root)
 
 

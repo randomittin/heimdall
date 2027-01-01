@@ -22,7 +22,7 @@
 #                       zero edits while git shows an uncommitted, dirty
 #                       working tree, a contradiction that means the ledger
 #                       cannot be trusted (see the ledger-git cross-check
-#                       below); or (c) `edit-tracker clears` shows this
+#                       below); (c) `edit-tracker clears` shows this
 #                       ledger was reset mid-session while it held real
 #                       entries — hooks.json's SessionStart gates the clear on
 #                       `source == "startup"` (fixed 2026-09-02, d7447c28) AND
@@ -35,6 +35,8 @@
 #                       share one ledger, so one can still destroy entries
 #                       another part of the session already logged, committed
 #                       or not (see the mid-session-clear cross-check below).
+#                       Or (d) hmd does not let git run here, so the
+#                       cross-checks that ask it compared nothing.
 #                       Distinct from 1 so "nothing was checked" can never be
 #                       mistaken for "everything is fine".
 set -euo pipefail
@@ -58,6 +60,9 @@ if [ ! -x "$TRACKER" ] || [ "$PLUGIN_DIR/bin/edit-tracker.c" -nt "$TRACKER" ]; t
 fi
 
 MODE="${1:---full}"
+# git starts nothing that a repository nobody trusts names in its settings
+TRUST_LIB="$(cd "$(dirname "$0")" && pwd)/lib/hmd_repo_trust.sh"
+[ -r "$TRUST_LIB" ] && . "$TRUST_LIB" && hmd_repo_git . || export GIT_CONFIG_PARAMETERS="'"
 PASS=0
 FAIL=0
 WARN=0
@@ -110,6 +115,36 @@ if [ "$ledger_present" -eq 0 ]; then
   echo "VERDICT: NON-VERIFIED"
   exit 2
 fi
+
+# --- git-not-run check: begin ---
+# The cross-checks below ask git. Held back (see TRUST_LIB above) it answers nothing, which would look like a clean tree.
+if [ "${GIT_CONFIG_PARAMETERS:-}" = "'" ]; then
+  if [ "$MODE" = "--json" ]; then
+    echo "{"
+    echo "  \"verdict\": \"NON_VERIFIED\","
+    echo "  \"reason\": \"git-not-run\","
+    echo "  \"ledger\": \"$ledger_file\","
+    echo "  \"files_edited\": null,"
+    echo "  \"checks_passed\": 0,"
+    echo "  \"checks_failed\": 0,"
+    echo "  \"warnings\": 0,"
+    echo "  \"paths\": []"
+    echo "}"
+    exit 2
+  fi
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "[heimdall] verify-edits: NOT VERIFIED — git was not asked"
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "hmd does not let git run here: this repository's settings name a program"
+  echo "that cannot be switched off, or hmd's own files are incomplete. The tracked"
+  echo "edits cannot be compared with what really changed."
+  echo ""
+  echo "Fix: hmd trust (if you know where the repository comes from), or hmd update."
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "VERDICT: NON-VERIFIED"
+  exit 2
+fi
+# --- git-not-run check: end ---
 
 # Mid-session clear evidence: `edit-tracker clear` records "<ts>|<entries_lost>"
 # whenever it wiped a ledger that held real entries (bin/edit-tracker.c

@@ -37,4 +37,4 @@ if [ -z "$PY" ]; then
   echo "heimdall-finished-agents: python3 not found" >&2
   exit 1
 fi
-exec "$PY" -I -S "$BIN_DIR/lib/hmd_finished_agents.py" "$@"
+exec "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$BIN_DIR/lib/hmd_finished_agents.py" "$@"

@@ -233,9 +233,12 @@ print("EXE " + (sys.executable or ""))
 PY
 )"
 IEXE="$(printf '%s' "$INST" | sed -n 's/^EXE //p')"
-grep -qaF "ARGV $IEXE -m pip install --user textual" <<<"$INST" \
-  && ok "(8) --install-tui targets hmd's own interpreter: $IEXE -m pip install --user textual" \
-  || { bad "(8) --install-tui argv wrong"; printf '%s\n' "$INST" | sed 's/^/      /'; }
+# pip is started through runpy rather than -m: -m imports from the current directory, which may be any opened repository.
+case "$(printf '%s\n' "$INST" | sed -n '/^ARGV /p')" in
+  "ARGV $IEXE -E -c "*'run_module("pip"'*" install --user textual"*)
+    ok "(8) --install-tui targets hmd's own interpreter: $IEXE, pip install --user textual" ;;
+  *) bad "(8) --install-tui argv wrong"; printf '%s\n' "$INST" | sed 's/^/      /' ;;
+esac
 grep -qai 'pipx' <<<"$INST" \
   && bad "(8) --install-tui uses pipx (isolated)" \
   || ok "(8) --install-tui never uses pipx"

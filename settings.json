@@ -9,6 +9,6 @@
   },
   "subagentStatusLine": {
     "type": "command",
-    "command": "bash -c 'P=\"${CLAUDE_PLUGIN_ROOT:-$PLUGIN_DIR}\"; [ -n \"$P\" ] && [ -x \"$P/sentinels/hmd-subagent-statusline.sh\" ] && exec bash \"$P/sentinels/hmd-subagent-statusline.sh\"; exit 0'"
+    "command": "bash -c 'P=\"${CLAUDE_PLUGIN_ROOT:-$PLUGIN_DIR}\"; [ -n \"$P\" ] && [ -x \"$P/sentinels/hmd-subagent-statusline.sh\" ] && cd / && exec bash \"$P/sentinels/hmd-subagent-statusline.sh\"; exit 0'"
   }
 }

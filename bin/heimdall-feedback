@@ -39,6 +39,8 @@
 #   5  refused — a credential shape was detected in the message (no-secret guard)
 
 set -euo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 # Resolve this script's own dir (RELOCATABLE — no baked path).
 SELF="$0"
@@ -74,6 +76,7 @@ HF_REPO_DEFAULT="$(pwd)" \
 HF_PLUGIN_ROOT="$PLUGIN_ROOT" \
 PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" \
   "$PY" - "$@" <<'PY'
+import sys; sys.path[:] = [p for p in sys.path if p]
 import json
 import os
 import re

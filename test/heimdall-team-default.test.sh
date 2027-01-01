@@ -19,6 +19,8 @@ ROOT_TMP="$(mktemp -d)"; trap 'rm -rf "$ROOT_TMP"' EXIT
 # that set the bare/private cases never commit and go red for a reason that is not the code.
 # shellcheck source=lib/hermetic-team-env.sh disable=SC1091
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/hermetic-team-env.sh"; hermetic_team_env "$ROOT_TMP" || exit 2
+# shellcheck source=lib/trust-repo.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/trust-repo.sh"
 # fake gh that reports the repo's privacy from an env the caller sets ($FAKE_PRIVATE=true|false);
 # absent FAKE_PRIVATE simulates an error (unverifiable).
 mkgh(){ local d="$1"; mkdir -p "$d/fb"; cat > "$d/fb/gh" <<EOF
@@ -76,7 +78,7 @@ if [ -z "$(team_tracked "$R")" ]; then ok "auto/PUBLIC: NEVER auto-tracks team.j
 if [ -z "$(secret_in_tree "$R")" ]; then ok "auto/PUBLIC: secret not in tree"; else bad "auto/PUBLIC: secret committed"; fi
 
 # 6) `auto` in PRIVATE + heimdall-active + not-tracked -> auto-commits team.json (no push)
-R=$(mkrepo auto-priv true); printf '{}' > "$R/.heimdall/identity.json"
+R=$(mkrepo auto-priv true); printf '{}' > "$R/.heimdall/identity.json"; HOME="$R" trust_repo "$R"      # nothing is committed by itself without the yes (test/heimdall-team-no-commit.test.sh)
 run "$R" true bash "$TEAM" auto >/dev/null 2>&1; sleep 0.3
 if [ -n "$(team_tracked "$R")" ]; then ok "auto/private+active: auto-committed team.json (TRACKED)"; else bad "auto/private: did not commit"; fi
 # no remote push happened (origin has no objects pushed — bare check: no upstream)

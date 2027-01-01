@@ -487,12 +487,20 @@ fi
 #                                         Registered in hooks/hooks.metadata.json,
 #                                         covered by test/supervise-switch.test.sh and
 #                                         use-case journey 13.
+#
+# 20 -> 21 on 2026-12-31, one entry, known and locked:
+#   21 repo-trust-hooks                   -- synchronous at 20s, exit 0 always: in a
+#                                         repository the person has not trusted, git takes
+#                                         its hooks from hmd's folder, also when the session
+#                                         was not started with hmd's launcher. Silent unless
+#                                         that fails. Registered in hooks/hooks.metadata.json,
+#                                         covered by test/repo-trust-hooks.test.sh.
 # ══════════════════════════════════════════════════════════════════════════
 SS_COUNT="$(jq '.hooks.SessionStart | length' "$HOOKS_JSON")"
-if [ "$SS_COUNT" -eq 20 ]; then
-  ok "G9 all 20 SessionStart entries still present"
+if [ "$SS_COUNT" -eq 21 ]; then
+  ok "G9 all 21 SessionStart entries still present"
 else
-  bad "G9 expected 20 SessionStart entries, found $SS_COUNT"
+  bad "G9 expected 21 SessionStart entries, found $SS_COUNT"
 fi
 
 # The caveman `rules` entry specifically: it is the ONLY thing that puts hmd's

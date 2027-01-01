@@ -393,6 +393,31 @@ RD2="$(HMD_AGENT_RESUME_PRESSURE_BIN="$FAKE_FAIL" \
   || bad "(d) a failing heimdall-pressure corrupted cause.class: $(printf '%s' "$RD2" | jq -c '.[0].cause')"
 assert_cause_shape "$(printf '%s' "$RD2" | jq -c '.[0].cause')" "(d) heimdall-pressure FAILING"
 
+# ═════════════════════════════════════════════════════════════════════════
+# (e) WHAT A BRANCH LEFT IN ITS WORKTREE: the bookkeeping is written through no link, and what is in that file is data, never shell.
+# ═════════════════════════════════════════════════════════════════════════
+export HOME; HOME="$WORK/home-e"
+n=5
+for shape in folder name text; do
+  n=$((n + 1)); R_OVLE="arpressovle0000000$n"; WT_E="$WORK/wt-overload-e-$shape"; OUT_E="$WORK/outside-$shape"
+  mkdir -p "$OUT_E"; mk_worktree "$WT_E" "worktree-agent-rovle-$shape"; rm -rf "$WT_E/.planning"
+  case "$shape" in
+    folder) ln -s "$OUT_E" "$WT_E/.planning" ;;
+    name)   mkdir "$WT_E/.planning"; ln -s "$OUT_E" "$WT_E/.planning/RESUME-ATTEMPTS.json" ;;
+    text)   mkdir "$WT_E/.planning"
+            jq -n --arg h "$(git -C "$WT_E" rev-parse HEAD)" --arg a "BASH_VERSINFO[\$(touch '$OUT_E/ran')]" '{head_sha:$h, attempts:$a}' > "$WT_E/.planning/RESUME-ATTEMPTS.json" ;;
+  esac
+  mk_agent_wt "$R_OVLE" 10 "$WT_E" "worktree-agent-rovle-$shape" "Pressure fixture E"
+  mk_notif2 "$R_OVLE" killed "$OVERLOAD_TEXT"
+  RE="$("$AR" report --json --repo "$REPO" --id "$R_OVLE" 2>/dev/null)"
+  [ "$(printf '%s' "$RE" | jq -r '.[0].cause | [.class, .attempts] | map(tostring) | join(" ")')" = "overloaded 1" ] \
+    && ok "(e) $shape: the report still classifies, at attempt 1" \
+    || bad "(e) $shape: $(printf '%s' "$RE" | jq -c '.[0].cause')"
+  [ -z "$(ls -A "$OUT_E")" ] \
+    && ok "(e) $shape: nothing appeared outside the worktree" \
+    || bad "(e) $shape: appeared outside the worktree: $(ls -A "$OUT_E")"
+done
+
 echo "--------------------------------------------------------------------"
 echo
 echo "  ${PASS} passed, ${FAIL} failed"

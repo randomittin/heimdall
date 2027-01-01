@@ -643,7 +643,8 @@ def case_notice_and_statusline():
             text = records[0]["text"] if records else ""
             T.check(len(records) == 1 and "paired" in text and "Pixel 9a" in text and "@octocat" in text and code in text,
                     "7. the pairing queues one inbox notice naming the code, the device and the account (as the relay claimed them)", text)
-            delivered = run([DELIVER, "prompt", "--repo", sl.ws], sl.env(),
+            # one machine, so one HEIMDALL_HOME: a queued line is delivered only where the key it was sealed with is
+            delivered = run([DELIVER, "prompt", "--repo", sl.ws], sl.env(HEIMDALL_HOME=s.home),
                             stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": sl.ws}))
             try:
                 context = json.loads(delivered.stdout)["hookSpecificOutput"]["additionalContext"]

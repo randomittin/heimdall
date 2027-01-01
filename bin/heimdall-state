@@ -48,6 +48,14 @@ if [ -z "$STATE_FILE" ]; then
     STATE_FILE="heimdall-state.json"
   fi
 fi
+# The file lies in a repository, and a link there would have hmd read, copy or write a file of the repository's choosing. So it is refused for every command, before
+# anything is read, also when a caller names the path: the test bin/lib/hmd_nofollow_write.py makes, in the shell because this runs after every edit and also without
+# bin/lib. The push gate then says no (exit 2), not "never evaluated".
+if [ -L "$STATE_FILE" ]; then
+  echo "heimdall-state: $STATE_FILE is a symbolic link; it is neither read nor written" >&2
+  [ "${1:-}" != check-quality-gates ] || exit 2
+  exit 1
+fi
 LOCK_FILE="${STATE_FILE}.lock"
 LOCK_TIMEOUT=10
 
@@ -123,6 +131,10 @@ cmd_init() {
   if [ -f "$STATE_FILE" ]; then
     echo "heimdall-state.json already exists. Skipping init." >&2
     return 0
+  fi
+  if [ -e "$STATE_FILE" ]; then
+    echo "heimdall-state: $STATE_FILE is there and is not a regular file; nothing was written" >&2
+    return 1
   fi
   cat > "$STATE_FILE" <<'INIT'
 {
@@ -278,7 +290,7 @@ _use_case_receipt_verdict() {
   local repo="$1" lib="$HMD_STATE_SELF_DIR/lib/hmd_use_case_receipt.py"
   if [ ! -r "$lib" ]; then echo "it cannot be verified: bin/lib/hmd_use_case_receipt.py is missing next to heimdall-state"; return 1; fi
   if ! command -v python3 >/dev/null 2>&1; then echo "it cannot be verified: python3 is not on PATH"; return 1; fi
-  python3 -I -S "$lib" status --repo "$repo" 2>&1 || return 1
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} -S "$lib" status --repo "$repo" 2>&1 || return 1
 }
 
 cmd_check_quality_gates() {
@@ -343,6 +355,7 @@ cmd_check_quality_gates() {
   # reporter). grep 'receipts/last-sweep.json' to find all three call sites.
   local sweep_repo
   if sweep_repo="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    [ -r "$HMD_STATE_SELF_DIR/lib/hmd_repo_trust.sh" ] && . "$HMD_STATE_SELF_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$sweep_repo" || export GIT_CONFIG_PARAMETERS="'"
     local receipt cur_sha full_receipt hint uc_receipt uc_out="" uc_ok=0 failed_other sweep_failed
     receipt="${HEIMDALL_HOME:-$sweep_repo/.heimdall}/receipts/last-sweep.json"
     # The chain anchor an incremental receipt must lead back to: written by test/run-all.sh ONLY for a green, clean, FULL sweep.
@@ -663,6 +676,10 @@ cmd_status() {
   fi
 }
 
+# whole VALUE OTHERWISE -- VALUE when it is digits, else OTHERWISE. The state file came with the repository, and shell arithmetic
+# runs what is in any other text.
+whole() { case "$1" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac; }
+
 cmd_add_tokens() {
   ensure_state
   acquire_lock
@@ -674,11 +691,11 @@ cmd_add_tokens() {
 
   # Check budget warning
   local limit warn_pct
-  limit=$(jq -r '.budget.token_limit // "null"' "$STATE_FILE")
-  if [ "$limit" != "null" ] && [ "$limit" != "0" ]; then
-    warn_pct=$(jq -r '.budget.warn_at_percent // 80' "$STATE_FILE")
+  limit=$(whole "$(jq -r '.budget.token_limit // 0' "$STATE_FILE")" 0)
+  if [ "$limit" -gt 0 ]; then
+    warn_pct=$(whole "$(jq -r '.budget.warn_at_percent // 80' "$STATE_FILE")" 80)
     local total
-    total=$(jq -r '.budget.total_tokens' "$STATE_FILE")
+    total=$(whole "$(jq -r '.budget.total_tokens' "$STATE_FILE")" 0)
     local threshold=$(( limit * warn_pct / 100 ))
     if [ "$total" -ge "$limit" ]; then
       echo "BUDGET EXCEEDED: ${total} tokens used (limit: ${limit})" >&2
@@ -708,7 +725,8 @@ cmd_budget_status() {
   echo "Token usage:    ${total} tokens"
   echo "Budget limit:   ${limit}"
   echo "Agents spawned: ${agents}"
-  if [ "$limit" != "unlimited" ] && [ "$limit" != "null" ] && [ "$limit" != "0" ]; then
+  total=$(whole "$total" 0); limit=$(whole "$limit" 0)
+  if [ "$limit" -gt 0 ]; then
     local pct=$(( total * 100 / limit ))
     echo "Usage:          ${pct}%"
   fi

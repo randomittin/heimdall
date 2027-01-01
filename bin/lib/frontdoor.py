@@ -44,6 +44,10 @@
 import json
 import os
 import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hmd_repo_git  # noqa: E402
 
 # Files that mark a recognized project regardless of language (a manifest means a
 # project was deliberately started). Kept broad but concrete: each is a real,
@@ -151,7 +155,7 @@ def git_commit_count(target):
     """
     try:
         proc = subprocess.run(
-            ["git", "rev-list", "--count", "HEAD"],
+            ["git", "rev-list", "--count", "HEAD"], env=hmd_repo_git.reading(),
             cwd=target,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

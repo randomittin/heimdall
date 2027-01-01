@@ -197,7 +197,8 @@ def ensure_label(gh, repo):
 def git(args, cwd):
     """stdout of one git call, stripped; None when git is missing, fails or is slow."""
     try:
-        proc = subprocess.run(["git"] + args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        import hmd_repo_git
+        proc = subprocess.run(["git"] + args, cwd=cwd, env=hmd_repo_git.environment(cwd), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                               timeout=GIT_TIMEOUT_S, universal_newlines=True)
     except (OSError, subprocess.SubprocessError):
         return None

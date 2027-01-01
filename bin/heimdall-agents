@@ -424,7 +424,8 @@ live_slugs() {
   # (this is a perf cache, not a correctness gate — same fail-open posture as
   # the rest of this file; see header "Exit: 0 always... never crashes").
   # Atomic tmp+rename so a concurrent reader never observes a partial file.
-  if mkdir -p "$cache_dir" 2>/dev/null; then
+  if python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/hmd_nofollow_write.py" check "${cache_dir%/.heimdall}" .heimdall/ .heimdall/.live-slugs-cache 2>/dev/null \
+      && mkdir -p "$cache_dir" 2>/dev/null; then
     local tmp
     if tmp="$(mktemp "$cache_dir/.live-slugs-cache.XXXXXX" 2>/dev/null)"; then
       # A failed write OR a failed rename discards the temp file, so no debris is left behind.
@@ -886,7 +887,7 @@ _enumerate_agy_subagents() {
   local py=""
   py="$(command -v python3 2>/dev/null || true)"
   [ -n "$py" ] || return 0
-  "$py" - "$sdir" "$NOW" "${HMD_AGENT_CWD:-$PWD}" <<'PY' 2>/dev/null || true
+  "$py" -I - "$sdir" "$NOW" "${HMD_AGENT_CWD:-$PWD}" <<'PY' 2>/dev/null || true
 import json, os, sys
 sdir, now, cwd = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 try:

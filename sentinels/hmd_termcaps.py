@@ -89,6 +89,24 @@ _ASCII_MAP = {
 _BASIC_TT = str.maketrans(_BASIC_MAP)
 _ASCII_TT = str.maketrans(_ASCII_MAP)
 
+# ── text that is not the bar's own ────────────────────────────────────────────
+# Names, branches and notes come from a repository anybody may have written, and a terminal obeys some characters
+# instead of showing them: escapes and every other control, line breaks, the marks that turn the direction of a text.
+# They go from each such text before it is put between the bar's own colour codes, and so does half of a pair, which
+# cannot be printed at all. Joiners stay: Persian names and many emoji are written with them.
+_STEERING = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+
+
+def clean(value):
+    """`value` without the characters that steer a terminal: a text, or parsed JSON with every text in it, keys too."""
+    if isinstance(value, str):
+        return _STEERING.sub("", value)
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    return value
+
 
 # ── display width (double-width aware for right-pin math when unicode==full) ────
 def _is_wide(cp):

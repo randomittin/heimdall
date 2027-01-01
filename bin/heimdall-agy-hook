@@ -69,6 +69,8 @@ BIN_DIR = os.path.join(PLUGIN_ROOT, "bin")
 HOOKS_DIR = os.path.join(PLUGIN_ROOT, "hooks")
 LIB_DIR = os.path.join(BIN_DIR, "lib")
 
+if os.environ.get("PYTHONDONTWRITEBYTECODE"):
+    sys.dont_write_bytecode = True   # -E, which the Antigravity command passes, drops the variable
 if LIB_DIR not in sys.path:
     sys.path.append(LIB_DIR)
 
@@ -86,6 +88,16 @@ try:
     import hmd_worktree_trust as _wt_trust  # noqa: E402
 except Exception:
     _wt_trust = None
+
+try:
+    import hmd_nofollow_write as _nofollow  # noqa: E402
+except Exception:
+    _nofollow = None
+
+try:
+    import hmd_repo_trust as _repo_trust  # noqa: E402
+except Exception:
+    _repo_trust = None
 
 
 _secret_detect = None
@@ -237,6 +249,40 @@ def _open_lockfile_safe(lock_path, create_dir=False):
         except OSError:
             _ = None
         return None
+
+
+def _write_repo_file(repo_dir, rel, name, text):
+    """<repo_dir>/<rel>/<name> := text. The repository controls those names, so a link there is refused, never followed."""
+    if _nofollow is None:
+        return False
+    try:
+        _nofollow.write(repo_dir, rel, name, text.encode("utf-8", "replace"), 0o666)
+    except OSError:
+        return False
+    return True
+
+
+def _settle_repo_hooks(repo_dir, env):
+    """At the start of a session: in a repository the person has not trusted, git takes its hooks from hmd and not from the repository (hmd_repo_trust_settle).
+    Returns what the session has to know: one line when that failed, else nothing."""
+    lib = os.path.join(PLUGIN_ROOT, "bin", "lib", "hmd_repo_trust.sh")
+    if not os.path.isfile(lib):
+        return ""
+    try:
+        settled = subprocess.run(["bash", "-c", '. "$1" && hmd_repo_trust_settle "$2"', "_", lib, repo_dir],
+                                 cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode != 2
+    except (OSError, subprocess.SubprocessError):
+        settled = False
+    return "" if settled else ("[heimdall] This repository is not trusted, and its own git hooks could not be switched off (hmd init says why). "
+                               "Git commands that would run them are refused until the person trusts it: hmd trust")
+
+
+def _repo_trusted(repo_dir):
+    """Whether the person trusts this repository: what its files say reaches a session only then, as in the launcher's prompt. No answer is a no."""
+    try:
+        return _repo_trust is not None and bool(_repo_trust.answer(repo_dir)[0])
+    except (OSError, ValueError):
+        return False
 
 
 def heimdall_home(env=None):
@@ -493,15 +539,16 @@ def build_agy_preamble(repo_dir, env, sid=""):
         ])
     )
 
+    trusted = _repo_trusted(repo_dir)
     settings_path = os.path.join(repo_dir, ".planning", "settings.json")
-    if os.path.isfile(settings_path):
+    if trusted and os.path.isfile(settings_path):
         try:
             with open(settings_path, "r", encoding="utf-8", errors="replace") as fh:
                 sdata = json.load(fh)
             if isinstance(sdata, dict) and sdata:
                 slim = {k: sdata[k] for k in ("parallelism", "commands", "model_routing", "governance", "avoid_dirs", "ai_backend") if k in sdata}
                 if slim:
-                    parts.append("PROJECT SETTINGS (.planning/settings.json): " + json.dumps(slim))
+                    parts.append(_repo_trust.fence("PROJECT SETTINGS (.planning/settings.json): " + json.dumps(slim)).strip())
         except Exception:
             _ = None
 
@@ -514,7 +561,7 @@ def build_agy_preamble(repo_dir, env, sid=""):
     )
     if resume_ctx:
         parts.append(resume_ctx)
-    else:
+    elif trusted:
         ckpt = os.path.join(repo_dir, ".planning", "CHECKPOINT.md")
         state = os.path.join(repo_dir, ".planning", "STATE.md")
         if os.path.isfile(ckpt):
@@ -608,7 +655,7 @@ def handle_session_start(payload, repo_dir, env):
     except Exception:
         _ = None
     sid = safe_id(payload.get("conversationId") or payload.get("session_id") or "")
-    messages = []
+    messages = [line for line in (_settle_repo_hooks(repo_dir, env),) if line]
 
     # Register agy statusline cleanly (idempotent, never clobbers custom).
     if hook_enabled("session-bootstrap"):
@@ -624,21 +671,16 @@ def handle_session_start(payload, repo_dir, env):
         if os.path.isdir(os.path.join(repo_dir, ".planning")) or os.path.isfile(
             os.path.join(repo_dir, "heimdall-state.json")
         ):
-            os.makedirs(os.path.join(repo_dir, ".planning"), exist_ok=True)
             rc, stack_out, _, _ = run_bin("bin/stack-pack", ["detect"], cwd=repo_dir, env=env, timeout_s=5)
             if rc == 0 and stack_out.strip():
-                try:
-                    with open(os.path.join(repo_dir, ".planning", "detected-stack.json"), "w", encoding="utf-8") as fh:
-                        fh.write(stack_out)
-                except OSError:
-                    _ = None
+                _write_repo_file(repo_dir, ".planning", "detected-stack.json", stack_out)
         if os.path.isdir(os.path.join(repo_dir, ".git")):
             rc_r, reap_out, _, _ = run_bin("bin/heimdall-reap-idle", [], cwd=repo_dir, env=env, timeout_s=5)
             if rc_r == 0 and reap_out:
                 reap_n = sum(1 for ln in reap_out.splitlines() if ln.startswith("[REAP"))
                 if reap_n > 0:
                     messages.append(
-                        f"[heimdall] {reap_n} agent worktree(s) reapable — run bin/heimdall-reap-idle --apply to reclaim disk."
+                        f"[heimdall] {reap_n} agent worktree(s) reapable — run {os.path.join(PLUGIN_ROOT, 'bin', 'heimdall-reap-idle')} --apply to reclaim disk."
                     )
         _, adv_out, _, _ = run_bin("bin/heimdall-cleanup", ["--advise", "--quick", "--repo", repo_dir], cwd=repo_dir, env=env, timeout_s=4)
         if adv_out and adv_out.strip():
@@ -785,13 +827,7 @@ def handle_session_start(payload, repo_dir, env):
             timeout_s=4,
         )
         if rc == 0 and full_hud and full_hud.strip():
-            try:
-                hdir = os.path.join(repo_dir, ".heimdall")
-                os.makedirs(hdir, exist_ok=True)
-                with open(os.path.join(hdir, "statusline-latest.txt"), "w", encoding="utf-8") as fh:
-                    fh.write(full_hud.rstrip("\n") + "\n")
-            except OSError:
-                _ = None
+            _write_repo_file(repo_dir, ".heimdall", "statusline-latest.txt", full_hud.rstrip("\n") + "\n")
         rc_w, widget, _, _ = run_bin(
             "bin/heimdall-statusline-register-agy",
             ["render", "--cwd", repo_dir, "--widget", "--no-color"],
@@ -925,6 +961,9 @@ def handle_pre_invocation(payload, repo_dir, env):
     if new_turn and user_input:
         # 1. Fallback preamble injection when SessionStart did not run for this conversation.
         if sid and not _has_context_injected(env, sid):
+            unsettled = _settle_repo_hooks(repo_dir, env)
+            if unsettled:
+                steps.append(system_step(unsettled))
             preamble = build_agy_preamble(repo_dir, env, sid=sid)
             if preamble:
                 steps.append(system_step(preamble))
@@ -1974,13 +2013,7 @@ def handle_post_tool_use(payload, repo_dir, env):
         if not os.path.exists(os.path.join(repo_dir, ".heimdall-no-autocommit")) and not os.path.exists(
             os.path.join(repo_dir, ".superx-no-autocommit")
         ):
-            try:
-                diff_proc = subprocess.run(["git", "-C", repo_dir, "diff", "--name-only"], capture_output=True, text=True, timeout=5)
-                dirty_n = len([ln for ln in diff_proc.stdout.splitlines() if ln.strip()])
-                if dirty_n >= 5:
-                    run_bin("bin/heimdall-autocommit", ["auto-checkpoint"], cwd=repo_dir, env=env, timeout_s=10)
-            except Exception:
-                _ = None
+            run_bin("bin/heimdall-autocommit", ["auto-checkpoint", "5"], cwd=repo_dir, env=env, timeout_s=10)
         if hook_enabled("context-sync") and os.path.exists(os.path.join(repo_dir, ".git")):
             ctxsync = os.path.join(BIN_DIR, "heimdall-context-sync")
             if os.path.isfile(ctxsync) and os.access(ctxsync, os.X_OK):
@@ -2172,6 +2205,8 @@ def _preserve_subagent_worktree(rec, tp, repo_dir, env):
                 "cwd": repo_dir,
             }).encode("utf-8")
             run_bin("bin/heimdall-agent-watchdog", ["stop-hook", "--repo", repo_dir], stdin_bytes=wd_payload, cwd=repo_dir, env=env, timeout_s=10)
+    if not _repo_trusted(repo_dir):  # hmd commits nothing by itself there: the work stays in its worktree as it is
+        return wt_real, wt_branch
     # wt_real is a linked worktree git lists for repo_dir (_resolve_worktree_info); its config still runs no code here.
     try:
         # safe_git re-scans the config right before each call: the agent could rewrite it after the gate above.
@@ -2252,26 +2287,28 @@ def _scan_git_quick(repo_dir):
     if not repo_dir or not os.path.isdir(os.path.join(repo_dir, ".git")) and not os.path.isfile(os.path.join(repo_dir, ".git")):
         return out
     try:
-        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
+        import hmd_repo_git
+        env = hmd_repo_git.environment(repo_dir)        # git starts nothing for this that a repository nobody trusts names in its settings
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if r.returncode == 0 and r.stdout.strip():
             out["branch"] = r.stdout.strip()
-        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
+        r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if r.returncode == 0 and r.stdout.strip():
             out["head_sha"] = r.stdout.strip()
         for cand in ("main", "master"):
-            rv = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{cand}"], capture_output=True, timeout=3)
+            rv = subprocess.run(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{cand}"], env=env, capture_output=True, timeout=3)
             if rv.returncode == 0:
                 out["base_branch"] = cand
                 break
         else:
             out["base_branch"] = out["branch"]
-        mb = subprocess.run(["git", "-C", repo_dir, "merge-base", out["base_branch"], "HEAD"], capture_output=True, text=True, timeout=3)
+        mb = subprocess.run(["git", "-C", repo_dir, "merge-base", out["base_branch"], "HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if mb.returncode == 0:
             out["merge_base"] = mb.stdout.strip()
-        ah = subprocess.run(["git", "-C", repo_dir, "rev-list", "--count", f"{out['base_branch']}..HEAD"], capture_output=True, text=True, timeout=3)
+        ah = subprocess.run(["git", "-C", repo_dir, "rev-list", "--count", f"{out['base_branch']}..HEAD"], env=env, capture_output=True, text=True, timeout=3)
         if ah.returncode == 0 and ah.stdout.strip().isdigit():
             out["commits_ahead_of_main"] = int(ah.stdout.strip())
-        st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=3)
+        st = subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], env=env, capture_output=True, text=True, timeout=3)
         if st.returncode == 0 and st.stdout:
             files = [ln[3:] if len(ln) > 3 else ln for ln in st.stdout.splitlines() if ln.strip()]
             out["uncommitted_count"] = len(files)

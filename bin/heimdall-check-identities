@@ -45,9 +45,17 @@
 set -euo pipefail
 
 # rj@superpe.in: imported hmdapp relay history (merge eb5360e4), operator approved 2026-10-03.
+# 13771400+randomittin@users.noreply.github.com: the owner's GitHub noreply address, on the owner's commits since 2026-12-28, operator approved 2027-01-01.
+# therishabh16@gmail.com: the author GitHub puts on merge commits made with the owner's account, operator approved 2027-01-01.
+# noreply@github.com: GitHub itself, the committer of those merge commits, operator approved 2027-01-01.
+# dev@example.com: a placeholder on 25 published commits of 2026-12-28, operator approved 2027-01-01.
 ALLOWED_IDENTITIES="rj@runheimdall.dev
 noreply@anthropic.com
-rj@superpe.in"
+rj@superpe.in
+13771400+randomittin@users.noreply.github.com
+therishabh16@gmail.com
+noreply@github.com
+dev@example.com"
 
 # ── escape hatch (checked first, before any git work) ────────────────────────
 if [ "${HEIMDALL_SKIP_ID_GUARD:-}" = "1" ]; then
@@ -211,7 +219,7 @@ if [ -n "$offenders" ]; then
     echo "  git rebase --continue"
     echo "or rewrite in bulk:"
     echo "  git filter-repo --email-callback \\"
-    echo "    'return b\"rj@runheimdall.dev\" if email not in (b\"rj@runheimdall.dev\", b\"noreply@anthropic.com\", b\"rj@superpe.in\") else email'"
+    echo "    'return b\"rj@runheimdall.dev\" if email not in (b\"rj@runheimdall.dev\", b\"noreply@anthropic.com\", b\"rj@superpe.in\", b\"13771400+randomittin@users.noreply.github.com\", b\"therishabh16@gmail.com\", b\"noreply@github.com\", b\"dev@example.com\") else email'"
     echo ""
     echo "Emergency bypass (verify manually first): HEIMDALL_SKIP_ID_GUARD=1 git push ..."
   } >&2

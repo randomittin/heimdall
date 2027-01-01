@@ -37,6 +37,12 @@ while [ -h "$SELF" ]; do
 done
 BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 PLUGIN_DIR="$(cd "$BIN_DIR/.." && pwd)"
+# shellcheck source=lib/hmd_repo_trust.sh disable=SC1091
+if ! . "$BIN_DIR/lib/hmd_repo_trust.sh" 2>/dev/null; then   # without the helper nobody can have said yes
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+  hmd_repo_git() { export GIT_CONFIG_PARAMETERS="'"; }   # nor can git be kept from starting what the repository names: it does not run
+fi
 
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -52,6 +58,7 @@ done
 case "$PHASE" in pre-commit|pre-push) ;; *) echo "heimdall-gate-run: --phase must be pre-commit|pre-push" >&2; exit 2 ;; esac
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+hmd_repo_git "$REPO"
 FALSIFY="$PLUGIN_DIR/bin/falsify"
 CORPUS="$PLUGIN_DIR/bin/corpus"
 METRIC="$PLUGIN_DIR/bin/heimdall-metric"
@@ -107,7 +114,7 @@ if [ "$PHASE" = "pre-commit" ] && [ "$DENY" = 0 ]; then
       while IFS= read -r F; do
         [ -n "$F" ] || continue
         heimdall_stub_exempt_path "$F" && continue
-        ADDED="$(git diff --cached -- "$F" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | cut -c2-)"
+        ADDED="$(git diff --no-ext-diff --no-textconv --cached -- "$F" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | cut -c2-)"
         [ -n "$ADDED" ] || continue
         STUB_SCANNED=$((STUB_SCANNED+1))
         SHAPE="$(printf '%s\n' "$ADDED" | heimdall_stub_match)"
@@ -129,12 +136,23 @@ STUBEOF
   fi
 fi
 
+# ── The two gates below run programs the REPOSITORY brings (evals/oracles/*/run.sh, also for the corpus), so they wait for the person's trust
+#    (lib/hmd_repo_trust.py). Everything above is hmd's own and has run already. What is left out is said once per session and recorded in the verdict
+#    as `skipped`: a check that did not run never reads as one that passed.
+SKIPPED=""
+if [ "$DENY" = 0 ]; then
+  for D in "$REPO/evals/oracles"/*/fixtures/mutants; do [ -d "$D" ] && { SKIPPED='"oracles"'; break; }; done
+  [ -f "$REPO/evals/corpus/INDEX.json" ] && SKIPPED="${SKIPPED}${SKIPPED:+,}\"corpus\""
+  if [ -n "$SKIPPED" ] && hmd_repo_trusted "$REPO"; then SKIPPED=""; fi
+  [ -z "$SKIPPED" ] || hmd_repo_trust_note "$REPO"
+fi
+
 # ── 1. Oracle falsifiability gates over the REPO's own oracle domains ─────────
 #    Identical to the plugin push gate: for each domain with mutant fixtures,
 #    `falsify <domain> --assert-score 1.0` must hold (the gate can still go red).
 #    A non-falsifiable gate (score < 1.0) DENIES — a green suite over a dead gate
 #    must not ship.
-if [ "$DENY" = 0 ] && [ -x "$FALSIFY" ] && [ -d "$REPO/evals/oracles" ]; then
+if [ "$DENY" = 0 ] && [ -z "$SKIPPED" ] && [ -x "$FALSIFY" ] && [ -d "$REPO/evals/oracles" ]; then
   for D in "$REPO/evals/oracles"/*/; do
     [ -d "$D/fixtures/mutants" ] || continue
     DOM="$(basename "$D")"
@@ -154,7 +172,7 @@ fi
 
 # ── 2. Corpus regression gate ─────────────────────────────────────────────────
 #    A case the gates once caught must still be caught (CI-inversion guard).
-if [ "$DENY" = 0 ] && [ -x "$CORPUS" ] && [ -f "$REPO/evals/corpus/INDEX.json" ]; then
+if [ "$DENY" = 0 ] && [ -z "$SKIPPED" ] && [ -x "$CORPUS" ] && [ -f "$REPO/evals/corpus/INDEX.json" ]; then
   OUT="$( cd "$REPO" && CORPUS_DIR="$REPO/evals/corpus" ORACLES_DIR="$REPO/evals/oracles" "$CORPUS" run 2>&1 )"; rc=$?
   # honest detail: the corpus pass count "N/M", read from the runner's MACHINE-READABLE
   # contract line (`corpus-catch-rate: N/M`, column 0) — never scraped from the human
@@ -178,9 +196,8 @@ fi
 VERDICT="pass"; [ "$DENY" = 1 ] && VERDICT="deny"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
 TOP_FILE="$(git diff --cached --name-only 2>/dev/null | sed '/^$/d' | head -1)"
-VDIR="$REPO/.heimdall"
-VFILE="$VDIR/verdict.json"
-mkdir -p "$VDIR" 2>/dev/null || true
+# Both files live under .heimdall, a name the repository controls, so they are written and read by hmd_nofollow_write.py: a link there is refused, never followed.
+state_file() { python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" "$1" --root "$REPO" --rel .heimdall --name "$2" "${@:3}" 2>/dev/null; }
 VERDICT_JSON=""
 if [ "$HAVE_JQ" = 1 ]; then
   # `gates` is the ADDITIVE per-gate array the statusline reads (bin/heimdall-status-json);
@@ -188,24 +205,26 @@ if [ "$HAVE_JQ" = 1 ]; then
   GATES_ARR="$(printf '%s' "$GATES_NDJSON" | jq -sc '.' 2>/dev/null || echo '[]')"
   VERDICT_JSON="$(jq -cn --arg v "$VERDICT" --arg ph "$PHASE" --arg ts "$TS" \
          --arg gate "$FAIL_GATE" --arg file "$TOP_FILE" --arg reasons "$REASONS" \
-         --argjson gates "$GATES_ARR" \
+         --argjson gates "$GATES_ARR" --argjson skipped "[$SKIPPED]" \
     '{verdict:$v, phase:$ph, ts:$ts, gate:($gate // ""), file:$file,
-      reasons: ($reasons | if . == "" then [] else split("\n") end), gates:$gates}' \
+      reasons: ($reasons | if . == "" then [] else split("\n") end), gates:$gates}
+     + (if $skipped == [] then {} else {skipped:$skipped} end)' \
     2>/dev/null || true)"
 fi
 if [ -z "$VERDICT_JSON" ]; then
   # jq-less fallback: a minimal, valid one-line object. gates:[] (structured recording needs jq).
-  VERDICT_JSON="$(printf '{"verdict":"%s","phase":"%s","ts":"%s","gate":"%s","file":"%s","gates":[]}' \
-    "$VERDICT" "$PHASE" "$TS" "$FAIL_GATE" "$TOP_FILE")"
+  VERDICT_JSON="$(printf '{"verdict":"%s","phase":"%s","ts":"%s","gate":"%s","file":"%s","gates":[]%s}' \
+    "$VERDICT" "$PHASE" "$TS" "$FAIL_GATE" "$TOP_FILE" "${SKIPPED:+,\"skipped\":[$SKIPPED]}")"
 fi
-printf '%s\n' "$VERDICT_JSON" > "$VFILE" 2>/dev/null || true
+printf '%s\n' "$VERDICT_JSON" | state_file write verdict.json --mode 666
+[ $? -ne 4 ] || echo "heimdall-gate-run: the verdict was not recorded: .heimdall or .heimdall/verdict.json is a link, or no plain file" >&2
 
 # ── --json: EMIT the verdict we just assembled (the flag's whole contract) ─────
 # This is the headless entrypoint a plain git hook or a CI job runs, and --json is
 # the first thing anyone wiring it up reaches for. It emits the SAME object persisted
 # to verdict.json — one source of truth, no second serializer to drift. Printed on
 # BOTH pass and deny (a deny is exactly the payload a CI job needs), and printed even
-# when $VFILE could not be written, so the caller is never handed silence. Without the
+# when verdict.json could not be written, so the caller is never handed silence. Without the
 # flag stdout stays empty: the documented "PASS = exit 0, quiet" contract is unchanged.
 [ -n "$JSON" ] && printf '%s\n' "$VERDICT_JSON"
 
@@ -245,17 +264,16 @@ if [ -x "$METRIC" ]; then
     pre-push)   GATE_UNIT_KEY="$(git rev-parse HEAD 2>/dev/null || true)" ;;
   esac
   if [ -n "$GATE_UNIT_KEY" ] && [ "$HAVE_JQ" = 1 ]; then
-    GATE_STATE="$VDIR/gate-metric-state.json"
-    GATE_PREV_KEY="$(jq -r --arg ph "$PHASE" '.[$ph] // empty' "$GATE_STATE" 2>/dev/null || true)"
+    GATE_STATE_EXISTING="$(state_file read gate-metric-state.json || true)"
+    GATE_PREV_KEY="$(printf '%s' "$GATE_STATE_EXISTING" | jq -r --arg ph "$PHASE" '.[$ph] // empty' 2>/dev/null || true)"
     if [ "$GATE_UNIT_KEY" != "$GATE_PREV_KEY" ]; then
       GATE_METRIC_OUTCOME="pass"; [ "$DENY" = 1 ] && GATE_METRIC_OUTCOME="fail"
       "$METRIC" --repo "$REPO" task --model unknown --outcome "$GATE_METRIC_OUTCOME" \
         --source "gate-$PHASE" >/dev/null 2>&1 || true
-      GATE_STATE_EXISTING="$(cat "$GATE_STATE" 2>/dev/null || true)"
       printf '%s' "$GATE_STATE_EXISTING" | jq -e . >/dev/null 2>&1 || GATE_STATE_EXISTING='{}'
       GATE_STATE_NEW="$(jq -cn --argjson prev "$GATE_STATE_EXISTING" \
         --arg ph "$PHASE" --arg k "$GATE_UNIT_KEY" '$prev + {($ph): $k}' 2>/dev/null || true)"
-      [ -n "$GATE_STATE_NEW" ] && printf '%s\n' "$GATE_STATE_NEW" > "$GATE_STATE" 2>/dev/null || true
+      [ -n "$GATE_STATE_NEW" ] && printf '%s\n' "$GATE_STATE_NEW" | state_file write gate-metric-state.json --mode 666 || true
     fi
   fi
 fi

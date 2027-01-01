@@ -156,7 +156,7 @@ collect_tasks() {
 # ── Portable canonical dir (macOS bash 3.2 has no realpath). ───────────────────
 canonical_dir() {
   ( cd "$1" 2>/dev/null && pwd -P ) 2>/dev/null && return 0
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null && return 0
+  python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null && return 0
   return 1
 }
 

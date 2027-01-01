@@ -58,6 +58,9 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$T/xdg
 # controls ("the commit still happens"). This suite tests the switch; it must not INHERIT it.
 # shellcheck source=lib/hermetic-team-env.sh disable=SC1091  # plain shellcheck (no -x) never opens sourced files
 . "$ROOT/test/lib/hermetic-team-env.sh"; hermetic_team_env "$T" || exit 2
+unset HEIMDALL_HOME
+# shellcheck source=lib/trust-repo.sh disable=SC1091
+. "$ROOT/test/lib/trust-repo.sh"
 
 # The git shim: every call is appended to $GIT_SHIM_LOG, then handed to the real git untouched.
 SHIM="$T/shim"
@@ -84,6 +87,7 @@ mkrepo() { # <name> -> prints the repo dir
   printf '{}' > "$r/.heimdall/identity.json"
   "$REAL_GIT" -C "$r" add README.md .heimdall/identity.json
   "$REAL_GIT" -C "$r" commit -q --no-verify -m "initial commit"
+  HOME="$T/home-$n" trust_repo "$r"          # nothing is committed by itself in a repository without the person's yes (section A2)
   : > "$T/log-$n"
   printf '%s' "$r"
 }
@@ -154,6 +158,13 @@ R="$(mkrepo ctl-auto)"; B="$(ncommits "$R")"
 run "$R" bash "$TEAM" auto >/dev/null 2>&1
 [ -n "$(tracked "$R")" ] && [ "$(ncommits "$R")" -eq $((B + 1)) ] && ok "auto/private+active: team.json committed" || bad "auto/private+active: not committed"
 grep -q "auto-committed" "$T/home-ctl-auto/.heimdall/team-auto.log" 2>/dev/null && ok "auto: logs the commit it made" || bad "auto: no 'auto-committed' log line"
+
+echo "A2. a repository the person has not said yes to: \`auto\` commits nothing there"
+R="$(mkrepo untrusted-auto)"; rm -rf "$T/home-untrusted-auto/.heimdall/repo-trust"; B="$(ncommits "$R")"
+run "$R" bash "$TEAM" auto >/dev/null 2>&1
+assert_held "$R" "$B" "auto, not trusted"
+assert_on_disk "$R" "auto, not trusted"
+assert_swept_by_nothing "$R" "auto, not trusted"
 
 for v in 0 ""; do
   R="$(mkrepo "ctl-val-${v:-empty}")"; B="$(ncommits "$R")"

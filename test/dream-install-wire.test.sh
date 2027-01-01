@@ -97,6 +97,10 @@ printf '#!/usr/bin/env bash\necho Linux\n' > "$UBIN/uname"; chmod +x "$UBIN/unam
 LA="$WORK/LaunchAgents"; LOG="$WORK/logs/dream.log"
 PLIST="$LA/com.heimdall.dream.plist"
 HMDHOME="$WORK/home"
+# Register refuses a $HOME that is not the user's passwd home, because launchctl would then reach the real launchd domain (1686838b). Here launchctl is the
+# shim above, so whether the suite is started in the person's own home or in a scratch one must not decide §2-§9. This is the seam bin/lib/real-home.sh
+# documents for suites; the last case of §9 points it elsewhere and proves the refusal.
+export HEIMDALL_REAL_HOME="$HOME"
 
 # ── CANONICAL vs EPHEMERAL plugin trees ──────────────────────────────────────────
 # The register path refuses a command path inside a LINKED git worktree (the incident:
@@ -271,6 +275,13 @@ if [ ! -f "$PLIST" ] && [ ! -s "$CALLS" ]; then
   ok "9 install-wire from a linked worktree: no plist, launchctl NEVER called (the incident assertion)"
 else
   bad "9 EPHEMERAL GUARD FAILED via install-wire (plist? $( [ -f "$PLIST" ] && echo yes || echo no), calls=$(tr '\n' ' ' < "$CALLS" 2>/dev/null))"
+fi
+rm -f "$PLIST"; : > "$CALLS"
+S="$(run_ensure "$CANON" HEIMDALL_REAL_HOME="$WORK/passwd-home")"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$S" = "sandboxed" ] && [ ! -f "$PLIST" ] && [ ! -s "$CALLS" ]; then
+  ok "9 a HOME that is not the passwd home maps to state=sandboxed: no plist, launchctl never called"
+else
+  bad "9 foreign HOME not mapped to sandboxed (state='$S', rc=$rc, plist? $( [ -f "$PLIST" ] && echo yes || echo no), calls=$(tr '\n' ' ' < "$CALLS" 2>/dev/null))"
 fi
 if grep -q "5) printf 'ephemeral'" "$INSTALL_SH"; then
   ok "9 install.sh maps the helper's distinct exit 5 to its own state word"

@@ -138,10 +138,14 @@ def _shebang_lang(path):
 def _git_files(root):
     """Tracked + untracked-but-not-ignored paths. Untracked matters: a file an
     agent just wrote is exactly the one it wants to navigate."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import hmd_repo_git
     try:
         out = subprocess.run(
             ["git", "-C", root, "ls-files", "--cached", "--others",
-             "--exclude-standard", "-z"],
+             "--exclude-standard", "-z"], env=hmd_repo_git.reading(),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
         )
     except (OSError, ValueError):

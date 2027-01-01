@@ -63,6 +63,7 @@
 #
 # Usage: bash test/heimdall-hooks-link.test.sh   (exit 0 = every guarantee holds)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -93,11 +94,13 @@ export HEIMDALL_NO_TEAM_AUTOSHARE=1
 # mk_pair TAG — a main repo with a REAL `hmd init` run in it, plus a REAL
 # linked worktree off it (freshly created -> no .heimdall/hooks of its own).
 # Echoes "<main_root> <worktree_root>".
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
 mk_pair() {
   local base="$WORK/pair$1" main wt
   main="$base/main"; wt="$base/wt"
   mkdir -p "$main"
-  git -C "$main" init -q
+  git -C "$main" init -q; trust_repo "$main"
   git -C "$main" config user.email dev@example.com
   git -C "$main" config user.name Dev
   printf 'hello\n' > "$main/README.md"
@@ -245,7 +248,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════════════
 # 9a. NOT a linked worktree at all: must never self-symlink the canonical checkout.
 R9A="$WORK/r9a"; mkdir -p "$R9A"
-git -C "$R9A" init -q; git -C "$R9A" config user.email dev@example.com; git -C "$R9A" config user.name Dev
+git -C "$R9A" init -q; trust_repo "$R9A"; git -C "$R9A" config user.email dev@example.com; git -C "$R9A" config user.name Dev
 git -C "$R9A" config core.hooksPath .heimdall/hooks
 ( cd "$R9A" && "$LINK_BIN" ) >/dev/null 2>&1
 [ ! -e "$R9A/.heimdall" ] && ok "falsifier: a non-worktree repo is never touched, even with hooksPath pre-set" || bad "falsifier: linker created .heimdall in a non-worktree repo"
@@ -258,7 +261,7 @@ git -C "$MAIN9B" config core.hooksPath ".git/hooks"
 
 # 9c. Canonical hooks dir doesn't actually exist: must not link to nothing.
 R9C_BASE="$WORK/r9c"; mkdir -p "$R9C_BASE/main"
-git -C "$R9C_BASE/main" init -q
+git -C "$R9C_BASE/main" init -q; trust_repo "$R9C_BASE/main"
 git -C "$R9C_BASE/main" config user.email dev@example.com; git -C "$R9C_BASE/main" config user.name Dev
 printf 'x\n' > "$R9C_BASE/main/x.txt"; git -C "$R9C_BASE/main" add x.txt >/dev/null 2>&1
 git -C "$R9C_BASE/main" commit -qm init --no-verify >/dev/null 2>&1

@@ -77,12 +77,18 @@ hmd_guard_prompt_secrets() {
   return 2
 }
 
+# For the git commands of one pipeline, so that the assistant started from here gets nothing of it: they start nothing that a repository nobody trusts names in its settings.
+_hmd_guards_git() {
+  . "${BASH_SOURCE[0]%/*}/hmd_repo_trust.sh" && hmd_repo_git "$1" || export GIT_CONFIG_PARAMETERS="'"
+}
+
 # Capture dirty/untracked repo paths before a run so post-run stub checks scope cleanly.
 hmd_snapshot_dirty_paths() {
   local work_dir="$1" out_file="$2"
   : > "$out_file"
   git -C "$work_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   {
+    _hmd_guards_git "$work_dir"
     git -C "$work_dir" diff --name-only HEAD 2>/dev/null || true
     git -C "$work_dir" ls-files --others --exclude-standard 2>/dev/null || true
   } | sort -u > "$out_file"
@@ -107,6 +113,7 @@ hmd_guard_changed_stubs() {
   [ -n "$cand_list" ] || return 0
 
   {
+    _hmd_guards_git "$work_dir"
     if [ -n "$base_sha" ] && [ -n "$head_now" ] && [ "$base_sha" != "$head_now" ]; then
       git -C "$work_dir" diff --name-only "$base_sha" "$head_now" 2>/dev/null || true
     fi

@@ -62,6 +62,7 @@ mkroot() {  # mkroot <dir> [python source of a stub helper]
   cp "$HOOK" "$d/bin/heimdall-precheck-bash"
   cp "$REPO/bin/lib/hmd_sweep_guard.py" "$d/bin/lib/hmd_sweep_guard.py" 2>/dev/null
   cp "$REPO/bin/lib/hmd_kill_guard.py" "$d/bin/lib/hmd_kill_guard.py" 2>/dev/null
+  cp "$REPO"/bin/lib/hmd_{repo_git,repo_trust,worktree_trust}.py "$d/bin/lib/" 2>/dev/null
   cp "$REPO/bin/lib/hook-owned-path.sh" "$d/bin/lib/hook-owned-path.sh" 2>/dev/null
   printf '#!/bin/sh\nexit 0\n' >"$d/bin/parallelism-tracker"
   cat >"$d/bin/heimdall-suite-closure" <<'EOF'

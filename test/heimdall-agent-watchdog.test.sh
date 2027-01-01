@@ -37,6 +37,9 @@
 # checkout.
 set -uo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
+# shellcheck source=test/lib/trust-repo.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/trust-repo.sh"   # hmd commits by itself only in a repository with the person's yes
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 WD="$ROOT/bin/heimdall-agent-watchdog"
@@ -65,6 +68,7 @@ git -C "$REPO" init -q -b main >/dev/null 2>&1
 git -C "$REPO" config user.email "t@t.example"
 git -C "$REPO" config user.name "t"
 git -C "$REPO" commit -q --allow-empty -m init
+trust_repo "$REPO"
 
 TSESS="2ac8810f-4913-4eda-bc68-8edffb1d5a42"
 ASESS="da3a8887-1f95-4283-b2e0-38175ca264e5"
@@ -1015,6 +1019,25 @@ for row in \
 done
 git -C "$REPO" config --remove-section remote.origin 2>/dev/null
 
+# ── W3p: hmd commits nothing by itself in a repository the person has not trusted (`hmd trust`): the work stays in its worktree ──
+WT_P="$WORK/wt-w3p-not-trusted"
+mk_wt_repo "$WT_P"
+printf 'unsaved work\n' > "$WT_P/unsaved.txt"
+R_P="arwatchdognottrust01"
+mk_agent_wt "$R_P" 10 end "$WT_P" "n/a" "Interrupted in a repository without a yes"
+mk_notif2 "$R_P" failed "TypeError: unexpected token"
+P_HEAD="$(obs -C "$WT_P" rev-parse HEAD)"
+rm -rf "$HOME/.heimdall/repo-trust"
+P_PRES="$("$WD" run --json --repo "$REPO" --id "$R_P" 2>/dev/null | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$P_PRES" | jq -r '[.reason, .attempted, .committed] | join(" ")')" = "repo_not_trusted false false" ] \
+  && [ "$(obs -C "$WT_P" rev-parse HEAD)" = "$P_HEAD" ] && [ "$(obs -C "$WT_P" status --porcelain)" = "?? unsaved.txt" ] \
+  && ok "W3p not trusted: nothing is committed, the work stays as it is, and the reason is named" \
+  || bad "W3p not trusted: preserve=$P_PRES HEAD $P_HEAD -> $(obs -C "$WT_P" rev-parse HEAD) status=$(obs -C "$WT_P" status --porcelain)"
+trust_repo "$REPO"
+P_PRES="$("$WD" run --json --repo "$REPO" --id "$R_P" 2>/dev/null | jq -c '.[0].preserve')"
+[ "$(printf '%s' "$P_PRES" | jq -r '.committed')" = "true" ] && [ -z "$(obs -C "$WT_P" status --porcelain)" ] \
+  && ok "W3p after the person's yes the same work is committed" \
+  || bad "W3p after the yes: preserve=$P_PRES"
 
 # ── W4: stop-hook — the transcript's cwd names an unrelated repo, or a subdirectory of the main checkout ──
 forged_stop_hook() {

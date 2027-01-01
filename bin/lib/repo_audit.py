@@ -37,6 +37,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_repo_git  # noqa: E402
+import hmd_nofollow_write  # noqa: E402 — a repository's own .heimdall may be a link, or hold one
 import pmr_corpus as pmr  # noqa: E402 — reuse repo_class_hash / repo_identity / time
 
 SCHEMA_AUDIT = "audit_v1"
@@ -58,7 +60,7 @@ _WALK_CAP = 20000
 def _git(repo, args):
     try:
         proc = subprocess.run(
-            ["git", "-C", repo] + args,
+            ["git", "-C", repo] + args, env=hmd_repo_git.reading(),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
@@ -167,17 +169,18 @@ def store_path(repo=None):
 
 
 def store(rec, path=None, repo=None):
-    """Persist the audit record to <repo>/.heimdall/audit.json (atomic). Best-effort:
-    a write failure returns None rather than raising (init must not break)."""
+    """Persist the audit record to <repo>/.heimdall/audit.json (atomic, never through
+    a link the repository holds). Best-effort: a write failure returns None rather
+    than raising (init must not break)."""
     path = path or store_path(repo)
+    root, rel = os.path.dirname(os.path.abspath(path)), ""
+    data = (json.dumps(rec, sort_keys=True, indent=2) + "\n").encode("utf-8")
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp-%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh, sort_keys=True, indent=2)
-            fh.write("\n")
-            fh.flush()
-        os.replace(tmp, path)
+        if os.path.basename(root) == ".heimdall":
+            root, rel = os.path.split(root)
+        else:
+            os.makedirs(root, exist_ok=True)
+        hmd_nofollow_write.write(root, rel, os.path.basename(path), data, 0o666)
         return path
     except OSError:
         return None

@@ -27,6 +27,7 @@
 # budget: 60 -- ~35 s solo: about thirty launcher runs, most of them under a real pty (python3 pty), each a few hundred ms of launcher setup before the stub claude
 # Usage:  bash test/launcher-supervised.test.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$REPO/test/lib/net-default-guard.sh"
@@ -60,7 +61,7 @@ OUT="$T/out"
 mkdir -p "$FAKE/bin/lib" "$FAKE/.claude-plugin" "$STUBS" "$HOME_DIR/.heimdall" "$WORK"
 cp "$HEIMDALL" "$FAKE/bin/heimdall"
 cp "$HEIMDALL" "$FAKE/bin/heimdall-rw"      # the copy a stub rewrites in place
-for f in hmd_supervise.sh hmd_restart_gate.py hmd_git_watcher.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
+for f in hmd_supervise.sh hmd_restart_gate.py hmd_git_watcher.py hmd_update_pending.py hmd_sweep_guard.py hmd_kill_guard.py hmd_repo_git.py hmd_repo_trust.py hmd_worktree_trust.py hmd_nofollow_write.py; do cp "$REPO/bin/lib/$f" "$FAKE/bin/lib/" 2>/dev/null; done
 for f in heimdall-restart-gate heimdall-update-pending; do cp "$REPO/bin/$f" "$FAKE/bin/" 2>/dev/null; done
 chmod +x "$FAKE/bin/"* 2>/dev/null
 printf '{"name": "heimdall", "version": "2.4.2"}\n' > "$FAKE/.claude-plugin/plugin.json"
@@ -117,6 +118,10 @@ printf '{"parallelism": 4}\n' > "$WORK_PLANNED/.planning/settings.json"
 printf 'current_phase: 2\n' > "$WORK_PLANNED/.planning/STATE.md"
 printf '{"goal": {"condition": "the tests pass"}}\n' > "$WORK_PLANNED/heimdall-state.json"
 git -C "$WORK_PLANNED" init -q 2>/dev/null
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+HOME="$HOME_DIR" HEIMDALL_HOME="$HOME_DIR/.heimdall" trust_repo "$WORK_PLANNED"
+cp "$REPO/bin/lib/hmd_repo_trust.sh" "$REPO/bin/lib/hmd_repo_trust.py" "$FAKE/bin/lib/"      # without them the launcher takes no repository as trusted
 printf '#!/bin/sh\necho SAFE\n' > "$STUBS/gate"
 printf '#!/bin/sh\necho "hmd 2.4.2 2.4.3"\n' > "$STUBS/pending"
 printf '#!/bin/sh\nexit 0\n' > "$STUBS/ckpt"

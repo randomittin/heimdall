@@ -46,9 +46,10 @@ if [ "$UC_RC" -ne 0 ]; then uc_ok "(setup) no claude binary on the PATH: git and
 hmd init
 uc_rc "hmd init in an ordinary repo" 0
 g config --get core.hooksPath
-if [ "$(tr -d '\n' < "$UC_OUT")" = ".heimdall/hooks" ]; then uc_ok "core.hooksPath points at .heimdall/hooks"; else uc_bad "core.hooksPath is '$(tr -d '\n' < "$UC_OUT")'"; fi
+HOOKS="$(tr -d '\n' < "$UC_OUT")"
+case "$HOOKS" in "$HH"/*) uc_ok "core.hooksPath points at a folder of hmd's own, not at one the repo brings" ;; *) uc_bad "core.hooksPath is '$HOOKS'" ;; esac
 missing=""
-for h in pre-commit pre-push post-commit prepare-commit-msg; do [ -x "$REPO/.heimdall/hooks/$h" ] || missing="$missing $h"; done
+for h in pre-commit pre-push post-commit prepare-commit-msg; do [ -x "$HOOKS/$h" ] || missing="$missing $h"; done
 if [ -z "$missing" ]; then uc_ok "the four hooks exist and are executable"; else uc_bad "missing or not executable:$missing"; fi
 uc_has "AGENTS.md tells every coding agent the repo is gated" "$REPO/AGENTS.md" 'HEIMDALL:AGENTS:BEGIN'
 

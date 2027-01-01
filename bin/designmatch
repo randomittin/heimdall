@@ -198,14 +198,16 @@ do_app_side() {
   # Update .gitignore (idempotent).
   local gi="$app_dir/.gitignore"
   if [ ! -f "$gi" ] || ! grep -q '^\.designmatch/canonical' "$gi"; then
-    {
-      [ -f "$gi" ] && tail -c1 "$gi" | read -r _ || true
+    if {
       echo ""
       echo "# designmatch — canonical bundle + per-screen captures (regenerated)"
       echo ".designmatch/canonical/"
       echo ".designmatch/screens/"
-    } >> "$gi"
-    ok "updated .gitignore"
+    } | python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" append --root "$app_dir" --name .gitignore --mode 666; then   # never through a link
+      ok "updated .gitignore"
+    else
+      info ".gitignore not updated: git will show .designmatch/canonical/ and .designmatch/screens/ as new files"
+    fi
   fi
 }
 
@@ -321,7 +323,7 @@ cmd_init() {
   # Auto-fetch URL canonicals unless --no-fetch.
   local cfg="$app_dir/.designmatch/config.json"
   local kind_now
-  kind_now=$(python3 -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+  kind_now=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
   if [ "$kind_now" = "url" ] && [ "$no_fetch" -eq 0 ]; then
     local fetch_args=(--app-dir "$app_dir")
     [ "$headed" -eq 1 ] && fetch_args+=(--headed)
@@ -412,15 +414,15 @@ cmd_fetch() {
   [ -f "$SCRIPT_FETCH" ] || die "missing $SCRIPT_FETCH"
 
   local kind url
-  kind=$(python3 -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
-  url=$(python3 -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
+  kind=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+  url=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
 
   if [ "$kind" != "url" ]; then
     if [ "$force" -eq 0 ]; then
       info "canonical already local (kind=$kind) — pass --force to re-fetch"
       return 0
     fi
-    url=$(python3 -c "import json; print(json.load(open('$cfg')).get('original_url',''))" 2>/dev/null || echo "")
+    url=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('original_url',''))" 2>/dev/null || echo "")
     [ -n "$url" ] || die "cannot re-fetch: no original_url stored in config"
   fi
 
@@ -439,7 +441,7 @@ cmd_fetch() {
 
   # Promote config: url → local-dir, preserve original URL for re-fetch.
   local ts; ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  python3 - "$cfg" "$ts" <<'PY'
+  python3 -I - "$cfg" "$ts" <<'PY'
 import json, sys
 p, ts = sys.argv[1], sys.argv[2]
 c = json.load(open(p))
@@ -475,14 +477,14 @@ cmd_port_all() {
 
   command -v python3 >/dev/null || die "python3 required"
   local kind canonical_source
-  kind=$(python3 -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
-  canonical_source=$(python3 -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
+  kind=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+  canonical_source=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
 
   if [ "$kind" = "url" ]; then
     info "canonical is URL — auto-fetching first"
     cmd_fetch --app-dir "$app_dir" || die "auto-fetch failed"
-    kind=$(python3 -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
-    canonical_source=$(python3 -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
+    kind=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+    canonical_source=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
   fi
 
   local canonical_dir=""
@@ -636,15 +638,15 @@ cmd_port() {
 
   command -v python3 >/dev/null || die "python3 required to read config.json"
   local kind canonical_source
-  kind=$(python3 -c "import json,sys; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
-  canonical_source=$(python3 -c "import json,sys; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
+  kind=$(python3 -I -c "import json,sys; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+  canonical_source=$(python3 -I -c "import json,sys; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
 
   # Auto-fetch URL canonicals transparently — port should "just work" on URLs.
   if [ "$kind" = "url" ]; then
     info "canonical is URL — auto-fetching first"
     cmd_fetch --app-dir "$app_dir" || die "auto-fetch failed — try \`designmatch fetch --headed\` for interactive auth"
-    kind=$(python3 -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
-    canonical_source=$(python3 -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
+    kind=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('kind',''))" 2>/dev/null || echo "")
+    canonical_source=$(python3 -I -c "import json; print(json.load(open('$cfg')).get('canonical_source',''))" 2>/dev/null || echo "")
   fi
 
   local canonical_dir=""
@@ -769,7 +771,7 @@ regen_manifest_set() {
   # regen_manifest_set <manifest.json> <jq-style python kv assignment script>
   local manifest="$1" pyset="$2"
   command -v python3 >/dev/null || return 0
-  python3 - "$manifest" "$pyset" <<'PY' 2>/dev/null || true
+  python3 -I - "$manifest" "$pyset" <<'PY' 2>/dev/null || true
 import json, sys
 path, expr = sys.argv[1], sys.argv[2]
 try:
@@ -867,7 +869,7 @@ regen_behavioral_gate() {
   # Block on low_confidence even when K==0.
   local low_conf="false"
   if command -v python3 >/dev/null; then
-    low_conf="$(printf '%s' "$record" | python3 -c 'import json,sys
+    low_conf="$(printf '%s' "$record" | python3 -I -c 'import json,sys
 try:
     r=json.load(sys.stdin)
     print("true" if r.get("low_confidence") else "false")
@@ -886,7 +888,7 @@ regen_print_coverage() {
   # regen_print_coverage <record-json>
   local record="$1"
   command -v python3 >/dev/null || { echo "$record"; return 0; }
-  printf '%s' "$record" | python3 -c 'import json,sys
+  printf '%s' "$record" | python3 -I -c 'import json,sys
 try:
     r=json.load(sys.stdin)
 except Exception:
@@ -983,7 +985,7 @@ cmd_regen_gate() {
 
   [ -n "$migrated" ] || die "regen-gate requires --migrated <file> (the migrated new component to verify)"
   [ -f "$migrated" ] || die "migrated component not found: $migrated"
-  [ -n "$canonical" ] || canonical="$(python3 -c "import json;print(json.load(open('$manifest')).get('canonical_path',''))" 2>/dev/null || true)"
+  [ -n "$canonical" ] || canonical="$(python3 -I -c "import json;print(json.load(open('$manifest')).get('canonical_path',''))" 2>/dev/null || true)"
 
   _regen_run_dual_gate "$ledger" "$screen" "$canonical" "$migrated" "$tmp_dir" "$old_in_tmp" \
     "$canonical_png" "$native_png" "$visual_inject"
@@ -1341,13 +1343,13 @@ cmd_ci() {
   fi
 
   local ssim
-  ssim=$(python3 -c "import json; print(json.load(open('$parity')).get('ssim',''))" 2>/dev/null || echo "")
+  ssim=$(python3 -I -c "import json; print(json.load(open('$parity')).get('ssim',''))" 2>/dev/null || echo "")
   [ -n "$ssim" ] || die "parity receipt has no ssim: $parity"
 
   local verdict parity_pct min_pct
-  verdict=$(python3 -c "print('pass' if float('$ssim')>=float('$min') else 'fail')" 2>/dev/null || echo "err")
-  parity_pct=$(python3 -c "print(round(float('$ssim')*100))" 2>/dev/null || echo "?")
-  min_pct=$(python3 -c "print(round(float('$min')*100))" 2>/dev/null || echo "?")
+  verdict=$(python3 -I -c "print('pass' if float('$ssim')>=float('$min') else 'fail')" 2>/dev/null || echo "err")
+  parity_pct=$(python3 -I -c "print(round(float('$ssim')*100))" 2>/dev/null || echo "?")
+  min_pct=$(python3 -I -c "print(round(float('$min')*100))" 2>/dev/null || echo "?")
 
   if [ "$verdict" = "pass" ]; then
     ok "design parity OK: ${parity_pct}% ≥ ${min_pct}% (SSIM) — $parity"

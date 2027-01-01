@@ -37,6 +37,8 @@ export HEIMDALL_NO_STATUSLINE=1
 export HMD_PAIR_WINDOW=0
 export HMD_MIN_FREE_PCT=0
 mkdir -p "$HOME/.heimdall" "$HEIMDALL_HOME"
+# shellcheck source=test/lib/trust-repo.sh
+. "$SELF_DIR/lib/trust-repo.sh"   # an interrupted agent's work is committed only in a repository with the person's yes
 
 echo "── 1. agy-subagents persistence across quota errors, TTL, & Stop ──────────────"
 R1="$WORK/repo1"
@@ -47,6 +49,7 @@ git -C "$R1" config user.name "Tester"
 printf 'base = 1\n' > "$R1/src/app.py"
 git -C "$R1" add src/app.py
 git -C "$R1" commit -qm "init" --no-verify
+trust_repo "$R1"
 
 # Test SessionStart stores validated tmux_pane & tmux_socket
 TMUX_PANE="%42" TMUX="/tmp/tmux-1000/default,1234,0" \
@@ -750,6 +753,7 @@ git -C "$R_SUB" config user.name "Tester"
 printf 'base\n' > "$R_SUB/README.md"
 git -C "$R_SUB" add README.md
 git -C "$R_SUB" commit -qm "init" --no-verify
+trust_repo "$R_SUB"
 
 SUB_WT_2="$WORK/wt-sub2"
 git -C "$R_SUB" worktree add -q -b wt/sub2 "$SUB_WT_2"
@@ -1000,6 +1004,7 @@ for r in "$R_PI" "$R_VICTIM"; do
   printf 'base\n' > "$r/README.md"
   git -C "$r" add README.md
   git -C "$r" commit -qm "init" --no-verify
+  trust_repo "$r"
 done
 PI_MARK="$WORK/pi-markers"
 mkdir -p "$PI_MARK"
@@ -1068,6 +1073,21 @@ if [ -z "$(jq -r '.worktree_path // ""' "$REC_PI_STRUCT")" ] \
 else
   bad "unregistered structured worktree_path was accepted" "markers=$(ls "$PI_MARK" | tr '\n' ' ') victim_head=$("${SAFE_GIT[@]}" -C "$R_VICTIM" log -1 --format=%s) err=$(cat "$WORK/pi-post.err") rec=$(cat "$REC_PI_STRUCT" 2>/dev/null)"
 fi
+
+# 7b2. hmd commits nothing by itself in a repository the person has not trusted (`hmd trust`): the work stays in its worktree
+PI_WT_NO="$WORK/wt-pathinj-no"
+git -C "$R_PI" worktree add -q -b wt/pathinj-no "$PI_WT_NO"
+printf 'partial\n' > "$PI_WT_NO/partial.txt"
+mv "$HEIMDALL_HOME/repo-trust" "$WORK/repo-trust.kept"
+pi_subagent call-pi-no
+pi_post call-pi-no struct "$PI_WT_NO"
+if [ "$(git -C "$PI_WT_NO" status --porcelain)" = "?? partial.txt" ] && [ "$(git -C "$PI_WT_NO" log -1 --format=%s)" = "init" ] \
+   && [ -n "$(jq -r '.worktree_path // ""' "$HEIMDALL_HOME/agy-subagents/call-pi-no.json")" ]; then
+  ok "an interrupted agent's worktree is recorded but not committed while the repository is not trusted"
+else
+  bad "a repository without a yes got a commit" "status=$(git -C "$PI_WT_NO" status --porcelain) last=$(git -C "$PI_WT_NO" log -1 --format=%s)"
+fi
+rm -rf "$HEIMDALL_HOME/repo-trust"; mv "$WORK/repo-trust.kept" "$HEIMDALL_HOME/repo-trust"
 
 # 7c. A registered linked worktree is still preserved, and its own (worktree-private) git config cannot run code
 rm -f "$PI_MARK"/*

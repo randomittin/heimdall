@@ -38,6 +38,8 @@
 # and the bounded headless cc run — never a repo file. set -uo pipefail; no set -x;
 # never echoes a secret. Missing python3/jq degrades to ⚠, never a crash.
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 
 SELF="$0"
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -146,6 +148,7 @@ check_crypto() {
     return
   fi
   if "$PY" - <<'PY' >/dev/null 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 import sys
 try:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
@@ -180,6 +183,7 @@ check_presence() {
   # A missing crypto backend makes presence structurally impossible — surface it as
   # the same fatal signal here (defence in depth with check 1).
   if [ -z "$PY" ] || ! "$PY" - <<'PY' >/dev/null 2>&1
+import sys; sys.path[:] = [p for p in sys.path if p]
 try:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
 except Exception:
@@ -247,7 +251,7 @@ PY
 check_statusline() {
   local fix="run: $BIN_DIR/heimdall-statusline-register register"
   # Never advise that command for a file it cannot read or may not write: it would rewrite it.
-  if [ -s "$SETTINGS" ] && [ -n "$PY" ] && ! "$PY" -c 'import json,sys
+  if [ -s "$SETTINGS" ] && [ -n "$PY" ] && ! "$PY" -I -c 'import json,sys
 t=open(sys.argv[1],encoding="utf-8-sig").read()
 sys.exit(0 if not t.strip() or isinstance(json.loads(t),dict) else 1)' "$SETTINGS" 2>/dev/null; then
     record "statusline" fail "$SETTINGS is not a JSON object this can read, so it was left unchanged and the watchman HUD is not registered" \
@@ -263,7 +267,7 @@ sys.exit(0 if not t.strip() or isinstance(json.loads(t),dict) else 1)' "$SETTING
   if command -v jq >/dev/null 2>&1; then
     cmd="$(jq -r '.statusLine.command // ""' "$SETTINGS" 2>/dev/null || true)"
   elif [ -n "$PY" ]; then
-    cmd="$(HMD_S="$SETTINGS" "$PY" -c 'import json,os;d=json.load(open(os.environ["HMD_S"]));print((d.get("statusLine") or {}).get("command",""))' 2>/dev/null || true)"
+    cmd="$(HMD_S="$SETTINGS" "$PY" -I -c 'import json,os;d=json.load(open(os.environ["HMD_S"]));print((d.get("statusLine") or {}).get("command",""))' 2>/dev/null || true)"
   fi
   if [ -z "$cmd" ]; then
     record "statusline" fail "no statusLine registered in $SETTINGS (blank enter-box for this dev)" "$fix"

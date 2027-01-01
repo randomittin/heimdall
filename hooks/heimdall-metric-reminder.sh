@@ -152,7 +152,7 @@ fi
 # so the same conversation resumed by a person is still nudged.
 python3 -I "$PLUGIN_DIR/bin/lib/hmd_one_shot.py" "$PPID" 2>/dev/null && exit 0
 
-mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null || true
+printf '' | python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" write --root "$REPO" --rel .heimdall/stop-hook --name "reminded-$safe_session" --mode 644 >/dev/null 2>&1 || true
 
 jq -n '{
   hookSpecificOutput: {

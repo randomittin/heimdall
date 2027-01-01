@@ -97,8 +97,9 @@ def save(path, data):
 
 
 def run_registrar(registrar, args, config):
-    return subprocess.run([registrar] + args, env=dict(os.environ, HEIMDALL_CURSOR_CLI_CONFIG=config), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
+    # It runs from /, which is never an opened repository, whatever the registrar starts there.
+    return subprocess.run([os.path.abspath(registrar)] + args, cwd="/", env=dict(os.environ, HEIMDALL_CURSOR_CLI_CONFIG=config), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def guarded(registrar, args, verb, path):

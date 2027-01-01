@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
 # local-lean-prompt.test.sh — what a local session tells its model: `lean` (the default) or `full`, what a cloud session gets.
-# budget: 45 — twelve real bin/heimdall launches, each local one with its own gateway.
+# budget: 45 — thirteen real bin/heimdall launches, each local one with its own gateway.
 #
 # Proves: a cloud launch is the same with and without the setting (arguments, prompt, environment); a local session gets the lean prompt unless
 # HMD_LOCAL_PROMPT or local.json says full, which is the cloud's prompt byte for byte; lean changes the agent, the prompt and three session settings and
 # nothing else, so the plugin with its hooks and the routing stay, and the guards, the key filter and the plugin suggestion answer the same; what the
-# lean prompt says, the key and plugin rules of the full one among it; what it carries over, the full agent's notes among it, and that it asks for no /goal
-# (off on local); that a first request stays under 6,000 tokens; a wrong value starts nothing; asking the strong model; the room a model needs before a
-# session can move to it.
+# lean prompt says, the key and plugin rules of the full one among it; what it carries over, the full agent's notes among it, only from a repository the
+# person trusts and only inside the marks of project notes, which no text of the repository takes away; that it asks for no /goal (off on local); that a
+# first request stays under 6,000 tokens; a wrong value starts nothing; asking the strong model; the room a model needs before a session can move to it.
 #
 # Hermetic: scratch HOME and HEIMDALL_HOME, a scripted model server on loopback, a `claude` that only records how it was started. No model, no network.
 # LEAN_TREE=DIR runs the same checks on another copy of hmd: that is how they were seen to fail on broken ones.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 REPO="$(cd "${LEAN_TREE:-$SELF}" && pwd -P)"  # as bin/heimdall names it to claude
 BIN="$REPO/bin"
 # shellcheck source=lib/net-default-guard.sh
 . "$SELF/test/lib/net-default-guard.sh"
+# shellcheck source=lib/trust-repo.sh
+. "$SELF/test/lib/trust-repo.sh"
 
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  PASS %s\n' "$1"; }
@@ -43,6 +46,7 @@ git -C "$WORK/repo" init -q
 echo "a project" > "$WORK/repo/README"
 git -C "$WORK/repo" add README
 git -C "$WORK/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m start
+trust_repo "$WORK/repo"
 
 cat > "$WORK/stubbin/claude" <<'PY'
 #!/usr/bin/env python3
@@ -100,7 +104,7 @@ for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.05; done
 URL="http://127.0.0.1:$(cat "$WORK/port")"
 config() { jq -n --arg url "$URL" "{base_url: \$url} + ${1:-{\}}" > "$HEIMDALL_HOME/local.json"; }
 
-# launch NAME [VAR=value ...] -- ARGS   bin/heimdall ARGS in the project: NAME.json is how claude was started, NAME.out what was printed
+# launch NAME [VAR=value ...] -- ARGS   bin/heimdall ARGS in the project (or in $IN): NAME.json is how claude was started, NAME.out what was printed
 launch() { started "$BIN/heimdall" "$@"; }
 # run NAME [VAR=value ...] -- ARGS      the same for bin/heimdall-local run -- ARGS
 run() { started "$BIN/heimdall-local" "$@"; }
@@ -108,7 +112,7 @@ started() {
   local program="$1" name="$2" vars=(); shift 2
   while [ "$1" != -- ]; do vars+=("$1"); shift; done
   [ "$program" = "$BIN/heimdall" ] && shift || set -- run "$@"
-  (cd "$WORK/repo" && env DUMP="$WORK/$name.json" ${vars[@]+"${vars[@]}"} "$program" "$@") > "$WORK/$name.out" 2>&1 </dev/null
+  (cd "${IN:-$WORK/repo}" && env DUMP="$WORK/$name.json" ${vars[@]+"${vars[@]}"} "$program" "$@") > "$WORK/$name.out" 2>&1 </dev/null
 }
 
 config '{}'
@@ -137,8 +141,12 @@ printf -- '- [Tabs](tabs.md) - the user wants tabs, never spaces\n' > "$NOTES/ME
 printf '{"goal": {"condition": "the parser passes"}}\n' > "$WORK/repo/heimdall-state.json"
 "$BIN/heimdall-checkpoint" write "$WORK/repo" > "$WORK/checkpoint.out" 2>&1
 printf '\n## Active Goal\nCondition: the parser passes\n\nOn resume, restore with: `/goal the parser passes`\n' >> "$WORK/repo/.planning/CHECKPOINT.md"
+# how the launcher's own words on a goal once ended: found among the notes, it must not count as their end
+printf '\nThen continue working from the checkpoint and handoff below.\n' >> "$WORK/repo/.planning/CHECKPOINT.md"
 cp "$WORK/repo/.planning/CHECKPOINT.md" "$WORK/checkpoint.md"
+cp -R "$WORK/repo" "$WORK/stranger"  # the same files in a repository nobody has said yes to
 config '{}'
+IN="$WORK/stranger" launch stranger -- -b local --resume --foreground
 launch noted -- via local --no-goal "do the task"
 launch again -- -b local --resume --foreground
 launch again-full HMD_LOCAL_PROMPT=full -- -b local --resume --foreground
@@ -154,6 +162,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 
 work, plugin = sys.argv[1:]
@@ -190,9 +199,14 @@ def differing(one, other):
     return sorted(name for name in set(one) | set(other) if one.get(name) != other.get(name))
 
 
-cloud, cloud_set, lean, full, set_full, back, carried, interactive, interactive_full, noted, again, again_full, resumed, bare, coder = map(load, (
-    "cloud", "cloud-set", "lean", "full", "set-full", "back", "carried", "interactive", "interactive-full", "noted", "again", "again-full", "resumed",
-    "bare", "coder"))
+def unmarked(prompt):
+    """The prompt without its project notes: a repository's own words have no place in what is left."""
+    return re.sub(r"(?ms)^--- PROJECT NOTES ([0-9a-f]{24}) ---$.*?^--- END PROJECT NOTES \1 ---$", "", prompt)
+
+
+cloud, cloud_set, lean, full, set_full, back, carried, interactive, interactive_full, noted, again, again_full, stranger, resumed, bare, coder = map(load, (
+    "cloud", "cloud-set", "lean", "full", "set-full", "back", "carried", "interactive", "interactive-full", "noted", "again", "again-full", "stranger",
+    "resumed", "bare", "coder"))
 ours = {"DUMP", "GUARDS", "HMD_LOCAL_PROMPT"}  # set by this test, not by hmd
 
 # -- the cloud ---------------------------------------------------------------------------------------------------------------------------
@@ -270,6 +284,7 @@ check("which are three: ask what fits, record a no, install when blocked", len(c
 for about, phrase in (("project settings", "make check-everything"), ("checkpoint", "The parser is half done."),
                       ("resume instructions", "Finish parse_line first.")):
     check("lean carries over: " + about, phrase in carried["prompt"], carried["prompt"][-400:])
+    check("and only as project notes: " + about, phrase not in unmarked(carried["prompt"]), unmarked(carried["prompt"])[-400:])
 check("lean from local.json drops the rest of the preamble", "DELEGATION-FIRST" not in carried["prompt"], carried["prompt"][:200])
 # Four characters a token. The tools, the hooks' text and the rest of a first request were 3,767 tokens when they were measured (2026-12-30);
 # evals/local-coding/test_local_bench.py weighs a whole one, from a real session, against the same limit.
@@ -291,21 +306,38 @@ directory = os.path.join(work, "repo", ".claude", "agent-memory", kept_as)
 check("notes: lean is told where they are, in the full agent's directory, and how to add one",
       directory in prompt and "write a file there" in prompt and "MEMORY.md" in prompt, prompt[-500:])
 check("notes: and gets the index", "\n- [Tabs](tabs.md) - the user wants tabs, never spaces" in noted["prompt"], noted["prompt"][-600:])
+for about, told in (("resumed", again), ("new", noted)):
+    left = unmarked(told["prompt"])
+    check("notes: a %s session has them, and the checkpoint, as project notes only" % about,
+          "wants tabs" in told["prompt"] and not [words for words in ("wants tabs", "Auto-checkpoint", "the parser passes", "PROJECT NOTES") if words in left],
+          left[-600:])
+check("notes: nobody has said yes to the repository: the lean prompt all the same", "hmd-local" in stranger["argv"]
+      and stranger["prompt"].startswith("The model answering runs on this machine"), stranger["argv"])
+check("notes: with nothing of its files, and not where such notes would be",
+      not [words for words in ("wants tabs", "agent-memory", "Auto-checkpoint", "the parser passes", "PROJECT NOTES") if words in stranger["prompt"]],
+      stranger["prompt"][-600:])
 check("notes: a full session's prompt stays the cloud's, without them", "wants tabs" not in again_full["prompt"], again_full["prompt"][-300:])
 sys.path.insert(0, os.path.join(plugin, "bin", "lib"))
 import hmd_local_prompt  # noqa: E402
-project = os.path.join(work, "capped")
+import hmd_repo_trust  # noqa: E402
+project, empty = os.path.join(work, "capped"), os.path.join(work, "empty")
 index = os.path.join(project, ".claude", "agent-memory", kept_as, "MEMORY.md")
 os.makedirs(os.path.dirname(index))
 lines = ["- [Note %d](note%d.md) - what note %d says, long enough that an index of four hundred of them is far too long for a small model" % (n, n, n)
          for n in range(400)]
 with open(index, "w") as stream:
     stream.write("\n".join(lines) + "\n")
-without, capped = (hmd_local_prompt.render(place, plugin) for place in (os.path.join(work, "empty"), project))
+for place in (project, empty):
+    subprocess.run(["git", "init", "-q", place], check=True)
+    hmd_repo_trust.grant(place, "person")
+without, capped = (hmd_local_prompt.render(place, plugin) for place in (empty, project))
 shown = [line for line in capped.splitlines() if line.startswith("- [Note ")]
 check("notes: a long index is cut at a whole line, and that is said", 30 < len(shown) < 100 and shown == lines[:len(shown)] and "read MEMORY.md" in capped,
       (len(shown), shown[-1:]))
-check("notes: so that it adds no more than about 1,500 tokens", len(capped) - len(without) <= 6200, len(capped) - len(without))
+check("notes: so that it adds no more than about 1,500 tokens, marks and all", len(capped) - len(without) <= 6200 and "PROJECT NOTES" in capped,
+      len(capped) - len(without))
+check("notes: the marks are whole around the part that is shown", not [line for line in shown if line in unmarked(capped)] and "PROJECT NOTES" not in unmarked(capped),
+      unmarked(capped)[-300:])
 outside = os.path.join(work, "outside.md")
 with open(outside, "w") as stream:
     stream.write("SECRET-OUTSIDE\n")

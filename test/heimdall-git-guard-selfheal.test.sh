@@ -63,6 +63,7 @@
 #
 # Usage: bash test/heimdall-git-guard-selfheal.test.sh   (exit 0 = every guarantee holds)
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -98,10 +99,12 @@ run_with_alarm() { # SECS CMD...  (perl exec replaces the image; real executable
 # mk_repo TAG — a standalone (non-worktree) repo with a REAL `hmd init` run in it, so
 # it carries hmd's actual generated, executable hooks and the real relative
 # core.hooksPath. Echoes the repo path.
+# shellcheck source=test/lib/trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
 mk_repo() {
   local dir="$WORK/repo$1"
   mkdir -p "$dir"
-  git -C "$dir" init -q
+  git -C "$dir" init -q; trust_repo "$dir"
   git -C "$dir" config user.email dev@example.com
   git -C "$dir" config user.name Dev
   printf 'hello\n' > "$dir/README.md"
@@ -117,7 +120,7 @@ mk_pair() {
   local base="$WORK/pair$1" main wt
   main="$base/main"; wt="$base/wt"
   mkdir -p "$main"
-  git -C "$main" init -q
+  git -C "$main" init -q; trust_repo "$main"
   git -C "$main" config user.email dev@example.com
   git -C "$main" config user.name Dev
   printf 'hello\n' > "$main/README.md"

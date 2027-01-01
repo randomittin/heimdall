@@ -9,6 +9,7 @@
 # pairing on the local backend (verbs, what it leaves running, the model runs the phone starts, its messages). Every safety check is
 # also run against a copy with the check removed, and has to fail there.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -44,6 +45,8 @@ unset HMD_LOCAL_SESSION_URL HMD_BACKEND HMD_EXEC_BACKEND HMD_JUDGMENT HMD_AGENT_
 unset HMD_RESUME_SESSION_ID HMD_RESTART_COUNT HMD_RESTARTED_FROM HMD_RELAUNCHED HEIMDALL_WRAP_LAUNCHED CLAUDECODE 2>/dev/null || true
 mkdir -p "$HOME" "$HEIMDALL_HOME" "$WORK/stubbin" "$WORK/repo"
 git -C "$WORK/repo" init -q
+# shellcheck source=lib/trust-repo.sh
+. "$SELF_DIR/lib/trust-repo.sh"
 
 # ── the fake llama-server ────────────────────────────────────────────────────
 cat > "$WORK/fake.py" <<'PY'
@@ -946,8 +949,9 @@ check "$BIN/lib" hangup; expect "a server that is there but hangs up is not star
 # mutant NAME CHECK FILE OLD NEW — the check holds on the real code and fails on a copy with OLD replaced by NEW.
 mutant() {
   local dir="$WORK/mutants/$1"
-  mkdir -p "$dir"; cp "$BIN"/lib/hmd_local*.py "$dir/"
+  mkdir -p "$dir"; cp "$BIN"/lib/hmd_local*.py "$BIN/lib/hmd_agy_context.py" "$BIN/lib/hmd_repo_trust.py" "$dir/"
   python3 -I -c 'import sys; p, old, new = sys.argv[1:4]; t = open(p).read(); assert t.count(old) == 1, old; open(p, "w").write(t.replace(old, new))' "$dir/$3" "$4" "$5" || { bad "mutant $1 applies"; return; }
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import hmd_local' "$dir" 2>/dev/null || { bad "mutant $1 still starts (is a module of the copy missing?)"; return; }
   check "$BIN/lib" "$2"; local real=$?
   check "$dir" "$2"; local broken=$?
   expect "$1: holds, and goes red without the check" "$real/$broken" "0/1"
@@ -1131,7 +1135,9 @@ settings() {
 }
 settings local; phone run; expect "a settings file over 4 KB saying local: local" "$(went)" "local"
 echo local > "$HEIMDALL_HOME/ai-backend"
-settings claude-code; phone run; expect "and one over 4 KB saying claude-code is read to its end too" "$(went)" "cloud"
+settings claude-code; phone run; expect "a repository nobody trusts cannot take a computer set to local to the cloud" "$(went)" "local"
+trust_repo "$WORK/repo"
+phone run; expect "in a trusted one, a file over 4 KB saying claude-code is read to its end too" "$(went)" "cloud"
 rm "$HEIMDALL_HOME/ai-backend"
 settings claude-code 1100000; phone run; expect "a settings file too large to read: local" "$(went)" "local"
 echo '{"ai_backend":' > "$WORK/repo/.planning/settings.json"

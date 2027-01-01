@@ -22,6 +22,7 @@
 # suite-local sqlite fixture instead, which always takes priority over the
 # env-var sentinel.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 # Every temp path this suite makes lives under ONE private dir that is removed on exit, so a standalone run of this file leaves
 # nothing behind either (test/run-all.sh reports the suites that do).
 TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/heimdall-fallback.XXXXXX")" || exit 1; export TMPDIR
@@ -41,7 +42,12 @@ fb() { python3 "$CLI" "$@"; }
 # "//" that this suite's plain-concatenation cfg_path() would not normalize
 # but the tool's own os.path.abspath() (main()) correctly does; comparing
 # the two directly would be an apples-to-oranges test bug, not a tool bug.
-fresh_repo() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/hmd-fallback-test.XXXXXX")"; (cd "$d" && pwd); }
+# It is a repository the person trusts: in any other the config does not count (test/repo-trust-fallback.test.sh).
+# A home of its own: whether a repository is trusted is on record there.
+export HOME="$TMPDIR/home" HEIMDALL_HOME="$TMPDIR/home/.heimdall"; mkdir -p "$HEIMDALL_HOME"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+fresh_repo() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/hmd-fallback-test.XXXXXX")"; git -C "$d" init -q; trust_repo "$d"; (cd "$d" && pwd); }
 cfg_path() { printf '%s/.heimdall/fallback.json' "$1"; }
 write_cfg() {
   # $1=repo dir  $2=raw JSON text

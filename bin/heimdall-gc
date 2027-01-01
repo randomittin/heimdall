@@ -209,6 +209,7 @@ gc_worktrees() {
   local repo="$REPO"
   [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [ -n "$repo" ] || return 0
+  . "$SELF_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 0
   local reap="$SELF_DIR/heimdall-reap-idle" out n
   if [ -x "$reap" ]; then
@@ -532,7 +533,7 @@ gc_uis() {
       reaped\ *)  UI_REAPED=$((UI_REAPED + 1)); _report "ui" "$line" ;;
       would-reap\ *|SURVIVED\ *) _report "ui" "$line" ;;
     esac
-  done < <("$py" -I "$UI_HELPER" "${args[@]}" 2>/dev/null)
+  done < <("$py" -I ${PYTHONDONTWRITEBYTECODE:+-B} "$UI_HELPER" "${args[@]}" 2>/dev/null)
   return 0
 }
 

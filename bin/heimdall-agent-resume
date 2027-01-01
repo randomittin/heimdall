@@ -353,7 +353,7 @@ _CTXOVERFLOW_RE='prompt is too long|context window|maximum context length|contex
 # than ever blocking a legitimate retry recommendation on a filesystem
 # hiccup — this is advisory bookkeeping, not a safety gate.
 _resume_attempts_bump() {
-  local wt="$1" cls="$2" f head prev_head prev_attempts new_attempts
+  local wt="$1" cls="$2" f head prev_head prev_attempts new_attempts rec
   # This WRITES into <wt>: cmd_report passes only a path hmd_worktree_trust_check vetted (TRUST BOUNDARY in the header).
   head="$(hmd_worktree_trust_git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$head" ] || { echo 0; return 0; }
@@ -363,7 +363,7 @@ _resume_attempts_bump() {
   if [ -f "$f" ]; then
     prev_head="$(jq -r '.head_sha // ""' "$f" 2>/dev/null || true)"
     prev_attempts="$(jq -r '.attempts // 0' "$f" 2>/dev/null || echo 0)"
-    [ -n "$prev_attempts" ] || prev_attempts=0
+    case "$prev_attempts" in ''|*[!0-9]*) prev_attempts=0 ;; esac   # text from a file: bash would evaluate it as an expression
   fi
 
   if [ "$prev_head" = "$head" ]; then
@@ -372,11 +372,9 @@ _resume_attempts_bump() {
     new_attempts=1
   fi
 
-  if mkdir -p "$wt/.planning" 2>/dev/null; then
-    jq -n --arg h "$head" --argjson a "$new_attempts" --arg c "$cls" \
-      '{head_sha:$h, attempts:$a, cause_class:$c}' > "$f.tmp.$$" 2>/dev/null \
-      && mv "$f.tmp.$$" "$f" 2>/dev/null || rm -f "$f.tmp.$$" 2>/dev/null
-  fi
+  # the branch in that worktree controls .planning: hmd_nofollow_write.py makes it and writes there, never through a link
+  rec="$(jq -n --arg h "$head" --argjson a "$new_attempts" --arg c "$cls" '{head_sha:$h, attempts:$a, cause_class:$c}' 2>/dev/null)" \
+    && printf '%s\n' "$rec" | "${AR_PY:-python3}" -I "$AR_LIB_DIR/hmd_nofollow_write.py" write --root "$wt" --rel .planning --name RESUME-ATTEMPTS.json --mode 666 2>/dev/null || true
   echo "$new_attempts"
 }
 
@@ -719,7 +717,7 @@ _agy_interrupted_json() {
   local hmd_home="${HEIMDALL_HOME:-${HOME:-}/.heimdall}"
   local sdir="$hmd_home/agy-subagents"
   [ -d "$sdir" ] && [ -n "$AR_PY" ] || { echo '[]'; return 0; }
-  "$AR_PY" - "$sdir" "$repo" "$session" "$mode" <<'PY' 2>/dev/null || echo '[]'
+  "$AR_PY" -I - "$sdir" "$repo" "$session" "$mode" <<'PY' 2>/dev/null || echo '[]'
 import json, os, sys
 sdir, repo, session, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 ACTIVE = {"active", "running", "interrupted", "interrupted_quota", "interrupted_error"}
@@ -825,7 +823,7 @@ cmd_reinitiate_plan() {
   printf '%s' "$claude_json" > "$tmp_claude"
   printf '%s' "$agy_json" > "$tmp_agy"
 
-  "$AR_PY" - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
+  "$AR_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$repo_resolved" "$now_epoch" "$base" "$BRIEF_BIN" "$tmp_claude" "$tmp_agy" "${as_json:-0}" "$AR_LIB_DIR" <<'PY'
 import importlib.util, json, os, stat, subprocess, sys
 
 repo, now_s, base, brief_bin, claude_p, agy_p, as_json_s, lib_dir = sys.argv[1:9]

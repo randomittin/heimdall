@@ -271,6 +271,17 @@ _hmd_agy_ensure_plugin() {
   return 0
 }
 
+# Is the open repository trusted (bin/lib/hmd_repo_trust.py says what that means)? Without the library nobody can have said yes, and nothing is asked.
+if ! { [ -r "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh" ] && . "$PLUGIN_DIR/bin/lib/hmd_repo_trust.sh"; } 2>/dev/null; then
+  hmd_repo_trusted() { return 1; }
+  hmd_repo_trust_note() { return 0; }
+  hmd_repo_trust_fence() { return 0; }
+  hmd_repo_trust_ask() { return 0; }
+  hmd_repo_trust_hooks() { return 0; }
+  hmd_repo_trust_settle() { return 1; }
+  hmd_repo_trust_cmd() { echo "  Error: hmd trust: bin/lib/hmd_repo_trust.sh is missing from $PLUGIN_DIR" >&2; return 1; }
+fi
+
 # Arrow-key selection menu helper (bin/lib/select.sh) — powers every interactive
 # prompt (the persona pick, the uninstall/reinstall confirms) with ↑/↓ + Enter
 # selection, j/k aliases, clean Ctrl-C abort (always restores the terminal), and
@@ -410,10 +421,10 @@ hmd_skills_consent_init() {
   fi
   _heimdall_home_ensure || return 0
   if [ -f "$SETUP_MARKER" ]; then flag=--marker-present; fi
-  python3 -I "$tool" init "$flag" || true
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$tool" init "$flag" || true
   # A new install installs what a blocked task needs without asking (`hmd plugins install --unblock`); an older one is asked once.
   if [ "$flag" = --marker-absent ]; then
-    python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
+    python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/plugin_suggest.py" new-install 2>/dev/null || true
   fi
 }
 
@@ -537,6 +548,8 @@ apply_switch_fallback_env() {
   if _hmd_is_external_backend; then
     return 0
   fi
+  # The routing file counts only in a repository the person trusts. Decided here as well as in heimdall-fallback: the one on PATH may be an older hmd that does not ask.
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
   command -v heimdall-fallback >/dev/null 2>&1 || return 0
 
   # State is DATA, read once, never re-derived: only a persisted 'switch' may
@@ -545,7 +558,7 @@ apply_switch_fallback_env() {
   local fb_state_json fb_state
   fb_state_json="$(heimdall-fallback --repo "$WORK_DIR" status --json 2>/dev/null || true)"
   [ -n "$fb_state_json" ] || return 0
-  fb_state="$(printf '%s' "$fb_state_json" | python3 -c '
+  fb_state="$(printf '%s' "$fb_state_json" | python3 -I -c '
 import json, sys
 try:
     print(json.load(sys.stdin).get("state", ""))
@@ -634,7 +647,7 @@ _tele_run_id() {
 # `date +%s` * 1000 — never a bogus literal-N string.
 _tele_now_ms() {
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null && return 0
+    python3 -I -c 'import time;print(int(time.time()*1000))' 2>/dev/null && return 0
   fi
   local s; s="$(date +%s 2>/dev/null || echo 0)"
   printf '%s' "$(( s * 1000 ))"
@@ -713,11 +726,11 @@ f1_orient() {
     local fd_json
     fd_json="$("$fd" classify --json "$WORK_DIR" 2>/dev/null || true)"
     if [ -n "$fd_json" ]; then
-      F1_CONTEXT="$(printf '%s' "$fd_json" | python3 -c 'import json,sys;
+      F1_CONTEXT="$(printf '%s' "$fd_json" | python3 -I -c 'import json,sys;
 try:
  d=json.load(sys.stdin); print(d.get("context",""))
 except Exception: print("")' 2>/dev/null)"
-      F1_ROUTE="$(printf '%s' "$fd_json" | python3 -c 'import json,sys;
+      F1_ROUTE="$(printf '%s' "$fd_json" | python3 -I -c 'import json,sys;
 try:
  d=json.load(sys.stdin); print(d.get("route",""))
 except Exception: print("")' 2>/dev/null)"
@@ -1209,11 +1222,11 @@ _heimdall_remove_dream_schedule() {
 _hmd_register_cursor_sl() {   # the registrar is vendored: it runs behind bin/lib/person_settings.py. Silent unless the file had to be left alone.
   local reg="$PLUGIN_DIR/bin/heimdall-statusline-register-cursor" guard="$PLUGIN_DIR/bin/lib/person_settings.py"
   [ -x "$reg" ] && [ -f "$guard" ] && command -v python3 >/dev/null 2>&1 || return 0
-  python3 -I "$guard" cursor --quiet "$reg" register >/dev/null || true
+  python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$guard" cursor --quiet "$reg" register >/dev/null || true
 }
 
 _heimdall_statusline_splice() {
-  HMD_SL_SETTINGS="$1" python3 - <<'PY' 2>/dev/null || true
+  HMD_SL_SETTINGS="$1" python3 -I - <<'PY' 2>/dev/null || true
 import contextlib, json, os, shutil, sys, tempfile, time
 from json.decoder import scanstring
 
@@ -1708,7 +1721,9 @@ except Exception: pass
 ensure_project_claude_md() {
   local project_md="$WORK_DIR/CLAUDE.md"
   [ -f "$project_md" ] && return 0
-  cat > "$project_md" <<'CLAUDEMD'
+  # the repository may have put a link here: refused, never written through
+  python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" write --root "$WORK_DIR" --name CLAUDE.md --mode 666 2>/dev/null <<'CLAUDEMD' \
+    || printf '  CLAUDE.md not written: it is a link, or this folder cannot be written.\n' >&2
 # Project Conventions (managed by heimdall)
 
 ## Rules
@@ -2068,23 +2083,41 @@ esac
 # library mode skips the run-count bump and the whole dispatch HERE, then stops at
 # part 2 once those definitions have been read. Both halves are required; neither
 # alone makes the documented "no setup side-effects" contract true.
-# Read saved backend preference (repo .planning/settings.json first, then $HEIMDALL_HOME/ai-backend).
-_hmd_saved_backend() {
-  local sel="" sfile="$WORK_DIR/.planning/settings.json" gfile="$HEIMDALL_HOME_DIR/ai-backend"
+
+# The backend this repository's own .planning/settings.json names; nothing when it names none.
+_hmd_repo_backend() {
+  local sel="" sfile="$WORK_DIR/.planning/settings.json"
   if [ -r "$sfile" ] && command -v jq >/dev/null 2>&1; then
     sel="$(jq -r '.ai_backend.selected // empty' "$sfile" 2>/dev/null || true)"
   elif [ -r "$sfile" ] && command -v python3 >/dev/null 2>&1; then
     sel="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("ai_backend") or {}).get("selected") or "")' "$sfile" 2>/dev/null || true)"
   fi
-  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
-    if [ -r "$gfile" ]; then
-      sel="$(head -n1 "$gfile" 2>/dev/null | tr -d '[:space:]')"
-    fi
-  fi
-  if [ -z "$sel" ] || [ "$sel" = "none" ]; then
-    return 1
-  fi
-  sel="$(_hmd_normalize_backend "$sel")"
+  case "$sel" in ''|none) return 0 ;; esac
+  _hmd_normalize_backend "$sel"
+}
+
+# The backend chosen for this computer; nothing when none is.
+_hmd_own_backend() {
+  local sel="" gfile="$HEIMDALL_HOME_DIR/ai-backend"
+  if [ -r "$gfile" ]; then sel="$(head -n1 "$gfile" 2>/dev/null | tr -d '[:space:]')"; fi
+  case "$sel" in ''|none) return 0 ;; esac
+  _hmd_normalize_backend "$sel"
+}
+
+# Does the repository name another backend than this computer's own (Claude Code while none is chosen)? The backend decides whose servers read the code and the prompts,
+# so another one counts only once the person trusts the repository (lib/hmd_repo_trust.py). `local` always counts: it keeps everything on this computer.
+_hmd_repo_backend_needs_yes() {
+  local named own
+  named="$(_hmd_repo_backend)"
+  case "$named" in ''|local) return 1 ;; esac
+  own="$(_hmd_own_backend)"
+  [ "$named" != "${own:-claude-code}" ]
+}
+
+# Read saved backend preference: the repository's when it counts, then this computer's.
+_hmd_saved_backend() {
+  local sel; sel="$(_hmd_repo_backend)"
+  if [ -z "$sel" ] || { _hmd_repo_backend_needs_yes && ! hmd_repo_trusted "$WORK_DIR"; }; then sel="$(_hmd_own_backend)"; fi
   case "$sel" in
     claude-code|agy|cursor-cli|codex|grok|local) printf '%s' "$sel"; return 0 ;;
   esac
@@ -2109,7 +2142,7 @@ _hmd_persist_backend_choice() {
     if [ -x "$selector" ] && command -v jq >/dev/null 2>&1; then
       if "$selector" select "$chosen" "$WORK_DIR" >/dev/null 2>&1; then sdone=1; fi
     fi
-    if [ "$sdone" -eq 0 ] && command -v python3 >/dev/null 2>&1; then
+    if [ "$sdone" -eq 0 ] && python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$WORK_DIR" .planning/ .planning/settings.json >/dev/null 2>&1; then
       mkdir -p "$WORK_DIR/.planning" 2>/dev/null || true
       python3 -I - "$WORK_DIR/.planning/settings.json" "$chosen" "$src" <<'PY' 2>/dev/null || true
 import datetime, json, os, sys, tempfile
@@ -2235,17 +2268,24 @@ _hmd_select_backend_interactive() {
 }
 
 _hmd_resolve_backend_runtime() {
-  local subcmd="${1:-}" saved=""
+  local subcmd="${1:-}" saved="" starts=1   # starts: is this a start of a session, for all that can be told from its first word
   # `new` makes a project with no saved choice yet: the directory it is run from must not decide for it
   [ "$subcmd" != new ] || local WORK_DIR=/dev/null
+  case "$subcmd" in
+    local|secret|version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|trust|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
+      starts=0 ;;
+  esac
   if [ "$_HMD_BACKEND_EXPLICIT" -eq 0 ]; then
+    # Which backend this start uses depends on the person's answer for the repository, so while there is none the question comes here, and not again further down.
+    if [ "$starts" = 1 ] && _hmd_repo_backend_needs_yes; then
+      hmd_repo_trust_ask "$WORK_DIR"
+      [ "${HMD_REPO_TRUST_SHOWN:-0}" != 1 ] || HMD_TRUST_ASKED=1
+    fi
     if saved="$(_hmd_saved_backend 2>/dev/null)"; then
       HMD_BACKEND="$saved"
-    else
+    elif [ "$starts" = 1 ]; then
       case "$subcmd" in
-        local|secret) ;;
-        version|--version|-v|-V|help|--help|-h|backend|select-backend|--setup|setup|--team|--resume|-r|-p|--print|status|verdict|attack|prove|uninstall|--uninstall|reinstall|--reinstall|update|--update|init|new|rename|hooks|guardrails|skills|plugins|agents|modules|rules|report|app|dash|ui)
-          ;;
+        --resume|-r|-p|--print) ;;   # these do not stop to ask for a backend
         *)
           if [ ! -f "$HEIMDALL_HOME_DIR/ai-backend" ] \
              && { { [ -t 0 ] && [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; } || [ "${HMD_SELECT_FORCE_TTY:-0}" = "1" ]; } \
@@ -2653,6 +2693,10 @@ case "${1:-}" in
       # ── non-heimdall repo: copy the self-scoping hook into a managed dir ──
       rel_hooks_dir=".heimdall/git-hooks"
       hooks_dir="$repo_root/$rel_hooks_dir"
+      if ! python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$repo_root" .heimdall/git-hooks/ .heimdall/git-hooks/pre-push >/dev/null 2>&1; then
+        printf "  ! .heimdall/git-hooks is not a plain directory of this repository: guard hook not installed\n" >&2
+        return 0
+      fi
       mkdir -p "$hooks_dir"
       dst_hook="$hooks_dir/pre-push"
       cp "$src_hook" "$dst_hook"
@@ -3076,6 +3120,13 @@ case "${1:-}" in
     if [ -n "$_HMD_ENV_EXEC_BACKEND" ]; then export HMD_EXEC_BACKEND="$_HMD_ENV_EXEC_BACKEND"; else unset HMD_EXEC_BACKEND; fi
     HMD_NEW_LAUNCHER="${HEIMDALL_SELF:-$PLUGIN_DIR/bin/heimdall}" HMD_NEW_CLI="$(_hmd_backend_bin)" HMD_NEW_EXPLICIT="$_HMD_BACKEND_EXPLICIT" \
       exec "$NEW_BIN" "$@"
+    ;;
+  trust)
+    # hmd trust | --revoke | --status: the person's answer for this repository (bin/lib/hmd_repo_trust.sh). A yes needs a terminal.
+    shift
+    _hmd_trust_rc=0
+    hmd_repo_trust_cmd "$@" || _hmd_trust_rc=$?
+    exit "$_hmd_trust_rc"
     ;;
   rename)
     shift
@@ -4271,7 +4322,9 @@ EOF
           # (this shell's own environment is already clean of it), back into the launcher it re-enters, which reads it once more and removes it
           HMD_RELAUNCHED=1 exec "$WRAP_BIN" launch --quiet
         fi
-        HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
+        # Asked before the wrap, which sets the repository up: where its git hooks go depends on the answer. The launcher it comes back to does not ask again.
+        hmd_repo_trust_ask "$WORK_DIR"
+        HMD_TRUST_ASKED="${HMD_REPO_TRUST_SHOWN:-0}" HMD_NEW_SESSION_TASK="$_HMD_SV_TASK" exec "$WRAP_BIN" launch
       fi
     fi
     ;;
@@ -4417,7 +4470,7 @@ if [[ "${1:-}" == "--reinstall" || "${1:-}" == "--fix" ]]; then
     exit 1
   fi
   # exec: this script is one of the files being replaced, and nothing more of it has to be read.
-  exec python3 -I "$_ri_tool"
+  exec python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$_ri_tool"
 fi
 
 # --uninstall: remove heimdall completely (legacy flag; `hmd uninstall` is canonical)
@@ -4848,6 +4901,19 @@ case "$HMD_BACKEND" in
   *) echo "  Error: unknown backend '$HMD_BACKEND' (expected: claude-code|agy|cursor-cli|codex|grok|local)" >&2; exit 2 ;;
 esac
 
+# _hmd_repo_trust_settle: the person's answer for this repository, asked for while there is none, as REPO_TRUSTED=1 or 0 for this launch. Not trusted: git takes its
+# hooks from hmd and not from the repository (hmd_repo_trust_settle, which a session start without this launcher runs too), and one line says what is left out (not on
+# a restart's relaunch).
+REPO_TRUSTED=0
+_hmd_repo_trust_settle() {
+  hmd_repo_trust_ask "$WORK_DIR"
+  unset HMD_TRUST_ASKED
+  REPO_TRUSTED=0
+  if hmd_repo_trust_settle "$WORK_DIR"; then REPO_TRUSTED=1; return 0; fi
+  [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || hmd_repo_trust_note "$WORK_DIR"
+}
+
+# What the repository's own files say goes into the prompt only when it is trusted, and then as project notes (hmd_repo_trust_fence): information, not the person's words.
 load_checkpoint_context() {
   CHECKPOINT_CONTEXT=""
   if [ "${SKIP_CHECKPOINT:-false}" = true ]; then
@@ -4857,6 +4923,8 @@ load_checkpoint_context() {
   local cp="$WORK_DIR/.planning/CHECKPOINT.md"
   local state="$WORK_DIR/.planning/STATE.md"
   local settings="$WORK_DIR/.planning/settings.json"
+  local ctx="$WORK_DIR/.planning/CONTEXT.md"
+  [ "${REPO_TRUSTED:-0}" = 1 ] || return 0
 
   # Load project settings (commands, parallelism, model routing, preferences)
   if [ -f "$settings" ]; then
@@ -4911,7 +4979,6 @@ Phase: $phase. Read .planning/STATE.md for decisions, blockers, progress.
   fi
 
   # Backward compat: load CONTEXT.md if it exists (merged into CHECKPOINT.md in newer saves)
-  local ctx="$WORK_DIR/.planning/CONTEXT.md"
   if [ -f "$ctx" ]; then
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 --- PROJECT CONTEXT (from .planning/CONTEXT.md) ---
@@ -4919,6 +4986,11 @@ $(head -50 "$ctx")
 --- END CONTEXT ---
 "
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || printf "  \033[38;2;155;89;182m▸ Context loaded\033[0m (legacy)\n"
+  fi
+  if [ -n "$CHECKPOINT_CONTEXT" ]; then
+    CHECKPOINT_CONTEXT="
+$(printf '%s' "$CHECKPOINT_CONTEXT" | hmd_repo_trust_fence)
+"
   fi
 
   # Non-Claude backends (agy, cursor-cli, codex, grok) do not natively read CLAUDE.md,
@@ -4984,11 +5056,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
     esac
   fi
 
+  _hmd_repo_trust_settle
+
   # Check for resumable state
-  if [ -f "$WORK_DIR/.planning/STATE.md" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/.planning/STATE.md" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ Resuming from .planning/STATE.md"
   fi
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     [ "${HMD_RELAUNCH_QUIET:-0}" = 1 ] || echo "  ▸ heimdall state loaded"
   fi
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
@@ -4998,11 +5072,13 @@ if [[ "${1:-}" == "--resume" || "${1:-}" == "-r" ]]; then
   SKIP_CHECKPOINT=false
   CHECKPOINT_CONTEXT=""
   load_checkpoint_context
-  HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+  # Not trusted: the handoff is not read, so it is still there after a yes
+  HANDOFF_CONTINUE_CTX=""
+  if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"; fi
 
   # Restore active goal from state or checkpoint
   GOAL_CONDITION=""
-  if [ -f "$WORK_DIR/heimdall-state.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -f "$WORK_DIR/heimdall-state.json" ]; then
     # The path is argv[1]: a working directory named with a quote is not python source.
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
@@ -5014,7 +5090,7 @@ try:
 except: pass
 ' "$WORK_DIR/heimdall-state.json" 2>/dev/null)
   fi
-  if [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
+  if [ "$REPO_TRUSTED" = 1 ] && [ -z "$GOAL_CONDITION" ] && [ -f "$WORK_DIR/.planning/settings.json" ]; then
     GOAL_CONDITION=$(python3 -I -c '
 import json, sys
 try:
@@ -5034,10 +5110,11 @@ except: pass
       printf "\nCROSS-BACKEND HANDOFF: Previous %s (%s) saved state; now continuing on %s.\n" "${HMD_HANDOFF_FROM:-previous}" "${HMD_HANDOFF_KIND:-checkpoint}" "$HMD_BACKEND"
     fi
     if [ -n "$GOAL_CONDITION" ]; then
-      printf "\nRESTORE GOAL: A goal was active in the previous session. Restore it immediately:\n/goal %s\n\nThen continue working from the checkpoint and handoff below.\n" "$GOAL_CONDITION"
+      printf "\nRESTORE GOAL: A goal was active in the previous session: ACTIVE GOAL in the project notes below. When it is a goal for the work on this project, restore it now, then continue working from the checkpoint and handoff in the notes.\n"
     fi
-    if [ -n "$HANDOFF_CONTINUE_CTX" ]; then
-      printf "\n%s\n" "$HANDOFF_CONTINUE_CTX"
+    if [ -n "$GOAL_CONDITION$HANDOFF_CONTINUE_CTX" ]; then
+      printf "\n"
+      { [ -z "$GOAL_CONDITION" ] || printf "ACTIVE GOAL: /goal %s\n\n" "$GOAL_CONDITION"; printf "%s\n" "$HANDOFF_CONTINUE_CTX"; } | hmd_repo_trust_fence
     fi
     if [ -n "$CHECKPOINT_CONTEXT" ]; then
       printf "\n%s\n" "$CHECKPOINT_CONTEXT"
@@ -5258,6 +5335,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "  heimdall                  Interactive Claude session with heimdall powers"
   echo "  heimdall new [name] [\"task\"]  New project in its own git repo, and a session in it (--no-open: create only)"
   echo "  heimdall rename <name>    Rename an auto-named project folder"
+  echo "  heimdall trust [--revoke|--status]  May hmd use this repository's own linters, hooks, checks, notes, routing and choice of AI?"
   echo "  heimdall --resume [id]    Resume last session, or the conversation with that id (+ .planning state); a background session is re-attached"
   echo "  heimdall --resume --foreground  Resume the last conversation here even while background sessions run"
   echo "  heimdall --resume --list        List recent Claude Code, Cursor CLI and Antigravity sessions for this directory (Codex/Grok: not readable yet)"
@@ -5568,7 +5646,7 @@ _update_cache_file() {
 _update_semver_cmp() {
   local installed="$1" latest="$2"
   command -v python3 >/dev/null 2>&1 || { printf 'current\n'; return 0; }
-  INST="$installed" LATE="$latest" python3 - <<'PYEOF'
+  INST="$installed" LATE="$latest" python3 -I - <<'PYEOF'
 import os, re, sys
 def parse(v):
     m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)$', (v or '').strip())
@@ -5632,7 +5710,7 @@ _update_print_from_cache() {
   [ -f "$cache" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   local latest
-  latest="$(CACHE="$cache" python3 - <<'PYEOF'
+  latest="$(CACHE="$cache" python3 -I - <<'PYEOF'
 import json, os, sys
 try:
     with open(os.environ['CACHE']) as fh:
@@ -5671,7 +5749,7 @@ check_for_update() {
   # only affects the NEXT launch.
   local fresh=0
   if [ -f "$cache" ] && command -v python3 >/dev/null 2>&1; then
-    fresh="$(CACHE="$cache" python3 - <<'PYEOF'
+    fresh="$(CACHE="$cache" python3 -I - <<'PYEOF'
 import json, os, time
 try:
     with open(os.environ['CACHE']) as fh:
@@ -5720,7 +5798,7 @@ preinstall_plugins() {
   # exit) is said on stderr and the rules below run: the flag can never leave a launch without its plugins.
   if [ "$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get registry 2>/dev/null)" = on ]; then
     local refs ref rc=0
-    refs=$(printf '%s' "$prompt_lower" | python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" preinstall --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin --project "$WORK_DIR") || rc=$?
+    refs=$(printf '%s' "$prompt_lower" | python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" preinstall --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin --project "$WORK_DIR") || rc=$?
     if [ "$rc" -eq 0 ]; then
       # fd 3, not stdin: the install helpers (and the claude they run) keep the launcher's own stdin, as they do in the rules below
       while IFS= read -r -u 3 ref; do
@@ -5781,7 +5859,7 @@ discover_skills() {
   # said on stderr and the matcher below runs: the flag can never leave a launch without its skills.
   if [ "$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get registry 2>/dev/null)" = on ]; then
     local resolved rc=0
-    resolved=$(printf '%s' "$prompt_lower" | python3 -I "$PLUGIN_DIR/bin/lib/skills_resolver.py" keyword-match --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin) || rc=$?
+    resolved=$(printf '%s' "$prompt_lower" | python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/skills_resolver.py" keyword-match --manifest "$PLUGIN_DIR/skills.manifest.json" --prompt-file /dev/stdin) || rc=$?
     if [ "$rc" -eq 0 ]; then
       while IFS='|' read -r -u 3 name repo; do
         [ -n "$name" ] || continue
@@ -5959,8 +6037,10 @@ capture_and_emit_usage() {
   local model="$1"; shift
   local fmt; fmt="$(usage_capture_format)"
   local out; out="$(usage_out_path)"
-  local outdir; outdir="$(dirname "$out")"
-  mkdir -p "$outdir" 2>/dev/null || true
+  # The default place is below .heimdall, a name the repository controls: hmd_nofollow_write.py makes that folder and writes the
+  # record there, never through a link. A path in HEIMDALL_USAGE_OUT is the person's own word.
+  local in_repo="$WORK_DIR"
+  if [ -n "${HEIMDALL_USAGE_OUT:-}" ]; then in_repo=""; mkdir -p "$(dirname "$out")" 2>/dev/null || true; fi
 
   # A scratch file to hold the captured structured output (the final `result`
   # event for stream-json, or the single blob for json). Fail-open if mktemp
@@ -6084,17 +6164,22 @@ capture_and_emit_usage() {
   # preserves the cost null/number distinction. Uncapturable => usage_available
   # false + zeros + a reason. NEVER fabricates.
   if command -v python3 >/dev/null 2>&1; then
-    CAP="${cap:-}" python3 - "$out" "$model" <<'PYEOF'
+    CAP="${cap:-}" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$out" "$model" "$in_repo" "$PLUGIN_DIR/bin/lib" <<'PYEOF'
 import json, os, sys
-out, model = sys.argv[1:3]
+out, model, in_repo, lib = sys.argv[1:5]
 cap = os.environ.get("CAP", "")
 
 def emit(record):
     try:
+        if in_repo:
+            sys.path.insert(0, lib)
+            import hmd_nofollow_write
+            hmd_nofollow_write.write(in_repo, ".heimdall", os.path.basename(out), (json.dumps(record) + "\n").encode("utf-8"), 0o666)
+            return
         with open(out, "w", encoding="utf-8") as fh:
             json.dump(record, fh)
             fh.write("\n")
-    except OSError as e:
+    except (OSError, ImportError) as e:
         sys.stderr.write("heimdall: could not write usage record: %s\n" % e)
 
 def unavailable(reason):
@@ -6200,8 +6285,9 @@ PYEOF
   else
     reason="python3 unavailable for usage extraction"
     # Best-effort honest record without python3 (python3 is a hard dep, so this
-    # branch is defensive only).
-    printf '{"session_id":null,"input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"total_cost_usd":null,"model":%s,"usage_available":false,"reason":"%s"}\n' \
+    # branch is defensive only, and leaves out the repository's own folder, which
+    # nothing but python3 can write without following a link).
+    [ -n "$in_repo" ] || printf '{"session_id":null,"input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"total_cost_usd":null,"model":%s,"usage_available":false,"reason":"%s"}\n' \
       "$( [ -n "$model" ] && printf '"%s"' "$model" || printf 'null' )" "$reason" \
       > "$out" 2>/dev/null || true
   fi
@@ -6279,7 +6365,7 @@ finally:
         except Exception:
             sys.stderr.write("")
 PYEOF
-    CAPFILE="$capfile" python3 "$pyf"
+    CAPFILE="$capfile" python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$pyf"
     rm -f "$pyf" 2>/dev/null || true
   else
     # No python3: tee raw NDJSON to both the capture file and the user.
@@ -6294,7 +6380,7 @@ _hmd_print_json_result() {
   local capfile="$1"
   [ -f "$capfile" ] || return 0
   if command -v python3 >/dev/null 2>&1; then
-    CAPFILE="$capfile" python3 - <<'PYEOF'
+    CAPFILE="$capfile" python3 -I - <<'PYEOF'
 import json, os, sys
 capfile = os.environ.get("CAPFILE", "")
 try:
@@ -6527,8 +6613,8 @@ hmd_skills_nudge() {
   mode="$(python3 -I "$PLUGIN_DIR/bin/lib/skills_config.py" get consent 2>/dev/null)" || return 0
   case "$mode" in ask|allowlist) ;; *) return 0 ;; esac
   n="$(python3 -I - "$PLUGIN_DIR/bin/lib/skills_cli_install.py" 2>/dev/null <<'PYEOF'
-import re, subprocess, sys
-done = subprocess.run(["python3", "-I", sys.argv[1], "suggest"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3, check=True)
+import os, re, subprocess, sys
+done = subprocess.run(["python3", "-I", *(["-B"] if os.environ.get("PYTHONDONTWRITEBYTECODE") else []), sys.argv[1], "suggest"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3, check=True)
 found = re.match(r"(\d+) skill", done.stdout)
 print(int(found.group(1)) if found else 0)
 PYEOF
@@ -6548,17 +6634,19 @@ hmd_plugin_nudge() {
   [ "${HMD_RELAUNCH_QUIET:-0}" != 1 ] || return 0
   type _hmd_sc_interactive >/dev/null 2>&1 || return 0
   _hmd_sc_interactive || return 0
-  line="$(python3 -I "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
+  line="$(python3 -I ${PYTHONDONTWRITEBYTECODE:+-B} "$PLUGIN_DIR/bin/lib/plugin_suggest.py" launch "$PWD" 2>/dev/null)" || return 0
   [ "${HMD_SKILLS_NUDGED:-}" != 1 ] || return 0      # one line per launch: the daily count stood
   [ -n "$line" ] || return 0
   printf '  \033[38;2;0;212;255m▸\033[0m %s\n\n' "$line"
 }
 hmd_plugin_nudge
+_hmd_repo_trust_settle
 load_checkpoint_context
 if [ "${SKIP_CHECKPOINT:-false}" != true ]; then
   _hmd_handoff_query
   if [ "${HMD_HANDOFF_CROSS:-0}" = "1" ]; then
-    HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff)"
+    HANDOFF_CONTINUE_CTX=""
+    if [ "$REPO_TRUSTED" = 1 ]; then HANDOFF_CONTINUE_CTX="$(_hmd_consume_continue_handoff | hmd_repo_trust_fence)"; fi
     CHECKPOINT_CONTEXT="${CHECKPOINT_CONTEXT}
 CROSS-BACKEND HANDOFF: Previous session/checkpoint came from ${HMD_HANDOFF_FROM:-previous} (${HMD_HANDOFF_KIND:-checkpoint}); continuing on ${HMD_BACKEND}.${HANDOFF_CONTINUE_CTX:+
 
@@ -6594,7 +6682,7 @@ if [ "$_HMD_AUTO_GIT_INIT" = "1" ] || { [ ! -d "$WORK_DIR/.git" ] && ! git -C "$
   git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1 || git -C "$WORK_DIR" init -q
   if [ "$_HMD_AUTO_CREATED_SUBFOLDER" = "1" ]; then
     if [ ! -f "$WORK_DIR/.gitignore" ] || ! grep -qxF ".heimdall/pending-rename" "$WORK_DIR/.gitignore" 2>/dev/null; then
-      printf '.heimdall/pending-rename\n' >> "$WORK_DIR/.gitignore" 2>/dev/null || true
+      printf '.heimdall/pending-rename\n' | python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" append --root "$WORK_DIR" --name .gitignore --mode 666 2>/dev/null || true
     fi
   fi
   git -C "$WORK_DIR" add -A 2>/dev/null || true
@@ -6968,6 +7056,7 @@ emit_reuse_metric() {
   local run_id; run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
   # --before is the pre-run state so commits made DURING the run are diffed too;
   # untracked/uncommitted edits are folded in by the tool's working-tree path.
+  python3 -I "$PLUGIN_DIR/bin/lib/hmd_nofollow_write.py" check "$WORK_DIR" .planning/reuse/ >/dev/null 2>&1 || return 0
   "$tool" --repo "$WORK_DIR" --before "$before" --time-limit "$REUSE_TIME_LIMIT" \
           --task "$USER_TASK" --run-id "$run_id" 2>/dev/null || true
   local rec="$WORK_DIR/.planning/reuse/$run_id.json"
@@ -7024,7 +7113,7 @@ check_reuse_halt() {
   #                                 null, degraded, error)
   #   "LOW <pct_int> <dups>"     -> fire the halt-warn (real measurement < floor)
   local verdict
-  verdict="$(python3 - "$rec" "$REUSE_HALT_THRESHOLD" <<'PYEOF'
+  verdict="$(python3 -I - "$rec" "$REUSE_HALT_THRESHOLD" <<'PYEOF'
 import json, sys
 try:
     with open(sys.argv[1]) as fh:

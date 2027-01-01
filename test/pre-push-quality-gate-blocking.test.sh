@@ -119,6 +119,8 @@ cp "$REPO/bin/lib/hmd_push_target.py" "$REPO/bin/lib/hmd_repo_receipt.py" "$FAKE
 # ...and the REAL use-case receipt checker heimdall-state asks (with the libs it imports): a push of heimdall's own repo passes on a green use-case
 # journey receipt too, in place of a full sweep receipt (operator decision 2026-11-22; cases 2b-2e)
 cp "$REPO/bin/lib/hmd_use_case_receipt.py" "$REPO/bin/lib/hmd_sweep_guard.py" "$REPO/bin/lib/hmd_kill_guard.py" "$REPO/bin/lib/hook-owned-path.sh" "$FAKE_PLUGIN/bin/lib/"
+# ...and what both run git with
+cp "$REPO"/bin/lib/hmd_repo_trust.* "$REPO"/bin/lib/hmd_{repo_git,worktree_trust}.py "$FAKE_PLUGIN/bin/lib/"
 
 # run_hook <cwd> <command-string>  -> sets RC / OUT / ERR
 run_hook() {

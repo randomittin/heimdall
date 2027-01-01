@@ -52,6 +52,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_repo_git
 import issue_queue  # piece (b); sibling on sys.path
 
 # ── evidence discovery seam (soft-import, like telemetry below) ───────────────
@@ -81,6 +82,12 @@ try:
     import issue_bootstrap  # sibling on sys.path
 except Exception:  # noqa: BLE001 — absent/broken bootstrap must never break the loop
     issue_bootstrap = None
+
+# Has the person said yes to the repository's own files? Without the module nobody can have.
+try:
+    import hmd_repo_trust  # sibling on sys.path
+except Exception:  # noqa: BLE001 — same soft import as above
+    hmd_repo_trust = None
 
 
 # ── telemetry seam: the loop is CONSUMER #1 of the ONE event surface (dossier §2) ─
@@ -208,7 +215,6 @@ def default_fix_runner(issue, orient_result, repo):
     fixture runner (or a fake claude binary via HEIMDALL_CLAUDE_BIN) for hermetic runs."""
     home = os.environ.get("HEIMDALL_HOME") or os.path.join(repo, ".heimdall")
     brief_dir = os.path.join(home, "issues", "fix-briefs")
-    os.makedirs(brief_dir, exist_ok=True)
     safe = issue["id"].replace(":", "_").replace("/", "_").replace("#", "_")
     brief_path = os.path.join(brief_dir, safe + ".json")
     brief = {
@@ -218,11 +224,7 @@ def default_fix_runner(issue, orient_result, repo):
         "capsule_attached": orient_result.get("capsule_attached", False),
         "capsule_path": orient_result.get("capsule_path"),
     }
-    tmp = brief_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(brief, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, brief_path)
+    issue_queue.write_home_file(brief_path, json.dumps(brief, indent=2, sort_keys=True) + "\n", repo)
 
     fix_result = {"briefed": True, "brief_path": brief_path}
     # DRIVE THE ACTUAL FIX: the headless coder writes real edits into the workspace.
@@ -373,8 +375,9 @@ def _fix_backend(repo=None):
     if env_b.strip():
         return _normalize_fix_backend(env_b)
     if repo:
+        # the repository's own choice decides whose servers get its code and which key the child carries: it counts only once the repository is trusted
         settings = os.path.join(repo, ".planning", "settings.json")
-        if os.path.isfile(settings):
+        if os.path.isfile(settings) and hmd_repo_trust is not None and hmd_repo_trust.answer(repo)[0]:
             try:
                 with open(settings, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
@@ -459,7 +462,7 @@ def _changed_file_count(repo):
     `git status --porcelain`. Returns None on a git failure (unknown — never a fake 0)."""
     try:
         proc = subprocess.run(
-            ["git", "-C", repo, "status", "--porcelain"],
+            ["git", "-C", repo, "status", "--porcelain"], env=hmd_repo_git.environment(repo),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
     except OSError:

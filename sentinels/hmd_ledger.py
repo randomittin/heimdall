@@ -71,10 +71,14 @@ are atomic (tmp + os.replace) and never raise.
 stdlib only.
 """
 
+import contextlib
 import hashlib
+import importlib.util
+import itertools
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -95,6 +99,11 @@ OFFLINE_WINDOW = 7 * 24 * 60 * 60.0   # 7 days
 _MOD_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_MOD_DIR)   # <repo>/sentinels/hmd_ledger.py → <repo>
 
+# by path, like hmd_gauge loads it
+_termcaps = importlib.util.spec_from_file_location("hmd_termcaps", os.path.join(_MOD_DIR, "hmd_termcaps.py"))
+TC = importlib.util.module_from_spec(_termcaps)
+_termcaps.loader.exec_module(TC)
+
 # gate/verdict state words → the 3 render states the statusline knows (check/circle/cross).
 _STATE_ALIASES = {
     "pass": "pass", "passed": "pass", "green": "pass", "ok": "pass", "success": "pass",
@@ -107,6 +116,129 @@ _STATE_ALIASES = {
 
 SAFE_DEFAULT = {"daemon": "down", "gates": [], "verdict": None,
                 "team": [], "team_overflow": 0, "repo": ""}
+
+
+# ── files of the repository ───────────────────────────────────────────────────
+# The bar is drawn in whatever repository the session is in, and under the names it reads that may hold anything: a link
+# to a file elsewhere, a pipe nobody writes to, a file without end. What is not a plain file of a sensible size, reached
+# without a link, is an OSError here, and the bar is drawn as if it were absent. A link is followed only where it is the
+# person's own: when the session is in their home, or an environment variable names a file outside the repository. And on
+# the way to git's own directory, which can be anywhere.
+FILE_LIMIT = 64 * 1024     # bytes; the files read here have a few thousand at most (the wall's own: hmd_wall.WALL_LIMIT)
+DIR_LIMIT = 1000           # entries looked at in a directory; its files are read up to 4 * FILE_LIMIT bytes together
+
+
+def _top(cwd, path):
+    """The top of the repository `cwd` is in, when `path` lies in it: the nearest directory up that holds .git, and
+    without one `cwd` itself. None when `path` is the person's own: elsewhere, or `cwd` is their home. A .git in that
+    home does not make a repository of everything below it."""
+    def is_home(at):
+        try:
+            return os.path.samefile(at, os.path.expanduser("~"))
+        except OSError:
+            return False
+    top = at = os.path.abspath(cwd)
+    if is_home(at):
+        return None
+    while not os.path.lexists(os.path.join(at, ".git")):
+        up = os.path.dirname(at)
+        if up == at or is_home(up):
+            break
+        at = up
+    else:
+        top = at
+    return None if os.path.relpath(os.path.abspath(path), top).split(os.sep)[0] == os.pardir else top
+
+
+def _step_in(top, path, make=False):
+    """An open descriptor of the directory `path` of the repository at `top`, reached one directory at a time, so that a
+    link in its place or on the way is an OSError. What lies above the top is not the repository's doing, and is taken
+    as it comes. `make` makes the directory itself when it is missing."""
+    at = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    for name in os.path.relpath(path, top).split(os.sep):
+        above = at
+        try:
+            if make and name == os.path.basename(path):
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=above)
+            at = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+        finally:
+            os.close(above)
+    return at
+
+
+def _read(path, limit, at=None, no_link=0):
+    """The bytes of the file `path`, relative to the open directory `at`. O_NONBLOCK: a pipe opens at once, to be refused."""
+    with open(path, "rb", opener=lambda *_: os.open(path, os.O_RDONLY | os.O_NONBLOCK | no_link, dir_fd=at)) as f:
+        found = os.fstat(f.fileno())
+        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
+            raise OSError("not a file of at most %d bytes: %s" % (limit, path))
+        return f.read(limit)
+
+
+def open_dir(cwd, path, make=False):
+    """An open descriptor of the directory `path` for a session in `cwd`, made first when `make` is set and it is
+    missing. OSError when the repository has a link in its place or on the way there."""
+    top = _top(cwd, path)
+    if top:
+        return _step_in(top, os.path.abspath(path), make)
+    if make:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path)
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+
+
+def read_file(cwd, path, limit=FILE_LIMIT, by_links=False):
+    """The bytes of the file `path` for a session in `cwd`. OSError when it is absent or not to be read. With `by_links`
+    the links on the way to it are followed; the file itself may still not be one."""
+    top = _top(cwd, path)
+    if not top:
+        return _read(path, limit)
+    if by_links:
+        return _read(path, limit, no_link=os.O_NOFOLLOW)
+    at = _step_in(top, os.path.dirname(os.path.abspath(path)))
+    try:
+        return _read(os.path.basename(path), limit, at, os.O_NOFOLLOW)
+    finally:
+        os.close(at)
+
+
+def read_dir(cwd, path):
+    """The bytes of each .json file in the directory `path` for a session in `cwd`, without those not to be read."""
+    no_link = os.O_NOFOLLOW if _top(cwd, path) else 0
+    out, left = [], 4 * FILE_LIMIT
+    at = open_dir(cwd, path)
+    try:
+        with os.scandir(at) as entries:
+            for entry in itertools.islice(entries, DIR_LIMIT):
+                if entry.name.endswith(".json"):
+                    with contextlib.suppress(OSError):
+                        out.append(_read(entry.name, min(left, FILE_LIMIT), at, no_link))
+                        left -= len(out[-1])
+    finally:
+        os.close(at)
+    return out
+
+
+def load_json(raw, **how):
+    """The JSON in `raw`, with every text in it fit to be shown: hmd_termcaps.clean says what that takes out. A path that
+    is compared or opened must not come from here, since a directory may have such characters in its name."""
+    return TC.clean(json.loads(raw, **how))
+
+
+def identity_env(cwd):
+    """The environment for bin/heimdall-identity, for a session in `cwd`. That opens the identity.json of the repository
+    whatever it is, so when it is not to be read, the tool is sent to a place that has none."""
+    env = dict(os.environ)
+    named = env.get("HEIMDALL_IDENTITY_DIR")
+    for at in [named] if named else [os.path.join(d, ".heimdall") for d in (_top(cwd, cwd) or cwd, cwd)]:
+        try:
+            read_file(cwd, os.path.join(at, "identity.json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            env["HEIMDALL_IDENTITY_DIR"] = os.devnull
+    return env
 
 
 # ── paths (all env-overridable for isolation + testability) ───────────────────
@@ -275,7 +407,7 @@ def _self_ids():
         # more than the statusline's OWN identity() call. Timeout doubled (0.5 -> 1.0)
         # since this single call now does the work the two calls used to split.
         try:
-            r = subprocess.run([bin_id, "--json"], stdout=subprocess.PIPE,
+            r = subprocess.run([bin_id, "--json"], stdout=subprocess.PIPE, env=identity_env(os.getcwd()),
                                stderr=subprocess.DEVNULL, timeout=1.0)
             d = json.loads(r.stdout.decode("utf-8", "replace"))
             if isinstance(d, dict):
@@ -287,8 +419,7 @@ def _self_ids():
             pass   # bin absent / jq missing / timeout / bad json → file + env cover it
     idir = os.environ.get("HEIMDALL_IDENTITY_DIR") or os.path.join(os.getcwd(), ".heimdall")
     try:
-        with open(os.path.join(idir, "identity.json")) as f:
-            d = json.load(f)
+        d = json.loads(read_file(os.getcwd(), os.path.join(idir, "identity.json")))
         if isinstance(d, dict):
             for k in ("handle", "seed", "haid"):
                 if d.get(k):
@@ -365,13 +496,12 @@ def filter_team(team, now=None, self_ids=None, cap=TEAM_CAP, ttl=TEAM_TTL,
 
 
 # ── legacy fallback ────────────────────────────────────────────────────────
-def _map_legacy():
+def _map_legacy(repo=None):
     """Map the old .heimdall/statusline.json {verdict,passed,total,gate,ts} into the
     normalized shape (used ONLY when the new status.json is absent). Returns a normalized
     dict, or None when the legacy file is also missing/corrupt (→ caller uses SAFE_DEFAULT)."""
     try:
-        with open(_legacy_path()) as f:
-            d = json.load(f)
+        d = json.loads(read_file(repo or os.getcwd(), _legacy_path()))
     except Exception:
         return None
     if not isinstance(d, dict):
@@ -468,7 +598,7 @@ def _read_source(repo=None):
             # (UNKNOWN), which the renderer fails CLOSED on.
             "repo": str(d.get("repo") or ""),
         }
-    legacy = _map_legacy()          # both mirror tiers absent → try the legacy single-verdict
+    legacy = _map_legacy(repo)      # both mirror tiers absent → try the legacy single-verdict
     return legacy if legacy is not None else dict(SAFE_DEFAULT)
 
 
@@ -481,13 +611,13 @@ def read_status(session_id, repo=None):
     without being forced onto the new argument. On a cache HIT (< 5s) the cached dict is
     returned without touching either source file; on a MISS the per-repo mirror (falling
     back to the legacy global mirror, then the oldest single-verdict file) is read,
-    normalized, cached, and returned. Never raises — degrades to SAFE_DEFAULT on any fault."""
-    cached = _cache_get(session_id)
-    if cached is not None:
-        return cached
-    data = _read_source(repo if repo is not None else os.getcwd())
-    _cache_put(session_id, data)
-    return data
+    normalized, cached, and returned. Never raises — degrades to SAFE_DEFAULT on any fault.
+    Its texts are fit to be shown (hmd_termcaps.clean); `repo`, a path to compare, is as it was."""
+    data = _cache_get(session_id)
+    if data is None:
+        data = _read_source(repo if repo is not None else os.getcwd())
+        _cache_put(session_id, data)
+    return {k: v if k == "repo" else TC.clean(v) for k, v in data.items()}
 
 
 if __name__ == "__main__":   # tiny CLI for manual inspection: hmd_ledger.py [session_id]

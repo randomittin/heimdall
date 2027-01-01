@@ -46,6 +46,7 @@
 # suite only proves heimdall-claim-check reacts correctly to what
 # heimdall-agents reports.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -378,16 +379,17 @@ else
   bad "expected silence; got exit=$RC stderr=$(cat "$SANDBOX/stderr.log")"
 fi
 
-echo "[21] PREMATURE_REPORT: plumbing failure (bin/heimdall-agents missing) -> SILENT, exit 0"
-FAKEREPO="$SANDBOX/fake-repo-no-agents-tool"
-mkdir -p "$FAKEREPO"
+echo "[21] PREMATURE_REPORT: plumbing failure (no heimdall-agents beside the tool) -> SILENT, exit 0"
+LONE="$SANDBOX/lone-tool"
+mkdir -p "$LONE"
+cp "$BIN" "$LONE/heimdall-claim-check"
 LIVE_TASKDIR="$(mk_live_sibling_taskdir)"
 export HMD_AGENT_TASKDIR="$LIVE_TASKDIR"
-run "$LONG_REPORT" "$FAKEREPO"
+BIN="$LONE/heimdall-claim-check" run "$LONG_REPORT"
 RC=$?
 unset HMD_AGENT_TASKDIR
 if [ "$RC" -eq 0 ] && [ ! -s "$SANDBOX/stderr.log" ]; then
-  ok "missing bin/heimdall-agents fails open: silent, exit 0"
+  ok "missing heimdall-agents fails open: silent, exit 0"
 else
   bad "expected silence; got exit=$RC stderr=$(cat "$SANDBOX/stderr.log")"
 fi

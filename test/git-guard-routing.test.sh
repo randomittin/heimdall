@@ -26,6 +26,9 @@
 # runs git against the heimdall worktree.
 set -uo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
+# shellcheck source=test/lib/trust-repo.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/trust-repo.sh"   # hmd commits by itself only in a repository with the person's yes
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 HOOKS_JSON="$ROOT/hooks/hooks.json"
@@ -84,6 +87,7 @@ mkrepo() {
   for i in 1 2 3 4 5 6; do printf 'a\n' > "$w/f$i"; done
   git -C "$w" add -A >/dev/null 2>&1
   git -C "$w" commit -qm init >/dev/null 2>&1
+  trust_repo "$w"
   for i in 1 2 3 4 5 6; do printf 'b\n' > "$w/f$i"; done
   printf '%s' "$w"
 }

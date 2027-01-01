@@ -40,6 +40,14 @@
 
 set -euo pipefail
 
+SELF="$0"
+while [ -h "$SELF" ]; do
+  _d="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$_d/$SELF" ;; esac
+done
+BIN_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+
 usage() {
   cat <<'EOF'
 corpus-capture — H-8 field-capture: turn a real gate failure into a corpus CANDIDATE.
@@ -176,22 +184,20 @@ fi
 
 DATE="$(date +%Y%m%d)"
 
-CAND_PARENT="$ROOT/evals/corpus/_candidates"
-CAND_DIR="$CAND_PARENT/${DATE}-${GATE_SLUG}-${HASH}"
+CAND_REL="evals/corpus/_candidates/${DATE}-${GATE_SLUG}-${HASH}"
 
 # Idempotent: same failing report -> same dir (hash). If already captured, skip.
-if [ -d "$CAND_DIR" ]; then
-  note "candidate already captured: ${CAND_DIR#"$ROOT"/} (no-op)"
+if [ -d "$ROOT/$CAND_REL" ]; then
+  note "candidate already captured: $CAND_REL (no-op)"
   exit 0
 fi
 
-if ! mkdir -p "$CAND_DIR" 2>/dev/null; then
-  note "could not create candidate dir: $CAND_DIR — skipping (no-op)"
-  exit 0
-fi
+# put NAME: stdin becomes that file of the candidate, its folder made when it is missing. The repository brings evals/, so a link on the way is refused, never
+# followed (hmd_nofollow_write.py).
+put() { python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" write --root "$ROOT" --rel "$CAND_REL" --name "$1" --mode 666 2>/dev/null; }
 
 # 1) Verbatim failing report (the repro pointer + first_divergence; diff-truth).
-printf '%s\n' "$REPORT_JSON" > "$CAND_DIR/report.json" 2>/dev/null || {
+printf '%s\n' "$REPORT_JSON" | put report.json || {
   note "could not write report.json — skipping (no-op)"
   exit 0
 }
@@ -223,7 +229,7 @@ jq -n \
      repro: $repro,
      report: "report.json",
      fix_commit: ""
-   }' > "$CAND_DIR/case.json" 2>/dev/null || {
+   }' | put case.json || {
   note "could not write case.json — skipping (no-op)"
   exit 0
 }
@@ -236,7 +242,7 @@ jq -n \
   printf 'captured: %s\n' "$DATE"
   printf 'first_divergence: %s\n' "${FIRST_DIV:-<none>}"
   printf '\nTo approve, run `corpus-capture --help` and follow APPROVAL.\n'
-} > "$CAND_DIR/NEEDS-APPROVAL" 2>/dev/null || true
+} | put NEEDS-APPROVAL || true
 
-note "captured field candidate: ${CAND_DIR#"$ROOT"/} (gate=$GATE, status=NEEDS-APPROVAL)"
+note "captured field candidate: $CAND_REL (gate=$GATE, status=NEEDS-APPROVAL)"
 exit 0

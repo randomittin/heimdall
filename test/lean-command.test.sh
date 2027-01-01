@@ -223,7 +223,7 @@ lean off
 if [ "$RC" = 1 ] && is_full "$CL" && grep -q 'profile.json' "$T/err" && grep -q '^heimdall-lean: the full tree is back' "$T/out" && [ "$(cat "$HH/profile.json")" = "not json" ]; then ok "C: off is the way out: with a corrupt profile.json the full tree still comes back, exit 1 says the profile could not be recorded"; else bad "C: off with a corrupt profile.json: $(show_run)"; fi
 
 echo "-- D. the mutants: one behaviour broken, its check goes RED --"
-mutant() {   # mutant NAME OLD NEW -- $T/NAME.py: the command with the one line OLD (exactly one occurrence) replaced by NEW
+mutant() {   # mutant NAME OLD NEW -- $T/NAME.py: the command with OLD (exactly one occurrence) replaced by NEW
   python3 -I - "$CLI" "$T/$1.py" "$2" "$3" <<'PY' || { bad "D: mutant $1 did not apply (its anchor moved or is not unique)"; return 1; }
 import sys
 src, dst, old, new = sys.argv[1:]
@@ -245,7 +245,7 @@ if mutant m2 '"apply", value, ROOT' '"apply", "lean", ROOT'; then
   mutant_install m2; lean on; lean off
   if ! is_full "$CL"; then ok "D: an off that applies lean again leaves the tree sparse: the INV-L6 full-tree check goes RED"; else bad "D: the way-back mutant was not caught"; fi
 fi
-if mutant m3 '    return helper([sys.executable, "-I", PROFILE_LIB, "set", value])[0] == 0' '    return True'; then
+if mutant m3 'PROFILE_LIB, "set", value]' '"-c", "pass"]'; then
   mutant_install m3; lean on
   if [ "$(profile_get)" != lean ]; then ok "D: an on that never records the profile leaves it full: the recorded-profile check goes RED"; else bad "D: the profile mutant was not caught"; fi
 fi
@@ -329,7 +329,7 @@ else bad "E: a refused restore changed something"; fi
 lean restore "$T/not-a-backup"
 if [ "$RC" = 1 ] && grep -q 'not a backup directory' "$T/err" && is_lean "$CL" && [ -f "$HH/backups/lean-reset-pending" ] && no_shim_calls; then ok "E: a directory that is no backup is refused the same way and the tree stays lean"; else bad "E: a directory that is no backup: $(show_run)"; fi
 
-if mutant mr1 '    status, _ = helper([sys.executable, "-I", BACKUP_LIB, "restore", directory])' '    status = 0'; then
+if mutant mr1 'BACKUP_LIB, "restore", directory]' '"-c", "pass"]'; then
   light_fixture mr1 mr1; lean restore "$BK"
   if ! cfg_restored; then ok "E: a restore that never runs the backup helper leaves skills-config.json as the reset made it: the byte-for-byte check goes RED"; else bad "E: the helper-skipped mutant was not caught"; fi
 fi

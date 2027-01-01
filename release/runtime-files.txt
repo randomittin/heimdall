@@ -246,7 +246,6 @@ bin/heimdall-sigil
 bin/heimdall-sigil-png
 bin/heimdall-skills
 bin/heimdall-sla
-bin/heimdall-split-extract
 bin/heimdall-stamp
 bin/heimdall-state
 bin/heimdall-status-json
@@ -424,6 +423,7 @@ bin/lib/hmd_finished_agents.py
 bin/lib/hmd_fix_chain.sh
 bin/lib/hmd_git_watcher.py
 bin/lib/hmd_guardrail_enabled.sh
+bin/lib/hmd_inbox_seal.py
 bin/lib/hmd_kill_guard.py
 bin/lib/hmd_local.py
 bin/lib/hmd_local_checks.py
@@ -453,7 +453,11 @@ bin/lib/hmd_relay_approval.py
 bin/lib/hmd_relay_e2e.py
 bin/lib/hmd_relay_ws.py
 bin/lib/hmd_repo_checks.py
+bin/lib/hmd_repo_git.py
+bin/lib/hmd_repo_hooks_guard.py
 bin/lib/hmd_repo_receipt.py
+bin/lib/hmd_repo_trust.py
+bin/lib/hmd_repo_trust.sh
 bin/lib/hmd_restart_gate.py
 bin/lib/hmd_secret.py
 bin/lib/hmd_secret_read.py

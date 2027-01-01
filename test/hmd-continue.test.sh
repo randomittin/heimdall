@@ -382,7 +382,7 @@ fi
 # the checkpoint writer failing must not lose the note: handoff written, exit 3, said loudly. The copy carries every library the tool loads.
 ALONE="$TMPROOT/alone"; mkdir -p "$ALONE/bin/lib"
 cp "$CONT" "$ALONE/bin/heimdall-continue"
-cp "$REPO/bin/lib/hmd_continue.py" "$REPO/bin/lib/hmd_nofollow_write.py" "$REPO/bin/lib/hmd_relay_approval.py" "$REPO/bin/lib/hmd_private_state.py" "$ALONE/bin/lib/"
+cp "$REPO/bin/lib/hmd_continue.py" "$REPO/bin/lib/hmd_nofollow_write.py" "$REPO/bin/lib/hmd_relay_approval.py" "$REPO/bin/lib/hmd_private_state.py" "$REPO"/bin/lib/hmd_{repo_git,repo_trust,worktree_trust}.py "$ALONE/bin/lib/"
 chmod +x "$ALONE/bin/heimdall-continue"
 PW="$(mk_project nowriter)"
 note_of | "$ALONE/bin/heimdall-continue" write --repo "$PW" >"$TMPROOT/aout" 2>"$TMPROOT/aerr"; rc=$?
@@ -488,7 +488,7 @@ fi
 echo "3q-3z. write arms the auto-compact"
 ARMT="$TMPROOT/armtree"; mkdir -p "$ARMT/bin/lib"
 cp "$CONT" "$ARMT/bin/heimdall-continue"; cp "$REPO/bin/heimdall-compact-window" "$ARMT/bin/heimdall-compact-window"
-cp "$REPO/bin/lib/hmd_continue.py" "$REPO/bin/lib/hmd_nofollow_write.py" "$REPO/bin/lib/hmd_relay_approval.py" "$REPO/bin/lib/hmd_private_state.py" "$ARMT/bin/lib/"
+cp "$REPO/bin/lib/hmd_continue.py" "$REPO/bin/lib/hmd_nofollow_write.py" "$REPO/bin/lib/hmd_relay_approval.py" "$REPO/bin/lib/hmd_private_state.py" "$REPO"/bin/lib/hmd_{repo_git,repo_trust,worktree_trust}.py "$ARMT/bin/lib/"
 cat >"$ARMT/bin/heimdall-checkpoint" <<'SH'
 #!/usr/bin/env bash
 case "$1" in

@@ -46,7 +46,7 @@ if printf '%s' "$fancy_out" | grep -q '▀▄▄▄▄▄█░░█▄▄▄�
 # ── [2] EQUAL DISPLAY WIDTH per fancy banner line (the acceptance test) ──
 # Measured with the SAME wcwidth padder the face uses (display_width), ANSI stripped.
 echo "[2] every fancy banner line has identical display width (wcwidth)"
-width_report="$(WCW_FACE="$FACE" WCW_INPUT="$fancy_out" python3 - <<'PY'
+width_report="$(WCW_FACE="$FACE" WCW_INPUT="$fancy_out" python3 -I - <<'PY'
 import os, importlib.util
 face_path = os.environ["WCW_FACE"]
 spec = importlib.util.spec_from_loader("hf", loader=None, origin=face_path)

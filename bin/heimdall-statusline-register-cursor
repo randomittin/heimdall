@@ -224,7 +224,7 @@ def save(path, data, prefix):
     except OSError:
         refuse(UNWRITABLE)
 PY
-settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | python3 -; }
+settings_py() { { printf '%s\n' "$PY_SETTINGS"; cat; } | python3 -I -; }
 
 # left_unchanged <exit code of a program above> <what was not done>: when the config had to be left as it was, say which file and why, then exit 1
 left_unchanged() {

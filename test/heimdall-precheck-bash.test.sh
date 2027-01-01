@@ -20,10 +20,11 @@
 # must match line for line (the script's own `case "${1:-}"` -h guard is the one
 # line filtered out — it is the only statement not in the inline string).
 #
-# FOUR DELIBERATE DELTAS (2026-10-11, "precheck never blocks silently in another
+# FIVE DELIBERATE DELTAS (2026-10-11, "precheck never blocks silently in another
 # repo", then "never execute the session's repo"; 2026-10-13, "each repo's own
-# checks, not heimdall's") — the one place the script is NOT the historical inline
-# chain any more, each updated here on purpose and pinned by its own case:
+# checks, not heimdall's"; 2027-01-02, "a scan that could not look is no secret")
+# — the one place the script is NOT the historical inline chain any more, each
+# updated here on purpose and pinned by its own case:
 #   * a deny (exit 2) also states its verdict on STDERR (case 24). stdout is
 #     unchanged; equiv() therefore compares a deny's stderr with that mirrored
 #     line removed, and skips the xtrace comparison for denies (the mirror is the
@@ -45,6 +46,9 @@
 #     the heimdall-state gate it always reached, with the same stdout, stderr and
 #     exit code. The class dispatch itself (its own xtrace lines are dropped by
 #     equiv() like the matcher's) is pinned by test/heimdall-push-gate-per-repo.test.sh.
+#   * a staged scan that could not look (any failure but exit 1, the finding) still
+#     blocks the commit, with a message that says so instead of "secret detected"
+#     (case 30).
 #
 # WHERE THE REFERENCE COMES FROM: the working tree's hooks.json while it still
 # carries the inline string; once hooks.json has been swapped to the wrapper, the
@@ -229,9 +233,12 @@ equiv() {
   # ...and (2026-10-14) the pair the resolver resolved, handed to the old gate: the quality gate's own call is wrapped as `$(case "$PG_GITDIR" in /*) export
   # GIT_DIR=... GIT_WORK_TREE=... ;; esac; "$HSTATE" check-quality-gates 2>&1)`, so the call itself is still compared verbatim and only the `case` and the
   # `export` of that pair (two lines inside the substitution) are dropped
+  # ...and (2026-12-31) the `[ -r helper ]` in front of the check for hooks of a repository that is not trusted, dropped like the sweep advice's; test/repo-hooks-guard.test.sh pins it
+  # ...and (ab42cc9, 2026-12-30) the entry guard on PYTHONPATH: `unset PYTHONPATH` when an entry of it is empty or relative, which is also what no PYTHONPATH at
+  # all looks like, so nearly every run has the line. Only that exact statement is dropped; test/python-isolated-hostile-repo.test.sh pins the guard
   # (bash traces the export's arguments as assignments of their own, `++ GIT_DIR=...` and `++ GIT_WORK_TREE=...`; and the fallback test's operand is `-` for a row
   # that is not the fallback, where it used to be empty)
-  local mtr='^(\+ (SQ=|GP_|SLINT=|PG_|IFS=|read -r PG_|cd |case |grep -qE .*push|.\[. .* = fallback .\].|.\[. -r [^ ]*hmd_sweep_advice\.py .\].)|\+\+ (tr -d|jq -r .\.cwd|python3 -I -S .*hmd_push_target\.py|printf .sweep|case |(export )?GIT_(DIR|WORK_TREE)=))'
+  local mtr='^(\+ (SQ=|GP_|SLINT=|PG_|IFS=|unset PYTHONPATH$|read -r PG_|cd |case |grep -qE .*push|.\[. .* = fallback .\].|.\[. -r [^ ]*hmd_(sweep_advice|repo_hooks_guard)\.py .\].)|\+\+ (tr -d|jq -r .\.cwd|python3 -I -S .*hmd_push_target\.py|printf .sweep|case |(export )?GIT_(DIR|WORK_TREE)=))'
   grep -v '^+ case "${1:-}" in$' "$TMPROOT/$tag.trace-script.err" | grep -vE "$mtr" | awk '/^\+ .\[. [0-9]+ = 2 .\].$/ && !guard_test++ { next } { print }' | LC_ALL=C sort > "$TMPROOT/$tag.trace-script.filtered"
   LC_ALL=C sort "$TMPROOT/$tag.trace-inline.err" | grep -vE "$mtr" > "$TMPROOT/$tag.trace-inline.sorted"
   # denies are exempt from the trace comparison: the stderr mirror is a statement the string never had
@@ -600,6 +607,32 @@ if [ "$(cat "$TMPROOT/c29.script.rc")" = 0 ] && ! grep -q 'heimdall-state' "$TMP
 else
   bad "29. large no-push command" "rc=$(cat "$TMPROOT/c29.script.rc") elapsed=$((T1 - T0))s"
 fi
+
+# ── 30. a staged scan that could not look is not a detected secret (DELTA 5) ─
+# secret-scan exits 1 when it found something. After any other failure nobody knows what is staged, and "Remove it" sends the reader looking for a key
+# that may not exist. Both halves are pinned here, as for case 17.
+C30_PAYLOAD="$(pl 'git commit -m x')"
+run_variant c30 inline "$CWD_PLAIN" "$PLUGIN_FULL" "$C30_PAYLOAD" FAKE_SCAN_RC=2
+if grep -q 'secret detected in staged changes' "$TMPROOT/c30.inline.out"; then
+  ok "30a. the historical chain called a scan that could not look a detected secret"
+else
+  bad "30a. the reference did not call it a detected secret" "$(head -c 300 "$TMPROOT/c30.inline.out")"
+fi
+for rc in 2 137; do
+  run_variant "c30-$rc" script "$CWD_PLAIN" "$PLUGIN_FULL" "$C30_PAYLOAD" "FAKE_SCAN_RC=$rc"
+  c30_out="$TMPROOT/c30-$rc.script.out"
+  if [ "$(cat "$TMPROOT/c30-$rc.script.rc")" = 2 ] && grep -qxF -f "$c30_out" "$TMPROOT/c30-$rc.script.err"; then
+    ok "30b. scan exit $rc: the commit is still blocked, on stdout and stderr"
+  else
+    bad "30b. scan exit $rc: not blocked" "rc=$(cat "$TMPROOT/c30-$rc.script.rc"): $(head -c 300 "$c30_out")"
+  fi
+  if jq -e --arg rc "$rc" '.error | contains("could not be scanned") and contains("exit " + $rc) and contains("leak: AKIA\"quoted\" value \\ here") and contains("then commit again")' "$c30_out" >/dev/null 2>&1 \
+    && ! grep -qE 'secret detected|Remove it' "$c30_out"; then
+    ok "30c. scan exit $rc: it says that the scan could not run, why, and what to do, and claims no secret"
+  else
+    bad "30c. scan exit $rc: the message" "$(head -c 600 "$c30_out")"
+  fi
+done
 
 printf '\n  heimdall-precheck-bash: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

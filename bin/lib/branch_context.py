@@ -54,6 +54,7 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+import hmd_repo_git  # noqa: E402
 
 SCHEMA_VERSION = "si-3.1"
 
@@ -80,7 +81,7 @@ def _git(repo, *args):
     try:
         p = subprocess.run(
             ["git", "-C", repo, *args],
-            capture_output=True,
+            capture_output=True, env=hmd_repo_git.reading(),
         )
     except (OSError, ValueError):
         return "", 1

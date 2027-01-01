@@ -124,7 +124,7 @@ opted_out() {
 is_native() {
   if [ -r "$CLAUDE_JSON" ] && command -v python3 >/dev/null 2>&1; then
     local m
-    m="$(python3 -c "import json,sys
+    m="$(python3 -I -c "import json,sys
 try: print(json.load(open(sys.argv[1])).get('installMethod') or '')
 except Exception: print('')" "$CLAUDE_JSON" 2>/dev/null)"
     [ "$m" = "native" ] && return 0
@@ -145,7 +145,7 @@ npm_conflict_present() {
 # claude.json is the person's (login, projects, history). One that is there but is not a JSON object this can read is left byte for byte, and said so.
 claude_json_unreadable() {
   [ -e "$CLAUDE_JSON" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 -c "import json,sys
+  python3 -I -c "import json,sys
 try:
     text=open(sys.argv[1],encoding='utf-8-sig').read()
     sys.exit(1 if not text.strip() or isinstance(json.loads(text),dict) else 0)
@@ -156,7 +156,7 @@ unreadable_line() { printf '%s is not a JSON object this can read, so it was lef
 # autoUpdates explicitly false in claude.json?
 autoupdates_false() {
   [ -r "$CLAUDE_JSON" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 -c "import json,sys
+  python3 -I -c "import json,sys
 try: sys.exit(0 if json.load(open(sys.argv[1])).get('autoUpdates') is False else 1)
 except Exception: sys.exit(1)" "$CLAUDE_JSON" 2>/dev/null
 }
@@ -166,7 +166,7 @@ except Exception: sys.exit(1)" "$CLAUDE_JSON" 2>/dev/null
 # Absent/unreadable/unparseable file -> NOT failing (we never invent a fault).
 updater_failing() {
   [ -r "$UPDATE_RESULT" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 -c "import json,sys
+  python3 -I -c "import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(1)
 if not isinstance(d,dict): sys.exit(1)
@@ -177,7 +177,7 @@ sys.exit(0 if (d.get('outcome')=='failed' or (d.get('status') or '').endswith('_
 # one-line human summary of that recorded outcome (read-only; never a secret).
 update_result_detail() {
   [ -r "$UPDATE_RESULT" ] && command -v python3 >/dev/null 2>&1 || return 1
-  python3 -c "import json,sys
+  python3 -I -c "import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(1)
 if not isinstance(d,dict): sys.exit(1)
@@ -222,7 +222,7 @@ update_result_obsolete() {
   npm_conflict_present && return 1
   local newest; newest="$(_newest_installed)"
   [ -n "$newest" ] || return 1
-  python3 -c "import json,sys,datetime
+  python3 -I -c "import json,sys,datetime
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(1)
 if not isinstance(d,dict): sys.exit(1)
@@ -255,7 +255,7 @@ detect_unhealthy() {
 set_autoupdates_true() {  # atomic, key-preserving, through a symlink, mode kept; a file that is not a JSON object stays and this fails
   [ -w "$CLAUDE_JSON" ] || [ ! -e "$CLAUDE_JSON" ] || return 1
   command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$CLAUDE_JSON" <<'PY' 2>/dev/null || return 1
+  python3 -I - "$CLAUDE_JSON" <<'PY' 2>/dev/null || return 1
 import json,os,stat,sys,tempfile
 p=os.path.realpath(sys.argv[1])
 try:

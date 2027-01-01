@@ -17,6 +17,7 @@
 #
 # budget: 60 -- ~25 s solo: a swap waits for a real gate (idle settle, two answers) and real processes; the scenes run in parallel.
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "supervise-switch"
 command -v python3 >/dev/null 2>&1 || { echo "  FAIL python3 is required"; exit 1; }
@@ -94,6 +95,7 @@ if [ "${SC_REENTER:-0}" = 1 ]; then export HMD_LAUNCHER_PID=$$; fi
 set -euo pipefail
 ORIG_ARGV=("$@")
 HEIMDALL_SELF="$SC_LAUNCHER"
+if [ -r "$SC_PLUGIN/bin/lib/hmd_repo_trust.sh" ]; then . "$SC_PLUGIN/bin/lib/hmd_repo_trust.sh"; fi
 . "$SC_PLUGIN/bin/lib/hmd_supervise.sh"
 published=no
 if [ -e "$HEIMDALL_HOME/restart/$$/launcher.json" ]; then published=yes; fi
@@ -593,6 +595,10 @@ def late_cancel(s):
 
 @scene("late-route")
 def late_route(s):
+    # a repository the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh)
+    subprocess.run(["git", "-C", s.repo, "init", "-q"], env=s.env, stdin=subprocess.DEVNULL, check=True)
+    subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import hmd_repo_trust; sys.exit(not hmd_repo_trust.grant(sys.argv[2], 'person'))",
+                    REPO + "/bin/lib", s.repo], env=s.env, stdin=subprocess.DEVNULL, check=True)
     s.write("after-safe", 'printf \'{"state": "switch"}\' > "%s/.heimdall/fallback.json"\n' % s.repo)
     if not s.launch():
         return
@@ -1047,15 +1053,16 @@ def run(entry):
 
 TOOK = []
 wanted = [entry for entry in SCENES if not ONLY or entry[0] in ONLY]
-failures = 0
+passes = failures = 0
 with concurrent.futures.ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool:
     for results in pool.map(run, wanted):
         for ok, label, detail in results:
+            passes += bool(ok)
             failures += not ok
             print("  %s %s" % ("ok  " if ok else "FAIL", label))
             if detail:
                 print("       " + detail.replace("\n", "\n       "))
-print("\n  supervise-switch: %d failed; the slowest scenes: %s" % (failures, ", ".join("%s %d s" % (name, took) for took, name in sorted(TOOK)[:-4:-1])))
+print("\n  supervise-switch: %d passed, %d failed; the slowest scenes: %s" % (passes, failures, ", ".join("%s %d s" % (name, took) for took, name in sorted(TOOK)[:-4:-1])))
 sys.exit(1 if failures or not wanted else 0)
 EOF
 env -i PATH="$PATH" HOME="$T" TMPDIR="$T" LC_ALL=C python3 -I -B "$T/scenes.py" "$REPO" "$T" "$@"

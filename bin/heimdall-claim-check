@@ -148,6 +148,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -d "$REPO" ] || exit 0
+REPO="$(cd "$REPO" 2>/dev/null && pwd)" || exit 0
+
+# The tools this check asks are the ones that ship beside it (symlinks followed). The repository is only read: a file of the same name in its bin/ is data,
+# never a program to start.
+SELF="${BASH_SOURCE[0]}"
+while [ -h "$SELF" ]; do
+  _d="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF="$(readlink "$SELF")"
+  case "$SELF" in /*) ;; *) SELF="$_d/$SELF" ;; esac
+done
+TOOLS_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 
 command -v jq >/dev/null 2>&1 || exit 0
 
@@ -231,7 +242,9 @@ run_claim_reason() {
 # landed/wired/done claim: either the file does not exist at all, or
 # heimdall-deadcode explicitly reports it DEAD. Returns 1 with no output if
 # the tool is live, or if liveness cannot be determined (heimdall-deadcode
-# missing, or its own ambiguous exit 2) — never guess.
+# missing, or its own ambiguous exit 2) — never guess. The scan knows how hmd
+# wires its own bin/, so only a tree that has a bin/heimdall-deadcode is asked
+# about; in any other project "reached from nothing" would be a false alarm.
 dead_tool_reason() {
   local name="$1" path dc rc
   path="$REPO/bin/$name"
@@ -239,9 +252,10 @@ dead_tool_reason() {
     echo "bin/$name does not exist on disk"
     return 0
   fi
-  dc="$REPO/bin/heimdall-deadcode"
+  [ -f "$REPO/bin/heimdall-deadcode" ] || return 1
+  dc="$TOOLS_DIR/heimdall-deadcode"
   [ -x "$dc" ] || return 1
-  "$dc" --why "$name" >/dev/null 2>&1
+  HMD_DEADCODE_ROOT="$REPO" "$dc" --why "$name" >/dev/null 2>&1
   rc=$?
   if [ "$rc" -eq 1 ]; then
     echo "bin/$name is reported DEAD by heimdall-deadcode"
@@ -256,7 +270,7 @@ dead_tool_reason() {
 # missing, not executable, or its output isn't a plain digit string — a
 # liveness check that can't determine liveness must never cause a warning.
 siblings_live_count() {
-  local tool="$REPO/bin/heimdall-agents" n
+  local tool="$TOOLS_DIR/heimdall-agents" n
   if [ ! -x "$tool" ]; then
     printf '0'
     return 0
@@ -322,18 +336,15 @@ case "$report_min_chars" in
   ''|*[!0-9]*) report_min_chars=400 ;;
 esac
 
-n_live_siblings="$(siblings_live_count)"
-case "$n_live_siblings" in
-  ''|*[!0-9]*) n_live_siblings=0 ;;
-esac
-
-if [ "$n_live_siblings" -gt 0 ]; then
-  msg_len=${#text}
-  if [ "$msg_len" -ge "$report_min_chars" ] && printf '%s' "$text" | grep -qiE -- "$REPORT_VOCAB"; then
+# The count starts a process, in every project this hook runs in: ask only when the message could be such a report at all.
+msg_len=${#text}
+if [ "$msg_len" -ge "$report_min_chars" ] && printf '%s' "$text" | grep -qiE -- "$REPORT_VOCAB"; then
+  n_live_siblings="$(siblings_live_count)"
+  if [ "$n_live_siblings" -gt 0 ]; then
     warned=$((warned + 1))
     {
       echo "BIFROST -- heimdall-claim-check: PREMATURE_REPORT -- reported before sibling agents finished"
-      echo "  signal: $n_live_siblings sibling agent(s) still live/working (bin/heimdall-agents count)"
+      echo "  signal: $n_live_siblings sibling agent(s) still live/working (heimdall-agents count)"
       echo "  message: $msg_len chars (>= $report_min_chars threshold), reads as a synthesis report"
       echo "  batch this: report once after ALL spawned agents finish, not per completion."
     } >&2

@@ -14,6 +14,11 @@ if [ -z "$STATE_FILE" ]; then
   fi
 fi
 
+if [ -L "$STATE_FILE" ]; then   # as in bin/heimdall-state
+  echo "conflict-log: $STATE_FILE is a symbolic link; it is neither read nor written" >&2
+  exit 1
+fi
+
 # Verify dependencies
 for cmd in jq heimdall-state; do
   if ! command -v "$cmd" &>/dev/null; then

@@ -114,6 +114,7 @@ _qs_scan_git() { # <repo>
   QS_BRANCH="unknown"; QS_HEAD="none"; QS_BASE="main"; QS_MERGE_BASE=""
   QS_AHEAD=0; QS_UNCOMMITTED_COUNT=0; QS_UNCOMMITTED_FILES=""; QS_EPHEMERAL="false"
 
+  . "$QS_LIB_DIR/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 0
 
   QS_BRANCH="$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
@@ -147,22 +148,21 @@ _qs_scan_git() { # <repo>
 # Keep the runtime state out of commits. A client repo commits its .planning/, and QUOTA-STOP.json / QUOTA-STOP.lock are one operator
 # session's state, not the repo's: a committed record is a wake order for whoever checks it out. Done through the repo's LOCAL exclude
 # (.git/info/exclude, shared by every linked worktree), never the committed .gitignore. Idempotent and fail-open: no git repo, an
-# exclude that is a link or cannot be written, leaves the record itself untouched. A record already tracked stays tracked.
+# exclude that is a link, is reached through one (hmd_nofollow_write.py refuses both) or cannot be written, leaves the record itself
+# untouched. A record already tracked stays tracked.
 _qs_exclude_state() { # <repo>
-  local repo="$1" ex pat
+  local repo="$1" ex pat add=""
   ex="$(git -C "$repo" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
   [ -n "$ex" ] || return 0
   case "$ex" in /*) ;; *) ex="$repo/$ex" ;; esac
   [ -L "$ex" ] && return 0
-  mkdir -p "$(dirname "$ex")" 2>/dev/null || return 0
   for pat in '**/.planning/QUOTA-STOP.json' '**/.planning/QUOTA-STOP.lock'; do
-    grep -qxF -- "$pat" "$ex" 2>/dev/null && continue
-    # an exclude whose last line has no newline keeps that line: start the pattern on a line of its own
-    if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then
-      printf '\n' >> "$ex" 2>/dev/null || return 0
-    fi
-    printf '%s\n' "$pat" >> "$ex" 2>/dev/null || return 0
+    grep -qxF -- "$pat" "$ex" 2>/dev/null || add="$add$pat"$'\n'
   done
+  [ -n "$add" ] || return 0
+  # an exclude whose last line has no newline keeps that line: start the patterns on a line of their own
+  if [ -s "$ex" ] && [ -n "$(tail -c 1 "$ex" 2>/dev/null)" ]; then add=$'\n'"$add"; fi
+  printf '%s' "$add" | "${QS_PY:-python3}" -I "$QS_LIB_DIR/hmd_nofollow_write.py" append --root "${ex%/info/exclude}" --rel info --name exclude --mode 666 2>/dev/null
   return 0
 }
 
@@ -296,7 +296,7 @@ cmd_record() {
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
   local rec_summary="" write_ok=0
-  rec_summary="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
+  rec_summary="$("$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$ts_iso" "$now" "$raw_trunc" \
     "$detect_out" "${QS_EPHEMERAL:-false}" "$QS_BRANCH" "$QS_HEAD" "$QS_BASE" \
     "$QS_MERGE_BASE" "${QS_AHEAD:-0}" "${QS_UNCOMMITTED_COUNT:-0}" "$files_json" \
     "$session_id" "$backend" "$agent_resume_json" "$hmd_home_global" <<'PY'
@@ -546,7 +546,7 @@ cmd_claim_wake() {
   ts_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
   hmd_home_global="${HEIMDALL_HOME:-$HOME/.heimdall}"
 
-  "$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$unres_backoff" "$unres_attempts" <<'PY'
+  "$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$now" "$grace" "$max_wait" "$ts_iso" "$hmd_home_global" "$unres_backoff" "$unres_attempts" <<'PY'
 import hashlib
 import json
 import math
@@ -735,6 +735,18 @@ _emit(result)
 PY
 }
 
+# _qs_quotable STATE: the record in QR_*, each field only in the shape its recorder gives it, else empty or "unknown" (quota_stop.py, quotable_lines). The file comes with
+# the checkout: what is printed of it reaches a terminal and a session's context, and the shell calculates with the reset time.
+_qs_quotable() {
+  QR_STATUS=""
+  [ -n "$QS_PY" ] || return 1
+  { IFS= read -r QR_STATUS; IFS= read -r QR_EPOCH; IFS= read -r QR_BRANCH; IFS= read -r QR_HEAD; IFS= read -r QR_BASE; IFS= read -r QR_AHEAD
+    IFS= read -r QR_UNCOMMITTED; IFS= read -r QR_LOCAL; IFS= read -r QR_TZ; IFS= read -r QR_EPHEMERAL; IFS= read -r QR_WHEN; IFS= read -r QR_WHY; } <<EOF
+$("$QS_PY" "$QS_LIB_DIR/quota_stop.py" quotable --file "$1")
+EOF
+  [ -n "$QR_STATUS" ]
+}
+
 cmd_status() {
   local repo="" json=0
   while [ $# -gt 0 ]; do
@@ -758,38 +770,29 @@ cmd_status() {
   fi
   if [ "$json" = 1 ]; then cat "$state"; return 0; fi
 
-  local status resolved reset_epoch reset_local reset_tz branch now
-  status="$(jq -r '.status' "$state" 2>/dev/null)"
-  if [ "$status" = "cleared" ]; then
-    branch="$(jq -r '.branch' "$state" 2>/dev/null)"
-    echo "[heimdall-quota-resume] no active quota stop (last one on branch '$branch' was cleared at $(jq -r '.cleared_at // "unknown"' "$state" 2>/dev/null))"
+  if ! _qs_quotable "$state"; then echo "[heimdall-quota-resume] the quota record at $state could not be read"; return 0; fi
+  local due="$QR_LOCAL${QR_TZ:+ ($QR_TZ)}" now
+  if [ "$QR_STATUS" = "cleared" ]; then
+    echo "[heimdall-quota-resume] no active quota stop (last one on branch '$QR_BRANCH' was cleared at $QR_WHEN)"
     return 0
   fi
-  if [ "$status" = "auto_woken" ]; then
-    branch="$(jq -r '.branch' "$state" 2>/dev/null)"
-    echo "[heimdall-quota-resume] AUTO-WOKEN — quota window opened and wake was claimed at $(jq -r '.auto_woken_at // "unknown"' "$state" 2>/dev/null) on branch '$branch'. Resume: cd $repo && git status"
+  if [ "$QR_STATUS" = "auto_woken" ]; then
+    echo "[heimdall-quota-resume] AUTO-WOKEN — quota window opened and wake was claimed at $QR_WHEN on branch '$QR_BRANCH'. Resume: cd $(printf '%q' "$repo") && git status"
+    return 0
+  fi
+  if [ -z "$QR_EPOCH" ]; then
+    echo "[heimdall-quota-resume] UNKNOWN READY-TIME — quota stop detected on branch '$QR_BRANCH' but the reset time could not be parsed (${QR_WHY:-no detail}). Check manually."
     return 0
   fi
 
-  resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
-  reset_epoch="$(jq -r '.reset_epoch' "$state" 2>/dev/null)"
-  reset_local="$(jq -r '.reset_local' "$state" 2>/dev/null)"
-  reset_tz="$(jq -r '.reset_tz' "$state" 2>/dev/null)"
-  branch="$(jq -r '.branch' "$state" 2>/dev/null)"
   now="$(_qs_now_epoch)"
-
-  if [ "$resolved" != "true" ] || [ "$reset_epoch" = "null" ] || [ -z "$reset_epoch" ]; then
-    echo "[heimdall-quota-resume] UNKNOWN READY-TIME — quota stop detected on branch '$branch' but the reset time could not be parsed ($(jq -r '.resolve_error // "no detail"' "$state" 2>/dev/null)). Check manually."
-    return 0
-  fi
-
-  if [ "$now" -ge "$reset_epoch" ] 2>/dev/null; then
-    echo "[heimdall-quota-resume] READY — quota window should be open now (was due $reset_local $reset_tz on branch '$branch'). Resume: cd $repo && git status"
+  if [ "$now" -ge "$QR_EPOCH" ] 2>/dev/null; then
+    echo "[heimdall-quota-resume] READY — quota window should be open now (was due ${due:-earlier} on branch '$QR_BRANCH'). Resume: cd $(printf '%q' "$repo") && git status"
   else
     local remain h m
-    remain=$((reset_epoch - now))
+    remain=$((QR_EPOCH - now))
     h=$((remain / 3600)); m=$(((remain % 3600) / 60))
-    echo "[heimdall-quota-resume] WAITING — resets $reset_local ($reset_tz) on branch '$branch', in ${h}h ${m}m"
+    echo "[heimdall-quota-resume] WAITING — resets ${due:-later} on branch '$QR_BRANCH', in ${h}h ${m}m"
   fi
   return 0
 }
@@ -829,41 +832,29 @@ cmd_resume_hint() {
   local state="$repo/.planning/QUOTA-STOP.json"
   [ ! -L "$repo/.planning" ] && [ ! -L "$state" ] || return 0
   [ -f "$state" ] || return 0
-  command -v jq >/dev/null 2>&1 || return 0
+  _qs_quotable "$state" || return 0
+  [ "$QR_STATUS" = "waiting" ] || [ "$QR_STATUS" = "auto_woken" ] || return 0
 
-  local status
-  status="$(jq -r '.status' "$state" 2>/dev/null)"
-  [ "$status" = "waiting" ] || [ "$status" = "auto_woken" ] || return 0
+  local due="$QR_LOCAL${QR_TZ:+ ($QR_TZ)}" at here now
+  at="on branch '$QR_BRANCH' at $QR_HEAD${QR_EPHEMERAL:+ (ephemeral worktree)}"
+  here="$(printf '%q' "$repo")"      # a folder can be called anything, and this is a command to copy
+  local left="$QR_AHEAD commit(s) not on $QR_BASE, $QR_UNCOMMITTED file(s) uncommitted. Resume: cd $here && git status --porcelain. Then: heimdall-quota-resume clear --repo $here once you've picked it back up."
 
-  local resolved reset_epoch reset_local reset_tz branch base_branch head_sha uncommitted ahead worktree_ephemeral now
-  resolved="$(jq -r '.resolved' "$state" 2>/dev/null)"
-  reset_epoch="$(jq -r '.reset_epoch' "$state" 2>/dev/null)"
-  reset_local="$(jq -r '.reset_local' "$state" 2>/dev/null)"
-  reset_tz="$(jq -r '.reset_tz' "$state" 2>/dev/null)"
-  branch="$(jq -r '.branch' "$state" 2>/dev/null)"
-  head_sha="$(jq -r '.head_sha' "$state" 2>/dev/null)"
-  base_branch="$(jq -r '.base_branch' "$state" 2>/dev/null)"
-  uncommitted="$(jq -r '.uncommitted_count' "$state" 2>/dev/null)"
-  ahead="$(jq -r '.commits_ahead_of_main' "$state" 2>/dev/null)"
-  worktree_ephemeral="$(jq -r '.worktree_ephemeral' "$state" 2>/dev/null)"
+  if [ "$QR_STATUS" = "auto_woken" ]; then
+    echo "[heimdall] QUOTA AUTO-WOKEN — stopped $at (reset was ${due:-not recorded}): $left"
+    return 0
+  fi
+
+  # The reason is free text, so it is not repeated to a session: `status` quotes it to whoever asks.
+  if [ -z "$QR_EPOCH" ]; then
+    echo "[heimdall] QUOTA STOP recorded on branch '$QR_BRANCH' but its reset time could not be parsed — resume-hint cannot compute readiness automatically. Check manually: heimdall-quota-resume status --repo $here; then heimdall-quota-resume clear --repo $here once resolved."
+    return 0
+  fi
+
   now="$(_qs_now_epoch)"
+  [ "$now" -ge "$QR_EPOCH" ] 2>/dev/null || return 0
 
-  local where=""
-  [ "$worktree_ephemeral" = "true" ] && where=" (ephemeral worktree)"
-
-  if [ "$status" = "auto_woken" ]; then
-    echo "[heimdall] QUOTA AUTO-WOKEN — stopped on branch '$branch' at $head_sha$where (reset was $reset_local $reset_tz): $ahead commit(s) not on $base_branch, $uncommitted file(s) uncommitted. Resume: cd \"$repo\" && git status --porcelain. Then: heimdall-quota-resume clear --repo \"$repo\" once you've picked it back up."
-    return 0
-  fi
-
-  if [ "$resolved" != "true" ] || [ "$reset_epoch" = "null" ] || [ -z "$reset_epoch" ]; then
-    echo "[heimdall] QUOTA STOP recorded on branch '$branch' but its reset time could not be parsed ($(jq -r '.resolve_error // "no detail"' "$state" 2>/dev/null)) — resume-hint cannot compute readiness automatically. Check manually: heimdall-quota-resume status --repo \"$repo\"; then heimdall-quota-resume clear --repo \"$repo\" once resolved."
-    return 0
-  fi
-
-  [ "$now" -ge "$reset_epoch" ] 2>/dev/null || return 0
-
-  echo "[heimdall] QUOTA WINDOW SHOULD BE OPEN — stopped on branch '$branch' at $head_sha$where, reset was due $reset_local ($reset_tz): $ahead commit(s) not on $base_branch, $uncommitted file(s) uncommitted. Resume: cd \"$repo\" && git status --porcelain. Then: heimdall-quota-resume clear --repo \"$repo\" once you've picked it back up."
+  echo "[heimdall] QUOTA WINDOW SHOULD BE OPEN — stopped $at, reset was due ${due:-earlier}: $left"
   return 0
 }
 
@@ -887,7 +878,7 @@ cmd_clear() {
   ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo unknown)"
 
   if [ ! -e "$state" ] && [ ! -L "$state" ] && [ ! -L "$planning" ] && [ ! -L "$lock_file" ]; then
-    "$QS_PY" - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
+    "$QS_PY" -I - "$repo" "$hmd_home_global" <<'PY' 2>/dev/null || true
 import hashlib, os, sys
 repo_real = os.path.realpath(sys.argv[1])
 prefix = hashlib.sha256(repo_real.encode("utf-8")).hexdigest()[:16]
@@ -901,7 +892,7 @@ PY
   fi
 
   local clr_res
-  clr_res="$("$QS_PY" - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$hmd_home_global" "$ts" <<'PY'
+  clr_res="$("$QS_PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$QS_LIB_DIR" "$state" "$lock_file" "$repo" "$hmd_home_global" "$ts" <<'PY'
 import hashlib
 import os
 import sys

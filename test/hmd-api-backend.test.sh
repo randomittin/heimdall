@@ -36,6 +36,7 @@
 #   H5: surfaces overload/error text as if it were the real answer once the fixture
 #       recovers, or does not retry the correct number of times.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXEC="$ROOT/bin/hmd-exec"
@@ -192,12 +193,17 @@ conn.close()
 PYEOF
 }
 
+# shellcheck source=test/lib/trust-repo.sh
+. "$ROOT/test/lib/trust-repo.sh"
+export HEIMDALL_HOME="$WORK/hmdhome"
 write_gate_config() {
   # args: repo_dir endpoint db_path
   # A real .heimdall/fallback.json -- bin/heimdall-fallback's own preflight runs for
   # real against this; nothing about the gate itself is stubbed. target_provider
   # "opencode" is a genuine no-auth provider, so operator_key_env can stay empty.
   local repo="$1" endpoint="$2" db="$3"
+  # The routing file counts only in a repository the person trusts, on record in the home the case runs with (4th argument, default the suite's).
+  git -C "$repo" init -q; HEIMDALL_HOME="${4:-$HEIMDALL_HOME}" trust_repo "$repo"
   mkdir -p "$repo/.heimdall"
   cat > "$repo/.heimdall/fallback.json" <<CFGEOF
 {
@@ -258,7 +264,7 @@ stop_fixture
 echo "Case H4 — overload that never clears: loud give-up, never a fake success:"
 REPO_H4="$WORK/repo-h4"; mkdir -p "$REPO_H4"
 start_fixture always_overload
-write_gate_config "$REPO_H4" "http://127.0.0.1:$FIXTURE_PORT" "$DB"
+write_gate_config "$REPO_H4" "http://127.0.0.1:$FIXTURE_PORT" "$DB" "$WORK/hmdhome-h4"
 rcH4=0
 outH4="$(HMD_API_BACKEND_REPO="$REPO_H4" HEIMDALL_HOME="$WORK/hmdhome-h4" HMD_OVERLOAD_MAX_ATTEMPTS=3 \
   "$EXEC" --backend api run -p "x" 2>"$WORK/h4.err")" || rcH4=$?
@@ -272,7 +278,7 @@ stop_fixture
 echo "Case H5 — overload that clears: recovers, never surfaces overload text as the answer:"
 REPO_H5="$WORK/repo-h5"; mkdir -p "$REPO_H5"
 start_fixture recover_after 2
-write_gate_config "$REPO_H5" "http://127.0.0.1:$FIXTURE_PORT" "$DB"
+write_gate_config "$REPO_H5" "http://127.0.0.1:$FIXTURE_PORT" "$DB" "$WORK/hmdhome-h5"
 rcH5=0
 outH5="$(HMD_API_BACKEND_REPO="$REPO_H5" HEIMDALL_HOME="$WORK/hmdhome-h5" HMD_OVERLOAD_MAX_ATTEMPTS=6 \
   "$EXEC" --backend api run -p "x" 2>"$WORK/h5.err")" || rcH5=$?

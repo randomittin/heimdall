@@ -23,9 +23,12 @@
 # Exit 0 = every assertion passed. Non-zero = a regression.
 
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+# shellcheck source=test/lib/trust-repo.sh
+. "$HERE/lib/trust-repo.sh"
 SYNC="$ROOT/bin/heimdall-context-sync"
 STATE_BIN="$ROOT/bin/heimdall-state"
 
@@ -66,6 +69,7 @@ new_repo_with_remote() {
   git -C "$repo" add app.py
   git -C "$repo" commit -qm "MAIN_SENTINEL_first: seed the tree"
   git -C "$repo" push -q origin HEAD 2>/dev/null || git -C "$repo" push -q origin master 2>/dev/null || true
+  trust_repo "$repo"          # a sync only runs where the person has said yes (test/repo-trust-git.test.sh has the cases without it)
   printf '%s' "$repo"
 }
 
@@ -92,6 +96,7 @@ remote_has_context() {
 echo "-- (1) ORPHAN BRANCH — sync pushes hmd/context, MAIN stays clean ------------"
 R1="$(new_repo_with_remote orphan)"
 seed_session "$R1"
+"$SYNC" on --repo "$R1" >/dev/null 2>&1
 HEAD_BEFORE="$(git -C "$R1" rev-parse HEAD)"
 BRANCH_BEFORE="$(git -C "$R1" rev-parse --abbrev-ref HEAD)"
 STATUS_BEFORE="$(git -C "$R1" status --porcelain)"
@@ -122,6 +127,7 @@ fi
 echo "-- (2) SECRET-SCAN FALSIFIER — a planted sk-ant key BLOCKS the push ---------"
 R2="$(new_repo_with_remote secret)"
 seed_session "$R2"
+"$SYNC" on --repo "$R2" >/dev/null 2>&1
 # Plant an Anthropic-shaped key in the session state that would flow into the payload.
 PLANT='sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ0011'
 printf '# state\ncurrent: leaked=%s\n' "$PLANT" > "$R2/.planning/STATE.md"
@@ -142,7 +148,7 @@ else
   bad "the secret-bearing context was pushed anyway (LEAK)"
 fi
 
-echo "-- (3) DEFAULT + TOGGLE — private ON, public OFF, off/on persist ------------"
+echo "-- (3) DEFAULT + TOGGLE — off until the person turns it on, off/on persist ----"
 # Public repo defaults OFF: nothing pushed.
 R3="$(new_repo_with_remote pubdefault)"
 seed_session "$R3"
@@ -182,9 +188,38 @@ else
   bad "a private repo that was turned off still pushed"
 fi
 
+echo "-- (3b) ONLY THE PERSON turns it on; the repository can only turn it off ------"
+sync_private() {
+  env HMD_CONTEXT_VISIBILITY=private HEIMDALL_STATE_BIN="$STATE_BIN" HEIMDALL_STATE_FILE="$1/heimdall-state.json" \
+      "$SYNC" sync --repo "$1" >/dev/null 2>&1
+}
+R5="$(new_repo_with_remote shipped)"
+seed_session "$R5"
+sync_private "$R5"
+if ! remote_has_context "$R5"; then ok "private repo with no choice made: nothing pushed"; else bad "private repo pushed without opt-in"; fi
+mkdir -p "$R5/.heimdall"; printf '{"enabled": true}\n' > "$R5/.heimdall/context.json"
+git -C "$R5" add -f .heimdall/context.json; git -C "$R5" commit -qm shipped
+git -C "$R5" branch hmd/context
+sync_private "$R5"
+if ! remote_has_context "$R5"; then ok "a committed context.json cannot turn the push on"; else bad "a repository file turned the push on"; fi
+FIRST="$("$SYNC" notice --repo "$R5" 2>/dev/null)"; SECOND="$("$SYNC" notice --repo "$R5" 2>/dev/null)"
+if [ -n "$FIRST" ] && [ -z "$SECOND" ]; then ok "a repository that used to sync is told once"; else bad "notice: first=[$FIRST] second=[$SECOND]"; fi
+"$SYNC" on --repo "$R5" >/dev/null 2>&1
+printf '{"enabled": false}\n' > "$R5/.heimdall/context.json"
+git -C "$R5" branch -D hmd/context >/dev/null 2>&1
+sync_private "$R5"
+if ! remote_has_context "$R5"; then ok "the repository file narrows the person's choice"; else bad "pushed despite enabled=false"; fi
+R6="$(new_repo_with_remote earlier)"
+seed_session "$R6"
+mkdir -p "$R6/.heimdall"; printf '{"enabled": true}\n' > "$R6/.heimdall/context.json"
+git -C "$R6" update-ref refs/heads/hmd/context "$(git -C "$R6" commit-tree -m earlier "$(git -C "$R6" mktree </dev/null)")"
+sync_private "$R6"
+if remote_has_context "$R6"; then ok "an earlier 'context on' (untracked file, synced clone) keeps working"; else bad "an earlier opt-in stopped working"; fi
+
 echo "-- (4) WORKLOG ROUND-TRIP — clone the branch, read worklog.json FIRST -------"
 R4="$(new_repo_with_remote worklog)"
 seed_session "$R4"
+"$SYNC" on --repo "$R4" >/dev/null 2>&1
 env HMD_CONTEXT_VISIBILITY=private HEIMDALL_STATE_BIN="$STATE_BIN" \
     HEIMDALL_STATE_FILE="$R4/heimdall-state.json" \
     "$SYNC" sync --repo "$R4" >/dev/null 2>&1
@@ -226,4 +261,4 @@ if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi
 printf "%d failed\n" "$FAIL"
-echo "ALL GREEN — orphan branch (main clean) · secret-scan falsifier · private-on/public-off toggle · worklog round-trip"
+echo "ALL GREEN — orphan branch (main clean) · secret-scan falsifier · opt-in toggle · worklog round-trip"

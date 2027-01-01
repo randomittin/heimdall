@@ -87,7 +87,7 @@
       "id": "switch-notice-prompt",
       "description": "switch-notice-start at the next prompt, for a session that did not restart (a switch between local models, a switch that failed); it also gives the model the line the person already saw at a Stop.",
       "matcher": "",
-      "fingerprint": "1599a66b73865ab74c32465ef05b4bc1e5199ac9dc503bc0c7c01fb8146089cf",
+      "fingerprint": "9fd860aeb12d17a6e419641068a49e224b7d204303b8d207b19c3518b3e55bb7",
       "locked": true,
       "remote_toggle": false
     },
@@ -227,7 +227,7 @@
       "id": "edit-tracker",
       "description": "Logs every edit, marks heimdall-state dirty (arms the pre-push quality gate), autocommits at 5+ changed files.",
       "matcher": "Write|Edit|MultiEdit|NotebookEdit",
-      "fingerprint": "222148d21b59f1d4191895ed80a6fc1030f61e8d361253e416a29bde9702620f",
+      "fingerprint": "a20bfaaa729d89380787ee8f308a0e30e479b059e82f48da44799fd4f60abe49",
       "locked": true,
       "remote_toggle": false
     },
@@ -307,7 +307,7 @@
       "id": "session-bootstrap",
       "description": "Autoupdate check, statusline register, selfheal, tracker builds, state init, stack detect, team/presence beat, reap/cleanup advice, checkpoint notice.",
       "matcher": "",
-      "fingerprint": "f37a091f5dba51bb727d94f1b103a813f401b6f2ff6f65a7d7016f423536649a",
+      "fingerprint": "05aff1eaf34c16c03a10e9f877522485e6c8693aa6266c498f53d10fb915eecd",
       "locked": false,
       "remote_toggle": false
     },
@@ -497,7 +497,17 @@
       "id": "switch-notice-start",
       "description": "Tells the session, once, that its model or AI was switched from the phone or that a switch failed: a systemMessage for the person and additionalContext for the model (heimdall-switch-notice; the launcher leaves the notice in $HEIMDALL_HOME/restart/<launcher pid>/). A file test runs first, so nothing waiting costs no process. Only the launcher's own claude is told, never a nested or headless one. Fail-open. Locked: a session must not change its model or AI without saying so.",
       "matcher": "",
-      "fingerprint": "42061edc97e13f68e6133e0e38137ff1b8aa17dfa6e8a8f63d0a164e16ef1643",
+      "fingerprint": "a648b4020d5d8d599fa3482a376a5e905bb2e2f2345814700f797b9f2f678284",
+      "locked": true,
+      "remote_toggle": false
+    },
+    {
+      "event": "SessionStart",
+      "index": 20,
+      "id": "repo-trust-hooks",
+      "description": "In a repository the person has not trusted (bin/lib/hmd_repo_trust.py), git takes its hooks from hmd's own folder and no longer from .heimdall/hooks in the repository, also when the session was not started with hmd's launcher (hmd_repo_trust_settle: heimdall-init --refresh-hooks). Changes nothing in a trusted repository, where hmd's hooks are not installed, or where core.hooksPath names somebody else's folder. Silent unless that failed.",
+      "matcher": "",
+      "fingerprint": "04a0cb7ed8d7b21ce2b400d1ae257080a67b40674d41695768a753451d14ab06",
       "locked": true,
       "remote_toggle": false
     },
@@ -627,7 +637,7 @@
       "id": "switch-notice-stop",
       "description": "switch-notice-start at the end of a turn, for the person only (systemMessage): context returned at Stop would start another turn, so the model is told by switch-notice-prompt.",
       "matcher": "",
-      "fingerprint": "cff9e6c1f3efeea08299bbdba5523fa98e042a0eb587a9709fc5684ef0439729",
+      "fingerprint": "05aca03c51109d3469b9e5f15f0743b2d437f645fd21d8b8deeda1c7997d6d28",
       "locked": true,
       "remote_toggle": false
     },
@@ -647,7 +657,7 @@
       "id": "session-end-sweep",
       "description": "Foreground: only the farewell, under a 1s alarm (Claude Code cancels a SessionEnd hook that outlives its budget: 1.5s, or this hook's timeout of 5s). Detached (nohup + setsid, survives the hook's exit), in order: checkpoint write then autocommit, each alarm-bounded (10s) with their cut-short/failed notices (and 'checkpoint skipped: unsafe path' when the writer refuses a symlinked .planning, exit 4) written to .heimdall/logs/session-end.log (a repo controls that path, so when .heimdall, .heimdall/logs or session-end.log is a symlink or not a plain dir/file the notice is never written through; it goes to $HOME/.heimdall/logs/session-end.log instead, naming the repo, behind the same guard, and is dropped only when that path is refused too), then parallelism grade, verify-edits --quick, cleanup, reel, summary-card, context-sync. The checkpoint and the commit land a few seconds after the session ends, not before the hook returns.",
       "matcher": "",
-      "fingerprint": "06c398aebc8b9cbe301687967bda50f677a6814c4e3773d56285aae5060b3dc7",
+      "fingerprint": "836b7efea19d066042f3dd6a104689607176345f49b48ba56b3cbd949c836f3a",
       "locked": false,
       "remote_toggle": false
     },

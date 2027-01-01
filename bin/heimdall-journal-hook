@@ -100,6 +100,7 @@ cmd_commit() {
     key="heimdall.journalLastCommit-$slug"
     last="$(git config --local --get "$key" 2>/dev/null || true)"
     [ "$sha" != "$last" ] || exit 0
+    . "$BIN_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git . || export GIT_CONFIG_PARAMETERS="'"    # reading a signed commit can start a program the repository names
 
     # Claim before writing — see header: a lost entry beats a duplicate.
     git config --local "$key" "$sha" 2>/dev/null || true

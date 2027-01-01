@@ -19,6 +19,7 @@
 # PATH-shadowed or fixture-copied. No real gateway, no real fallback config, no
 # network call, is ever reachable from this file.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHIM="$REPO_ROOT/bin/lib/hmd-route-claude"
@@ -31,7 +32,8 @@ ok()  { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s -- %s\n' "$1" "$2"; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+F_GW_PID=""   # Section F's stand-in gateway
+trap '[ -z "$F_GW_PID" ] || kill "$F_GW_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # ── shared fixtures ──────────────────────────────────────────────────────────────
 # A fake PATH entry named "claude": the "real binary" every branch eventually
@@ -76,6 +78,8 @@ extract_key() { # extract_key <env-dump-file> <KEY>
 
 assert_untouched() { # assert_untouched <desc> <baseline-file> <candidate-file>
   local desc="$1" baseline="$2" candidate="$3" key mismatch=0
+  # a launch that was refused left no environment: that is not an untouched one
+  if [ ! -s "$candidate" ]; then bad "$desc" "the child never ran"; return; fi
   for key in $ROUTING_KEYS; do
     if [ "$(extract_key "$baseline" "$key")" != "$(extract_key "$candidate" "$key")" ]; then
       mismatch=1
@@ -211,7 +215,7 @@ RECORDER_ENV_FILE="$WORK/baseline.env"
 # forces the "Fail open: judgment library unreadable" branch for real.
 RECORDER_ENV_FILE="$WORK/cj.env"
 ( export RECORDER_ENV_FILE
-  export PATH="$FAKEBIN"
+  export PATH="$FAKEBIN:/usr/bin:/bin"
   export HMD_JUDGMENT=1
   unset HMD_AGENT_TYPE 2>/dev/null
   "$FIXTURE_SHIM" -p "baseline task" --output-format text >/dev/null 2>&1
@@ -235,12 +239,13 @@ fi
 
 # C3 -- no routing binary resolvable at all (neither repo-relative nor on PATH): same
 # byte-identical-to-baseline guarantee, via the OTHER fail-open branch. PATH is
-# narrowed to just FAKEBIN so a real, globally-installed heimdall-route on this dev
-# machine's own PATH can never mask the "missing" case this test exists to prove.
+# narrowed to FAKEBIN and the system's own folders (the shim needs env and bash), so a
+# real, globally-installed heimdall-route on this dev machine's own PATH can never mask
+# the "missing" case this test exists to prove.
 rm -f "$FIXTURE/bin/heimdall-route"
 RECORDER_ENV_FILE="$WORK/c3.env"
 ( export RECORDER_ENV_FILE
-  export PATH="$FAKEBIN"
+  export PATH="$FAKEBIN:/usr/bin:/bin"
   unset HMD_JUDGMENT HMD_AGENT_TYPE ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN 2>/dev/null
   "$FIXTURE_SHIM" -p "baseline task" --output-format text >/dev/null 2>&1
 )
@@ -324,10 +329,7 @@ echo "== Section F: bin/hmd-exec --role -> HMD_AGENT_TYPE -> real coop routing (
 # [hmd:coder], a throwaway sqlite omniroute db, assumed-reachable). Unlike
 # Sections B-E above (which only exercise the judgment short-circuit, never
 # the real routing chain), these cases go all the way through the real
-# bin/heimdall-route -> bin/heimdall-fallback resolution -- so, per that
-# suite's own "ONE WRINKLE" header comment, REPO_ROOT/bin must be on PATH
-# (heimdall-route resolves heimdall-fallback via bare `command -v`, never
-# repo-relative).
+# bin/heimdall-route, which asks the bin/heimdall-fallback beside it.
 #
 # Hermeticity: bin/heimdall-fallback resolves its config as a plain
 # os.path.join(repo, ".heimdall", "fallback.json") off whatever directory the
@@ -343,16 +345,21 @@ echo "== Section F: bin/hmd-exec --role -> HMD_AGENT_TYPE -> real coop routing (
 # outer cwd is deliberately left pointed at F_DECOY_AMBIENT below: an
 # adversarial state=switch config (routes ANY/no role -- see
 # bin/heimdall-fallback's _verdict, which only consults coop_roles when
-# state=="coop") whose endpoint (29999) matches neither F_SANDBOX's (20128)
-# nor DEFAULT_CFG's own built-in default (also, notably, 20128 -- the two
-# must never be allowed to collide, or a leak straight to the ambient config
-# could silently pass by coincidence instead of failing loudly; F1 in
-# particular would have been exposed to exactly that coincidental-pass risk
-# under the single-outer-cd design, since its expected endpoint is the same
-# 20128 default). Any case below that forgot its own `cd "$F_SANDBOX"` would
-# now read the decoy instead and fail visibly: a routed case would report the
-# tell-tale 29999 endpoint instead of 20128, and an untouched-assertion case
-# would incorrectly observe a ROUTE (switch routes unconditionally).
+# state=="coop") whose endpoint (29999) matches neither F_SANDBOX's (the
+# stand-in gateway's own port, below) nor DEFAULT_CFG's built-in default
+# (20128): three different ports, so an endpoint read from the wrong place
+# can never pass by coincidence. Any case below that forgot its own
+# `cd "$F_SANDBOX"` would read the decoy instead and fail visibly: it routes
+# every role to a gateway that is not there, and bin/heimdall-route refuses
+# that launch, so the child never runs.
+#
+# THE GATEWAY. bin/heimdall-route asks the gateway before it launches and
+# refuses to start anything when it does not answer (682e041c, 2026-10-06), so
+# the routed case needs one that answers: a stand-in on a port the system
+# picks, up for the whole section. Before, F1 passed only on a machine with a
+# real OmniRoute on 20128, and without one a wrongly routed F2-F4 looked
+# unrouted (no child, nothing to compare). F8 stops the gateway and proves the
+# refusal through the same entry point.
 #
 # A SECOND, independent leak vector exists and is NOT fixed by any of the cwd
 # control above, because it is not cwd-keyed at all: bin/heimdall-route falls
@@ -378,6 +385,31 @@ echo "== Section F: bin/hmd-exec --role -> HMD_AGENT_TYPE -> real coop routing (
 # own dedicated suite (test/headroom-wrap-chain.test.sh) -- this section
 # tests OmniRoute coop-routing only, so disabling Headroom here narrows
 # scope; it does not weaken any assertion below.
+F_GW_PORT_FILE="$WORK/f-gateway.port"
+python3 -I -c '
+import http.server, os, sys
+
+class Gateway(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        return None
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Gateway)
+with open(sys.argv[1] + ".new", "w") as handle:
+    handle.write(str(server.server_address[1]))
+os.rename(sys.argv[1] + ".new", sys.argv[1])   # the port is written once the socket listens
+server.serve_forever()
+' "$F_GW_PORT_FILE" >/dev/null 2>&1 &
+F_GW_PID=$!
+_hcfr_i=0
+while [ ! -s "$F_GW_PORT_FILE" ] && [ "$_hcfr_i" -lt 150 ]; do sleep 0.1; _hcfr_i=$((_hcfr_i + 1)); done
+F_GW="http://127.0.0.1:$(cat "$F_GW_PORT_FILE" 2>/dev/null)"
+[ -s "$F_GW_PORT_FILE" ] || bad "F0 the stand-in gateway is up" "no port after 15 s"
+
 F_SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/hmd-exec-role-coop-test.XXXXXX")"
 mkdir -p "$F_SANDBOX/.heimdall"
 F_OMNIDB="$(mktemp "${TMPDIR:-/tmp}/hmd-exec-role-coop-test-db.XXXXXX")"
@@ -393,7 +425,7 @@ conn.close()
 printf '%s' '{
   "state": "coop",
   "operator_key_env": "HMD_FEXEC_TEST_KEY",
-  "endpoint": "http://127.0.0.1:20128",
+  "endpoint": "'"$F_GW"'",
   "omniroute_db_path": "'"$F_OMNIDB"'",
   "target_provider": "self-hosted-mixtral",
   "coop_roles": ["hmd:coder"]
@@ -413,6 +445,12 @@ printf '%s' '{
   "target_provider": "self-hosted-mixtral",
   "coop_roles": []
 }' > "$F_DECOY_AMBIENT/.heimdall/fallback.json"
+
+# Both are repositories the person trusts: in any other the routing file does not count (test/repo-trust-fallback.test.sh).
+export HEIMDALL_HOME="$WORK/trust-home"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO_ROOT/test/lib/trust-repo.sh"
+for F_REPO in "$F_SANDBOX" "$F_DECOY_AMBIENT"; do git -C "$F_REPO" init -q; trust_repo "$F_REPO"; done
 
 F_OLDPWD="$(pwd)"
 F_OLDPATH="$PATH"
@@ -441,7 +479,7 @@ RECORDER_ENV_FILE="$WORK/f1.env"
   export RECORDER_ENV_FILE
   "$HMD_EXEC_BIN" --role hmd:coder run -p "f1 task" --output-format text >/dev/null 2>&1
 )
-if [ -f "$RECORDER_ENV_FILE" ] && [ "$(extract_key "$RECORDER_ENV_FILE" ANTHROPIC_BASE_URL)" = "ANTHROPIC_BASE_URL=http://127.0.0.1:20128" ]; then
+if [ -f "$RECORDER_ENV_FILE" ] && [ "$(extract_key "$RECORDER_ENV_FILE" ANTHROPIC_BASE_URL)" = "ANTHROPIC_BASE_URL=$F_GW" ]; then
   ok "F1 --role hmd:coder (coop-listed) -> real child env carries the gateway endpoint"
 else
   bad "F1 --role hmd:coder (coop-listed) -> real child env carries the gateway endpoint" \
@@ -526,6 +564,23 @@ if [ "$f7_rc" -eq 4 ]; then
   ok "F7 api backend, --role hmd:reviewer (adjudication), under coop -> hard refuses (exit 4)"
 else
   bad "F7 api backend, --role hmd:reviewer (adjudication), under coop -> hard refuses (exit 4)" "rc=$f7_rc"
+fi
+
+# F8 -- F1's launch again with the gateway gone: refused, never sent direct.
+# F1 is its control: the same launch starts claude while the gateway answers.
+kill "$F_GW_PID" 2>/dev/null; wait "$F_GW_PID" 2>/dev/null; F_GW_PID=""
+RECORDER_ENV_FILE="$WORK/f8.env"
+( cd "$F_SANDBOX" || exit 1
+  unset HMD_CLAUDE_BIN HMD_AGENT_TYPE HMD_JUDGMENT ANTHROPIC_BASE_URL 2>/dev/null
+  export RECORDER_ENV_FILE
+  "$HMD_EXEC_BIN" --role hmd:coder run -p "f8 task" --output-format text >"$WORK/f8.out" 2>&1
+)
+f8_rc=$?
+if [ "$f8_rc" -ne 0 ] && [ ! -e "$RECORDER_ENV_FILE" ] && grep -qF "gateway $F_GW is not answering" "$WORK/f8.out"; then
+  ok "F8 --role hmd:coder with the gateway gone -> refused, claude never started, the gateway named"
+else
+  bad "F8 --role hmd:coder with the gateway gone -> refused, claude never started, the gateway named" \
+    "rc=$f8_rc ran=$([ -e "$RECORDER_ENV_FILE" ] && echo yes || echo no) out=$(head -c 300 "$WORK/f8.out")"
 fi
 
 cd "$F_OLDPWD"

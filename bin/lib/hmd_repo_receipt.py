@@ -325,7 +325,7 @@ def verify_pushed(receipt, pushed):
 
 def git_env(extra):
     env = dict((k, v) for k, v in os.environ.items() if k not in GIT_AMBIENT)
-    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")      # to read is not to fetch; git before 2.44 knows only the last one
     env.update(extra)
     return env
 

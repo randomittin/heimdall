@@ -10,6 +10,7 @@
 #   6. bin/heimdall-tokens + hooks/heimdall-429-detect.sh on Antigravity/Gemini transcript shapes
 #   7. Hermetic isolation: live ~/.gemini/antigravity-cli/settings.json and ~/.claude/settings.json untouched.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -353,13 +354,13 @@ fi
 # PostToolUse + PostInvocation + Stop
 POST_OUT="$(printf '{"hookEventName":"PostToolUse","conversationId":"conv-agy-1","cwd":"%s","toolCall":{"id":"tc2","name":"write_to_file","args":{"TargetFile":"%s/src/foo.py","CodeContent":"def add(a,b): return a+b\n"}}}' "$TEST_REPO" "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" PostToolUse)"
-printf '{"text":"please also add unit tests"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"please also add unit tests"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 touch "$TEST_REPO/.heimdall/ui/inbox.wait"
 PINV_OUT="$(printf '{"hookEventName":"PostInvocation","conversationId":"conv-agy-1","cwd":"%s"}' "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" PostInvocation)"
 
 # Re-seed inbox for Stop test
-printf '{"text":"follow up on phone stop"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"follow up on phone stop"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 STOP_CONT="$(printf '{"hookEventName":"Stop","conversationId":"conv-agy-1","cwd":"%s","continuationActive":false}' "$TEST_REPO" \
   | python3 "$BIN/heimdall-agy-hook" Stop)"
 STOP_LOOP="$(printf '{"hookEventName":"Stop","conversationId":"conv-agy-1","cwd":"%s","continuationActive":true}' "$TEST_REPO" \
@@ -385,7 +386,7 @@ printf '{"conversation_id":"conv-dead","repo":"%s","ppid":999999}' "$TEST_REPO" 
 # Live PID session + phone connect + inbox should wake stub agy
 mkdir -p "$TEST_REPO/.heimdall/app"
 printf '{"url":"https://example.invalid"}' > "$TEST_REPO/.heimdall/app/connect.json"
-printf '{"text":"wake up"}\n' > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
+printf '{"text":"wake up"}\n' | python3 -I "$REPO/test/lib/seal-line.py" "$TEST_REPO" > "$TEST_REPO/.heimdall/ui/inbox.jsonl"
 printf '{"conversation_id":"conv-live","repo":"%s","ppid":%d}' "$TEST_REPO" "$$" > "$HEIMDALL_HOME/agy-sessions/conv-live.json"
 STUB_AGY_ARGV="$WORK/sidecar-agy-argv.txt"
 PATH="$ISO_PATH" HMD_AGY_BIN="$STUBBIN/agy" STUB_AGY_ARGV="$STUB_AGY_ARGV" \
@@ -783,6 +784,10 @@ HEX_B_OUT="$(PATH="$ISO_PATH" HMD_AGY_BIN="$STUBBIN/agy" STUB_AGY_ARGV="$EXEC_AR
   "$BIN/hmd-exec" -b agy run -p "short b" 2>/dev/null)"
 mkdir -p "$SS_HUD_REPO/.planning"
 printf '{"parallelism":{"max_agents":8},"governance":"hierarchical"}\n' > "$SS_HUD_REPO/.planning/settings.json"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+git -C "$SS_HUD_REPO" init -q   # a repository's settings reach a session once it is trusted (before that: test/repo-trust-session.test.sh)
+HOME="$WORK/fakehome" HEIMDALL_HOME="$SS_HUD_HOME" trust_repo "$SS_HUD_REPO" || bad "the scenario's repository could not be trusted"
 STANDALONE_SS="$(printf '{"hookEventName":"SessionStart","conversationId":"conv-standalone-1","source":"startup","cwd":"%s"}\n' "$SS_HUD_REPO" \
   | HEIMDALL_HOME="$SS_HUD_HOME" HOME="$WORK/fakehome" HEIMDALL_AGY_CLI_CONFIG="$WORK/ss-agy-cfg.json" \
     python3 "$BIN/heimdall-agy-hook" SessionStart)"
@@ -963,6 +968,7 @@ CB_ALOG="$CB_ROOT/agy.log"
 mkdir -p "$CB_HOME" "$CB_HH" "$CB_WS/.planning" "$CB_STUB"
 touch "$CB_HH/setup-done"
 git -C "$CB_WS" init -q
+HOME="$CB_HOME" HEIMDALL_HOME="$CB_HH" trust_repo "$CB_WS"
 git -C "$CB_WS" config user.email "cb@test.local"
 git -C "$CB_WS" config user.name "CB Test"
 printf 'hello\n' > "$CB_WS/README.md"
@@ -1077,6 +1083,7 @@ mkdir -p "$LG_HOME" "$LG_HH" "$LG_WS/.planning/journal" "$LG_WS/.claude/rules" "
 mkdir -p "$LG_HOME/.claude/projects/$LG_SLUG/memory"
 touch "$LG_HH/setup-done"
 git -C "$LG_WS" init -q
+HOME="$LG_HOME" HEIMDALL_HOME="$LG_HH" trust_repo "$LG_WS"
 git -C "$LG_WS" config user.email "lg@test.local"
 git -C "$LG_WS" config user.name "LG Test"
 printf 'base\n' > "$LG_WS/README.md"

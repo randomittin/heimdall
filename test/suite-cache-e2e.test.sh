@@ -98,6 +98,7 @@ mkfix() { # dir -- a git repo (also a plugin repo with a bare origin) holding th
   cp "$RA_SRC" "$d/test/run-all.sh"
   cp "$ROOT/bin/heimdall-suite-closure" "$d/bin/heimdall-suite-closure"; cp "$ROOT/bin/lib/suite_closure.py" "$ROOT/bin/lib/suite-cache.sh" "$d/bin/lib/"
   cp "$LIB_HOOK" "$d/bin/lib/hook-owned-path.sh"; cp "$LIB_CHAIN" "$d/bin/lib/sweep-chain.sh"; cp "$STATE_BIN" "$d/bin/heimdall-state"
+  cp "$ROOT"/bin/lib/hmd_repo_trust.* "$ROOT"/bin/lib/hmd_{repo_git,worktree_trust}.py "$d/bin/lib/"      # what heimdall-state asks git with
   cp "$SHIP" "$d/release/ship.sh"; cp "$ROOT/release/sync-release.sh" "$d/release/sync-release.sh"
   printf '{\n  "name": "heimdall",\n  "version": "9.9.9"\n}\n' > "$d/.claude-plugin/plugin.json"
   printf '#!/usr/bin/env bash\necho "- line"\n' > "$d/bin/generate-changelog"; chmod +x "$d/bin/generate-changelog" "$d/release/ship.sh"

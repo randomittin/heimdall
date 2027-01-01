@@ -102,7 +102,7 @@ if [ "$SUB" = "run" ]; then
   RESULT_TMP="$(mktemp -t "vm-bench-result.$(printf 'X%.0s' 1 2 3 4 5 6)")"
   trap 'rm -f "$RESULT_TMP"' EXIT
   printf '%s' "$RESULT_JSON" > "$RESULT_TMP"
-  "$PY" - "$RESULT_TMP" <<'PYEOF'
+  "$PY" -I - "$RESULT_TMP" <<'PYEOF'
 import json, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:

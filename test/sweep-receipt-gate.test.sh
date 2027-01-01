@@ -612,7 +612,7 @@ newrepo "$FR"
 mkdir -p "$FR/test/use-cases/journeys" "$FR/bin/lib"
 cp "$ROOT/test/use-cases/run.sh" "$FR/test/use-cases/run.sh"
 cp "$ROOT/test/use-cases/lib.sh" "$FR/test/use-cases/lib.sh"
-for f in hmd_use_case_receipt.py hmd_sweep_guard.py hmd_kill_guard.py hook-owned-path.sh; do cp "$ROOT/bin/lib/$f" "$FR/bin/lib/$f" 2>/dev/null; done
+for f in hmd_use_case_receipt.py hmd_sweep_guard.py hmd_kill_guard.py hmd_repo_git.py hmd_repo_trust.py hmd_worktree_trust.py hook-owned-path.sh; do cp "$ROOT/bin/lib/$f" "$FR/bin/lib/$f" 2>/dev/null; done
 printf 'GOOD\n' > "$FR/marker.txt"; printf 'notes\n' > "$FR/notes.txt"; printf '0.0.1\n' > "$FR/VERSION"; printf '.heimdall/receipts/\n' > "$FR/.gitignore"
 cat > "$FR/test/use-cases/journeys/01_marker.sh" <<'JEOF'
 #!/usr/bin/env bash

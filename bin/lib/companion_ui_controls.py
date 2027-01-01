@@ -115,7 +115,6 @@ import secrets
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -240,9 +239,12 @@ def device_id_of(device_pub):
     return "unknown"
 
 
-def _ensure_dir(path):
-    os.makedirs(path, exist_ok=True)
-    os.chmod(path, 0o700)
+def _private():
+    """bin/lib/hmd_private_state: every write under the repository goes through it, never through a link."""
+    state = _sibling("hmd_private_state")
+    if state is None:
+        raise OSError("cannot reach the repository's state safely")
+    return state
 
 
 def _read_json(path, cap=65536):
@@ -328,19 +330,11 @@ def controls_enabled(root):
 
 def set_enabled(root, enabled):
     """`hmd app controls on|off`: remove / create the kill-switch file. Idempotent."""
-    path = os.path.join(root, KILL_SWITCH_REL)
+    rel, name = os.path.split(KILL_SWITCH_REL)
     if enabled:
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            return
+        _private().remove(root, rel, name)
         return
-    _ensure_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n").encode("ascii"))
-    finally:
-        os.close(fd)
+    _private().write(root, rel, name, (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n").encode("ascii"))
 
 
 # -- audit ------------------------------------------------------------------------------------------------------
@@ -500,20 +494,10 @@ def _pending_stop(root, now):
 
 
 def _write_stop(root, record):
-    _ensure_dir(os.path.join(root, ".heimdall", "ui"))
-    path = _stop_path(root)
-    # A temp file of its own per call (mkstemp: unique, O_EXCL, 0600): two stop requests handled on two threads of one
-    # process (a double click, the laptop and a phone) must not share one temp name, or one rename pulls the file out
-    # from under the other.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".tmp.")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    # hmd_private_state writes through a temp name of its own per call, so two stop requests handled at once (a double
+    # click, the laptop and a phone) cannot pull the file out from under each other.
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
+    _private().write(root, rel, name, json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
 def consume_stop_request(root, now=None):
@@ -521,30 +505,28 @@ def consume_stop_request(root, now=None):
     STOP_TTL_S) and is now renamed to stop-request.consumed; None when there was none, another hook already took it, it
     was too old (deleted) or unreadable (deleted). The claim is an atomic rename, so two hooks cannot both stop."""
     now = time.time() if now is None else now
-    path = _stop_path(root)
-    claim = "%s.claim.%d" % (path, os.getpid())
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
+    claim = "%s.claim.%d" % (name, os.getpid())
     try:
-        os.rename(path, claim)
+        state = _private()
+        state.rename(root, rel, name, claim)
     except OSError:
         return None
-    record = _read_json(claim)
+    record = state.read_json(root, rel, claim, 65536, forbidden=0)
     if record is not None and _stop_fresh(record, now):
-        os.replace(claim, os.path.join(root, STOP_CONSUMED_REL))
+        state.rename(root, rel, claim, os.path.basename(STOP_CONSUMED_REL))
         return record
-    try:
-        os.unlink(claim)
-    except OSError:
-        return None
+    state.remove(root, rel, claim)
     return None
 
 
 def clear_stop_request(root):
     """UserPromptSubmit's half: drop a pending request so a stale one can never stop the NEXT turn."""
+    rel, name = os.path.split(os.path.relpath(_stop_path(root), root))
     try:
-        os.unlink(_stop_path(root))
+        return _private().remove(root, rel, name)
     except OSError:
         return False
-    return True
 
 
 # -- parameter rules --------------------------------------------------------------------------------------------
@@ -715,9 +697,8 @@ def _checkpoint_written_at(root):
         return int(time.time())
 
 
-def _acquire_lock(path, deadline):
-    _ensure_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+def _acquire_lock(root, deadline):
+    fd = _private().open_lockfile(root, *os.path.split(CHECKPOINT_LOCK_REL))
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -730,7 +711,7 @@ def _acquire_lock(path, deadline):
 
 
 def _do_save_checkpoint(root, fields, ctx):
-    fd = _acquire_lock(os.path.join(root, CHECKPOINT_LOCK_REL), ctx.deadline)
+    fd = _acquire_lock(root, ctx.deadline)
     try:
         last = _CHECKPOINTS.get(root)
         if last is not None and time.monotonic() - last[0] < CHECKPOINT_COALESCE_S:
@@ -773,12 +754,16 @@ def _do_hook_toggle(root, fields, ctx):
 def fallback_mode(root):
     """The repo's fallback state (off|auto|switch|coop) as bin/heimdall-fallback's load_config reads it from
     <repo>/.heimdall/fallback.json: a missing, unreadable or unknown value (the retired `on` included) is `off`, the
-    fail-closed default. A file read, not `heimdall-fallback status` -- that runs the whole preflight, a loopback probe
+    fail-closed default, and so is every value in a repository that is not trusted (hmd_repo_trust.py), where the file does
+    not count. A file read, not `heimdall-fallback status` -- that runs the whole preflight, a loopback probe
     and two database reads, which is no way to answer a phone inside a 5 s bound. Only this one closed-set word is ever
     taken from the file (it is on hmd-ui's never-forward list for everything else it holds)."""
     data = _read_json(os.path.join(root, ".heimdall", "fallback.json"))
     state = data.get("state") if isinstance(data, dict) else None
-    return state if state in FALLBACK_MODES else "off"
+    if state not in FALLBACK_MODES or state == "off":
+        return "off"
+    trust = _sibling("hmd_repo_trust")
+    return state if trust is not None and trust.answer(root)[0] else "off"
 
 
 def _do_fallback_mode(root, fields, ctx):
@@ -1031,44 +1016,39 @@ def _run_command(root, action, params, device_id, started, caps=None):
 _TIMELINE_WARNED = set()
 
 
-def _timeline_path(root):
-    """The relay client's own event log: HMD_RELAY_EVENT_LOG ("" = off, no file), else <repo>/.heimdall/app/relay-events.jsonl."""
+def _timeline_target(root):
+    """(folder, rel, name) of the relay client's own event log: HMD_RELAY_EVENT_LOG ("" = off, None; else a file of the person's
+    choosing), or <repo>/.heimdall/app/relay-events.jsonl."""
     override = os.environ.get(EVENT_LOG_ENV)
     if override == "":
         return None
-    return override or os.path.join(root, ".heimdall", "app", "relay-events.jsonl")
+    if override:
+        folder, name = os.path.split(os.path.abspath(override))
+        return folder, "", name
+    return root, os.path.join(".heimdall", "app"), "relay-events.jsonl"
 
 
 def _timeline(root, line, repo):
     """The second record of an expand attempt (and of a launch-stop): one `remote-action` line in relay-events.jsonl, the log
     the relay client already keeps, so it is the single timeline. Same ts as the audit line; `ref` is the audit line's `id`.
-    Never a param, a path or free text. Best effort: a failure costs the line and ONE stderr notice, never the command."""
-    path = _timeline_path(root)
-    if path is None:
+    Never a param, a path or free text. Best effort: a failure -- a link on the way included -- costs the line and ONE stderr
+    notice, never the command."""
+    target = _timeline_target(root)
+    if target is None:
         return
+    folder, rel, name = target
     ref, detail = line.get("id"), line.get("detail")
     record = {"ts": line["ts"], "event": "remote-action", "action": line["action"], "device": line["device"], "repo": repo,
               "ok": line["ok"], "detail": detail if isinstance(detail, str) and DETAIL_RE.fullmatch(detail) else None,
               "ref": ref if isinstance(ref, str) and HOOK_ID_RE.fullmatch(ref) else None}
+    data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        try:
-            oversized = os.stat(path).st_size >= EVENT_LOG_MAX_BYTES
-        except OSError:
-            oversized = False
-        if oversized:
-            os.replace(path, path + ".1")
-        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if not rel:
+            os.makedirs(folder, mode=0o700, exist_ok=True)   # the person named it; what lies in the repository append() makes itself
+        _private().append(folder, rel, name, data, rotate_at=EVENT_LOG_MAX_BYTES)
     except OSError as e:
-        if path not in _TIMELINE_WARNED:
-            _TIMELINE_WARNED.add(path)
+        if target not in _TIMELINE_WARNED:
+            _TIMELINE_WARNED.add(target)
             sys.stderr.write("companion_ui_controls: relay event log not written (%s)\n" % type(e).__name__)
 
 

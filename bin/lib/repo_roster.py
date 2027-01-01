@@ -1256,7 +1256,15 @@ def _run(argv, timeout, env=None):
 
     The child gets its OWN session and is killed BY PROCESS GROUP on timeout, so a `gh` that
     shells out and hangs cannot leave an orphan holding the pipe — which is exactly how a
-    statusline wedges. Never raises: every failure is a return code."""
+    statusline wedges. Never raises: every failure is a return code.
+
+    A `git` command here only reads, in whatever repository a status line is drawn for, so it
+    fetches nothing and starts nothing that repository names (hmd_repo_git.py); without that
+    helper it does not run."""
+    if env is None and argv[0] == "git":
+        env = _git_env()
+        if env is None:
+            return 126, "", "bin/lib/hmd_repo_git.py could not be loaded"
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, env=env, start_new_session=True,
@@ -1274,6 +1282,19 @@ def _run(argv, timeout, env=None):
     except OSError as exc:
         _kill_group(proc)
         return 126, "", str(exc)
+
+
+def _git_env():
+    """hmd_repo_git.py's environment for reading, or None. Imported here because most callers of
+    this module load it by its path, not from this folder."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import hmd_repo_git
+    except ImportError:
+        return None
+    return hmd_repo_git.reading()
 
 
 def _kill_group(proc):
@@ -1323,11 +1344,30 @@ def cache_dir_for(repo, override=None):
         candidate = os.path.join(repo, ".heimdall")
     if not candidate:
         candidate = os.path.join(os.path.expanduser("~"), ".heimdall", "roster-cache")
+    if os.path.basename(candidate) == ".heimdall" and os.path.islink(candidate):
+        return None                       # the repository's own, and it leads somewhere else: no caches there
     try:
         os.makedirs(candidate, exist_ok=True)
         return candidate
     except OSError:
         return None
+
+
+def _put(path, data):
+    """`path` := `data`, in one step and never through a link (hmd_nofollow_write.py, beside this file; imported here because
+    the status line loads this module by its path and rarely writes). A folder called .heimdall is a repository's, so it
+    must be no link either; any other cache folder was named by the person. An OSError when nothing was written."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import hmd_nofollow_write
+    except ImportError as e:
+        raise OSError("bin/lib/hmd_nofollow_write.py could not be loaded") from e
+    directory, name = os.path.split(path)
+    parent, last = os.path.split(directory)
+    root, rel = (parent, last) if last == ".heimdall" else (directory, "")
+    hmd_nofollow_write.write(root, rel, name, data, 0o666)
 
 
 def _cache_file(cache_dir, repo, key):
@@ -1367,7 +1407,8 @@ def _pid_alive(pid):
 
 
 def _reap_orphan_tmps(path):
-    """Remove `<path>.<pid>.tmp` files whose OWNING PROCESS IS GONE.
+    """Remove the temp files of `path` whose OWNING PROCESS IS GONE: `<path>.tmp-<8 hex>` (_put's, which name no
+    process: only their age counts) and `<path>.<pid>.tmp` (an older hmd's).
 
     The write below is atomic-by-rename and cleans up on any EXCEPTION — but a process
     KILLED between the open and the rename runs no handler at all, and this module is
@@ -1380,16 +1421,14 @@ def _reap_orphan_tmps(path):
     from under it. Best-effort throughout: a failure to reap must never fail the write it
     is housekeeping for."""
     directory = os.path.dirname(path) or "."
-    base = os.path.basename(path)
+    shape = re.compile(re.escape(os.path.basename(path)) + r"\.(?:([0-9]+)\.tmp|tmp-[0-9a-f]{8})")
     try:
         names = os.listdir(directory)
     except OSError:
         return
     for name in names:
-        if not (name.startswith(base + ".") and name.endswith(".tmp")):
-            continue
-        middle = name[len(base) + 1:-len(".tmp")]
-        if not middle.isdigit():
+        ours = shape.fullmatch(name)
+        if not ours:
             continue                      # not our shape — leave it alone
         full = os.path.join(directory, name)
         # AGE IS THE PRIMARY DISCRIMINATOR, not the pid. PIDs are REUSED: with a thousand
@@ -1403,8 +1442,8 @@ def _reap_orphan_tmps(path):
             age = time.time() - os.path.getmtime(full)
         except OSError:
             continue
-        if age < _TMP_ORPHAN_AGE_S and _pid_alive(int(middle)):
-            continue                      # young AND a live writer owns it
+        if age < _TMP_ORPHAN_AGE_S and (ours.group(1) is None or _pid_alive(int(ours.group(1)))):
+            continue                      # young AND a live writer owns it, or may
         try:
             os.remove(full)
         except OSError:
@@ -1415,17 +1454,10 @@ def _cache_write(path, payload):
     if not path or not isinstance(payload, dict):
         return False
     _reap_orphan_tmps(path)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
-        with open(tmp, "w") as handle:
-            json.dump(payload, handle, sort_keys=True)
-        os.replace(tmp, path)
+        _put(path, json.dumps(payload, sort_keys=True).encode("utf-8"))
         return True
     except (OSError, ValueError, TypeError):
-        try:
-            os.remove(tmp)
-        except OSError:
-            return False
         return False
 
 
@@ -1441,8 +1473,7 @@ def _spawn_refresh(repo, window_days, cache_dir):
     try:
         if os.path.exists(lock) and (now - os.path.getmtime(lock)) < 30:
             return False
-        with open(lock, "w") as handle:
-            handle.write("%d\n" % os.getpid())
+        _put(lock, b"%d\n" % os.getpid())
     except OSError:
         return False
     argv = [sys.executable or "python3", os.path.abspath(__file__), "--refresh",

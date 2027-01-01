@@ -202,10 +202,15 @@ def cmd_record(args):
     # Ledger append is best-effort ON TOP of the (already-succeeded) state
     # update above — audit trail, not the operational path. A ledger failure
     # never demotes an otherwise-successful record, even under --strict.
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ImportError):
         path = _metrics_path(args.repo)
         if os.path.isdir(os.path.dirname(path)):
-            _append(path, _ledger_line(kind, result, args.source))
+            line = _ledger_line(kind, result, args.source)
+            if os.environ.get("HEIMDALL_PLANNING_DIR"):
+                _append(path, line)
+            else:
+                import hmd_nofollow_write   # the repository controls this path: never through a link
+                hmd_nofollow_write.append(args.repo, ".planning", "metrics.jsonl", line, 0o644)
 
     print("recorded: %s (window=%d/%d factor=%.3f%s)" % (
         kind, result["window_count"], result["threshold"], result["factor"],

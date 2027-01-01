@@ -27,6 +27,9 @@
 # NO REAL-REPO MUTATION: every git write below targets a mktemp repo.
 set -uo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
+# shellcheck source=test/lib/trust-repo.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/trust-repo.sh"   # hmd commits by itself only in a repository with the person's yes
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 GUARD="$ROOT/bin/heimdall-git-guard"
@@ -56,6 +59,7 @@ mkpair() {
   for i in 1 2 3 4 5 6; do printf 'a\n' > "$main/f$i"; done
   git -C "$main" add -A >/dev/null 2>&1
   git -C "$main" commit -qm init >/dev/null 2>&1
+  trust_repo "$main"
   git -C "$main" worktree add -q --detach "$wt" HEAD >/dev/null 2>&1
   for i in 1 2 3 4 5 6; do printf 'b\n' > "$wt/f$i"; done
   printf '%s %s' "$main" "$wt"
@@ -187,6 +191,7 @@ fi
 # 2c. SessionEnd checkpoint fires in a worktree too.
 read -r MAIN2c WT2c <<<"$(mkpair 2c)"
 BEFORE="$(commits_in "$WT2c")"
+HEIMDALL_HOME="$SCRATCH/home2c" trust_repo "$MAIN2c"
 ( cd "$WT2c" && CLAUDE_PLUGIN_ROOT="$ROOT" CLAUDE_PROJECT_DIR="$WT2c" \
   HEIMDALL_HOME="$SCRATCH/home2c" sh -c "$(session_end_body)" </dev/null ) >/dev/null 2>&1
 # The commit is made by the DETACHED worker (hooks.json: nohup + setsid) after the hook returns: wait for it, bounded at 15s.

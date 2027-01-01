@@ -48,6 +48,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import hmd_nofollow_write  # a repository's own .planning may be a link, or hold one
 import issue_queue  # piece (b); the queue store we peek + park through
 import issue_loop  # piece (c); the honest resolution engine we WRAP (never edit)
 
@@ -584,6 +585,13 @@ def _planning_dir(repo, override=None):
     return override or os.path.join(repo, ".planning")
 
 
+def _planning_root(planning_dir):
+    """(root, rel) for hmd_nofollow_write. `.planning` is the repository's own, so it is
+    checked like the files below it; a --planning-dir of another name is the caller's word."""
+    root = os.path.abspath(planning_dir)
+    return os.path.split(root) if os.path.basename(root) == ".planning" else (root, "")
+
+
 def _checkpoint_path(planning_dir):
     return os.path.join(planning_dir, "CHECKPOINT.md")
 
@@ -612,14 +620,16 @@ def render_block(cycle, budget, queue, last, stop, tally, next_action):
 
 def append_checkpoint(planning_dir, block):
     """Append a header block to .planning/CHECKPOINT.md (creating the dir/file).
-    Append-only: the transition history is a durable audit trail."""
-    os.makedirs(planning_dir, exist_ok=True)
+    Append-only: the transition history is a durable audit trail. A repository
+    controls both names, so a link at either is refused (an OSError), never followed."""
     path = _checkpoint_path(planning_dir)
     header = ""
     if not os.path.exists(path):
         header = "# Heimdall Autopilot Checkpoint\n\n"
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(header + block + "\n")
+    root, rel = _planning_root(planning_dir)
+    if not rel:
+        os.makedirs(root, exist_ok=True)
+    hmd_nofollow_write.append(root, rel, os.path.basename(path), (header + block + "\n").encode("utf-8"), 0o666)
 
 
 def parse_last_block(planning_dir):
@@ -1246,6 +1256,25 @@ def run(repo, base="HEAD", evidence_cmds=None, cfg=None, max_cycles=0,
     planning_dir = _planning_dir(repo, planning_dir)
     cap = resolve_cap(state, cap_override)
     budget = {"cap_tokens": cap, "used": None, "cost_usd_est": None, "over": None}
+
+    # Every stop and every cycle is recorded in the checkpoint, so one that would be refused
+    # stops the run here, before anything is paid for.
+    root, rel = _planning_root(planning_dir)
+    try:
+        if os.path.isdir(root):
+            hmd_nofollow_write.check(root, [os.path.join(rel, "CHECKPOINT.md")])
+    except OSError as exc:
+        note = "checkpoint cannot be written: %s" % exc
+        sys.stderr.write("maintain-loop: %s\n" % note)
+        return {
+            "cycles": 0,
+            "stop": STOP_WORKSPACE,
+            "tally": tally,
+            "last": None,
+            "budget": budget,
+            "results": [],
+            "note": note,
+        }
     if max_failures is None:
         max_failures = DEFAULT_MAX_FAILURES
 

@@ -135,7 +135,7 @@ def _install_tui_argv(wd):
     """The argv that installs textual into hmd-watch's OWN interpreter (sys.executable),
     PEP-668-aware. NOT pipx (isolated venv hmd can't import from). Pure — no side effect."""
     py = sys.executable or "python3"
-    argv = [py, "-m", "pip", "install", "--user", "textual"]
+    argv = [py, "-E", "-c", "import sys; sys.path[:] = [p for p in sys.path if p]; import runpy; runpy.run_module(\"pip\", run_name=\"__main__\", alter_sys=True)", "install", "--user", "textual"]
     if wd._externally_managed():
         argv.append("--break-system-packages")
     return argv

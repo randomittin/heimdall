@@ -109,7 +109,16 @@ acquire_lock() {
 }
 release_lock() { rmdir "$LOCK_FILE" 2>/dev/null || true; }
 
-ensure_dirs() { mkdir -p "$CLAIMS_DIR"; }
+# Before anything is written or removed. The ledger lies in a repository, so a link among its folders would have hmd write, or clear away as expired
+# claims, files somewhere else: then nothing is done. A folder named .planning is the repository's own and is looked at too; one of another name is the
+# caller's word.
+ensure_dirs() {
+  local root="$PLANNING_DIR" at=""
+  [ "$(basename "$root")" != .planning ] || { at=.planning/; root="$(dirname "$root")"; }
+  mkdir -p "$root" || exit 2
+  python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" check "$root" ${at:+"$at"} "${at}ledger/" "${at}ledger/claims/" "${at}ledger/decisions.md" || exit 2
+  mkdir -p "$CLAIMS_DIR"
+}
 
 # Atomic write: render stdin to a temp file then mv into place. Caller holds lock.
 atomic_write() {
@@ -193,6 +202,7 @@ claim_active() {
   [ -f "$f" ] || return 1
   hb="$(jq -r '.heartbeat // .claimed_at // empty' "$f" 2>/dev/null || true)"
   ttl="$(jq -r '.ttl_minutes // 90' "$f" 2>/dev/null || echo 90)"
+  case "$ttl" in ''|*[!0-9]*) ttl=90 ;; esac     # the file came with the repository, and shell arithmetic runs what is in other text
   [ -n "$hb" ] || return 1
   hb_e="$(iso_to_epoch "$hb")"
   [ -n "$hb_e" ] || return 1
@@ -333,7 +343,6 @@ case "$cmd" in
       esac
     done
     [ "${#surfaces[@]}" -ge 1 ] || { echo "error: check needs at least one <surface>" >&2; exit 2; }
-    ensure_dirs
     haid="$(current_haid)"
     collision=0
     report=""
@@ -386,7 +395,6 @@ case "$cmd" in
   list)
     as_json=""
     [ "${1:-}" = "--json" ] && as_json=1
-    ensure_dirs
     files=()
     for f in "$CLAIMS_DIR"/*.json; do
       [ -e "$f" ] || continue
@@ -411,7 +419,6 @@ case "$cmd" in
       esac
     done
     [ -n "$haid" ] || haid="$(current_haid)"
-    ensure_dirs
     f="$(claim_path "$haid")"
     if [ ! -f "$f" ]; then
       [ -n "$as_json" ] && echo 'null' || echo "no claim for $haid"

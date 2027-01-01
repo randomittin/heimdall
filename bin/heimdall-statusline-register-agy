@@ -135,7 +135,7 @@ fi
 
 if [ "$SUB" = unregister ]; then
   command -v python3 >/dev/null 2>&1 || { printf 'skipped\n'; exit 0; }
-  STATE="$(HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+  STATE="$(HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 -I - <<'PY' 2>/dev/null
 import os, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.environ["HMD_SL_LIB"])
@@ -184,7 +184,7 @@ if [ -z "$ROOT" ] || [ ! -x "$ROOT/bin/heimdall-statusline" ]; then
 fi
 
 if [ "$SUB" = status ]; then
-  STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+  STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 -I - <<'PY' 2>/dev/null
 import os, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.environ["HMD_SL_LIB"])
@@ -215,7 +215,7 @@ PY
   exit 0
 fi
 
-STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 - <<'PY' 2>/dev/null
+STATE="$(HMD_SL_TARGET="$TARGET_BIN" HMD_SL_CFG="$CFG" HMD_SL_LIB="$LIB" python3 -I - <<'PY' 2>/dev/null
 import os, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.environ["HMD_SL_LIB"])

@@ -94,6 +94,11 @@ for h in pre-commit pre-push post-commit prepare-commit-msg; do
 done
 [ "$_found" -eq 1 ] || exit 0
 
+# The branch checked out here may carry .heimdall as a link to somewhere else: nothing is put behind one.
+SELF="$0"
+[ ! -L "$SELF" ] || SELF="$(readlink -f "$SELF" 2>/dev/null || readlink "$SELF")"
+LIB_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/lib"
+python3 -I "$LIB_DIR/hmd_nofollow_write.py" check "$MY_ROOT" .heimdall/ 2>/dev/null || exit 0
 mkdir -p "$MY_ROOT/.heimdall" 2>/dev/null || exit 0
 ln -s "$CANON_HOOKS" "$MY_ROOT/.heimdall/hooks" 2>/dev/null || true
 exit 0

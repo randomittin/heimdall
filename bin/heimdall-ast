@@ -84,7 +84,7 @@ case "$CMD" in
     ;;
   check)
     # Backend availability probe — always exit 0; the JSON carries the verdict.
-    "$PY" - "$LIB" <<'PYEOF'
+    "$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$LIB" <<'PYEOF'
 import json, runpy, sys
 lib = sys.argv[1]
 ns = runpy.run_path(lib)
@@ -147,7 +147,7 @@ fi
 # ── Run the extraction in the python lib ──────────────────────────────────────
 # Args to the python helper: <lib> <cmd> <file> <lang-or-empty>. The lib does the
 # real work; on degrade it returns an 'unavailable' record which we print + exit 0.
-"$PY" - "$LIB" "$CMD" "$FILE" "$LANG" <<'PYEOF'
+"$PY" -I ${PYTHONDONTWRITEBYTECODE:+-B} - "$LIB" "$CMD" "$FILE" "$LANG" <<'PYEOF'
 import json, runpy, sys
 
 lib, cmd, path, lang = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]

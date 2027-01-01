@@ -33,6 +33,7 @@
 # Exit 0 = every proof holds. Nonzero = a proof failed (prints which).
 
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SELF_DIR/.." && pwd)"
@@ -184,6 +185,9 @@ WARM_TRACE="$(mktemp -d)/warm.trace"
 )
 mkdir -p "$WARM_WD/.planning"
 printf '# CHECKPOINT\nResume the in-flight work here.\n' > "$WARM_WD/.planning/CHECKPOINT.md"
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+HEIMDALL_HOME="$WARM_HH" trust_repo "$WARM_WD"      # a checkpoint is only resumed in a repository the person trusts
 
 # Persona ALREADY set → persona-check must skip the prompt (and never re-write).
 mkdir -p "$WARM_HH"

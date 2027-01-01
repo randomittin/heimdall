@@ -54,7 +54,9 @@
 # Respects .heimdall-no-autocommit / .superx-no-autocommit at the repo root,
 # same convention as bin/heimdall-wip-commit — but note what it gates: the
 # entry is ALWAYS appended to disk (durability first, never optional); only
-# the follow-on commit side-effect is skipped when opted out.
+# the follow-on commit side-effect is skipped when opted out. It is skipped as
+# well in a repository the person has not trusted (`hmd trust`), where hmd
+# commits nothing by itself.
 #
 # Read-back is NEVER automatic — nothing this tool writes is loaded into a
 # prompt by default. `today` / `tail` / `grep` are explicit, on-demand reads
@@ -83,7 +85,7 @@ BODY_MAX=4000
 EVIDENCE_MAX=2000
 SUBJECT_MAX=200
 
-usage() { sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'; }
 
 _timestamp() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 _toplevel()  { git rev-parse --show-toplevel 2>/dev/null; }
@@ -223,8 +225,6 @@ cmd_add() {
   jdir="$top/.planning/journal"
   file="$jdir/${date}-${slug}.md"
 
-  mkdir -p "$jdir" 2>/dev/null || { echo "heimdall-journal: add: cannot create $jdir" >&2; return 1; }
-
   local is_new=0
   [ -f "$file" ] || is_new=1
 
@@ -236,9 +236,15 @@ cmd_add() {
     printf '%s\n' "$body"
     [ -n "$evidence" ] && printf '\n**Evidence:** %s\n' "$evidence"
     printf '**By:** %s\n\n' "$by"
-  } >> "$file" || { echo "heimdall-journal: add: write failed: $file" >&2; return 1; }
+  } | python3 -I "$BIN_DIR/lib/hmd_nofollow_write.py" append --root "$top" --rel .planning/journal --name "${date}-${slug}.md" --mode 644 \
+    || { echo "heimdall-journal: add: write failed: $file" >&2; return 1; }
 
   if _no_autocommit "$top"; then
+    printf '%s\n' "$file"
+    return 0
+  fi
+  if ! { . "$BIN_DIR/lib/hmd_repo_trust.sh" && hmd_repo_git "$top" && [ "$HMD_REPO_GIT" = trusted ]; } 2>/dev/null; then
+    echo "heimdall-journal: add: entry written, not committed: this repository is not trusted, so hmd commits nothing here by itself. To allow it: hmd trust" >&2
     printf '%s\n' "$file"
     return 0
   fi

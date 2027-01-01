@@ -246,7 +246,7 @@ _json_get() { # <json> <python-want> <jq-path>
   [ "$_CTXM_PY_DONE" = 1 ] || _ctxm_python
   local _py="$_CTXM_PY"
   if [ -n "$_py" ]; then
-    out="$(printf '%s' "$blob" | "$_py" -c '
+    out="$(printf '%s' "$blob" | "$_py" -I -c '
 import json, sys
 try:
     b = json.load(sys.stdin)
@@ -449,6 +449,7 @@ _boundary_decision() {
     BOUND_REASON="boundary unresolvable (no repo) — deferring, never refusing on an unverifiable fact"
     return 0
   fi
+  . "$(dirname "$_CTXM_SELF")/lib/hmd_repo_trust.sh" && hmd_repo_git "$repo" || export GIT_CONFIG_PARAMETERS="'"
   if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
     BOUND_DECISION="defer"
     BOUND_REASON="boundary unresolvable (not a git repo) — deferring, never refusing on an unverifiable fact"
@@ -661,7 +662,7 @@ tell_cold() { # <tokens> <idle seconds>
 # cannot express it, and with no interpreter there is simply no line.
 _last_activity_epoch() {
   [ -n "$_CTXM_PY" ] || return 0
-  printf '%s' "$STDIN_BLOB" | "$_CTXM_PY" -c '
+  printf '%s' "$STDIN_BLOB" | "$_CTXM_PY" -I -c '
 import calendar, json, os, re, stat, sys
 WINDOW = 1 << 20
 try:
@@ -805,7 +806,7 @@ do_outshare() {
     exit 0
   fi
 
-  out="$("$py" -c '
+  out="$("$py" -I ${PYTHONDONTWRITEBYTECODE:+-B} -c '
 import json, os, sys
 
 proj_root, ledger_path, tokens_bin, json_out = sys.argv[1:5]

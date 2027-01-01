@@ -39,6 +39,7 @@
 # unset, every server is reaped on EXIT, every wait is a bounded poll. Secret-shaped strings are assembled at RUNTIME.
 
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/own-home.sh" || exit 1   # homes of its own; red when the person's own hmd folder changed
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UI="$REPO/bin/heimdall-ui"
@@ -107,11 +108,14 @@ wait_for() {
   return 1
 }
 
-# new_repo NAME -> a fixture git repo with one commit; prints its real path
+# shellcheck source=test/lib/trust-repo.sh
+. "$REPO/test/lib/trust-repo.sh"
+# new_repo NAME -> a fixture git repo with one commit, which the person trusts (so its routing file counts); prints its real path
 new_repo() {
   local d="$TMPROOT/$1"
   mkdir -p "$d"
   ( cd "$d" && git init -q . 2>/dev/null && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m fixture ) >/dev/null 2>&1
+  trust_repo "$d"
   ( cd "$d" && pwd -P )
 }
 
@@ -381,6 +385,11 @@ C = importlib.util.module_from_spec(spec); spec.loader.exec_module(C)
 loader = importlib.machinery.SourceFileLoader("hmd_fallback", sys.argv[2])
 F = importlib.util.module_from_spec(importlib.util.spec_from_loader("hmd_fallback", loader)); loader.exec_module(F)
 root = os.path.join(os.environ["TMPDIR"], "matrix-repo"); os.makedirs(root, exist_ok=True)
+import subprocess
+subprocess.run(["git", "init", "-q", root], check=True)
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import hmd_repo_trust
+assert hmd_repo_trust.grant(root, "person")      # in a repository that is not trusted nothing but off can be set
 cfg_path = os.path.join(root, ".heimdall", "fallback.json")
 def raw():
     try:
@@ -769,17 +778,35 @@ mutants = [
     ("coop-needs-no-confirm", 'CONFIRM_MODES = tuple(m for m in FALLBACK_MODES if m != "off")', 'CONFIRM_MODES = ("auto", "switch")'),
     ("coop-not-offered", 'FALLBACK_MODES = ("off", "auto", "switch", "coop")', 'FALLBACK_MODES = ("off", "auto", "switch")'),
     ("interrupt-writes-while-idle", 'if attention.get("state") != "working":', "if False:"),
-    ("stop-not-single-use", "os.replace(claim, os.path.join(root, STOP_CONSUMED_REL))\n        return record", "os.replace(claim, path)\n        return record"),
+    ("stop-not-single-use", "state.rename(root, rel, claim, os.path.basename(STOP_CONSUMED_REL))\n        return record", "state.rename(root, rel, claim, name)\n        return record"),
     ("ttl-ignored", "return -5.0 <= now - requested < STOP_TTL_S", "return True"),
-    ("prompt-does-not-clear", "        os.unlink(_stop_path(root))\n    except OSError:\n        return False\n    return True",
-     "        return False\n    except OSError:\n        return False\n    return True"),
+    ("prompt-does-not-clear", "        return _private().remove(root, rel, name)\n    except OSError:", "        return False\n    except OSError:"),
 ]
+
+
+def plugin_copy(module_path, text):
+    """The mutated module inside a plugin tree of its own, everything else linked to the real one: a mutant is caught by
+    its own defect only, never by a sibling it could not load."""
+    lib = os.path.dirname(os.path.abspath(module_path))
+    plugin = os.path.dirname(os.path.dirname(lib))
+    top = tempfile.mkdtemp(prefix="mutsrc-")
+    for real, copy, skip in ((plugin, top, "bin"), (os.path.join(plugin, "bin"), os.path.join(top, "bin"), "lib"),
+                             (lib, os.path.join(top, "bin", "lib"), os.path.basename(module_path))):
+        os.makedirs(copy, exist_ok=True)
+        for entry in os.listdir(real):
+            if entry != skip:
+                os.symlink(os.path.join(real, entry), os.path.join(copy, entry))
+    path = os.path.join(top, "bin", "lib", os.path.basename(module_path))
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
 for name, old, new in mutants:
     if old not in src:
         print("MUTANT", name, "NO-ANCHOR")
         continue
-    path = os.path.join(tempfile.mkdtemp(prefix="mutsrc-"), "companion_ui_controls.py")
-    open(path, "w").write(src.replace(old, new, 1))
+    path = plugin_copy(sys.argv[1], src.replace(old, new, 1))
     try:
         failed = checks(load(path, "mut_" + name.replace("-", "_")))
     except Exception as e:

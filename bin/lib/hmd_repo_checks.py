@@ -84,6 +84,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import hmd_repo_git  # noqa: E402
 import hmd_repo_receipt as rr  # noqa: E402  (the one definition of the receipt)
 
 RUNNER = os.path.join(os.path.dirname(HERE), "heimdall-repo-checks")
@@ -141,7 +142,7 @@ def parse_declaration(data):
 
 def tree_dirty(top):
     """True when a tracked file has uncommitted changes, or when that cannot be read (what cannot be proven clean is not clean)."""
-    got = rr.run_git(["status", "--porcelain", "--untracked-files=no"], top, genv())
+    got = rr.run_git(["status", "--porcelain", "--untracked-files=no"], top, hmd_repo_git.environment(top, genv()))
     return got is None or got[0] != 0 or got[1].strip() != ""
 
 

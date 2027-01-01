@@ -54,6 +54,8 @@
 # hook must never be the reason all work stops; only the one deliberate
 # NON_VERIFIED branch above is allowed to block.
 set -uo pipefail
+# An empty or relative PYTHONPATH entry is the current directory, which may be any opened repository: drop such a PYTHONPATH.
+case ":${PYTHONPATH-}:" in *::*|*:[!/]*) unset PYTHONPATH ;; esac
 # No `set -e`, on purpose: see "Everything else... fails OPEN" above. Under
 # -e a single failed jq/wc call on an odd payload would kill the script with
 # THAT command's own exit code, and since hooks.json pipes stdin straight
