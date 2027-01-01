@@ -95,9 +95,10 @@
 #      (move the line, or use another file, and the finding blocks again).
 #
 #   H. IDENTITY ALLOWLIST — rj@superpe.in (author+committer of the history imported
-#      with the hmdapp relay, merge eb5360e4, operator decision A, 2026-10-03) is
-#      admitted by the identities gate, the admission is attributable to that one
-#      entry, and lookalikes of it and strangers still block.
+#      with the hmdapp relay, merge eb5360e4, operator decision A, 2026-10-03) and the
+#      four addresses of the published history approved on 2027-01-01 are admitted by
+#      the identities gate, the admission is attributable to those entries, and
+#      lookalikes of them and strangers still block.
 #
 # COST — why E(ii-iv) and F run over minimal repos, not clones of the real one.
 #   Measured 2026-10-06 over the real repo (4346 commits, 2059 tracked files, 35 MB
@@ -846,32 +847,36 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# H. IDENTITY ALLOWLIST — the identities gate admits rj@superpe.in, exactly, and
-#    nothing that merely resembles it.
+# H. IDENTITY ALLOWLIST — the identities gate admits rj@superpe.in and the four
+#    addresses approved on 2027-01-01, exactly, and nothing that merely resembles them.
 #
 #    The history imported with the hmdapp relay (merge eb5360e4) is authored AND
 #    committed as rj@superpe.in, an address the hard-coded allowlist did not carry,
 #    so the identities gate blocked every push of this repo until operator decision
 #    A (2026-10-03) put it on the list — here and in bin/heimdall-check-identities
-#    (test/heimdall-id-guard.test.sh proof 9 holds the two lists identical).
+#    (test/heimdall-id-guard.test.sh proof 9 holds the two lists identical). The same
+#    happened with the commits published since 2026-12-28: the owner's GitHub noreply,
+#    the author and the committer of the merges GitHub makes, and a placeholder.
 #
 #    Proof A reads the gate over the REAL history, which is where this broke, but a
 #    real-history verdict cannot tell "the entry admits it" from "the gate stopped
 #    checking", and it cannot show the entry stayed exact. So this proof drives the
 #    real selfscan over a MINIMAL throwaway heimdall (same construction as proof G):
-#      (i)   ADMITTED — owner + rj@superpe.in history: identities verdict=clean and
-#            allowlisted=2/2.
-#      (ii)  FALSIFIABLE — the same history under a copy of the gate with that ONE
-#            entry made unequal to the address: verdict=blocked, naming it. (i) is
-#            attributable to the entry, not to a gate that never looked.
-#      (iii) EXACT — lookalikes (a longer domain, a prefixed local part) and a
-#            stranger, each as author on one commit and committer on another:
-#            verdict=blocked, allowlisted=2/5, all three named, and rj@superpe.in
-#            is NOT among the offenders.
+#      (i)   ADMITTED — the owner's history and that of the five: identities
+#            verdict=clean and allowlisted=6/6.
+#      (ii)  FALSIFIABLE — the same history under a copy of the gate with those
+#            entries made unequal to the addresses: verdict=blocked, naming each. (i)
+#            is attributable to the entries, not to a gate that never looked.
+#      (iii) EXACT — lookalikes (a longer or another domain, a prefixed local part,
+#            what the noreply entry would match if it were read as a pattern) and a
+#            stranger, as author on one commit or committer on another:
+#            verdict=blocked, allowlisted=6/13, all seven named, and none of the five
+#            among the offenders.
 #    Every row is read off the IDENTITIES gate's own verdict, never the bundled exit
 #    code, which also answers for the landmine gate.
 # ─────────────────────────────────────────────────────────────────────────────
-echo "H. IDENTITY ALLOWLIST (rj@superpe.in admitted — exactly, and nothing like it):"
+echo "H. IDENTITY ALLOWLIST (the approved addresses admitted — exactly, and nothing like them):"
+H_APPROVED="rj@superpe.in 13771400+randomittin@users.noreply.github.com therishabh16@gmail.com noreply@github.com dev@example.com"
 H_CFG="$REPO/.gitleaks.toml"
 if [ ! -f "$H_CFG" ]; then
   bad "H — .gitleaks.toml missing at repo top; the proofs below need the shipped config"
@@ -899,52 +904,68 @@ else
   h_gate() { ( cd "$IDM" && "./bin/${2:-heimdall-selfscan}" ) >"$1" 2>&1 || true; }
   # The N/M off the identities gate's line (empty when the gate never reported).
   h_count() { sed -n 's/^guard: gate=identities verdict=[a-z-]* allowlisted=\([0-9]*\/[0-9]*\).*/\1/p' "$1" | tail -1; }
+  # Of the addresses given, those the gate did not name as offenders.
+  h_unnamed() { local f="$1" a; shift; for a in "$@"; do grep -Fxq "  ✗ $a" "$f" || printf ' %s' "$a"; done; }
 
-  # (i) ADMITTED — the imported history's exact shape, next to the owner's own.
+  # (i) ADMITTED — the imported and the published history's exact shapes, next to the owner's own.
   h_commit "rj@runheimdall.dev" "rj@runheimdall.dev"
   h_commit "rj@superpe.in" "rj@superpe.in"
+  h_commit "13771400+randomittin@users.noreply.github.com" "13771400+randomittin@users.noreply.github.com"
+  h_commit "therishabh16@gmail.com" "noreply@github.com"
+  h_commit "dev@example.com" "dev@example.com"
   h_gate "$WORK/h-admit.err"
   h_adm="$(gate_verdict "$WORK/h-admit.err" identities)"
-  if [ "$h_adm" = "clean" ] && [ "$(h_count "$WORK/h-admit.err")" = "2/2" ]; then
-    ok "history by rj@superpe.in + the owner: identities verdict=clean, allowlisted=2/2"
+  if [ "$h_adm" = "clean" ] && [ "$(h_count "$WORK/h-admit.err")" = "6/6" ]; then
+    ok "history by the owner + the approved addresses: identities verdict=clean, allowlisted=6/6"
   else
-    bad "identities gate returned '${h_adm:-no verdict emitted}' (allowlisted=$(h_count "$WORK/h-admit.err")) over rj@superpe.in history — the imported relay history blocks every push"
+    bad "identities gate returned '${h_adm:-no verdict emitted}' (allowlisted=$(h_count "$WORK/h-admit.err"), want 6/6) over history by the approved addresses — the imported or the published history blocks every push"
     grep -E 'BLOCKED|✗' "$WORK/h-admit.err" | sed 's/^/      /' | head -6
   fi
 
   # (ii) FALSIFIABLE — a SIBLING copy of the gate (not an edit-and-restore: the gate
   # resolves its repo top from its own directory, so the copy polices this same
-  # minimal repo) in which every spelling of the address is made a different string.
-  sed 's/rj@superpe\.in/rj@superpe.in.removed-by-falsifier/g' "$IDM/bin/heimdall-selfscan" > "$IDM/bin/heimdall-selfscan.noentry"
+  # minimal repo) in which every spelling of the addresses is made a different string.
+  h_sed=""
+  for a in $H_APPROVED; do h_sed="$h_sed;s/$(sed 's/\./\\./g' <<<"$a")/&.removed-by-falsifier/g"; done
+  sed "${h_sed#;}" "$IDM/bin/heimdall-selfscan" > "$IDM/bin/heimdall-selfscan.noentry"
   chmod +x "$IDM/bin/heimdall-selfscan.noentry"
-  if cmp -s "$IDM/bin/heimdall-selfscan" "$IDM/bin/heimdall-selfscan.noentry"; then
-    bad "falsifier: the mutation did not change the gate (no rj@superpe.in entry to remove?) — the RED below would prove nothing"
+  h_still=""
+  for a in $H_APPROVED; do
+    if ! grep -Fq "$a" "$IDM/bin/heimdall-selfscan" || ! grep -Fq "$a.removed-by-falsifier" "$IDM/bin/heimdall-selfscan.noentry"; then h_still="$h_still $a"; fi
+  done
+  if [ -n "$h_still" ]; then
+    bad "falsifier: the mutation did not change the gate (no entry to remove for:$h_still) — the RED below would prove nothing"
   else
-    ok "falsifier: the mutant really differs from the gate (the rj@superpe.in entry is gone)"
+    ok "falsifier: the mutant really differs from the gate (the five entries are gone)"
   fi
   h_gate "$WORK/h-noentry.err" heimdall-selfscan.noentry
   h_mut="$(gate_verdict "$WORK/h-noentry.err" identities)"
-  if [ "$h_mut" = "blocked" ] && grep -Fxq "  ✗ rj@superpe.in" "$WORK/h-noentry.err"; then
-    ok "WITHOUT the entry the same history blocks, naming rj@superpe.in — the entry earns its place"
+  # shellcheck disable=SC2086 # one word per address
+  h_miss="$(h_unnamed "$WORK/h-noentry.err" $H_APPROVED)"
+  if [ "$h_mut" = "blocked" ] && [ -z "$h_miss" ]; then
+    ok "WITHOUT the entries the same history blocks, naming all five — each entry earns its place"
   else
-    bad "falsifier: the entry-less gate returned '${h_mut:-no verdict emitted}' over rj@superpe.in history — (i) is not attributable to the entry"
+    bad "falsifier: the entry-less gate returned '${h_mut:-no verdict emitted}', not named:${h_miss:- none} — (i) is not attributable to the entries"
   fi
 
-  # (iii) EXACT — each unlisted address once as author and once as committer, so both
-  # roles are covered. Five distinct identities in history, two of them allowlisted.
+  # (iii) EXACT — unlisted addresses in both roles. Thirteen distinct identities in
+  # history, six of them allowlisted.
+  H_NOPE="rj@superpe.in.evil.test xrj@superpe.in stranger@example.com 1377140000randomittin@users.noreply.github.com therishabh16@gmail.com.evil.test xnoreply@github.com dev@example.org"
   h_commit "rj@superpe.in.evil.test" "xrj@superpe.in"
   h_commit "stranger@example.com" "rj@superpe.in"
+  h_commit "1377140000randomittin@users.noreply.github.com" "xnoreply@github.com"
+  h_commit "therishabh16@gmail.com.evil.test" "dev@example.org"
   h_gate "$WORK/h-exact.err"
   h_exact="$(gate_verdict "$WORK/h-exact.err" identities)"
-  h_unnamed=""
-  for offender in rj@superpe.in.evil.test xrj@superpe.in stranger@example.com; do
-    grep -Fxq "  ✗ $offender" "$WORK/h-exact.err" || h_unnamed="$h_unnamed $offender"
-  done
-  if [ "$h_exact" = "blocked" ] && [ "$(h_count "$WORK/h-exact.err")" = "2/5" ] \
-     && [ -z "$h_unnamed" ] && ! grep -Fxq "  ✗ rj@superpe.in" "$WORK/h-exact.err"; then
-    ok "lookalikes and a stranger still block (allowlisted=2/5), each named; rj@superpe.in itself is not an offender"
+  # shellcheck disable=SC2086
+  h_miss="$(h_unnamed "$WORK/h-exact.err" $H_NOPE)"
+  # shellcheck disable=SC2086
+  h_clear="$(h_unnamed "$WORK/h-exact.err" $H_APPROVED)"
+  if [ "$h_exact" = "blocked" ] && [ "$(h_count "$WORK/h-exact.err")" = "6/13" ] \
+     && [ -z "$h_miss" ] && [ "$h_clear" = " $H_APPROVED" ]; then
+    ok "lookalikes and a stranger still block (allowlisted=6/13), each named; none of the approved addresses is an offender"
   else
-    bad "exact-match proof failed: verdict='${h_exact:-none}', allowlisted=$(h_count "$WORK/h-exact.err") (want 2/5), unnamed offenders:${h_unnamed:- none}, or rj@superpe.in was reported as an offender"
+    bad "exact-match proof failed: verdict='${h_exact:-none}', allowlisted=$(h_count "$WORK/h-exact.err") (want 6/13), unnamed offenders:${h_miss:- none}, approved addresses not reported as offenders:$h_clear (want all five)"
   fi
 fi
 

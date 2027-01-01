@@ -31,6 +31,10 @@
 #      2026-10-03), is allowlisted; lookalikes of it and strangers still block.
 #   9. ALLOWLIST PARITY — this helper and bin/heimdall-selfscan hard-code the SAME
 #      list (and the helper's remediation hint names every entry of it).
+#  10. PUBLISHED HISTORY — the four addresses approved on 2027-01-01 (the owner's
+#      GitHub noreply, the author and the committer of the merges GitHub makes, and a
+#      placeholder) are allowlisted in the shape the published commits have them;
+#      lookalikes still block.
 #
 # Exit 0 = every proof holds. Nonzero = a proof failed (prints which).
 
@@ -187,16 +191,17 @@ fi
 # deliberately does not repeat it, so "the output names it" cannot be satisfied by the
 # subject line alone.
 PREV="$C5"
-for NOPE in "rj@superpe.in.evil.test" "xrj@superpe.in" "stranger@example.com"; do
-  CN="$(commit "$NOPE" "$GOOD" "c6 unlisted address")"
+still_blocks() { # still_blocks <unlisted address>
+  CN="$(commit "$1" "$GOOD" "c6 unlisted address")"
   OUTN="$( ( cd "$SEED" && "$GUARD" "$PREV..$CN" ) 2>&1 )" && RCN=0 || RCN=$?
-  if [ "$RCN" -ne 0 ] && grep -Fq "$NOPE" <<<"$OUTN" && grep -Fq "${CN:0:7}" <<<"$OUTN"; then
-    ok "unlisted $NOPE still blocks, named with ${CN:0:7} (exit $RCN)"
+  if [ "$RCN" -ne 0 ] && grep -Fq "$1" <<<"$OUTN" && grep -Fq "${CN:0:7}" <<<"$OUTN"; then
+    ok "unlisted $1 still blocks, named with ${CN:0:7} (exit $RCN)"
   else
-    bad "unlisted $NOPE must block and be named with ${CN:0:7} (exit $RCN)"
+    bad "unlisted $1 must block and be named with ${CN:0:7} (exit $RCN)"
   fi
   PREV="$CN"
-done
+}
+for NOPE in "rj@superpe.in.evil.test" "xrj@superpe.in" "stranger@example.com"; do still_blocks "$NOPE"; done
 
 # ─────────────────────────────────────────────────────────────────────────────
 echo
@@ -253,6 +258,24 @@ if [ -n "$HINT_TUPLE" ] && [ -z "$HINT_MISSING" ]; then
 else
   bad "the filter-repo remediation hint is missing:${HINT_MISSING:- (no hint tuple found in the BLOCKED output)}"
 fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+echo
+echo "10. PUBLISHED HISTORY (four addresses approved 2027-01-01; lookalikes still block):"
+# "author committer", as the published commits have them: the owner's own, the merges GitHub makes, the placeholder's.
+NOREPLY="13771400+randomittin@users.noreply.github.com"
+for PAIR in "$NOREPLY $NOREPLY" "therishabh16@gmail.com noreply@github.com" "dev@example.com dev@example.com"; do
+  CN="$(commit "${PAIR% *}" "${PAIR#* }" "c7 published history")"
+  if ( cd "$SEED" && "$GUARD" "$PREV..$CN" ) >/dev/null 2>&1; then
+    ok "author ${PAIR% *}, committer ${PAIR#* } -> exit 0"
+  else
+    bad "author ${PAIR% *}, committer ${PAIR#* } must be allowlisted but the guard blocked"
+  fi
+  PREV="$CN"
+done
+# The first is what the noreply entry would match if its + and dots were read as a pattern, the second another GitHub account.
+for NOPE in "1377140000randomittin@users.noreply.github.com" "99999999+randomittin@users.noreply.github.com" \
+            "therishabh16@gmail.com.evil.test" "xnoreply@github.com" "dev@example.org"; do still_blocks "$NOPE"; done
 
 # ─────────────────────────────────────────────────────────────────────────────
 echo
