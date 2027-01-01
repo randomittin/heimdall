@@ -246,7 +246,6 @@ bin/heimdall-sigil
 bin/heimdall-sigil-png
 bin/heimdall-skills
 bin/heimdall-sla
-bin/heimdall-split-extract
 bin/heimdall-stamp
 bin/heimdall-state
 bin/heimdall-status-json
